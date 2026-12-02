@@ -63,14 +63,15 @@ jobs:
 
       - name: Generate coverage report
         if: matrix.os == 'ubuntu-latest'
-        run: bun test:coverage
+        run: bun run test:coverage
 
       - name: Upload coverage
-        if: matrix.os == 'ubuntu-latest'
+        if: matrix.os == 'ubuntu-latest' && (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository)
         uses: codecov/codecov-action@v4
         with:
           token: ${{ secrets.CODECOV_TOKEN }}
-          fail_ci_if_error: false
+          files: ./coverage/lcov.info
+          fail_ci_if_error: true
 
   e2e:
     name: E2E Tests
@@ -94,8 +95,8 @@ jobs:
 
       - name: Performance tests
         run: |
-          bun run test:benchmark || true
-          bun run test:load || true
+          bun run bench || true
+          bun run bench:load || true
         continue-on-error: true
 
   docker:
