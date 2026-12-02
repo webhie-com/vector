@@ -32,7 +32,7 @@ interface RouteOptions {
   path: string;
   expose?: boolean;
   auth?: boolean | AuthKind;
-  cache?: number | { ttl: number; key?: string };
+  cache?: number | { ttl: number; key?: string | ((ctx) => string); shared?: boolean };
   rawRequest?: boolean;
   validate?: boolean;
   rawResponse?: boolean;
@@ -117,7 +117,25 @@ export const signIn = route(
 ## Caching
 
 - `cache: 60` caches handler output for 60 seconds.
-- `cache: { ttl: 60, key: 'custom-key' }` uses a custom cache key.
+- `cache: { ttl: 60 }` is equivalent to `cache: 60`.
+- Only `GET` and `HEAD` routes are cached by default. Other methods bypass the cache unless `cache.key` is a function (a one-time `[vector] cache ignored for ...` warning is logged at registration).
+
+### Cache key composition
+
+Keys are built as `JSON.stringify([...parts])`, so parts are encoded unambiguously:
+
+- Default key (`cache: <ttl>` or `cache: { ttl }`): `method`, registered `routePath`, request `pathname`, normalized `search` (query params sorted), and user identity.
+- String `key` (`cache: { ttl, key: 'k' }`) is a namespace: `method`, registered `routePath`, your `key`, sorted resolved params, and user identity (the query string is excluded). Two routes using the same `key: 'k'` never collide, and `/users/:id` with `key: 'user'` gets one entry per `id`.
+- Function `key` (`cache: { ttl, key: (ctx) => JSON.stringify(ctx.content) }`): the returned value is prefixed with `method` and `routePath`, so it cannot collide across routes. Function keys are the only way to cache non-GET methods, and `ctx.content` is already parsed when the key is built.
+- Validation failures are never cached: body parsing and `schema.input` validation run before the cache lookup.
+- With `checkpoint.cacheKeyOverride: true`, `checkpoint=<version>` is appended to the parts of explicit string keys for version-tagged requests (never replacing the key).
+
+### Identity and `shared`
+
+- Identity defaults to `authUser.id ?? authUser.sub ?? authUser.userId`, stringified. Customize it with the `cacheIdentity(authUser)` config option (returning `null`/`undefined` means "no identity").
+- Unauthenticated routes use `anonymous`.
+- On `auth` routes with no derivable identity (and `shared` not `true`), the cache is bypassed per request and a warning is logged once per route.
+- `cache: { ttl: 60, shared: true }` omits identity from the key so all users share one entry (explicit opt-in).
 
 ## Authentication
 
