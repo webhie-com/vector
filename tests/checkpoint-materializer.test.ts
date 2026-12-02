@@ -1,8 +1,8 @@
-import { describe, it, expect, beforeEach, afterEach } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
 import { existsSync, promises as fs } from 'node:fs';
 import { extname, join } from 'node:path';
-import { AssetStore } from '../src/checkpoint/asset-store';
 import { CheckpointArtifactMaterializer } from '../src/checkpoint/artifacts/materializer';
+import { AssetStore } from '../src/checkpoint/asset-store';
 import type { CheckpointManifest } from '../src/checkpoint/types';
 
 const TEST_STORAGE_DIR = join(process.cwd(), '.vector/test-materializer');

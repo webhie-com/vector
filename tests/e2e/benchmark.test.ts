@@ -1,8 +1,8 @@
+import type { WorkerResult } from './benchmark-worker';
 import { createClient } from './utils/http-client';
 import type { Metrics } from './utils/metrics';
 import { CPUMonitor, MemoryMonitor, MetricsCollector } from './utils/metrics';
 import { Reporter } from './utils/reporter';
-import type { WorkerResult } from './benchmark-worker';
 
 // Benchmark configuration
 const CONFIG = {

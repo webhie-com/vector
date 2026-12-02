@@ -1,5 +1,5 @@
-import type { CheckpointResolver } from './resolver';
 import type { CheckpointContextPayload, CheckpointForwarder } from './forwarder';
+import type { CheckpointResolver } from './resolver';
 
 export class CheckpointGateway {
   private resolver: CheckpointResolver;

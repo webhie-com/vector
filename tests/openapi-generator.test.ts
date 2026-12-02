@@ -1,8 +1,8 @@
 import { describe, expect, it } from 'bun:test';
-import { generateOpenAPIDocument } from '../src/openapi/generator';
-import type { RegisteredRouteDefinition } from '../src/core/router';
-import { AuthKind, OpenApiSecuritySchemeType } from '../src/types';
 import { z } from 'zod';
+import type { RegisteredRouteDefinition } from '../src/core/router';
+import { generateOpenAPIDocument } from '../src/openapi/generator';
+import { AuthKind, OpenApiSecuritySchemeType } from '../src/types';
 
 function schemaWithJson(input: Record<string, unknown>, output?: Record<string, unknown>) {
   return {

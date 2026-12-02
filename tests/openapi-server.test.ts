@@ -1,11 +1,11 @@
 import { describe, expect, it } from 'bun:test';
+import { z } from 'zod';
 import { AuthManager } from '../src/auth/protected';
 import { CacheManager } from '../src/cache/manager';
 import { VectorRouter } from '../src/core/router';
 import { VectorServer } from '../src/core/server';
 import { MiddlewareManager } from '../src/middleware/manager';
 import { AuthKind, OpenApiSecuritySchemeType } from '../src/types';
-import { z } from 'zod';
 
 function makeRouter() {
   const middleware = new MiddlewareManager();

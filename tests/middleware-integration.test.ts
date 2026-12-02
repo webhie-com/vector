@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from 'bun:test';
 import { getVectorInstance } from '../src/core/vector';
-import type { VectorConfig, BeforeMiddlewareHandler, AfterMiddlewareHandler } from '../src/types';
+import type { AfterMiddlewareHandler, BeforeMiddlewareHandler, VectorConfig } from '../src/types';
 
 describe('Middleware Integration with Auto-Discovery', () => {
   beforeEach(() => {

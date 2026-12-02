@@ -1,8 +1,8 @@
 import { getVectorInstance } from '../../src/core/vector';
 import type { VectorConfig } from '../../src/types';
+import testAuth from './test-auth';
 import * as testRoutes from './test-routes';
 import * as testZodRoutes from './test-zod-routes';
-import testAuth from './test-auth';
 
 interface RouteModule {
   resetState?: () => void;

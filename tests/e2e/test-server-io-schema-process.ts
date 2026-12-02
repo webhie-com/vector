@@ -1,7 +1,7 @@
-import { APIError } from '../../src/http';
-import { getVectorInstance } from '../../src/core/vector';
-import type { VectorConfig } from '../../src/types';
 import { z } from 'zod';
+import { getVectorInstance } from '../../src/core/vector';
+import { APIError } from '../../src/http';
+import type { VectorConfig } from '../../src/types';
 
 interface OrderItem {
   sku: string;
