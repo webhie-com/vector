@@ -127,6 +127,47 @@ describe('CacheManager', () => {
       expect(keyWithUser).toContain('user-123');
       expect(keyAnonymous).not.toBe(keyWithUser);
     });
+
+    it('should derive identity from sub claim when id is absent', () => {
+      const request = new Request('http://localhost/api/test');
+
+      const key = cacheManager.generateKey(request, {
+        authUser: { sub: 'subject-42' },
+      });
+
+      expect(key).toContain('subject-42');
+      expect(key).not.toContain('anonymous');
+    });
+
+    it('should derive identity from userId claim when id and sub are absent', () => {
+      const request = new Request('http://localhost/api/test');
+
+      const key = cacheManager.generateKey(request, {
+        authUser: { userId: 7 },
+      });
+
+      expect(key).toContain('7');
+      expect(key).not.toContain('anonymous');
+    });
+
+    it('should prefer id over sub and userId', () => {
+      const request = new Request('http://localhost/api/test');
+
+      const key = cacheManager.generateKey(request, {
+        authUser: { id: 'primary', sub: 'secondary', userId: 3 },
+      });
+
+      expect(key).toContain('primary');
+      expect(key).not.toContain('secondary');
+    });
+
+    it('should fall back to anonymous when no identity claim is present', () => {
+      const request = new Request('http://localhost/api/test');
+
+      const key = cacheManager.generateKey(request, { authUser: { email: 'a@b.c' } });
+
+      expect(key).toContain('anonymous');
+    });
   });
 
   describe('Custom Cache Handler', () => {

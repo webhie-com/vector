@@ -106,6 +106,7 @@ export class Vector<TTypes extends VectorTypes = DefaultVectorTypes> {
     const routeDefaults = { ...this.config.defaults?.route };
     this.router.setRouteBooleanDefaults(routeDefaults);
     this.router.setDevelopmentMode(this.config.development);
+    this.router.setCacheIdentity(this.config.cacheIdentity);
 
     // Clear previous middleware to avoid accumulation across multiple starts
     this.middlewareManager.clear();
@@ -177,8 +178,11 @@ export class Vector<TTypes extends VectorTypes = DefaultVectorTypes> {
                 this.router.addRoute(exported);
                 this.logRouteLoaded(exported);
               } else if (typeof exported === 'function') {
-                this.router.route(route.options as RouteOptions<TTypes>, exported as RouteHandler<TTypes>);
-                this.logRouteLoaded(route.options as RouteOptions<TTypes>);
+                this.router.route(
+                  route.options as unknown as RouteOptions<TTypes>,
+                  exported as unknown as RouteHandler<TTypes>
+                );
+                this.logRouteLoaded(route.options as unknown as RouteOptions<TTypes>);
               }
             }
           } catch (error) {

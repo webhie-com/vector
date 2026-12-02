@@ -1,5 +1,5 @@
 import type { AuthManager } from '../auth/protected';
-import type { CacheManager } from '../cache/manager';
+import { type CacheManager, identifyCacheUser } from '../cache/manager';
 import type { CheckpointGateway } from '../checkpoint/gateway';
 import { STATIC_RESPONSES } from '../constants';
 import { APIError, createResponse } from '../http';
@@ -7,6 +7,7 @@ import type { MiddlewareManager } from '../middleware/manager';
 import type {
   BunMethodMap,
   BunRouteTable,
+  CacheOptions,
   DefaultVectorTypes,
   InferRouteInputFromSchemaDefinition,
   LegacyRouteEntry,
@@ -70,6 +71,8 @@ export class VectorRouter<TTypes extends VectorTypes = DefaultVectorTypes> {
   private corsHeadersEntries: [string, string][] | null = null;
   private corsHandler: ((response: Response, request: Request) => Response) | null = null;
   private checkpointGateway: CheckpointGateway | null = null;
+  private cacheIdentityResolver: ((authUser: any) => string | null | undefined) | null = null;
+  private cacheIdentityWarningRoutes = new Set<string>();
   // Handlers built by wrapHandler always resolve to a Response, so Bun may call them directly.
   // Legacy route entries can resolve to nothing to fall through, which only the JS router supports.
   private nativeEligibleHandlers = new WeakSet<object>();
@@ -105,6 +108,10 @@ export class VectorRouter<TTypes extends VectorTypes = DefaultVectorTypes> {
     this.developmentMode = mode;
   }
 
+  setCacheIdentity(resolver?: ((authUser: any) => string | null | undefined) | null): void {
+    this.cacheIdentityResolver = resolver ?? null;
+  }
+
   private applyRouteBooleanDefaults(options: RouteOptions<TTypes>): RouteOptions<TTypes> {
     const resolved = { ...options };
     const defaults = this.routeBooleanDefaults;
@@ -134,6 +141,7 @@ export class VectorRouter<TTypes extends VectorTypes = DefaultVectorTypes> {
     const resolvedOptions = this.applyRouteBooleanDefaults(options);
     const method = resolvedOptions.method.toUpperCase();
     const path = resolvedOptions.path;
+    this.warnIfCacheIgnored(method, path, resolvedOptions.cache);
     const wrappedHandler = this.wrapHandler(resolvedOptions, handler);
     this.nativeEligibleHandlers.add(wrappedHandler);
     const methodMap = this.getOrCreateMethodMap(path);
@@ -488,13 +496,15 @@ export class VectorRouter<TTypes extends VectorTypes = DefaultVectorTypes> {
     return `${cacheKey}:checkpoint=${checkpointVersion}`;
   }
 
-  private applyCheckpointRouteKeyOverride(cacheKey: string, request: Request): string {
+  private getCheckpointRouteKeyOverrideVersion(request: Request): string | null {
     const override = this.getCheckpointCacheKeyOverrideValue(request);
     if (!override) {
-      return cacheKey;
+      return null;
     }
 
-    return override;
+    // Resolver format is "<header>:<version>"; append the version part, never replace the key.
+    const separator = override.indexOf(':');
+    return separator === -1 ? override : override.slice(separator + 1);
   }
 
   private async parseRequestBodyForContext(
@@ -605,50 +615,53 @@ export class VectorRouter<TTypes extends VectorTypes = DefaultVectorTypes> {
           }
         }
 
+        const req = context.request;
+        const requestForRoute = req as unknown as Request;
+        const checkpointRequested = this.getRequestedCheckpointVersion(requestForRoute) !== null;
+        // Library-wide behavior: applies to any streaming request with input schema validation enabled,
+        // regardless of whether checkpoint routing is in play.
+        const shouldDeferStreamingValidation =
+          this.isLikelyStreamingBodyRequest(requestForRoute) &&
+          options.schema?.input !== undefined &&
+          options.validate !== false;
+
+        // Body parsing and input validation run before the cache lookup so validation failures are
+        // never cached and `ctx.content` is available while building function-based cache keys.
+        if (!options.rawRequest && req.method !== 'GET' && req.method !== 'HEAD' && !shouldDeferStreamingValidation) {
+          await this.parseRequestBodyForContext(context, requestForRoute, checkpointRequested);
+        }
+
+        if (shouldDeferStreamingValidation) {
+          const validationWithoutBody = await this.validateInputSchema(context, options, requestInputs, {
+            includeBody: false,
+            allowBodyDeferral: true,
+          });
+          if (validationWithoutBody.response) {
+            return await finalizeResponse(validationWithoutBody.response);
+          }
+
+          if (validationWithoutBody.requiresBody) {
+            if (!options.rawRequest && req.method !== 'GET' && req.method !== 'HEAD') {
+              await this.parseRequestBodyForContext(context, requestForRoute, checkpointRequested);
+            }
+
+            const fullValidation = await this.validateInputSchema(context, options, requestInputs);
+            if (fullValidation.response) {
+              return await finalizeResponse(fullValidation.response);
+            }
+          }
+        } else {
+          const inputValidation = await this.validateInputSchema(context, options, requestInputs);
+          if (inputValidation.response) {
+            return await finalizeResponse(inputValidation.response);
+          }
+        }
+
+        // Only the checkpoint gateway call and the handler stay behind the cache boundary.
         const executeRoute = async (): Promise<unknown> => {
-          const req = context.request;
-          const requestForRoute = req as unknown as Request;
-          const checkpointRequested = this.getRequestedCheckpointVersion(requestForRoute) !== null;
-          // Library-wide behavior: applies to any streaming request with input schema validation enabled,
-          // regardless of whether checkpoint routing is in play.
-          const shouldDeferStreamingValidation =
-            this.isLikelyStreamingBodyRequest(requestForRoute) &&
-            options.schema?.input !== undefined &&
-            options.validate !== false;
-
-          if (!options.rawRequest && req.method !== 'GET' && req.method !== 'HEAD' && !shouldDeferStreamingValidation) {
-            await this.parseRequestBodyForContext(context, requestForRoute, checkpointRequested);
-          }
-
-          if (shouldDeferStreamingValidation) {
-            const validationWithoutBody = await this.validateInputSchema(context, options, requestInputs, {
-              includeBody: false,
-              allowBodyDeferral: true,
-            });
-            if (validationWithoutBody.response) {
-              return validationWithoutBody.response;
-            }
-
-            if (validationWithoutBody.requiresBody) {
-              if (!options.rawRequest && req.method !== 'GET' && req.method !== 'HEAD') {
-                await this.parseRequestBodyForContext(context, requestForRoute, checkpointRequested);
-              }
-
-              const fullValidation = await this.validateInputSchema(context, options, requestInputs);
-              if (fullValidation.response) {
-                return fullValidation.response;
-              }
-            }
-          } else {
-            const inputValidation = await this.validateInputSchema(context, options, requestInputs);
-            if (inputValidation.response) {
-              return inputValidation.response;
-            }
-          }
-
           if (this.checkpointGateway) {
             const checkpointResponse = await this.checkpointGateway.handle(
-              req as unknown as Request,
+              requestForRoute,
               this.buildCheckpointContextPayload(context)
             );
             if (checkpointResponse) {
@@ -661,30 +674,15 @@ export class VectorRouter<TTypes extends VectorTypes = DefaultVectorTypes> {
 
         let result: any;
         const cacheOptions = options.cache;
+        const cacheTtl = typeof cacheOptions === 'number' ? cacheOptions : cacheOptions?.ttl;
 
-        if (cacheOptions && typeof cacheOptions === 'number' && cacheOptions > 0) {
-          const cacheKey = this.applyCheckpointCacheNamespace(
-            this.cacheManager.generateKey(context.request as any, {
-              authUser: context.authUser,
-            }),
-            context.request as unknown as Request
-          );
-          result = await this.cacheManager.get(cacheKey, async () => await executeRoute(), cacheOptions);
-        } else if (cacheOptions && typeof cacheOptions === 'object' && cacheOptions.ttl) {
-          const hasRouteCacheKey = typeof cacheOptions.key === 'string' && cacheOptions.key.length > 0;
-          let cacheKey: string;
-          if (hasRouteCacheKey) {
-            cacheKey = this.applyCheckpointRouteKeyOverride(
-              cacheOptions.key as string,
-              context.request as unknown as Request
-            );
+        if (cacheOptions && cacheTtl) {
+          const cacheKey = this.buildRouteCacheKey(options, context, requestForRoute);
+          if (cacheKey === null) {
+            result = await executeRoute();
           } else {
-            const generatedKey = this.cacheManager.generateKey(context.request as any, {
-              authUser: context.authUser,
-            });
-            cacheKey = this.applyCheckpointCacheNamespace(generatedKey, context.request as unknown as Request);
+            result = await this.cacheManager.get(cacheKey, async () => await executeRoute(), cacheTtl);
           }
-          result = await this.cacheManager.get(cacheKey, async () => await executeRoute(), cacheOptions.ttl);
         } else {
           result = await executeRoute();
         }
@@ -716,6 +714,136 @@ export class VectorRouter<TTypes extends VectorTypes = DefaultVectorTypes> {
         );
       }
     };
+  }
+
+  /**
+   * Builds the cache key for a route as `JSON.stringify([...parts])` so parts are encoded
+   * unambiguously (never by joining raw values with ':'). Returns `null` when the route must
+   * bypass the cache: a non-GET/HEAD method without a function `cache.key`, or an `auth` route
+   * without a derivable identity (which also logs a one-time warning per route).
+   */
+  private buildRouteCacheKey(
+    options: RouteOptions<TTypes>,
+    context: VectorContext<TTypes>,
+    request: Request
+  ): string | null {
+    const cache = options.cache;
+    const cacheObject = typeof cache === 'object' && cache !== null ? cache : undefined;
+    const key = cacheObject?.key;
+    const method = request.method;
+    const routePath = options.path;
+
+    if (method !== 'GET' && method !== 'HEAD' && typeof key !== 'function') {
+      return null;
+    }
+
+    // Function keys are user-computed (e.g. from ctx.content); prefix method + routePath
+    // so they cannot collide across routes.
+    if (typeof key === 'function') {
+      const parts: unknown[] = [method, routePath, key(context)];
+      return this.applyCheckpointCacheNamespace(JSON.stringify(parts), request);
+    }
+
+    const shared = cacheObject?.shared === true;
+    const identity = shared ? null : this.resolveRouteCacheIdentity(options, context);
+    if (!shared && identity === null) {
+      this.warnMissingCacheIdentityOnce(method, routePath);
+      return null;
+    }
+
+    const stringKey = typeof key === 'string' && key.length > 0 ? key : null;
+    if (stringKey !== null) {
+      // A string key is a namespace: routePath and sorted resolved params keep routes and
+      // parameterized paths from colliding; only identity is omitted when shared is true.
+      const parts: unknown[] = [method, routePath, stringKey, this.getSortedRouteCacheParams(context)];
+      if (!shared) {
+        parts.push(identity);
+      }
+
+      const overrideVersion = this.getCheckpointRouteKeyOverrideVersion(request);
+      if (overrideVersion !== null) {
+        parts.push(`checkpoint=${overrideVersion}`);
+      }
+      return JSON.stringify(parts);
+    }
+
+    let pathname = '';
+    let search = '';
+    try {
+      const url = new URL(request.url);
+      pathname = url.pathname;
+      search = this.normalizeSearch(url.search);
+    } catch {
+      // Ignore malformed URLs; route matching already guards them.
+    }
+
+    const parts: unknown[] = [method, routePath, pathname, search];
+    if (!shared) {
+      parts.push(identity);
+    }
+    return this.applyCheckpointCacheNamespace(JSON.stringify(parts), request);
+  }
+
+  private resolveRouteCacheIdentity(options: RouteOptions<TTypes>, context: VectorContext<TTypes>): string | null {
+    const authUser = context.authUser;
+    if (this.cacheIdentityResolver) {
+      const customIdentity = this.cacheIdentityResolver(authUser);
+      if (customIdentity !== null && customIdentity !== undefined) {
+        return String(customIdentity);
+      }
+    } else {
+      const derivedIdentity = identifyCacheUser(authUser);
+      if (derivedIdentity !== null) {
+        return derivedIdentity;
+      }
+    }
+
+    if (options.auth) {
+      return null;
+    }
+    return 'anonymous';
+  }
+
+  private getSortedRouteCacheParams(context: VectorContext<TTypes>): [string, string][] {
+    const params = context.params as Record<string, string> | undefined;
+    if (!params) {
+      return [];
+    }
+    return Object.entries(params).sort(([a], [b]) => a.localeCompare(b));
+  }
+
+  private normalizeSearch(search: string): string {
+    if (!search) {
+      return '';
+    }
+    const params = new URLSearchParams(search);
+    params.sort();
+    return params.toString();
+  }
+
+  private warnIfCacheIgnored(method: string, path: string, cache: CacheOptions<TTypes> | number | undefined): void {
+    if (!cache) {
+      return;
+    }
+    if (method === 'GET' || method === 'HEAD') {
+      return;
+    }
+    if (typeof cache === 'object' && typeof cache.key === 'function') {
+      return;
+    }
+    console.warn(`[vector] cache ignored for ${method} ${path}: non-GET routes need cache.key as a function`);
+  }
+
+  private warnMissingCacheIdentityOnce(method: string, routePath: string): void {
+    const routeKey = `${method} ${routePath}`;
+    if (this.cacheIdentityWarningRoutes.has(routeKey)) {
+      return;
+    }
+    this.cacheIdentityWarningRoutes.add(routeKey);
+    console.warn(
+      `[vector] cache bypassed for ${routeKey}: auth route provided no identity (id, sub, or userId); ` +
+        'return one from the auth handler, configure cacheIdentity, or set cache.shared: true'
+    );
   }
 
   private isDevelopmentMode(): boolean {

@@ -66,6 +66,7 @@ export class ConfigLoader<TTypes extends VectorTypes = DefaultVectorTypes> {
       config.routeExcludePatterns = this.config.routeExcludePatterns;
       config.idleTimeout = this.config.idleTimeout;
       config.defaults = this.config.defaults;
+      config.cacheIdentity = this.config.cacheIdentity;
       config.openapi = this.config.openapi;
       config.startup = this.config.startup;
       config.shutdown = this.config.shutdown;

@@ -120,6 +120,9 @@ interface VectorConfigSchema {
     factory: () => Promise<unknown>,
     ttl: number,
   ) => Promise<unknown>;
+  cacheIdentity?: (
+    authUser: unknown,
+  ) => string | null | undefined; // default: id ?? sub ?? userId
 
   // Middleware
   before?: Array<
@@ -283,7 +286,7 @@ const config: VectorConfigSchema = {
     versionHeader: "x-vector-checkpoint-version",
     // number (ms): stop idle checkpoint child processes after timeout
     idleTimeoutMs: 600000,
-    // boolean: replace explicit route cache keys for version-tagged requests
+    // boolean: append checkpoint version to explicit route cache keys for version-tagged requests
     cacheKeyOverride: true,
   },
 
