@@ -1,7 +1,10 @@
 import { beforeEach, describe, expect, it } from 'bun:test';
+import { rmSync } from 'node:fs';
+import { join } from 'node:path';
 import { AuthManager } from '../src/auth/protected';
 import { CacheManager } from '../src/cache/manager';
 import { STATIC_RESPONSES } from '../src/constants';
+import { ConfigLoader } from '../src/core/config-loader';
 import { VectorRouter } from '../src/core/router';
 import { VectorServer } from '../src/core/server';
 import { getVectorInstance, Vector } from '../src/core/vector';
@@ -520,28 +523,88 @@ describe('VectorRouter', () => {
       expect(response.headers.get('access-control-allow-origin')).toBe('https://app.example.com');
       expect(response.headers.get('access-control-allow-credentials')).toBe('true');
       expect(response.headers.get('vary')).toContain('Origin');
+
+      const rejected = await router.handle(
+        new Request('http://localhost/cors-array', {
+          headers: { origin: 'https://b.com' },
+        })
+      );
+      expect(rejected.headers.get('access-control-allow-origin')).toBeNull();
+      expect(rejected.headers.get('access-control-allow-credentials')).toBeNull();
     });
 
-    it('reflects request origin when wildcard origin is used with credentials', async () => {
-      router.route({ method: 'GET', path: '/cors-wildcard', expose: true }, async () => ({
+    it('throws when wildcard origin is combined with credentials', () => {
+      expect(
+        () =>
+          new VectorServer(router, {
+            cors: {
+              origin: '*',
+              credentials: true,
+            },
+          })
+      ).toThrow('[vector] cors: origin "*" cannot be combined with credentials: true.');
+    });
+
+    it('serves wildcard origin without credentials when cors: true comes from ConfigLoader', async () => {
+      const tempPath = join(process.cwd(), `.tmp.vector.config.cors-true.${Date.now()}.mjs`);
+      await Bun.write(tempPath, 'export default { cors: true };');
+      let config;
+      try {
+        config = await new ConfigLoader(tempPath).load();
+      } finally {
+        rmSync(tempPath, { force: true });
+      }
+
+      router.route({ method: 'GET', path: '/cors-true', expose: true }, async () => ({
+        ok: true,
+      }));
+      new VectorServer(router, config);
+
+      const response = await router.handle(
+        new Request('http://localhost/cors-true', {
+          headers: { origin: 'https://evil.example' },
+        })
+      );
+
+      expect(response.headers.get('access-control-allow-origin')).toBe('*');
+      expect(response.headers.get('access-control-allow-credentials')).toBeNull();
+    });
+
+    it('omits the credentials header for an explicit origin unless credentials: true', async () => {
+      router.route({ method: 'GET', path: '/cors-explicit', expose: true }, async () => ({
         ok: true,
       }));
       new VectorServer(router, {
         cors: {
-          origin: '*',
+          origin: 'https://a.com',
+        },
+      });
+
+      const withoutCredentials = await router.handle(
+        new Request('http://localhost/cors-explicit', {
+          headers: { origin: 'https://a.com' },
+        })
+      );
+      expect(withoutCredentials.headers.get('access-control-allow-origin')).toBe('https://a.com');
+      expect(withoutCredentials.headers.get('access-control-allow-credentials')).toBeNull();
+
+      router.route({ method: 'GET', path: '/cors-explicit-cred', expose: true }, async () => ({
+        ok: true,
+      }));
+      new VectorServer(router, {
+        cors: {
+          origin: 'https://a.com',
           credentials: true,
         },
       });
 
-      const response = await router.handle(
-        new Request('http://localhost/cors-wildcard', {
-          headers: { origin: 'https://dashboard.example.com' },
+      const withCredentials = await router.handle(
+        new Request('http://localhost/cors-explicit-cred', {
+          headers: { origin: 'https://a.com' },
         })
       );
-
-      expect(response.headers.get('access-control-allow-origin')).toBe('https://dashboard.example.com');
-      expect(response.headers.get('access-control-allow-credentials')).toBe('true');
-      expect(response.headers.get('vary')).toContain('Origin');
+      expect(withCredentials.headers.get('access-control-allow-origin')).toBe('https://a.com');
+      expect(withCredentials.headers.get('access-control-allow-credentials')).toBe('true');
     });
 
     it('uses middleware-mutated request headers for dynamic CORS decisions', async () => {
