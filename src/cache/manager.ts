@@ -6,6 +6,29 @@ interface CacheEntry<T = any> {
   expires: number;
 }
 
+/**
+ * Derives a cache identity from an auth user payload: `id`, then `sub`, then `userId`, stringified.
+ * Returns `null` when none of those claims is present, so callers can distinguish
+ * "no identity" from `anonymous`.
+ */
+export function identifyCacheUser(authUser: unknown): string | null {
+  if (!authUser || typeof authUser !== 'object') {
+    return null;
+  }
+
+  const user = authUser as { id?: unknown; sub?: unknown; userId?: unknown };
+  if (user.id != null) {
+    return String(user.id);
+  }
+  if (user.sub != null) {
+    return String(user.sub);
+  }
+  if (user.userId != null) {
+    return String(user.userId);
+  }
+  return null;
+}
+
 export class CacheManager<TTypes extends VectorTypes = DefaultVectorTypes> {
   private cacheHandler: CacheHandler | null = null;
   private memoryCache: Map<string, CacheEntry> = new Map();
@@ -155,7 +178,7 @@ export class CacheManager<TTypes extends VectorTypes = DefaultVectorTypes> {
 
   generateKey(request: Request & { _parsedUrl?: URL }, options?: { authUser?: any }): string {
     const url = request._parsedUrl ?? new URL(request.url);
-    const userId = options?.authUser?.id != null ? String(options.authUser.id) : 'anonymous';
+    const userId = identifyCacheUser(options?.authUser) ?? 'anonymous';
     return `${request.method}:${url.pathname}:${url.search}:${userId}`;
   }
 }

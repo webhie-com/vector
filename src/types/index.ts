@@ -79,9 +79,10 @@ export type VectorContext<TTypes extends VectorTypes = DefaultVectorTypes, TVali
   [key: string]: any;
 } & ValidatedInputField<TValidatedInput>;
 
-export interface CacheOptions {
-  key?: string;
+export interface CacheOptions<TTypes extends VectorTypes = DefaultVectorTypes> {
+  key?: string | ((context: VectorContext<TTypes>) => string);
   ttl?: number;
+  shared?: boolean;
 }
 
 export type StandardRouteSchema = StandardSchemaV1<any, any>;
@@ -163,7 +164,7 @@ export interface RouteOptions<TTypes extends VectorTypes = DefaultVectorTypes> {
   auth?: RouteAuthOption;
   expose?: boolean; // defaults to true
   deprecated?: boolean; // OpenAPI operation.deprecated flag
-  cache?: CacheOptions | number;
+  cache?: CacheOptions<TTypes> | number;
   rawRequest?: boolean;
   validate?: boolean; // defaults to validating schema.input unless false
   rawResponse?: boolean;
@@ -198,6 +199,7 @@ export interface VectorConfig<TTypes extends VectorTypes = DefaultVectorTypes> {
   autoDiscover?: boolean;
   idleTimeout?: number;
   defaults?: VectorDefaults;
+  cacheIdentity?: (authUser: GetAuthType<TTypes>) => string | null | undefined;
   openapi?: OpenAPIOptions | boolean;
   startup?: StartupHandler;
   shutdown?: ShutdownHandler;
@@ -238,6 +240,7 @@ export interface VectorConfigSchema<TTypes extends VectorTypes = DefaultVectorTy
   routeExcludePatterns?: string[];
   idleTimeout?: number;
   defaults?: VectorDefaults;
+  cacheIdentity?: (authUser: GetAuthType<TTypes>) => string | null | undefined;
 
   // Middleware functions
   before?: BeforeMiddlewareHandler<TTypes>[];
