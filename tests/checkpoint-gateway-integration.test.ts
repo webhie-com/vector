@@ -189,7 +189,7 @@ describe('CheckpointGateway Integration', () => {
     expect(response).toBeNull();
   });
 
-  it('returns 503 when requested header version does not exist', async () => {
+  it('returns 404 when requested header version does not exist', async () => {
     await createTestCheckpoint(manager, '1.0.0');
 
     const response = await gateway.handle(
@@ -199,7 +199,7 @@ describe('CheckpointGateway Integration', () => {
     );
 
     expect(response).not.toBeNull();
-    expect(response!.status).toBe(503);
+    expect(response!.status).toBe(404);
     const body = await response!.json();
     expect(body.error).toBe(true);
   });

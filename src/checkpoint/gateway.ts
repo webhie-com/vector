@@ -1,5 +1,5 @@
-import type { CheckpointContextPayload, CheckpointForwarder } from './forwarder';
-import type { CheckpointResolver } from './resolver';
+import { CheckpointConnectionError, type CheckpointContextPayload, type CheckpointForwarder } from './forwarder';
+import { type CheckpointResolver, CheckpointUnknownVersionError } from './resolver';
 
 export class CheckpointGateway {
   private resolver: CheckpointResolver;
@@ -20,21 +20,55 @@ export class CheckpointGateway {
 
   async handle(request: Request, contextPayload?: CheckpointContextPayload): Promise<Response | null> {
     const requestedVersion = this.getRequestedVersion(request);
-    const socketPath = await this.resolver.resolve(request);
+    let socketPath: string | null;
+    try {
+      socketPath = await this.resolver.resolve(request);
+    } catch (err) {
+      if (err instanceof CheckpointUnknownVersionError) {
+        return jsonError(404, `Unknown checkpoint version "${requestedVersion ?? err.version}"`);
+      }
+      throw err;
+    }
     if (!socketPath) {
       if (requestedVersion) {
+        return jsonError(503, `Requested checkpoint version "${requestedVersion}" is unavailable`);
+      }
+      return null;
+    }
+
+    try {
+      return await this.forwarder.forward(request, socketPath, contextPayload);
+    } catch (err) {
+      if (err instanceof CheckpointConnectionError && requestedVersion) {
+        this.resolver.invalidate(requestedVersion);
+        const method = request.method.toUpperCase();
+        if (method === 'GET' || method === 'HEAD') {
+          const retrySocketPath = await this.resolver.resolve(request).catch(() => null);
+          if (retrySocketPath) {
+            try {
+              return await this.forwarder.forward(request, retrySocketPath, contextPayload);
+            } catch {
+              // Retry also failed; fall through to 503 below.
+            }
+          }
+        }
         return new Response(
           JSON.stringify({
             error: true,
             message: `Requested checkpoint version "${requestedVersion}" is unavailable`,
             statusCode: 503,
           }),
-          { status: 503, headers: { 'content-type': 'application/json' } }
+          { status: 503, headers: { 'content-type': 'application/json', 'retry-after': '1' } }
         );
       }
-      return null;
+      throw err;
     }
-
-    return await this.forwarder.forward(request, socketPath, contextPayload);
   }
+}
+
+function jsonError(status: number, message: string): Response {
+  return new Response(JSON.stringify({ error: true, message, statusCode: status }), {
+    status,
+    headers: { 'content-type': 'application/json' },
+  });
 }

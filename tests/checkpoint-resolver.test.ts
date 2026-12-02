@@ -3,7 +3,7 @@ import { existsSync, promises as fs } from 'node:fs';
 import { join } from 'node:path';
 import { CheckpointManager } from '../src/checkpoint/manager';
 import { CheckpointProcessManager } from '../src/checkpoint/process-manager';
-import { CheckpointResolver } from '../src/checkpoint/resolver';
+import { CheckpointResolver, CheckpointUnknownVersionError } from '../src/checkpoint/resolver';
 import type { CheckpointManifest } from '../src/checkpoint/types';
 
 const TEST_STORAGE_DIR = join(process.cwd(), '.vector/test-resolver');
@@ -105,17 +105,18 @@ describe('CheckpointResolver', () => {
     expect(result).toBeNull();
   });
 
-  it('returns null for unknown requested version header', async () => {
+  it('throws CheckpointUnknownVersionError for unknown requested version header', async () => {
     await createFakeCheckpoint(manager, '1.0.0');
 
-    const result = await resolver.resolve(
-      new Request('http://localhost/test', {
-        headers: {
-          'x-vector-checkpoint-version': '9.9.9',
-        },
-      })
-    );
-    expect(result).toBeNull();
+    await expect(
+      resolver.resolve(
+        new Request('http://localhost/test', {
+          headers: {
+            'x-vector-checkpoint-version': '9.9.9',
+          },
+        })
+      )
+    ).rejects.toThrow(CheckpointUnknownVersionError);
   });
 
   it('can route different requests to different versions via header', async () => {
@@ -136,5 +137,110 @@ describe('CheckpointResolver', () => {
     expect(first).toContain('1.0.0/run.sock');
     expect(second).toContain('2.0.0/run.sock');
     expect(processManager.getRunningVersions()).toHaveLength(2);
+  });
+});
+
+interface FakeProcessManager {
+  spawnCount: number;
+  spawnError: Error | null;
+  spawn(manifest: CheckpointManifest, storageDir: string): Promise<{ socketPath: string; pid: number }>;
+  getRunning(version: string): { socketPath: string; pid: number } | undefined;
+  markUsed(version: string): void;
+  invalidate(version: string, pid: number): void;
+}
+
+function createFakeProcessManager(): FakeProcessManager {
+  return {
+    spawnCount: 0,
+    spawnError: new Error('bundle boom'),
+    async spawn() {
+      this.spawnCount += 1;
+      if (this.spawnError) {
+        throw this.spawnError;
+      }
+      return { socketPath: '/tmp/fake.sock', pid: 1 };
+    },
+    getRunning: () => undefined,
+    markUsed: () => {},
+    invalidate: () => {},
+  };
+}
+
+function createNotFoundManager(): any {
+  return {
+    async readManifest() {
+      const err: any = new Error("ENOENT: no such file or directory, open 'manifest.json'");
+      err.code = 'ENOENT';
+      throw err;
+    },
+    getStorageDir: () => TEST_STORAGE_DIR,
+  };
+}
+
+describe('CheckpointResolver start failures', () => {
+  it('manifest ENOENT surfaces CheckpointUnknownVersionError (gateway 404 path)', async () => {
+    const fake = createFakeProcessManager();
+    const resolver = new CheckpointResolver(createNotFoundManager(), fake as any);
+    await expect(
+      resolver.resolve(new Request('http://localhost/test', { headers: { 'x-vector-checkpoint-version': '9.9.9' } }))
+    ).rejects.toThrow(CheckpointUnknownVersionError);
+    expect(fake.spawnCount).toBe(0);
+  });
+
+  it('spawn failure returns null (gateway 503 path) and logs exactly once per window', async () => {
+    const fake = createFakeProcessManager();
+    const resolver = new CheckpointResolver(
+      {
+        readManifest: async (): Promise<CheckpointManifest> => ({ version: '1.0.0' }) as CheckpointManifest,
+        getStorageDir: () => TEST_STORAGE_DIR,
+      } as any,
+      fake as any
+    );
+    const errors: unknown[][] = [];
+    const originalError = console.error;
+    console.error = (...args: unknown[]) => {
+      errors.push(args);
+    };
+    try {
+      const socketPath = await resolver.resolve(
+        new Request('http://localhost/test', { headers: { 'x-vector-checkpoint-version': '1.0.0' } })
+      );
+      expect(socketPath).toBeNull();
+    } finally {
+      console.error = originalError;
+    }
+    expect(errors).toHaveLength(1);
+    expect(String(errors[0][0])).toContain('[Checkpoint] Failed to start version 1.0.0: bundle boom');
+  });
+
+  it('negative cache: 100 requests within 1 s trigger at most 1 spawn', async () => {
+    const fake = createFakeProcessManager();
+    const resolver = new CheckpointResolver(
+      {
+        readManifest: async (): Promise<CheckpointManifest> => ({ version: '1.0.0' }) as CheckpointManifest,
+        getStorageDir: () => TEST_STORAGE_DIR,
+      } as any,
+      fake as any
+    );
+    const originalError = console.error;
+    console.error = () => {};
+    try {
+      const start = Date.now();
+      let attempts = 0;
+      while (Date.now() - start < 1000) {
+        const socketPath = await resolver.resolve(
+          new Request('http://localhost/test', { headers: { 'x-vector-checkpoint-version': '1.0.0' } })
+        );
+        expect(socketPath).toBeNull();
+        attempts += 1;
+        if (attempts >= 100) {
+          break;
+        }
+      }
+      expect(attempts).toBeGreaterThanOrEqual(100);
+    } finally {
+      console.error = originalError;
+    }
+    expect(fake.spawnCount).toBe(1);
   });
 });

@@ -90,6 +90,7 @@ export class CheckpointManager {
       checkpointArchiveHash: undefined,
       checkpointArchiveSize: undefined,
       checkpointArchiveCodec: undefined,
+      readyProtocol: 2,
     };
 
     await this.writeManifest(options.version, manifest);
@@ -249,6 +250,7 @@ export class CheckpointManager {
       checkpointArchiveHash: manifest.checkpointArchiveHash,
       checkpointArchiveSize: manifest.checkpointArchiveSize,
       checkpointArchiveCodec: manifest.checkpointArchiveCodec,
+      readyProtocol: manifest.readyProtocol,
     };
   }
 }

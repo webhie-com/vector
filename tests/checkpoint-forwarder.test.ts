@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
 import { existsSync, promises as fs, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
-import { CHECKPOINT_CONTEXT_HEADER, CheckpointForwarder } from '../src/checkpoint/forwarder';
+import { CHECKPOINT_CONTEXT_HEADER, CheckpointConnectionError, CheckpointForwarder } from '../src/checkpoint/forwarder';
 import { createResponse } from '../src/http';
 
 const TEST_DIR = join(process.cwd(), '.vector/test-forwarder');
@@ -81,14 +81,11 @@ describe('CheckpointForwarder', () => {
     expect(body.message).toBe('hello from checkpoint');
   });
 
-  it('returns 503 when socket is unreachable', async () => {
+  it('throws CheckpointConnectionError when socket is unreachable', async () => {
     const request = new Request('http://localhost/test');
-    const response = await forwarder.forward(request, '/nonexistent/socket.sock');
-
-    expect(response.status).toBe(503);
-    const body = await response.json();
-    expect(body.error).toBe(true);
-    expect(body.message).toBe('Checkpoint unavailable');
+    const err = await forwarder.forward(request, '/nonexistent/socket.sock').catch((e) => e);
+    expect(err).toBeInstanceOf(CheckpointConnectionError);
+    expect(['ECONNREFUSED', 'ENOENT']).toContain((err as CheckpointConnectionError).code);
   });
 
   it('strips hop-by-hop headers', async () => {
@@ -171,12 +168,11 @@ describe('CheckpointForwarder', () => {
     expect(response.headers.get('x-test')).toBe('value');
   });
 
-  it('503 response includes statusCode in body', async () => {
+  it('connection error carries statusCode-style code instead of building a 503', async () => {
     const request = new Request('http://localhost/test');
-    const response = await forwarder.forward(request, '/nonexistent/socket.sock');
-
-    const body = await response.json();
-    expect(body.statusCode).toBe(503);
+    const err = await forwarder.forward(request, '/nonexistent/socket.sock').catch((e) => e);
+    expect(err).toBeInstanceOf(CheckpointConnectionError);
+    expect((err as CheckpointConnectionError).message).toContain('Checkpoint socket unreachable');
   });
 
   it('forwards DELETE request', async () => {

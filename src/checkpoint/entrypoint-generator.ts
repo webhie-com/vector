@@ -260,8 +260,13 @@ const server = Bun.serve({
   },
 });
 
-// Signal readiness to parent process
-process.stdout.write('READY\\n');
+// Signal readiness to parent process (nonce handshake for readyProtocol 2)
+const readyNonce = process.env.VECTOR_CHECKPOINT_READY_NONCE;
+if (readyNonce) {
+  process.stdout.write(JSON.stringify({ type: 'ready', nonce: readyNonce }) + '\\n');
+} else {
+  process.stdout.write('READY\\n');
+}
 `;
   }
 

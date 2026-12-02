@@ -105,3 +105,18 @@ describe('CheckpointBundler', () => {
     ).rejects.toThrow();
   });
 });
+
+describe('CheckpointBundler error reporting', () => {
+  it('formats syntax errors as file:line:column message with cause', async () => {
+    await fs.mkdir(TEST_OUTPUT_DIR, { recursive: true });
+    const entrypointPath = join(TEST_OUTPUT_DIR, 'broken.ts');
+    await fs.writeFile(entrypointPath, 'const x = ;\nexport {};\n', 'utf-8');
+    const bundler = new CheckpointBundler();
+    const err: any = await bundler.bundle({ entrypointPath, outputDir: TEST_OUTPUT_DIR }).catch((e) => e);
+    expect(err).toBeInstanceOf(Error);
+    expect(err.message).toContain(':1:');
+    expect(err.message).toContain('Unexpected');
+    expect(err.message).toContain('broken.ts');
+    expect(err.cause).toBeDefined();
+  });
+});
