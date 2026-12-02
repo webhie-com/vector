@@ -17,6 +17,9 @@ interface VectorConfigSchema {
   routesDir?: string;
   routeExcludePatterns?: string[];
   idleTimeout?: number;
+  // number (bytes): max request body size enforced by Bun.serve.
+  // Default: 10485760 (10 MB). 0 or Infinity restores Bun's own default (128 MB).
+  maxRequestBodySize?: number;
   defaults?: {
     route?: {
       auth?:
@@ -184,8 +187,10 @@ Example precedence:
 
 - Route handlers, `before`, `after`, and `auth` all receive `context` (not a mutable request object).
 - Use `context.request` for the native `Request`.
-- Use `context.params`, `context.query`, and `context.cookies` for baseline route/query/cookie access.
+- Use `context.params`, `context.query`, and `context.cookies` for baseline route/query/cookie access. Repeated query keys become arrays, cookies keep the last duplicate, and prototype-named keys (`__proto__`, `constructor`, `toString`) are plain own properties.
 - Use `context.content`, `context.validatedInput`, `context.authUser`, and `context.metadata` for framework values (`metadata` always exists and defaults to `{}`).
+- Body parsing by media type: `application/json` and `*/*+json` parse as JSON (empty body → `content: undefined`, malformed → `400 "Malformed JSON body"`), urlencoded repeats become arrays, `multipart/form-data` stays a `FormData`, `text/*` or missing content types become text, and any other type (e.g. `application/octet-stream`) is left **unread** (`content: undefined`; read `context.request` in the handler) so binary data is never corrupted.
+- `maxRequestBodySize` (default 10 MB) rejects oversized requests with `413` before any handler runs; per-route `bodyLimit` adds a tighter cap (`Content-Length` is checked up front, chunked bodies while reading).
 - Do not mutate `context.request`; store custom per-request values in `context.metadata` (for example, `context.metadata.startTime`).
 - For checkpoint compatibility, avoid adding custom top-level fields on `context`; checkpoint forwarding preserves `metadata`, `content`, `validatedInput`, and `authUser`.
 
@@ -216,6 +221,9 @@ const config: VectorConfigSchema = {
   routeExcludePatterns: ["*.test.ts", "*.spec.ts", "**/__tests__/**"],
   // number (seconds): keep-alive timeout for idle connections
   idleTimeout: 60,
+  // number (bytes): request body cap enforced by Bun.serve
+  // (default: 10485760 = 10 MB; 0 or Infinity → Bun's 128 MB default)
+  maxRequestBodySize: 10 * 1024 * 1024,
   // boolean: enables SO_REUSEPORT when supported
   reusePort: true,
 

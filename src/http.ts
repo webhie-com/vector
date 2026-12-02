@@ -11,6 +11,7 @@ import type {
   VectorRequest,
   VectorTypes,
 } from './types';
+import { parseBody, parseCookies, parseQuery } from './utils/request-input';
 
 interface ExtendedApiOptions<TSchemaDef extends RouteSchemaDefinition | undefined = RouteSchemaDefinition | undefined>
   extends ApiOptions<TSchemaDef> {
@@ -105,8 +106,42 @@ function isJsonContentType(contentType: string): boolean {
   return mimeType.trim().toLowerCase() === CONTENT_TYPES.JSON;
 }
 
+// RFC 6265 token grammar for cookie names.
+const COOKIE_NAME_TOKEN_RE = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
+// RFC 6265 cookie-octet excludes CTLs, whitespace, '"', ',', ';', and '\'.
+// eslint-disable-next-line no-control-regex -- the CTL range is the point of this validation.
+const INVALID_COOKIE_VALUE_CHAR_RE = /[\x00-\x20",;\\\x7F]/;
+// Cookie attribute values end at ';' or a CTL in the Set-Cookie header.
+// eslint-disable-next-line no-control-regex -- the CTL range is the point of this validation.
+const INVALID_COOKIE_ATTRIBUTE_CHAR_RE = /[\x00-\x1F\x7F;]/;
+
+let noneSecureWarningLogged = false;
+
+/**
+ * Serializes a cookie object into a `Set-Cookie` header value. Raw string cookies are
+ * passed through untouched; object cookies are validated so attacker-shaped values cannot
+ * inject extra attributes (`value = 'x; Domain=.evil.com'` throws instead of shipping it).
+ */
 function serializeCookie(cookie: ResponseCookie): string {
-  const segments = [`${cookie.name}=${cookie.value}`];
+  const name = cookie.name;
+  if (typeof name !== 'string' || !COOKIE_NAME_TOKEN_RE.test(name)) {
+    throw new TypeError(`Invalid cookie name "${name}"`);
+  }
+
+  const value = cookie.value;
+  if (typeof value !== 'string' || INVALID_COOKIE_VALUE_CHAR_RE.test(value)) {
+    throw new TypeError(`Invalid cookie value for "${name}"`);
+  }
+
+  if (cookie.domain !== undefined && INVALID_COOKIE_ATTRIBUTE_CHAR_RE.test(cookie.domain)) {
+    throw new TypeError(`Invalid cookie domain for "${name}"`);
+  }
+
+  if (cookie.path !== undefined && INVALID_COOKIE_ATTRIBUTE_CHAR_RE.test(cookie.path)) {
+    throw new TypeError(`Invalid cookie path for "${name}"`);
+  }
+
+  const segments = [`${name}=${value}`];
 
   if (cookie.maxAge !== undefined && Number.isFinite(cookie.maxAge)) {
     segments.push(`Max-Age=${Math.trunc(cookie.maxAge)}`);
@@ -131,7 +166,16 @@ function serializeCookie(cookie: ResponseCookie): string {
     segments.push('HttpOnly');
   }
 
-  if (cookie.secure) {
+  // Browsers reject SameSite=None without Secure, so add it and warn once.
+  if (cookie.sameSite === 'None' && cookie.secure !== true) {
+    if (!noneSecureWarningLogged) {
+      noneSecureWarningLogged = true;
+      console.warn(
+        `[vector] SameSite=None cookie "${name}" was set without secure: the Secure attribute is added automatically.`
+      );
+    }
+    segments.push('Secure');
+  } else if (cookie.secure) {
     segments.push('Secure');
   }
 
@@ -345,6 +389,7 @@ export interface ApiOptions<TSchemaDef extends RouteSchemaDefinition | undefined
   rawResponse?: boolean;
   cache?: CacheOptions | number | null;
   responseContentType?: string;
+  bodyLimit?: number;
   schema?: TSchemaDef;
 }
 
@@ -358,13 +403,14 @@ export function api<TTypes extends VectorTypes = DefaultVectorTypes, TValidatedI
     rawRequest = false,
     rawResponse = false,
     responseContentType = CONTENT_TYPES.JSON,
+    bodyLimit,
   } = options;
 
   return async (request: Request) => {
     const req = request as unknown as VectorRequest<TTypes, TValidatedInput>;
     let query: Record<string, string | string[]> = {};
     try {
-      query = parseQuery(new URL(request.url));
+      query = parseQuery(new URL(request.url).search);
     } catch {
       query = {};
     }
@@ -386,24 +432,11 @@ export function api<TTypes extends VectorTypes = DefaultVectorTypes, TValidatedI
       }
 
       if (!rawRequest && req.method !== 'GET' && req.method !== 'HEAD') {
-        try {
-          const contentType = req.headers.get('content-type');
-          if (contentType?.startsWith('application/json')) {
-            setContextField(ctx as unknown as Record<string, unknown>, 'content', await req.json());
-          } else if (contentType?.startsWith('application/x-www-form-urlencoded')) {
-            setContextField(
-              ctx as unknown as Record<string, unknown>,
-              'content',
-              Object.fromEntries(await req.formData())
-            );
-          } else if (contentType?.startsWith('multipart/form-data')) {
-            setContextField(ctx as unknown as Record<string, unknown>, 'content', await req.formData());
-          } else {
-            setContextField(ctx as unknown as Record<string, unknown>, 'content', await req.text());
-          }
-        } catch {
-          setContextField(ctx as unknown as Record<string, unknown>, 'content', null);
-        }
+        setContextField(
+          ctx as unknown as Record<string, unknown>,
+          'content',
+          await parseBody(req as unknown as Request, { mode: 'content', bodyLimit, responseContentType })
+        );
       }
 
       const result = await fn(ctx);
@@ -444,36 +477,3 @@ function setContextField(target: Record<string, unknown>, key: string, value: un
 }
 
 export default ApiResponse;
-
-function parseQuery(url: URL): Record<string, string | string[]> {
-  const query: Record<string, string | string[]> = {};
-  for (const [key, value] of url.searchParams) {
-    if (key in query) {
-      const existing = query[key];
-      if (Array.isArray(existing)) {
-        existing.push(value);
-      } else {
-        query[key] = [existing as string, value];
-      }
-    } else {
-      query[key] = value;
-    }
-  }
-  return query;
-}
-
-function parseCookies(cookieHeader: string | null): Record<string, string> {
-  const cookies: Record<string, string> = {};
-  if (!cookieHeader) {
-    return cookies;
-  }
-
-  for (const pair of cookieHeader.split(';')) {
-    const idx = pair.indexOf('=');
-    if (idx > 0) {
-      cookies[pair.slice(0, idx).trim()] = pair.slice(idx + 1).trim();
-    }
-  }
-
-  return cookies;
-}

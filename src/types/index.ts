@@ -169,6 +169,7 @@ export interface RouteOptions<TTypes extends VectorTypes = DefaultVectorTypes> {
   validate?: boolean; // defaults to validating schema.input unless false
   rawResponse?: boolean;
   responseContentType?: string;
+  bodyLimit?: number; // max request body bytes for this route; exceeded → 413 before parsing
   metadata?: GetMetadataType<TTypes>;
   schema?: RouteSchemaDefinition;
 }
@@ -198,6 +199,7 @@ export interface VectorConfig<TTypes extends VectorTypes = DefaultVectorTypes> {
   routeExcludePatterns?: string[];
   autoDiscover?: boolean;
   idleTimeout?: number;
+  maxRequestBodySize?: number; // bytes; framework default 10 MB, 0/Infinity → Bun's default
   defaults?: VectorDefaults;
   cacheIdentity?: (authUser: GetAuthType<TTypes>) => string | null | undefined;
   openapi?: OpenAPIOptions | boolean;
@@ -239,6 +241,7 @@ export interface VectorConfigSchema<TTypes extends VectorTypes = DefaultVectorTy
   routesDir?: string;
   routeExcludePatterns?: string[];
   idleTimeout?: number;
+  maxRequestBodySize?: number; // bytes; framework default 10 MB, 0/Infinity → Bun's default
   defaults?: VectorDefaults;
   cacheIdentity?: (authUser: GetAuthType<TTypes>) => string | null | undefined;
 

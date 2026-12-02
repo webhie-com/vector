@@ -37,6 +37,7 @@ interface RouteOptions {
   validate?: boolean;
   rawResponse?: boolean;
   responseContentType?: string;
+  bodyLimit?: number;
   metadata?: unknown;
   schema?: {
     input?: StandardSchemaV1;
@@ -108,11 +109,48 @@ export const signIn = route(
 - `cookies` (array of cookie strings or cookie objects)
 - `statusText`
 
+Cookie objects are validated so user-controlled data cannot inject attributes into the
+`Set-Cookie` header:
+
+- `name` must match the RFC 6265 token grammar, otherwise a `TypeError` is thrown.
+- `value` may only contain cookie-octet characters; CTLs, whitespace, `"`, `,`, `;`, and `\` throw `TypeError: Invalid cookie value for "name"` (so `value: 'x; Domain=.evil.com'` is rejected, not shipped).
+- `domain` / `path` reject `;` and control characters with a `TypeError`.
+- `sameSite: 'None'` without `secure: true` automatically adds `Secure` (browsers reject `SameSite=None` otherwise) and logs a one-time warning.
+- Raw string cookies (`cookies: ['legacy=1; Path=/']`) are passed through verbatim without validation — you own the header syntax there.
+
 ## Params, Query, Cookies
 
 - `ctx.params`, `ctx.query`, and `ctx.cookies` are always available on context.
 - When `schema.input` is enabled, prefer `ctx.validatedInput.params|query|cookies` for validated/coerced values.
 - Use `ctx.params|query|cookies` for baseline access when no schema is defined.
+- `ctx.query`: repeated keys (`?a=1&a=2`) accumulate into arrays. Every key becomes an own
+  data property, so `?constructor=a&toString=b&__proto__=c` yields exactly those three own
+  string properties and `Object.getPrototypeOf(ctx.query) === Object.prototype`.
+- `ctx.cookies`: parsed from the `cookie` header without decoding; later duplicates of the
+  same name win. Like query, names such as `__proto__` or `constructor` become plain own
+  properties and never touch the prototype chain.
+
+## Request Body Parsing
+
+`ctx.content` (non-`rawRequest`, non-GET/HEAD routes) is parsed by media type. The type is
+lowercased and `;` parameters are stripped before matching:
+
+| `content-type`                       | `ctx.content`                                                        |
+| ------------------------------------ | -------------------------------------------------------------------- |
+| `application/json`, `*/*+json`       | Parsed object; empty body → `undefined`; malformed JSON → `400`       |
+| `application/x-www-form-urlencoded`  | Object; repeated fields (`a=1&a=2`) accumulate into arrays           |
+| `multipart/form-data`                | Native `FormData`                                                     |
+| `text/*` or missing `content-type`   | Raw `text()` string                                                   |
+| Anything else (e.g. `application/octet-stream`, `image/*`) | **Not read** — `ctx.content` stays `undefined` and the handler reads `ctx.request` itself (binary safe) |
+
+- Malformed JSON returns `400` with `message: "Malformed JSON body"` before validation and the handler run.
+- `+json` structured suffixes (`application/vnd.api+json`, `application/problem+json`, `application/merge-patch+json`) are parsed as JSON, and casing/parameters are ignored (`Application/JSON; charset=utf-8`).
+- Streaming (`transfer-encoding: chunked` / `duplex: 'half'`) requests with `schema.input` validate once **without** the body as an early reject: if every issue has an explicit non-body path (e.g. `query.token`), the request is rejected with `422` **without reading the body** (the stream stays available). In all other cases (including early success, so an `body: z.object({...}).optional()` schema cannot silently skip the body) the body is read and the schema is validated again with it.
+
+### Body size limits
+
+- Server-wide: `maxRequestBodySize` in `vector.config.ts` caps request bodies (framework default **10 MB**; `0` or `Infinity` restores Bun's 128 MB default). Oversized requests are rejected by `Bun.serve` with `413` before any route runs.
+- Per-route: `bodyLimit: <bytes>` rejects a request whose `Content-Length` exceeds the limit with `413` **before** the body is read, and counts bytes through the stream for chunked bodies, aborting with `413` as soon as the limit is crossed. The handler never runs.
 
 ## Caching
 

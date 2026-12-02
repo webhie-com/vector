@@ -1,9 +1,10 @@
-import { beforeEach, describe, expect, it } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
 import { AuthManager } from '../src/auth/protected';
 import { CacheManager } from '../src/cache/manager';
 import { VectorRouter } from '../src/core/router';
+import { VectorServer } from '../src/core/server';
 import { MiddlewareManager } from '../src/middleware/manager';
-import type { VectorContext } from '../src/types';
+import type { StandardSchemaV1, VectorContext } from '../src/types';
 
 describe('Vector Context Contract', () => {
   let router: VectorRouter;
@@ -225,5 +226,110 @@ describe('Vector Context Contract', () => {
       requestQuery: undefined,
       requestCookies: undefined,
     });
+  });
+});
+
+function standardSchema<TOutput = unknown>(
+  validate: StandardSchemaV1<unknown, TOutput>['~standard']['validate']
+): StandardSchemaV1<unknown, TOutput> {
+  return {
+    '~standard': {
+      version: 1 as const,
+      vendor: 'test',
+      validate,
+    },
+  };
+}
+
+function createChunkedTextBody(chunks: string[]): ReadableStream<Uint8Array> {
+  const encoder = new TextEncoder();
+  return new ReadableStream({
+    start(controller) {
+      for (const chunk of chunks) {
+        controller.enqueue(encoder.encode(chunk));
+      }
+      controller.close();
+    },
+  });
+}
+
+describe('Vector server request limits (real server)', () => {
+  let server: VectorServer | null = null;
+
+  afterEach(() => {
+    server?.stop();
+    server = null;
+  });
+
+  async function startServer(config: Record<string, unknown> = {}): Promise<{ baseUrl: string; router: VectorRouter }> {
+    const middlewareManager = new MiddlewareManager();
+    const authManager = new AuthManager();
+    const cacheManager = new CacheManager();
+    const router = new VectorRouter(middlewareManager, authManager, cacheManager);
+    server = new VectorServer(router, config as any);
+    await server.start();
+    return { baseUrl: `http://localhost:${server.getPort()}`, router };
+  }
+
+  it('reads chunked optional bodies into content and validatedInput over real HTTP', async () => {
+    const { baseUrl, router } = await startServer();
+
+    const input = standardSchema(async (value) => {
+      const payload = value as any;
+      if (payload.body !== undefined && typeof payload.body !== 'object') {
+        return { issues: [{ message: 'body must be an object', path: ['body'] }] };
+      }
+      return { value: payload };
+    });
+
+    router.route(
+      {
+        method: 'POST',
+        path: '/chunked-optional-body',
+        expose: true,
+        schema: { input },
+      },
+      async (ctx) => ({
+        content: ctx.content ?? null,
+        body: ctx.validatedInput?.body ?? null,
+      })
+    );
+
+    const response = await fetch(`${baseUrl}/chunked-optional-body`, {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: createChunkedTextBody(['{"name":"al', 'ice"}']),
+      duplex: 'half',
+    } as any);
+
+    expect(response.status).toBe(200);
+    expect(await response.json()).toEqual({ content: { name: 'alice' }, body: { name: 'alice' } });
+  });
+
+  it('enforces maxRequestBodySize with 413 for content-length and chunked bodies', async () => {
+    let handlerRan = false;
+    const { baseUrl, router } = await startServer({ maxRequestBodySize: 1024 });
+
+    router.route({ method: 'POST', path: '/limited', expose: true }, async () => {
+      handlerRan = true;
+      return { ok: true };
+    });
+
+    const lengthResponse = await fetch(`${baseUrl}/limited`, {
+      method: 'POST',
+      headers: { 'content-type': 'text/plain' },
+      body: 'x'.repeat(2048),
+    });
+    expect(lengthResponse.status).toBe(413);
+    expect(handlerRan).toBe(false);
+
+    const chunkedResponse = await fetch(`${baseUrl}/limited`, {
+      method: 'POST',
+      headers: { 'content-type': 'text/plain' },
+      body: createChunkedTextBody(['x'.repeat(1024), 'y'.repeat(1024)]),
+      duplex: 'half',
+    } as any);
+    expect(chunkedResponse.status).toBe(413);
+    expect(handlerRan).toBe(false);
   });
 });
