@@ -1,10 +1,2 @@
-[install]
-auto = "fallback"
-dev = true
-
 [test]
-coverage = false
-coverageThreshold = 0.8
-
-[run]
-silent = false
+preload = ["./tests/setup.ts"]

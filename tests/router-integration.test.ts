@@ -2330,6 +2330,8 @@ describe('Router — error handling', () => {
     });
 
     const originalConsoleError = console.error;
+    const previousLogLevel = process.env.VECTOR_LOG_LEVEL;
+    process.env.VECTOR_LOG_LEVEL = 'error';
     const errorCalls: unknown[][] = [];
     console.error = (...args: unknown[]) => {
       errorCalls.push(args);
@@ -2346,9 +2348,15 @@ describe('Router — error handling', () => {
       expect(typeof body.timestamp).toBe('string');
     } finally {
       console.error = originalConsoleError;
+      if (previousLogLevel === undefined) {
+        delete process.env.VECTOR_LOG_LEVEL;
+      } else {
+        process.env.VECTOR_LOG_LEVEL = previousLogLevel;
+      }
     }
 
     expect(errorCalls.length).toBeGreaterThan(0);
+    expect(errorCalls[0]).toContain('Route handler error:');
     expect(errorCalls[0]).toContain(originalError);
   });
 

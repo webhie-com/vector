@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from 'bun:test';
+import { beforeEach, describe, expect, it, spyOn } from 'bun:test';
 import { MiddlewareManager } from '../src/middleware/manager';
 import type { VectorContext } from '../src/types';
 
@@ -111,6 +111,32 @@ describe('MiddlewareManager', () => {
       await manager.executeFinally(response, makeContext());
 
       expect(order).toEqual([1, 2]);
+    });
+
+    it('should log and continue when finally middleware throws', async () => {
+      const previousLevel = process.env.VECTOR_LOG_LEVEL;
+      process.env.VECTOR_LOG_LEVEL = 'error';
+      const errorSpy = spyOn(console, 'error').mockImplementation(() => {});
+
+      try {
+        const boom = new Error('after boom');
+        manager.addFinally(async () => {
+          throw boom;
+        });
+
+        const response = new Response('test');
+        const result = await manager.executeFinally(response, makeContext());
+
+        expect(result).toBe(response);
+        expect(errorSpy).toHaveBeenCalledWith('After middleware error:', boom);
+      } finally {
+        errorSpy.mockRestore();
+        if (previousLevel === undefined) {
+          delete process.env.VECTOR_LOG_LEVEL;
+        } else {
+          process.env.VECTOR_LOG_LEVEL = previousLevel;
+        }
+      }
     });
 
     it('should allow middleware to modify response', async () => {

@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, it, spyOn } from 'bun:test';
 import { existsSync, promises as fs, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { CHECKPOINT_CONTEXT_HEADER, CheckpointConnectionError, CheckpointForwarder } from '../src/checkpoint/forwarder';
@@ -173,6 +173,32 @@ describe('CheckpointForwarder', () => {
     const err = await forwarder.forward(request, '/nonexistent/socket.sock').catch((e) => e);
     expect(err).toBeInstanceOf(CheckpointConnectionError);
     expect((err as CheckpointConnectionError).message).toContain('Checkpoint socket unreachable');
+  });
+
+  it('logs and returns 503 when forward fails with a non-unreachable error', async () => {
+    const previousLevel = process.env.VECTOR_LOG_LEVEL;
+    process.env.VECTOR_LOG_LEVEL = 'error';
+    const errorSpy = spyOn(console, 'error').mockImplementation(() => {});
+    const fetchSpy = spyOn(globalThis, 'fetch').mockImplementation(() => {
+      throw Object.assign(new Error('permission denied'), { code: 'EACCES' });
+    });
+
+    try {
+      const request = new Request('http://localhost/test');
+      const response = await forwarder.forward(request, '/some/socket.sock');
+      expect(response.status).toBe(503);
+      const body = await response.json();
+      expect(body).toEqual({ error: true, message: 'Checkpoint unavailable', statusCode: 503 });
+      expect(errorSpy).toHaveBeenCalledWith('[CheckpointForwarder] Forward failed:', expect.any(Error));
+    } finally {
+      fetchSpy.mockRestore();
+      errorSpy.mockRestore();
+      if (previousLevel === undefined) {
+        delete process.env.VECTOR_LOG_LEVEL;
+      } else {
+        process.env.VECTOR_LOG_LEVEL = previousLevel;
+      }
+    }
   });
 
   it('forwards DELETE request', async () => {
