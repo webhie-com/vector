@@ -1,4 +1,4 @@
-import testServer from './test-server';
+import testServer from '../tests/e2e/test-server';
 
 const port = Number(process.env.PORT || 3004);
 

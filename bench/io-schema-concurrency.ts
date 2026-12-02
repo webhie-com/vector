@@ -1,4 +1,4 @@
-import { createClient } from './utils/http-client';
+import { createClient } from '../tests/e2e/utils/http-client';
 import { MetricsCollector } from './utils/metrics';
 import { Reporter } from './utils/reporter';
 import { nextIOSchemaRequestPlan } from './workloads/io-schema-workload';

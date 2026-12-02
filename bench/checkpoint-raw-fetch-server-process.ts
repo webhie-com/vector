@@ -1,4 +1,4 @@
-import { startVector } from '../../src/start-vector';
+import { startVector } from '../src/start-vector';
 
 const port = Number(process.env.PORT ?? 3015);
 const hostname = process.env.HOSTNAME ?? '127.0.0.1';

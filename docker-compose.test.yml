@@ -7,7 +7,7 @@ services:
       target: test
     environment:
       NODE_ENV: test
-    command: ["bun", "test", "--coverage"]
+    command: ["bun", "run", "test:coverage"]
     networks:
       - test-network
 
@@ -32,7 +32,7 @@ services:
     environment:
       NODE_ENV: test
       TEST_SERVER_URL: http://test-server:3004
-    command: ["bun", "test", "tests/e2e/load.test.ts"]
+    command: ["bun", "run", "bench/load.ts"]
     networks:
       - test-network
     depends_on:
@@ -48,7 +48,7 @@ services:
     environment:
       NODE_ENV: test
       TEST_SERVER_URL: http://test-server:3004
-    command: ["bun", "test", "tests/e2e/soak.test.ts"]
+    command: ["bun", "run", "bench/soak.ts"]
     networks:
       - test-network
     depends_on:
@@ -63,7 +63,7 @@ services:
       target: benchmark
     environment:
       NODE_ENV: test
-    command: ["bun", "run", "tests/e2e/benchmark.test.ts"]
+    command: ["bun", "run", "bench/benchmark.ts"]
     networks:
       - test-network
     volumes:
@@ -78,7 +78,7 @@ services:
     environment:
       NODE_ENV: test
       PORT: 3004
-    command: ["bun", "run", "tests/e2e/test-server-process.ts"]
+    command: ["bun", "run", "bench/test-server-process.ts"]
     networks:
       - test-network
     healthcheck:
@@ -100,15 +100,15 @@ services:
     command: |
       sh -c "
         echo 'Running Unit Tests...' &&
-        bun test --coverage &&
+        bun run test:coverage &&
         echo '\nRunning E2E Tests...' &&
         bun test tests/e2e/e2e.test.ts &&
         echo '\nRunning Load Tests...' &&
-        bun test tests/e2e/load.test.ts &&
+        bun run bench/load.ts &&
         echo '\nRunning Soak Tests...' &&
-        bun test tests/e2e/soak.test.ts &&
+        bun run bench/soak.ts &&
         echo '\nRunning Benchmarks...' &&
-        bun run tests/e2e/benchmark.test.ts &&
+        bun run bench/benchmark.ts &&
         echo '\nAll tests completed!'
       "
     networks:

@@ -1,5 +1,5 @@
+import { createClient } from '../tests/e2e/utils/http-client';
 import type { WorkerResult } from './benchmark-worker';
-import { createClient } from './utils/http-client';
 import type { Metrics } from './utils/metrics';
 import { CPUMonitor, MemoryMonitor, MetricsCollector } from './utils/metrics';
 import { Reporter } from './utils/reporter';
@@ -501,7 +501,7 @@ async function runBenchmark() {
 }
 
 // Run if executed directly
-// `bun test` also imports this file (and sets import.meta.main), so only run under `bun run`.
-if (import.meta.main && process.env.NODE_ENV !== 'test') {
+
+if (import.meta.main) {
   runBenchmark();
 }
