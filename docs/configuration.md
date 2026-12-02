@@ -10,6 +10,9 @@ interface VectorConfigSchema {
   port?: number | string;
   hostname?: string;
   reusePort?: boolean;
+  // boolean: security-sensitive defaults switch (500/401 message redaction,
+  // raw validation details, OpenAPI default). Default: true only when
+  // NODE_ENV === "development" (unset or "test" NODE_ENV is production-safe).
   development?: boolean;
   routesDir?: string;
   routeExcludePatterns?: string[];
@@ -50,6 +53,10 @@ interface VectorConfigSchema {
       };
 
   // OpenAPI
+  // `openapi.enabled` defaults to the resolved `development` value
+  // (true only when `development: true` or `NODE_ENV === "development"`).
+  // `openapi: true` or `openapi: { enabled: true }` forces it on (with a
+  // startup warning when `development` is not `true`).
   openapi?:
     | boolean
     | {
@@ -146,6 +153,23 @@ interface VectorConfigSchema {
 - In `dev` with file watching, `startup` runs again on each restart triggered by code changes.
 - `shutdown` runs when the process receives `SIGINT` or `SIGTERM`, after the server stops accepting new requests and before exit.
 
+## Security Defaults
+
+Development mode is resolved as `development ?? (NODE_ENV === "development")` — fail-safe: an unset `NODE_ENV` (including programmatic `startVector()` without config) is treated as production.
+
+Outside development:
+
+- Handler and validator failures return `500` with `message: "Internal Server Error"`; the real error is always logged server-side (`console.error`).
+- Auth failures return `401` with `message: "Unauthorized"` (the inner message is only exposed in development).
+- `422` validation bodies omit per-issue `raw` details.
+- `/openapi.json` is not published unless `openapi: true` or `openapi: { enabled: true }` forces it on (a startup warning notes the public surface when `development` is not `true`).
+
+In development (`development: true` or `NODE_ENV=development`) the original messages and `raw` issues are returned. `vector dev` passes `development: true`; `vector start` sets `NODE_ENV=production`.
+
+Thrown `vector-framework/errors` classes (`AuthenticationError` 401, `ValidationError` 400, `RouteNotFoundError` 404, `ServerError` 500, `ConfigurationError` 500) map to the standard `APIError` body; 4xx messages stay public, 5xx messages follow the redaction rule above.
+
+An `auth` route (`auth: true` or an `AuthKind`) without a configured `auth` handler throws at startup (`Route GET /x has auth enabled but no auth handler is configured (vector.config.ts → auth)`) instead of answering every request with `401`.
+
 ## Route Defaults
 
 `defaults.route` applies only when a route does not explicitly set the same option.
@@ -184,7 +208,8 @@ const config: VectorConfigSchema = {
   // string: host/interface to bind
   hostname: "0.0.0.0",
   // boolean: toggles development-mode defaults
-  development: process.env.NODE_ENV !== "production",
+  // (default: process.env.NODE_ENV === "development")
+  development: process.env.NODE_ENV === "development",
   // string: directory scanned for route files
   routesDir: "./routes",
   // string[]: glob patterns skipped by route discovery
@@ -229,7 +254,8 @@ const config: VectorConfigSchema = {
 
   openapi: {
     // boolean: turn OpenAPI generation on/off
-    enabled: process.env.NODE_ENV !== "production",
+    // (default: resolved development value)
+    enabled: process.env.NODE_ENV === "development",
     // string: OpenAPI JSON endpoint
     path: "/openapi.json",
     // string: output dialect
