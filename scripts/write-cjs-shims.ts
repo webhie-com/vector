@@ -1,0 +1,15 @@
+import { mkdirSync, writeFileSync } from 'node:fs';
+import { dirname } from 'node:path';
+
+const shims: ReadonlyArray<readonly [string, string]> = [
+  ['dist/index.cjs', "module.exports = require('./index.mjs');\n"],
+  ['dist/errors/index.cjs', "module.exports = require('./index.js');\n"],
+  ['dist/types/index.cjs', "module.exports = require('./index.js');\n"],
+];
+
+for (const [target, contents] of shims) {
+  mkdirSync(dirname(target), { recursive: true });
+  writeFileSync(target, contents, 'utf-8');
+}
+
+console.log(`[build:shims] wrote ${shims.length} CJS shim(s).`);
