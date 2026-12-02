@@ -12,7 +12,7 @@ import type {
   VectorConfig,
   VectorTypes,
 } from '../types';
-import { cors } from '../utils/cors';
+import { type CorsConfig, cors } from '../utils/cors';
 import type { VectorRouter } from './router';
 
 interface NormalizedOpenAPIConfig {
@@ -285,9 +285,9 @@ export class VectorServer<TTypes extends VectorTypes = DefaultVectorTypes> {
       this.corsHandler = { preflight, corsify };
 
       // Pre-build static CORS headers when origin does not require per-request reflection.
-      const canUseStaticCorsHeaders = typeof opts.origin === 'string' && (opts.origin !== '*' || !opts.credentials);
-
-      if (canUseStaticCorsHeaders) {
+      // `origin: "*"` + `credentials: true` throws in normalizeCorsOptions, so any
+      // string origin (including "*") is safe to emit as a static header.
+      if (typeof opts.origin === 'string') {
         const corsHeaders: Record<string, string> = {
           'access-control-allow-origin': opts.origin,
           'access-control-allow-methods': opts.allowMethods,
@@ -653,10 +653,19 @@ export class VectorServer<TTypes extends VectorTypes = DefaultVectorTypes> {
     return null;
   }
 
-  private normalizeCorsOptions(options: CorsOptions): any {
+  private normalizeCorsOptions(options: CorsOptions): CorsConfig {
+    const origin = options.origin || '*';
+    const credentials = options.credentials === true;
+
+    if (origin === '*' && credentials) {
+      throw new Error(
+        '[vector] cors: origin "*" cannot be combined with credentials: true. Use an explicit origin list or an origin predicate function.'
+      );
+    }
+
     return {
-      origin: options.origin || '*',
-      credentials: options.credentials !== false,
+      origin,
+      credentials,
       allowHeaders: Array.isArray(options.allowHeaders)
         ? options.allowHeaders.join(', ')
         : options.allowHeaders || 'Content-Type, Authorization',

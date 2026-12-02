@@ -10,8 +10,6 @@ export interface CorsConfig {
 function getAllowedOrigin(origin: string | undefined, config: CorsConfig): string | null {
   if (!origin) {
     if (typeof config.origin === 'string') {
-      // Credentials cannot be combined with wildcard; only reflect concrete request origins.
-      if (config.origin === '*' && config.credentials) return null;
       return config.origin;
     }
     return null;
@@ -19,7 +17,7 @@ function getAllowedOrigin(origin: string | undefined, config: CorsConfig): strin
 
   if (typeof config.origin === 'string') {
     if (config.origin === '*') {
-      return config.credentials ? origin : '*';
+      return '*';
     }
     return config.origin === origin ? origin : null;
   }
@@ -33,11 +31,7 @@ function getAllowedOrigin(origin: string | undefined, config: CorsConfig): strin
 }
 
 function shouldVaryByOrigin(config: CorsConfig): boolean {
-  return (
-    (typeof config.origin === 'string' && config.origin === '*' && config.credentials) ||
-    Array.isArray(config.origin) ||
-    typeof config.origin === 'function'
-  );
+  return Array.isArray(config.origin) || typeof config.origin === 'function';
 }
 
 function buildCorsHeaders(origin: string | null, config: CorsConfig, varyByOrigin: boolean): Record<string, string> {
