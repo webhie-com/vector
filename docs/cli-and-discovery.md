@@ -12,6 +12,7 @@ bun vector start
 `dev` and `start` both run the server from source routes/config:
 
 - Both support `--config`, `--routes`, `--port`, `--host`, and `--cors`.
+- `--cors` only affects `dev`: when the config has no `cors` key, `dev` injects `origin: "*"` with `credentials: false`, while `start` never injects CORS (responses carry no `Access-Control-*` headers). A `cors` value in `vector.config.ts` (including `cors: false`) always wins.
 - `start` sets `NODE_ENV=production`.
 - `dev` enables file watching by default.
 - `start` does not watch files.

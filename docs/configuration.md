@@ -33,11 +33,16 @@ interface VectorConfigSchema {
   };
 
   // CORS
+  // `true` enables CORS with origin "*" and credentials: false.
+  // `false` disables CORS entirely (no Access-Control-* headers).
+  // `credentials` defaults to `false`; combining `origin: "*"` with
+  // `credentials: true` throws at startup (use an explicit origin list
+  // or an origin predicate function instead).
   cors?:
     | boolean
     | {
         origin?: string | string[] | ((origin: string) => boolean);
-        credentials?: boolean;
+        credentials?: boolean; // default: false
         allowHeaders?: string | string[];
         allowMethods?: string | string[];
         exposeHeaders?: string | string[];
@@ -203,8 +208,11 @@ const config: VectorConfigSchema = {
 
   cors: {
     // string | string[] | (origin) => boolean
+    // `cors: true` is shorthand for origin "*" with credentials: false.
     origin: ["https://app.example.com"],
-    // boolean: include Access-Control-Allow-Credentials
+    // boolean: include Access-Control-Allow-Credentials (default: false)
+    // `origin: "*"` + `credentials: true` throws at startup; list explicit
+    // origins (or use a predicate) when credentials are required.
     credentials: true,
     // string | string[]
     allowHeaders: ["Content-Type", "Authorization"],
