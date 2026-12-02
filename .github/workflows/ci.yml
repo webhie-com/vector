@@ -29,15 +29,13 @@ jobs:
           bun-version: latest
 
       - name: Install dependencies
-        run: bun install
-
-      - name: Install oxlint platform binary
-        run: |
-          # Explicitly install the platform-specific binary
-          bun add -d @oxlint/linux-x64-gnu@^1.15.0
+        run: bun install --frozen-lockfile
 
       - name: Lint code
         run: bun run lint
+
+      - name: Format check
+        run: bun run format:check
 
       - name: Type check
         run: bun run typecheck
@@ -58,16 +56,7 @@ jobs:
           bun-version: latest
 
       - name: Install dependencies
-        run: bun install
-
-      - name: Install oxlint platform binary
-        run: |
-          # Explicitly install the platform-specific binary
-          if [ "$RUNNER_OS" == "Linux" ]; then
-            bun add -d @oxlint/linux-x64-gnu@^1.15.0
-          elif [ "$RUNNER_OS" == "macOS" ]; then
-            bun add -d @oxlint/darwin-arm64@^1.15.0
-          fi
+        run: bun install --frozen-lockfile
 
       - name: Run tests
         run: bun run test
@@ -95,10 +84,7 @@ jobs:
           bun-version: latest
 
       - name: Install dependencies
-        run: bun install
-
-      - name: Install oxlint platform binary
-        run: bun add -d @oxlint/linux-x64-gnu@^1.15.0
+        run: bun install --frozen-lockfile
 
       - name: Build
         run: bun run build:lib
@@ -143,10 +129,7 @@ jobs:
           bun-version: latest
 
       - name: Install dependencies
-        run: bun install
-
-      - name: Install oxlint platform binary
-        run: bun add -d @oxlint/linux-x64-gnu@^1.15.0
+        run: bun install --frozen-lockfile
 
       - name: Build library
         run: bun run build:lib
