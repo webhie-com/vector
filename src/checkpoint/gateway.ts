@@ -31,7 +31,9 @@ export class CheckpointGateway {
     }
     if (!socketPath) {
       if (requestedVersion) {
-        return jsonError(503, `Requested checkpoint version "${requestedVersion}" is unavailable`);
+        return jsonError(503, `Requested checkpoint version "${requestedVersion}" is unavailable`, {
+          'retry-after': '1',
+        });
       }
       return null;
     }
@@ -66,9 +68,9 @@ export class CheckpointGateway {
   }
 }
 
-function jsonError(status: number, message: string): Response {
+function jsonError(status: number, message: string, extraHeaders: Record<string, string> = {}): Response {
   return new Response(JSON.stringify({ error: true, message, statusCode: status }), {
     status,
-    headers: { 'content-type': 'application/json' },
+    headers: { 'content-type': 'application/json', ...extraHeaders },
   });
 }
