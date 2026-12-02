@@ -939,6 +939,30 @@ describe('OpenAPI server endpoints', () => {
     }
   });
 
+  it('returns 404 for GET /openapi.json over HTTP when unconfigured and NODE_ENV is unset', async () => {
+    const previousNodeEnv = process.env.NODE_ENV;
+    delete process.env.NODE_ENV;
+
+    const router = makeRouter();
+    router.route({ method: 'GET', path: '/health', expose: true }, async () => ({ ok: true }));
+    const server = new VectorServer(router, { port: 0, hostname: '127.0.0.1' });
+
+    let bunServer: Awaited<ReturnType<VectorServer['start']>> | undefined;
+    try {
+      bunServer = await server.start();
+      const openapiRes = await fetch(`http://127.0.0.1:${bunServer.port}/openapi.json`);
+      expect(openapiRes.status).toBe(404);
+      expect((await fetch(`http://127.0.0.1:${bunServer.port}/health`)).status).toBe(200);
+    } finally {
+      bunServer?.stop();
+      if (previousNodeEnv === undefined) {
+        delete process.env.NODE_ENV;
+      } else {
+        process.env.NODE_ENV = previousNodeEnv;
+      }
+    }
+  });
+
   it('warns when enabled outside development and stays silent with development: true', () => {
     const router = makeRouter();
     router.route({ method: 'GET', path: '/health', expose: true }, async () => ({ ok: true }));
