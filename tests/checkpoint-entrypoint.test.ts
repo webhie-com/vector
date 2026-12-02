@@ -71,6 +71,30 @@ describe('CheckpointEntrypointGenerator', () => {
     expect(content).toContain('2.5.0');
   });
 
+  it('interpolates version and socketPath only as JSON string literals, never raw', async () => {
+    const generator = new CheckpointEntrypointGenerator();
+    const version = 'v1.2.3-beta_1';
+    const socketPath = '/tmp/sock"1.sock';
+
+    await generator.generate({
+      version,
+      outputDir: TEST_OUTPUT_DIR,
+      routesDir: TEST_ROUTES_DIR,
+      socketPath,
+    });
+
+    const content = await fs.readFile(join(TEST_OUTPUT_DIR, 'entrypoint.ts'), 'utf-8');
+
+    expect(content).toContain(`const checkpointVersion = ${JSON.stringify(version)};`);
+    expect(content).toContain(`?? ${JSON.stringify(socketPath)};`);
+    expect(content).toContain('version: checkpointVersion');
+    expect(content).toContain(`auto-generated for version ${JSON.stringify(version)}`);
+
+    expect(content).not.toContain(`'${version}'`);
+    expect(content).not.toContain(`'${socketPath}'`);
+    expect(content).not.toContain(`?? '/tmp`);
+  });
+
   it('includes READY signal for parent process', async () => {
     const generator = new CheckpointEntrypointGenerator();
 

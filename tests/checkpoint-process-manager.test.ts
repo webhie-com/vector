@@ -1,11 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
 import { existsSync, promises as fs } from 'node:fs';
 import { join } from 'node:path';
+import { sha256Hex } from '../src/checkpoint/artifacts/hasher';
 import { AssetStore } from '../src/checkpoint/asset-store';
 import { CheckpointProcessManager } from '../src/checkpoint/process-manager';
 import type { CheckpointManifest } from '../src/checkpoint/types';
 
 const TEST_STORAGE_DIR = join(process.cwd(), '.vector/test-process-mgr');
+const EMPTY_BUNDLE_HASH = sha256Hex(new TextEncoder().encode(''));
 
 async function cleanup() {
   if (existsSync(TEST_STORAGE_DIR)) {
@@ -67,8 +69,8 @@ process.on('SIGTERM', () => {
     entrypoint: 'checkpoint.js',
     routes: [{ method: 'GET', path: '/test' }],
     assets,
-    bundleHash: 'test-hash',
-    bundleSize: checkpointCode.length,
+    bundleHash: sha256Hex(new TextEncoder().encode(checkpointCode)),
+    bundleSize: Buffer.byteLength(checkpointCode),
     readyProtocol: options.readyProtocol,
   };
 
@@ -116,7 +118,7 @@ describe('CheckpointProcessManager', () => {
         entrypoint: 'nonexistent.js',
         routes: [],
         assets: [],
-        bundleHash: 'test',
+        bundleHash: EMPTY_BUNDLE_HASH,
         bundleSize: 0,
       };
 

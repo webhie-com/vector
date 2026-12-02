@@ -1,6 +1,7 @@
 import type { AuthManager } from '../auth/protected';
 import { type CacheManager, identifyCacheUser } from '../cache/manager';
 import type { CheckpointGateway } from '../checkpoint/gateway';
+import { isValidCheckpointVersion } from '../checkpoint/version';
 import { STATIC_RESPONSES } from '../constants';
 import { mapErrorToResponse } from '../errors';
 import { APIError, createResponse } from '../http';
@@ -448,16 +449,17 @@ export class VectorRouter<TTypes extends VectorTypes = DefaultVectorTypes> {
       getRequestedVersion?: (request: Request) => string | null;
     } | null;
     if (gateway?.getRequestedVersion) {
-      return gateway.getRequestedVersion(request);
+      const value = gateway.getRequestedVersion(request);
+      return value && isValidCheckpointVersion(value) ? value : null;
     }
 
     const primary = request.headers.get('x-vector-checkpoint-version');
-    if (primary && primary.trim().length > 0) {
+    if (primary && isValidCheckpointVersion(primary.trim())) {
       return primary.trim();
     }
 
     const fallback = request.headers.get('x-vector-checkpoint');
-    if (fallback && fallback.trim().length > 0) {
+    if (fallback && isValidCheckpointVersion(fallback.trim())) {
       return fallback.trim();
     }
 
@@ -473,16 +475,22 @@ export class VectorRouter<TTypes extends VectorTypes = DefaultVectorTypes> {
       getCacheKeyOverrideValue?: (request: Request) => string | null;
     } | null;
     if (gateway?.getCacheKeyOverrideValue) {
-      return gateway.getCacheKeyOverrideValue(request);
+      const value = gateway.getCacheKeyOverrideValue(request);
+      if (!value) {
+        return null;
+      }
+      const separator = value.indexOf(':');
+      const headerValue = separator >= 0 ? value.slice(separator + 1) : value;
+      return isValidCheckpointVersion(headerValue) ? value : null;
     }
 
     const primary = request.headers.get('x-vector-checkpoint-version');
-    if (primary && primary.trim().length > 0) {
+    if (primary && isValidCheckpointVersion(primary.trim())) {
       return `x-vector-checkpoint-version:${primary.trim()}`;
     }
 
     const fallback = request.headers.get('x-vector-checkpoint');
-    if (fallback && fallback.trim().length > 0) {
+    if (fallback && isValidCheckpointVersion(fallback.trim())) {
       return `x-vector-checkpoint:${fallback.trim()}`;
     }
 

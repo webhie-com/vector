@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
 import { existsSync, promises as fs } from 'node:fs';
 import { join } from 'node:path';
+import { sha256Hex } from '../src/checkpoint/artifacts/hasher';
 import { CheckpointProcessManager } from '../src/checkpoint/process-manager';
 import type { CheckpointManifest } from '../src/checkpoint/types';
 import { createTestCheckpoint } from './checkpoint-process-manager.test';
@@ -18,7 +19,8 @@ async function cleanup(): Promise<void> {
 async function createManifest(version: string, storageDir = TEST_STORAGE_DIR): Promise<CheckpointManifest> {
   const versionDir = join(storageDir, version);
   await fs.mkdir(versionDir, { recursive: true });
-  await fs.writeFile(join(versionDir, 'checkpoint.js'), '// mocked spawn target', 'utf-8');
+  const code = '// mocked spawn target';
+  await fs.writeFile(join(versionDir, 'checkpoint.js'), code, 'utf-8');
 
   return {
     formatVersion: 1,
@@ -27,8 +29,8 @@ async function createManifest(version: string, storageDir = TEST_STORAGE_DIR): P
     entrypoint: 'checkpoint.js',
     routes: [],
     assets: [],
-    bundleHash: 'test-hash',
-    bundleSize: 0,
+    bundleHash: sha256Hex(new TextEncoder().encode(code)),
+    bundleSize: Buffer.byteLength(code),
   };
 }
 
@@ -130,6 +132,42 @@ describe('CheckpointProcessManager regression', () => {
     expect(spawned.socketPath).toBe(socketFromEnv);
     expect(Buffer.byteLength(spawned.socketPath, 'utf8')).toBeLessThanOrEqual(103);
   });
+
+  it('spawn rejects a tampered bundle with a hash mismatch and starts no child process', async () => {
+    const manifest = await createManifest('tampered');
+    let spawnCallCount = 0;
+
+    (Bun as any).spawn = () => {
+      spawnCallCount += 1;
+      return createMockSpawnProcess(createChunkedReadyStdout(['READY\n']));
+    };
+
+    const bundlePath = join(TEST_STORAGE_DIR, 'tampered', 'checkpoint.js');
+    const bytes = await fs.readFile(bundlePath);
+    bytes[0] = bytes[0] === 0x2f ? 0x2d : 0x2f;
+    await fs.writeFile(bundlePath, bytes);
+
+    await expect(processManager.spawn(manifest, TEST_STORAGE_DIR)).rejects.toThrow(/bundle hash mismatch/);
+    expect(spawnCallCount).toBe(0);
+    expect(processManager.isRunning('tampered')).toBe(false);
+  });
+
+  it('spawn rejects an unsafe manifest entrypoint without starting a child process', async () => {
+    const manifest = await createManifest('unsafe-entrypoint');
+    let spawnCallCount = 0;
+
+    (Bun as any).spawn = () => {
+      spawnCallCount += 1;
+      return createMockSpawnProcess(createChunkedReadyStdout(['READY\n']));
+    };
+
+    for (const entrypoint of ['../checkpoint.js', 'nested/checkpoint.js', '..']) {
+      await expect(
+        processManager.spawn({ ...manifest, version: 'unsafe-entrypoint', entrypoint }, TEST_STORAGE_DIR)
+      ).rejects.toThrow(/Invalid checkpoint entrypoint/);
+    }
+    expect(spawnCallCount).toBe(0);
+  });
 });
 
 function createProtocol2Child(body: string): string {
@@ -157,8 +195,8 @@ async function createProtocol2Checkpoint(version: string, body: string): Promise
     entrypoint: 'checkpoint.js',
     routes: [],
     assets: [],
-    bundleHash: 'test-hash',
-    bundleSize: code.length,
+    bundleHash: sha256Hex(new TextEncoder().encode(code)),
+    bundleSize: Buffer.byteLength(code),
     readyProtocol: 2,
   };
   await fs.writeFile(join(versionDir, 'manifest.json'), JSON.stringify(manifest, null, 2), 'utf-8');
@@ -279,13 +317,13 @@ process.on('SIGTERM', () => {});`
       );
       await fs.mkdir(TEST_STORAGE_DIR, { recursive: true });
       // Rewrite bundle without the trailing ready write (child never becomes ready).
-      await fs.writeFile(
-        join(TEST_STORAGE_DIR, 'stubborn', 'checkpoint.js'),
-        `require('node:fs').writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));
+      const rewritten = `require('node:fs').writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));
 process.on('SIGTERM', () => {});
 setInterval(() => {}, 1000);
-`
-      );
+`;
+      await fs.writeFile(join(TEST_STORAGE_DIR, 'stubborn', 'checkpoint.js'), rewritten);
+      manifest.bundleHash = sha256Hex(new TextEncoder().encode(rewritten));
+      manifest.bundleSize = Buffer.byteLength(rewritten);
 
       const timeoutManager = new CheckpointProcessManager({ readyTimeoutMs: 300, idleTimeoutMs: 600_000 });
       let rejected = false;
@@ -328,10 +366,10 @@ const server = Bun.serve({
     // Strip the trailing nonce handshake so the child only ever prints bare READY.
     const bundlePath = join(TEST_STORAGE_DIR, 'early-ready', 'checkpoint.js');
     const source = await fs.readFile(bundlePath, 'utf-8');
-    await fs.writeFile(
-      bundlePath,
-      source.replace("process.stdout.write(JSON.stringify({ type: 'ready', nonce }) + '\\n');", '')
-    );
+    const stripped = source.replace("process.stdout.write(JSON.stringify({ type: 'ready', nonce }) + '\\n');", '');
+    await fs.writeFile(bundlePath, stripped);
+    manifest.bundleHash = sha256Hex(new TextEncoder().encode(stripped));
+    manifest.bundleSize = Buffer.byteLength(stripped);
 
     const shortManager = new CheckpointProcessManager({ readyTimeoutMs: 500, idleTimeoutMs: 600_000 });
     await expect(shortManager.spawn(manifest, TEST_STORAGE_DIR)).rejects.toThrow(/did not become ready/);

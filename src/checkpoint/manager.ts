@@ -7,9 +7,11 @@ import { CheckpointEntrypointGenerator } from './entrypoint-generator';
 import { resolveCheckpointSocketPath } from './socket-path';
 import type { ActivePointer, CheckpointConfig, CheckpointManifest, CheckpointPublishOptions } from './types';
 import { CHECKPOINT_FORMAT_VERSION } from './types';
+import { assertValidCheckpointVersion, isSafeCheckpointEntrypoint } from './version';
 
 const DEFAULT_STORAGE_DIR = '.vector/checkpoints';
 const ACTIVE_POINTER_FILE = 'active.json';
+const BUNDLE_HASH_PATTERN = /^[0-9a-f]{64}$/;
 
 function inferLegacyAssetCodec(asset: {
   codec?: 'none' | 'gzip';
@@ -38,6 +40,7 @@ export class CheckpointManager {
   }
 
   versionDir(version: string): string {
+    assertValidCheckpointVersion(version);
     return join(this.storageDir, version);
   }
 
@@ -119,7 +122,7 @@ export class CheckpointManager {
   async readManifest(version: string): Promise<CheckpointManifest> {
     const manifestPath = join(this.versionDir(version), 'manifest.json');
     const content = await fs.readFile(manifestPath, 'utf-8');
-    return this.normalizeManifest(JSON.parse(content) as Partial<CheckpointManifest>);
+    return parseManifest(JSON.parse(content));
   }
 
   async writeManifest(version: string, manifest: CheckpointManifest): Promise<void> {
@@ -140,9 +143,9 @@ export class CheckpointManager {
       if (existsSync(manifestPath)) {
         try {
           const content = await fs.readFile(manifestPath, 'utf-8');
-          manifests.push(this.normalizeManifest(JSON.parse(content) as Partial<CheckpointManifest>));
+          manifests.push(parseManifest(JSON.parse(content)));
         } catch {
-          // Skip corrupted manifests
+          // Skip corrupted or invalid manifests
         }
       }
     }
@@ -225,32 +228,54 @@ export class CheckpointManager {
       }
     }
   }
+}
 
-  private normalizeManifest(manifest: Partial<CheckpointManifest>): CheckpointManifest {
-    const normalizedAssets = (manifest.assets ?? []).map((asset) => ({
-      ...asset,
-      contentHash: asset.contentHash ?? asset.hash,
-      contentSize: asset.contentSize ?? asset.size,
-      blobPath: asset.blobPath ?? asset.storedPath,
-      blobHash: asset.blobHash,
-      blobSize: asset.blobSize,
-      codec: inferLegacyAssetCodec(asset),
-    }));
-
-    return {
-      formatVersion: manifest.formatVersion ?? CHECKPOINT_FORMAT_VERSION,
-      version: manifest.version ?? 'unknown',
-      createdAt: manifest.createdAt ?? new Date(0).toISOString(),
-      entrypoint: manifest.entrypoint ?? 'checkpoint.js',
-      routes: manifest.routes ?? [],
-      assets: normalizedAssets,
-      bundleHash: manifest.bundleHash ?? '',
-      bundleSize: manifest.bundleSize ?? 0,
-      checkpointArchivePath: manifest.checkpointArchivePath,
-      checkpointArchiveHash: manifest.checkpointArchiveHash,
-      checkpointArchiveSize: manifest.checkpointArchiveSize,
-      checkpointArchiveCodec: manifest.checkpointArchiveCodec,
-      readyProtocol: manifest.readyProtocol,
-    };
+export function parseManifest(json: unknown): CheckpointManifest {
+  if (!json || typeof json !== 'object' || Array.isArray(json)) {
+    throw new Error('Invalid checkpoint manifest: expected a JSON object');
   }
+
+  const manifest = json as Partial<CheckpointManifest>;
+
+  if (typeof manifest.version !== 'string' || manifest.version.length === 0) {
+    throw new Error('Invalid checkpoint manifest: missing version');
+  }
+  assertValidCheckpointVersion(manifest.version);
+
+  const entrypoint = manifest.entrypoint ?? 'checkpoint.js';
+  if (typeof entrypoint !== 'string' || !isSafeCheckpointEntrypoint(entrypoint)) {
+    throw new Error(`Invalid checkpoint manifest: unsafe entrypoint ${JSON.stringify(entrypoint)}`);
+  }
+
+  if (typeof manifest.bundleHash !== 'string' || !BUNDLE_HASH_PATTERN.test(manifest.bundleHash)) {
+    throw new Error(
+      `Invalid checkpoint manifest for ${manifest.version}: bundleHash must be a 64-character lowercase hex SHA-256 digest`
+    );
+  }
+
+  const normalizedAssets = (manifest.assets ?? []).map((asset) => ({
+    ...asset,
+    contentHash: asset.contentHash ?? asset.hash,
+    contentSize: asset.contentSize ?? asset.size,
+    blobPath: asset.blobPath ?? asset.storedPath,
+    blobHash: asset.blobHash,
+    blobSize: asset.blobSize,
+    codec: inferLegacyAssetCodec(asset),
+  }));
+
+  return {
+    formatVersion: manifest.formatVersion ?? CHECKPOINT_FORMAT_VERSION,
+    version: manifest.version,
+    createdAt: typeof manifest.createdAt === 'string' ? manifest.createdAt : new Date(0).toISOString(),
+    entrypoint,
+    routes: Array.isArray(manifest.routes) ? manifest.routes : [],
+    assets: normalizedAssets,
+    bundleHash: manifest.bundleHash,
+    bundleSize: typeof manifest.bundleSize === 'number' ? manifest.bundleSize : 0,
+    checkpointArchivePath: manifest.checkpointArchivePath,
+    checkpointArchiveHash: manifest.checkpointArchiveHash,
+    checkpointArchiveSize: manifest.checkpointArchiveSize,
+    checkpointArchiveCodec: manifest.checkpointArchiveCodec,
+    readyProtocol: manifest.readyProtocol,
+  };
 }

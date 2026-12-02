@@ -1,11 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
 import { existsSync, promises as fs } from 'node:fs';
 import { extname, join } from 'node:path';
+import { sha256Hex } from '../src/checkpoint/artifacts/hasher';
 import { CheckpointArtifactMaterializer } from '../src/checkpoint/artifacts/materializer';
 import { AssetStore } from '../src/checkpoint/asset-store';
 import type { CheckpointManifest } from '../src/checkpoint/types';
 
 const TEST_STORAGE_DIR = join(process.cwd(), '.vector/test-materializer');
+const EMPTY_BUNDLE_HASH = sha256Hex(new TextEncoder().encode(''));
 
 async function cleanup() {
   if (existsSync(TEST_STORAGE_DIR)) {
@@ -31,7 +33,7 @@ async function createManifest(version: string): Promise<CheckpointManifest> {
     entrypoint: 'checkpoint.js',
     routes: [],
     assets: [asset],
-    bundleHash: 'x',
+    bundleHash: EMPTY_BUNDLE_HASH,
     bundleSize: 1,
   };
 
