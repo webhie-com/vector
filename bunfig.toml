@@ -1,2 +1,7 @@
 [test]
+coverageThreshold = { lines = 0.85, functions = 0.80 }
+coverageSkipTestFiles = true
+coveragePathIgnorePatterns = ["tests/**", "bench/**"]
+coverageReporter = ["text", "lcov"]
+coverageDir = "coverage"
 preload = ["./tests/setup.ts"]
