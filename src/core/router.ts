@@ -754,10 +754,10 @@ export class VectorRouter<TTypes extends VectorTypes = DefaultVectorTypes> {
     const stringKey = typeof key === 'string' && key.length > 0 ? key : null;
     if (stringKey !== null) {
       // A string key is a namespace: routePath and sorted resolved params keep routes and
-      // parameterized paths from colliding; identity is omitted only when shared is true.
-      const parts: unknown[] = [method, routePath, stringKey];
+      // parameterized paths from colliding; only identity is omitted when shared is true.
+      const parts: unknown[] = [method, routePath, stringKey, this.getSortedRouteCacheParams(context)];
       if (!shared) {
-        parts.push(this.getSortedRouteCacheParams(context), identity);
+        parts.push(identity);
       }
 
       const overrideVersion = this.getCheckpointRouteKeyOverrideVersion(request);

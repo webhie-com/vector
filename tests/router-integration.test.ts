@@ -1675,6 +1675,51 @@ describe('Router — caching integration', () => {
     expect(seenKeys[0]).not.toContain('user-b');
   });
 
+  it('keeps parameterized paths distinct when shared is true with a string key', async () => {
+    const { router, auth, cache } = makeRouter();
+    const store = new Map<string, unknown>();
+    const seenKeys: string[] = [];
+    let callCount = 0;
+
+    cache.setCacheHandler(async (key, factory) => {
+      seenKeys.push(key);
+      if (store.has(key)) {
+        return store.get(key);
+      }
+      const value = await factory();
+      store.set(key, value);
+      return value;
+    });
+
+    auth.setProtectedHandler(async (ctx: any) => ({
+      sub: ctx.request.headers.get('authorization') === 'token-b' ? 'user-b' : 'user-a',
+    }));
+
+    router.route(
+      { method: 'GET', path: '/shared/:id', expose: true, auth: true, cache: { ttl: 60, key: 'k', shared: true } },
+      async (ctx: any) => {
+        callCount += 1;
+        return { id: ctx.params.id, call: callCount };
+      }
+    );
+
+    const one = await router.handle(
+      new Request('http://localhost/shared/1', { headers: { authorization: 'token-a' } })
+    );
+    const two = await router.handle(
+      new Request('http://localhost/shared/2', { headers: { authorization: 'token-b' } })
+    );
+    const oneAgain = await router.handle(
+      new Request('http://localhost/shared/1', { headers: { authorization: 'token-b' } })
+    );
+
+    expect(await one.json()).toEqual({ id: '1', call: 1 });
+    expect(await two.json()).toEqual({ id: '2', call: 2 });
+    expect(await oneAgain.json()).toEqual({ id: '1', call: 1 });
+    expect(seenKeys[0]).not.toContain('user-a');
+    expect(seenKeys[0]).not.toContain('user-b');
+  });
+
   it('appends checkpoint version to explicit keys without merging routes', async () => {
     const { router, cache } = makeRouter();
     const store = new Map<string, unknown>();
