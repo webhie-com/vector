@@ -2,6 +2,7 @@ import type { AuthManager } from '../auth/protected';
 import { type CacheManager, identifyCacheUser } from '../cache/manager';
 import type { CheckpointGateway } from '../checkpoint/gateway';
 import { STATIC_RESPONSES } from '../constants';
+import { mapErrorToResponse } from '../errors';
 import { APIError, createResponse } from '../http';
 import type { MiddlewareManager } from '../middleware/manager';
 import type {
@@ -20,6 +21,7 @@ import type {
   VectorTypes,
 } from '../types';
 import { AuthKind } from '../types';
+import { resolveDevelopmentMode } from '../utils/environment';
 import { buildRouteRegex } from '../utils/path';
 import {
   createValidationErrorPayload,
@@ -607,7 +609,11 @@ export class VectorRouter<TTypes extends VectorTypes = DefaultVectorTypes> {
           } catch (error) {
             return this.applyCorsResponse(
               APIError.unauthorized(
-                error instanceof Error ? error.message : 'Authentication failed',
+                this.isDevelopmentMode()
+                  ? error instanceof Error
+                    ? error.message
+                    : 'Authentication failed'
+                  : 'Unauthorized',
                 options.responseContentType
               ),
               context.request as unknown as Request
@@ -707,10 +713,7 @@ export class VectorRouter<TTypes extends VectorTypes = DefaultVectorTypes> {
 
         console.error('Route handler error:', error);
         return await finalizeResponse(
-          APIError.internalServerError(
-            error instanceof Error ? error.message : String(error),
-            options.responseContentType
-          )
+          mapErrorToResponse(error, { development: this.developmentMode, contentType: options.responseContentType })
         );
       }
     };
@@ -847,12 +850,7 @@ export class VectorRouter<TTypes extends VectorTypes = DefaultVectorTypes> {
   }
 
   private isDevelopmentMode(): boolean {
-    if (this.developmentMode !== undefined) {
-      return this.developmentMode;
-    }
-
-    const nodeEnv = typeof Bun !== 'undefined' ? Bun.env.NODE_ENV : process.env.NODE_ENV;
-    return nodeEnv !== 'production';
+    return resolveDevelopmentMode(this.developmentMode);
   }
 
   private async buildInputValidationPayload(
@@ -1061,9 +1059,14 @@ export class VectorRouter<TTypes extends VectorTypes = DefaultVectorTypes> {
         };
       }
 
+      console.error('Route validation error:', error);
       return {
         response: APIError.internalServerError(
-          error instanceof Error ? error.message : 'Validation failed',
+          this.isDevelopmentMode()
+            ? error instanceof Error
+              ? error.message
+              : 'Validation failed'
+            : 'Internal Server Error',
           options.responseContentType
         ),
         requiresBody: false,

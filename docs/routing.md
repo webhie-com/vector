@@ -137,12 +137,26 @@ Keys are built as `JSON.stringify([...parts])`, so parts are encoded unambiguous
 - On `auth` routes with no derivable identity (and `shared` not `true`), the cache is bypassed per request and a warning is logged once per route.
 - `cache: { ttl: 60, shared: true }` omits identity from the key so all users share one entry (explicit opt-in).
 
+## Error Handling
+
+Handlers may throw `APIError` responses, plain `Error`s, or `vector-framework/errors` classes. All thrown values are mapped to the standard error body (`{ "error": true, "message": ..., "statusCode": ..., "timestamp": ... }`).
+
+- `VectorError` classes map to their documented status codes: `AuthenticationError` 401, `ValidationError` 400, `RouteNotFoundError` 404, `ServerError` 500, `ConfigurationError` 500 (no `statusCode` set). 4xx messages are always public; 5xx messages (including `ConfigurationError`) are redacted to `"Internal Server Error"` outside development. Cross-bundle instances are recognized via a `Symbol.for('vector-framework.error')` brand, so `instanceof` is not required.
+- Any other thrown error yields `500`. Outside development the body message is `"Internal Server Error"` and the original error is always logged server-side (`console.error`); in development the original message is returned.
+- Thrown `Response` objects are returned as-is.
+- `schema.input` failures return `422` with normalized `issues` (`message`, `path`, `code`); per-issue `raw` validator output is included only in development. If the validator itself throws a non-issue value, the `500` message is `"Internal Server Error"` outside development (with the real error logged). A malformed schema object (not a Standard Schema) keeps the stable `"Invalid route schema configuration"` message.
+- `expose: false` yields `403` and auth failures yield `401` (`"Unauthorized"` outside development, the inner message in development); neither runs `after` middleware.
+
+Development mode is `development ?? (NODE_ENV === "development")` (see `docs/configuration.md`); an unset `NODE_ENV` is production-safe.
+
 ## Authentication
 
 When `auth` is truthy (`true` or an `AuthKind` enum value), Vector invokes your configured auth handler before running the route.
 If `defaults.route.auth` is an `AuthKind`, `auth: true` routes inherit that kind for OpenAPI security generation.
+Startup fails fast with `Route GET /x has auth enabled but no auth handler is configured (vector.config.ts → auth)` when a registered `auth` route has no `auth` handler configured; routes added after startup fall back to a per-request `401`.
 
 If auth fails, a `401` response is returned.
 Auth-failure `401` responses are early short-circuit responses, so route `after` middleware does not run for them.
+Outside development the body message is `"Unauthorized"`; the handler's own message is only exposed in development.
 
 `AuthKind` also controls OpenAPI `securitySchemes` generation for the route.

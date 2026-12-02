@@ -7,6 +7,9 @@ describe('Middleware Integration with Auto-Discovery', () => {
     // Reset Vector instance
     const vector = getVectorInstance();
     vector.stop();
+    // Auto-discovered fixtures include an `auth: true` route; startServer fails fast
+    // without a protected handler, so configure one for every start in this suite.
+    vector.setProtectedHandler(async () => ({ id: 'fixture-user' }));
   });
 
   it('should execute before middleware for auto-discovered routes', async () => {
@@ -111,6 +114,7 @@ describe('Middleware Integration with Auto-Discovery', () => {
       hostname: 'localhost',
       routesDir: './tests/fixtures/routes',
       autoDiscover: true,
+      development: true,
       before: [beforeMiddleware],
     };
 

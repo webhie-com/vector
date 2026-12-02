@@ -11,9 +11,13 @@ export class AuthManager<TTypes extends VectorTypes = DefaultVectorTypes> {
     this.protectedHandler = null;
   }
 
+  hasProtectedHandler(): boolean {
+    return this.protectedHandler !== null;
+  }
+
   async authenticate(context: VectorContext<TTypes>): Promise<GetAuthType<TTypes> | null> {
     if (!this.protectedHandler) {
-      throw new Error('Protected handler not configured. Use vector.protected() to set authentication handler.');
+      throw new Error('Protected handler not configured. Set the "auth" option in vector.config.ts.');
     }
     if (!context || typeof context !== 'object' || !(context as any).request) {
       throw new Error('Authentication context is invalid: missing request');

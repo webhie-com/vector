@@ -4,6 +4,13 @@
 
 ### BREAKING (security)
 
+- Error responses no longer leak internal details, `vector-framework/errors` classes map to real status codes, and development-only surfaces now default to off. Development mode is resolved as `development ?? (NODE_ENV === "development")`, so deployments that forget `NODE_ENV=production` (including programmatic `startVector()`) are treated as production.
+  - Handler and validator failures return `500` with `message: "Internal Server Error"` outside development (the original error is always logged server-side via `console.error`); `401` auth failures return `message: "Unauthorized"`; `422` bodies omit per-issue `raw` validator output. In development the original messages and `raw` issues are returned as before.
+  - Thrown `VectorError` classes (`AuthenticationError` 401, `ValidationError` 400, `RouteNotFoundError` 404, `ServerError` 500, `ConfigurationError` 500) now map to the standard `APIError` body (`{ error: true, message, statusCode, timestamp }`) instead of a generic `500`; cross-bundle instances are detected via a `Symbol.for('vector-framework.error')` brand. `handleError()` is deprecated (same mapping, kept exported).
+  - `/openapi.json` is no longer published when `development` is unset and `NODE_ENV` is not `development`; `openapi: true` / `openapi: { enabled: true }` still force it on (with a startup warning when `development` is not `true`).
+  - Startup now throws (`Route GET /x has auth enabled but no auth handler is configured (vector.config.ts → auth)`) when a registered `auth` route has no `auth` handler; the missing-handler `401` message now references the `auth` config option (there is no `vector.protected()` API).
+  - **Migration:** to opt back into the old verbose behavior, set `development: true` (or `NODE_ENV=development`) in the environment/config, and `openapi: true` to keep `/openapi.json` public in production-like deployments.
+
 - CORS no longer reflects arbitrary request origins with credentials. `credentials` now defaults to `false` everywhere (previously `true`), and combining `origin: "*"` with `credentials: true` throws at startup with a descriptive error instead of silently echoing back any `Origin` header.
   - `cors: true` in `vector.config.ts` now expands to `{ origin: "*", credentials: false }`.
   - `cors: false` is now honored as an explicit opt-out (it is preserved by the config loader instead of being treated as "unset").

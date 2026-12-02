@@ -185,6 +185,48 @@ describe('startVector', () => {
     }
   });
 
+  it('throws at startup when an auth route exists without an auth handler', async () => {
+    const tempPath = join(process.cwd(), `.tmp.vector.start.auth-missing.${Date.now()}.mjs`);
+    tempFiles.push(tempPath);
+
+    await Bun.write(
+      tempPath,
+      `
+      export default {
+        port: 3000
+      };
+    `
+    );
+
+    const vector = getVectorInstance();
+    vector.addRoute({ method: 'GET', path: '/x', auth: true }, async () => ({ ok: true }));
+
+    await expect(startVector({ configPath: tempPath, autoDiscover: false })).rejects.toThrow(
+      'Route GET /x has auth enabled but no auth handler is configured (vector.config.ts → auth)'
+    );
+  });
+
+  it('starts when an auth route has a configured auth handler', async () => {
+    const tempPath = join(process.cwd(), `.tmp.vector.start.auth-configured.${Date.now()}.mjs`);
+    tempFiles.push(tempPath);
+
+    await Bun.write(
+      tempPath,
+      `
+      export default {
+        auth: async () => ({ id: "user_1" }),
+      };
+    `
+    );
+
+    const vector = getVectorInstance();
+    vector.addRoute({ method: 'GET', path: '/x', auth: true }, async () => ({ ok: true }));
+
+    const app = await startVector({ configPath: tempPath, autoDiscover: false });
+    expect(app.server.port).toBe(3000);
+    app.stop();
+  });
+
   it('enables checkpoint gateway when checkpoint.enabled is true', async () => {
     const tempPath = join(process.cwd(), `.tmp.vector.start.checkpoint-enabled.${Date.now()}.mjs`);
     tempFiles.push(tempPath);
