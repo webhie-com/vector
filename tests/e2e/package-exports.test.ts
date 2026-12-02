@@ -110,7 +110,8 @@ describe.skipIf(!DIST_EXISTS)('Package exports', () => {
         const abs = join(PACKAGE_ROOT, filePath);
         const content = await Bun.file(abs).text();
 
-        const isCJS = content.includes('@bun-cjs') || content.includes('module.exports') || content.includes('exports.');
+        const isCJS =
+          content.includes('@bun-cjs') || content.includes('module.exports') || content.includes('exports.');
 
         if (!isCJS) {
           failures.push(`${entrypoint} require → ${filePath} does not contain CJS syntax`);
