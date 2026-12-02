@@ -19,7 +19,6 @@ const config: VectorConfigSchema = {
   // CORS configuration
   cors: {
     origin: '*',
-    credentials: true,
     allowHeaders: ['Content-Type', 'Authorization'],
     allowMethods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
     exposeHeaders: ['Authorization'],

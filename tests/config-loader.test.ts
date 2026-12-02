@@ -197,4 +197,49 @@ describe('ConfigLoader', () => {
     expect(typeof authHandler).toBe('function');
     expect(typeof cacheHandler).toBe('function');
   });
+
+  it('expands cors: true to a wildcard origin without credentials', async () => {
+    const tempPath = join(process.cwd(), `.tmp.vector.config.cors-true.${Date.now()}.mjs`);
+    tempFiles.push(tempPath);
+
+    await Bun.write(
+      tempPath,
+      `
+      export default {
+        cors: true
+      };
+    `
+    );
+
+    const loader = new ConfigLoader(tempPath);
+    const config = await loader.load();
+
+    expect(config.cors).toEqual({
+      origin: '*',
+      credentials: false,
+      allowHeaders: 'Content-Type, Authorization',
+      allowMethods: 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
+      exposeHeaders: 'Authorization',
+      maxAge: 86400,
+    });
+  });
+
+  it('preserves cors: false as explicitly disabled', async () => {
+    const tempPath = join(process.cwd(), `.tmp.vector.config.cors-false.${Date.now()}.mjs`);
+    tempFiles.push(tempPath);
+
+    await Bun.write(
+      tempPath,
+      `
+      export default {
+        cors: false
+      };
+    `
+    );
+
+    const loader = new ConfigLoader(tempPath);
+    const config = await loader.load();
+
+    expect(config.cors).toBe(false);
+  });
 });

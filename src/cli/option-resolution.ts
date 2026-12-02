@@ -1,3 +1,5 @@
+import type { CorsOptions } from '../types';
+
 export function resolveRoutesDir(
   configRoutesDir: string | null | undefined,
   hasRoutesOption: boolean,
@@ -41,4 +43,33 @@ export function resolveHost(configHost: string | null | undefined, hasHostOption
   }
 
   return resolved;
+}
+
+export function resolveCors(
+  configCors: CorsOptions | false | undefined,
+  isDev: boolean,
+  cliCors?: boolean
+): CorsOptions | false | undefined {
+  if (configCors !== undefined) {
+    return configCors;
+  }
+
+  // `vector start` never injects CORS: without an explicit config entry,
+  // responses carry no Access-Control-* headers.
+  if (!isDev) {
+    return undefined;
+  }
+
+  if (cliCors === false) {
+    return undefined;
+  }
+
+  return {
+    origin: '*',
+    credentials: false,
+    allowHeaders: 'Content-Type, Authorization',
+    allowMethods: 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
+    exposeHeaders: 'Authorization',
+    maxAge: 86400,
+  };
 }

@@ -191,7 +191,7 @@ export interface VectorConfig<TTypes extends VectorTypes = DefaultVectorTypes> {
   hostname?: string;
   reusePort?: boolean;
   development?: boolean;
-  cors?: CorsOptions;
+  cors?: CorsOptions | false;
   before?: BeforeMiddlewareHandler<TTypes>[];
   finally?: AfterMiddlewareHandler<TTypes>[];
   routesDir?: string;

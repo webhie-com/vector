@@ -77,18 +77,18 @@ export class ConfigLoader<TTypes extends VectorTypes = DefaultVectorTypes> {
     config.autoDiscover = true;
 
     // CORS configuration
-    if (this.config?.cors) {
+    if (this.config?.cors !== undefined) {
       if (typeof this.config.cors === 'boolean') {
         config.cors = this.config.cors
           ? {
               origin: '*',
-              credentials: true,
+              credentials: false,
               allowHeaders: 'Content-Type, Authorization',
               allowMethods: 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
               exposeHeaders: 'Authorization',
               maxAge: 86400,
             }
-          : undefined;
+          : false;
       } else {
         config.cors = this.config.cors as CorsOptions;
       }

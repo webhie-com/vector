@@ -108,7 +108,7 @@ describe('native routing through Bun.serve', () => {
       () => {
         vector.addRoute({ method: 'GET', path: '/users/:id', auth: false }, async () => ({ ok: true }));
       },
-      { cors: { origin: '*', credentials: true } }
+      { cors: { origin: ['https://app.example.com'], credentials: true } }
     );
 
     const preflight = await fetch(`${baseUrl}/users/1`, {

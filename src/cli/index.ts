@@ -5,7 +5,7 @@ import { parseArgs } from 'node:util';
 import { startVector } from '../start-vector';
 import type { StartedVectorApp } from '../types';
 import { installGracefulShutdownHandlers } from './graceful-shutdown';
-import { resolveHost, resolvePort, resolveRoutesDir } from './option-resolution';
+import { resolveCors, resolveHost, resolvePort, resolveRoutesDir } from './option-resolution';
 import {
   decideUnknownChangeReload,
   shouldTrackKnownFilenameChange,
@@ -48,7 +48,6 @@ const { values, positionals } = parseArgs({
     },
     cors: {
       type: 'boolean',
-      default: true,
     },
     config: {
       type: 'string',
@@ -92,16 +91,7 @@ async function runDev() {
           config.development = config.development ?? isDev;
           config.autoDiscover = true; // Always auto-discover routes
 
-          if (config.cors === undefined && values.cors) {
-            config.cors = {
-              origin: '*',
-              credentials: true,
-              allowHeaders: 'Content-Type, Authorization',
-              allowMethods: 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
-              exposeHeaders: 'Authorization',
-              maxAge: 86400,
-            };
-          }
+          config.cors = resolveCors(config.cors, isDev, values.cors as boolean | undefined);
 
           return config;
         },
@@ -266,7 +256,7 @@ Options:
   -r, --routes <dir>     Routes directory (dev/start)
   -w, --watch            Watch for file changes (default: true)
   -c, --config <path>    Path to config file (dev/start)
-  --cors                 Enable CORS (default: true)
+  --cors                 Enable CORS in dev (default: true; start never injects CORS)
 `);
     process.exit(1);
 }
