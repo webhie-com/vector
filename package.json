@@ -10,11 +10,10 @@
   "module": "./dist/index.mjs",
   "dependencies": {},
   "devDependencies": {
-    "@biomejs/biome": "^2.4.6",
-    "@biomejs/cli-darwin-arm64": "^2.4.6",
+    "@biomejs/biome": "2.4.6",
     "@types/bun": "latest",
     "arktype": "^2.2.0",
-    "oxlint": "^1.15.0",
+    "oxlint": "1.15.0",
     "typescript": "^5.0.0",
     "valibot": "^1.2.0",
     "zod": "^4.3.6"
@@ -99,7 +98,8 @@
     "docker:test:load": "docker compose -f docker-compose.test.yml run test-load",
     "docker:test:benchmark": "docker compose -f docker-compose.test.yml run test-benchmark",
     "format": "biome format --write .",
-    "format:check": "biome format .",
+    "format:check": "biome ci .",
+    "format:fix": "biome check --write .",
     "lint": "oxlint .",
     "lint:fix": "oxlint . --fix",
     "typecheck": "tsc --noEmit",

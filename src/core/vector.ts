@@ -1,11 +1,10 @@
 import type { Server } from 'bun';
 import { AuthManager } from '../auth/protected';
 import { CacheManager } from '../cache/manager';
+import type { CheckpointConfig } from '../checkpoint/types';
 import { RouteGenerator } from '../dev/route-generator';
 import { RouteScanner } from '../dev/route-scanner';
 import { MiddlewareManager } from '../middleware/manager';
-import { toFileUrl } from '../utils/path';
-import type { CheckpointConfig } from '../checkpoint/types';
 import type {
   CacheHandler,
   DefaultVectorTypes,
@@ -18,6 +17,7 @@ import type {
   VectorConfig,
   VectorTypes,
 } from '../types';
+import { toFileUrl } from '../utils/path';
 import { VectorRouter } from './router';
 import { VectorServer } from './server';
 

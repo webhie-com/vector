@@ -21,6 +21,7 @@ type _validatedInputIsOptionalWithoutSchema = Expect<
 
 // Runtime no-op assertions so this file is executed by bun test as well.
 import { describe, expect, it } from 'bun:test';
+
 describe('validatedInput typing', () => {
   it('compiles with required/optional validatedInput contracts', () => {
     expect(true).toBe(true);

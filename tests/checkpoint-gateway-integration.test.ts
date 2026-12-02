@@ -1,11 +1,11 @@
-import { describe, it, expect, beforeEach, afterEach } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
 import { existsSync, promises as fs } from 'node:fs';
 import { join } from 'node:path';
+import { CheckpointForwarder } from '../src/checkpoint/forwarder';
+import { CheckpointGateway } from '../src/checkpoint/gateway';
 import { CheckpointManager } from '../src/checkpoint/manager';
 import { CheckpointProcessManager } from '../src/checkpoint/process-manager';
 import { CheckpointResolver } from '../src/checkpoint/resolver';
-import { CheckpointForwarder } from '../src/checkpoint/forwarder';
-import { CheckpointGateway } from '../src/checkpoint/gateway';
 import type { CheckpointManifest } from '../src/checkpoint/types';
 
 const TEST_STORAGE_DIR = join(process.cwd(), '.vector/test-gateway');

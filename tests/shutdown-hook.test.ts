@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
 import { VectorServer } from '../src/core/server';
-import { Vector, getVectorInstance } from '../src/core/vector';
+import { getVectorInstance, Vector } from '../src/core/vector';
 
 describe('shutdown hook', () => {
   let originalStart: typeof VectorServer.prototype.start;

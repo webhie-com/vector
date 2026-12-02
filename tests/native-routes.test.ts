@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it } from 'bun:test';
-import { getVectorInstance } from '../src/core/vector';
 import { isNativeCompatiblePath, selectNativePaths } from '../src/core/native-routes';
+import { getVectorInstance } from '../src/core/vector';
 
 describe('isNativeCompatiblePath', () => {
   it('accepts plain segments and whole-segment params', () => {
@@ -86,7 +86,7 @@ describe('native routing through Bun.serve', () => {
     expect(await missing.text()).toBe('custom 404');
   });
 
-  it('parses cookies from the header on native routes, not from Bun\'s CookieMap', async () => {
+  it("parses cookies from the header on native routes, not from Bun's CookieMap", async () => {
     await start(() => {
       vector.addRoute({ method: 'GET', path: '/me/:id', auth: false }, async (ctx: any) => ({
         cookies: ctx.cookies,

@@ -1,6 +1,5 @@
 import { existsSync } from 'node:fs';
-import { resolve, isAbsolute } from 'node:path';
-import { toFileUrl } from '../utils/path';
+import { isAbsolute, resolve } from 'node:path';
 import type {
   CacheHandler,
   CorsOptions,
@@ -10,6 +9,7 @@ import type {
   VectorConfigSchema,
   VectorTypes,
 } from '../types';
+import { toFileUrl } from '../utils/path';
 
 export class ConfigLoader<TTypes extends VectorTypes = DefaultVectorTypes> {
   private configPath: string;

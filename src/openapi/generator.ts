@@ -1,5 +1,4 @@
 import type { RegisteredRouteDefinition } from '../core/router';
-import { AuthKind, HttpAuthScheme, OpenApiSecuritySchemeType } from '../types';
 import type {
   OpenAPIAuthOptions,
   OpenAPIInfoOptions,
@@ -7,6 +6,7 @@ import type {
   RouteSchemaDefinition,
   StandardJSONSchemaCapable,
 } from '../types';
+import { AuthKind, HttpAuthScheme, OpenApiSecuritySchemeType } from '../types';
 
 type JsonSchema = Record<string, unknown>;
 

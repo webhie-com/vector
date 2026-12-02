@@ -2,8 +2,8 @@ import { describe, expect, it } from 'bun:test';
 import { type as arktype } from 'arktype';
 import * as v from 'valibot';
 import { z } from 'zod';
-import { generateOpenAPIDocument } from '../src/openapi/generator';
 import type { RegisteredRouteDefinition } from '../src/core/router';
+import { generateOpenAPIDocument } from '../src/openapi/generator';
 
 describe('OpenAPI schema matrix', () => {
   it('zod: falls back date/custom to OpenAPI-safe shapes on converter throw', () => {

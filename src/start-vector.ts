@@ -1,7 +1,7 @@
-import { ConfigLoader } from './core/config-loader';
 import { DEFAULT_CONFIG } from './constants';
+import { ConfigLoader } from './core/config-loader';
 import { getVectorInstance } from './core/vector';
-import type { DefaultVectorTypes, StartVectorOptions, StartedVectorApp, VectorTypes } from './types';
+import type { DefaultVectorTypes, StartedVectorApp, StartVectorOptions, VectorTypes } from './types';
 
 export async function startVector<TTypes extends VectorTypes = DefaultVectorTypes>(
   options: StartVectorOptions<TTypes> = {}

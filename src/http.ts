@@ -1,4 +1,5 @@
 import { CONTENT_TYPES, HTTP_STATUS } from './constants';
+import { getVectorInstance } from './core/vector';
 import type {
   CacheOptions,
   DefaultVectorTypes,
@@ -10,7 +11,6 @@ import type {
   VectorRequest,
   VectorTypes,
 } from './types';
-import { getVectorInstance } from './core/vector';
 
 interface ExtendedApiOptions<TSchemaDef extends RouteSchemaDefinition | undefined = RouteSchemaDefinition | undefined>
   extends ApiOptions<TSchemaDef> {

@@ -1,4 +1,4 @@
-import { route, APIError } from '../../src';
+import { APIError, route } from '../../src';
 import type { VectorContext } from '../../src/types';
 
 // Mock data

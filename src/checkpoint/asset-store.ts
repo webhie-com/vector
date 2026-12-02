@@ -1,6 +1,6 @@
 import { promises as fs } from 'node:fs';
-import type { CheckpointAssetRecord } from './types';
 import { CheckpointArtifactStore } from './artifacts/store';
+import type { CheckpointAssetRecord } from './types';
 
 const EMBEDDED_PER_FILE_BUDGET = 64 * 1024; // 64 KB per file
 const EMBEDDED_TOTAL_BUDGET = 512 * 1024; // 512 KB total

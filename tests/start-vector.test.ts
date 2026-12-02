@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
 import { rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { VectorServer } from '../src/core/server';
-import { Vector, getVectorInstance } from '../src/core/vector';
+import { getVectorInstance, Vector } from '../src/core/vector';
 import { startVector } from '../src/start-vector';
 
 const tempFiles: string[] = [];
