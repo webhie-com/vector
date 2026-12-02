@@ -1,3 +1,15 @@
+import { APIError } from '../http';
+import { resolveDevelopmentMode } from '../utils/environment';
+
+// Cross-bundle brand: `vector-framework` and `vector-framework/errors` are separate bundles, so
+// `instanceof VectorError` fails across module copies. The registered symbol is shared instead.
+const VECTOR_ERROR = Symbol.for('vector-framework.error');
+
+export interface ErrorResponseBodyOptions {
+  development?: boolean;
+  contentType?: string;
+}
+
 export class VectorError extends Error {
   constructor(
     message: string,
@@ -6,6 +18,7 @@ export class VectorError extends Error {
   ) {
     super(message);
     this.name = 'VectorError';
+    (this as unknown as Record<symbol, boolean>)[VECTOR_ERROR] = true;
   }
 }
 
@@ -48,44 +61,43 @@ export class ServerError extends VectorError {
 }
 
 export function isVectorError(error: unknown): error is VectorError {
-  return error instanceof VectorError;
+  if (error instanceof VectorError) {
+    return true;
+  }
+  return !!error && typeof error === 'object' && (error as Record<symbol, unknown>)[VECTOR_ERROR] === true;
 }
 
-export function handleError(error: unknown): Response {
+/**
+ * Maps any thrown value to the standard `APIError` response body
+ * (`{ error: true, message, statusCode, timestamp }`).
+ *
+ * - `VectorError` classes keep their `statusCode` (missing `statusCode` maps to 500).
+ * - 4xx messages are always public; 5xx messages are redacted to `'Internal Server Error'`
+ *   outside development.
+ */
+export function mapErrorToResponse(error: unknown, options?: ErrorResponseBodyOptions): Response {
+  const development = resolveDevelopmentMode(options?.development);
+
   if (isVectorError(error)) {
-    return new Response(
-      JSON.stringify({
-        error: error.message,
-        code: error.code,
-      }),
-      {
-        status: error.statusCode || 500,
-        headers: { 'content-type': 'application/json' },
-      }
+    const statusCode = error.statusCode ?? 500;
+    const isPublicMessage = statusCode >= 400 && statusCode < 500;
+    return APIError.custom(
+      statusCode,
+      isPublicMessage || development ? error.message : 'Internal Server Error',
+      options?.contentType
     );
   }
 
-  if (error instanceof Error) {
-    return new Response(
-      JSON.stringify({
-        error: error.message,
-        code: 'UNKNOWN_ERROR',
-      }),
-      {
-        status: 500,
-        headers: { 'content-type': 'application/json' },
-      }
-    );
-  }
-
-  return new Response(
-    JSON.stringify({
-      error: 'An unknown error occurred',
-      code: 'UNKNOWN_ERROR',
-    }),
-    {
-      status: 500,
-      headers: { 'content-type': 'application/json' },
-    }
+  return APIError.internalServerError(
+    development ? (error instanceof Error ? error.message : String(error)) : 'Internal Server Error',
+    options?.contentType
   );
+}
+
+/**
+ * @deprecated Use route error semantics instead (the router already maps thrown errors to
+ * `APIError` responses via the same shared mapping). Retained for exports compatibility.
+ */
+export function handleError(error: unknown, options?: ErrorResponseBodyOptions): Response {
+  return mapErrorToResponse(error, options);
 }
