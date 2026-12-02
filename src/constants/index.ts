@@ -72,6 +72,7 @@ export const DEFAULT_CONFIG = {
   ROUTES_DIR: './routes',
   CACHE_TTL: 0,
   CORS_MAX_AGE: 86400,
+  MAX_REQUEST_BODY_SIZE: 10 * 1024 * 1024,
 } as const;
 
 export const CONTENT_TYPES = {

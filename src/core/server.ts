@@ -157,6 +157,7 @@ const DOCS_HTML_CACHE_CONTROL = 'public, max-age=0, must-revalidate';
 const DOCS_ASSET_CACHE_CONTROL = 'public, max-age=31536000, immutable';
 const DOCS_ASSET_ERROR_CACHE_CONTROL = 'no-store';
 const DEFAULT_PORT = 3000;
+const DEFAULT_MAX_REQUEST_BODY_SIZE = 10 * 1024 * 1024; // 10 MB framework default
 
 interface OpenAPIDocsHtmlCacheEntry {
   html: string;
@@ -682,6 +683,7 @@ export class VectorServer<TTypes extends VectorTypes = DefaultVectorTypes> {
         routes: this.buildNativeRoutes(appFetch) as any,
         fetch: appFetch,
         idleTimeout: this.config.idleTimeout ?? 60,
+        maxRequestBodySize: this.resolveMaxRequestBodySize(),
         error: errorHandler as any,
       });
 
@@ -721,6 +723,21 @@ export class VectorServer<TTypes extends VectorTypes = DefaultVectorTypes> {
 
       throw error;
     }
+  }
+
+  /**
+   * Bun's `maxRequestBodySize` in bytes: 10 MB framework default; `0` or `Infinity` opts
+   * back into Bun's own default (128 MB).
+   */
+  private resolveMaxRequestBodySize(): number | undefined {
+    const value = this.config.maxRequestBodySize;
+    if (value === undefined) {
+      return DEFAULT_MAX_REQUEST_BODY_SIZE;
+    }
+    if (!Number.isFinite(value) || value <= 0) {
+      return undefined;
+    }
+    return value;
   }
 
   private buildNativeRoutes(appFetch: (request: Request) => Promise<Response>): Record<string, unknown> {

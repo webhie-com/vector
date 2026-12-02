@@ -23,6 +23,7 @@ import type {
 import { AuthKind } from '../types';
 import { resolveDevelopmentMode } from '../utils/environment';
 import { buildRouteRegex } from '../utils/path';
+import { parseBody, parseCookies, parseQuery } from '../utils/request-input';
 import {
   createValidationErrorPayload,
   extractThrownIssues,
@@ -512,25 +513,16 @@ export class VectorRouter<TTypes extends VectorTypes = DefaultVectorTypes> {
   private async parseRequestBodyForContext(
     context: VectorContext<TTypes>,
     request: Request,
-    checkpointRequested: boolean
+    checkpointRequested: boolean,
+    options: { bodyLimit?: number; responseContentType?: string } = {}
   ): Promise<void> {
-    let parsedContent: unknown = null;
-    try {
-      // For checkpoint requests we may forward the original stream later, so parse from a clone.
-      const bodyReadRequest = checkpointRequested ? request.clone() : request;
-      const contentType = bodyReadRequest.headers.get('content-type');
-      if (contentType?.startsWith('application/json')) {
-        parsedContent = await bodyReadRequest.json();
-      } else if (contentType?.startsWith('application/x-www-form-urlencoded')) {
-        parsedContent = Object.fromEntries(await bodyReadRequest.formData());
-      } else if (contentType?.startsWith('multipart/form-data')) {
-        parsedContent = await bodyReadRequest.formData();
-      } else {
-        parsedContent = await bodyReadRequest.text();
-      }
-    } catch {
-      parsedContent = null;
-    }
+    // For checkpoint requests we may forward the original stream later, so parse from a clone.
+    const bodyReadRequest = (checkpointRequested ? request.clone() : request) as Request;
+    const parsedContent = await parseBody(bodyReadRequest, {
+      mode: 'content',
+      bodyLimit: options.bodyLimit,
+      responseContentType: options.responseContentType,
+    });
 
     this.setContextField(context, 'content', parsedContent);
   }
@@ -633,8 +625,12 @@ export class VectorRouter<TTypes extends VectorTypes = DefaultVectorTypes> {
 
         // Body parsing and input validation run before the cache lookup so validation failures are
         // never cached and `ctx.content` is available while building function-based cache keys.
+        const bodyParseOptions = {
+          bodyLimit: options.bodyLimit,
+          responseContentType: options.responseContentType,
+        };
         if (!options.rawRequest && req.method !== 'GET' && req.method !== 'HEAD' && !shouldDeferStreamingValidation) {
-          await this.parseRequestBodyForContext(context, requestForRoute, checkpointRequested);
+          await this.parseRequestBodyForContext(context, requestForRoute, checkpointRequested, bodyParseOptions);
         }
 
         if (shouldDeferStreamingValidation) {
@@ -648,7 +644,7 @@ export class VectorRouter<TTypes extends VectorTypes = DefaultVectorTypes> {
 
           if (validationWithoutBody.requiresBody) {
             if (!options.rawRequest && req.method !== 'GET' && req.method !== 'HEAD') {
-              await this.parseRequestBodyForContext(context, requestForRoute, checkpointRequested);
+              await this.parseRequestBodyForContext(context, requestForRoute, checkpointRequested, bodyParseOptions);
             }
 
             const fullValidation = await this.validateInputSchema(context, options, requestInputs);
@@ -866,8 +862,14 @@ export class VectorRouter<TTypes extends VectorTypes = DefaultVectorTypes> {
     if (includeBody && options.rawRequest && request.method !== 'GET' && request.method !== 'HEAD') {
       try {
         // Read raw body from a clone so handlers/checkpoint forwarding can still consume the original stream.
-        body = await (request as unknown as Request).clone().text();
-      } catch {
+        body = await parseBody((request as unknown as Request).clone() as unknown as Request, {
+          mode: 'raw',
+          bodyLimit: options.bodyLimit,
+        });
+      } catch (error) {
+        if (error instanceof Response) {
+          throw error;
+        }
         body = null;
       }
     }
@@ -901,7 +903,7 @@ export class VectorRouter<TTypes extends VectorTypes = DefaultVectorTypes> {
     if (queryStart === -1 || queryStart === url.length - 1) {
       return {};
     }
-    return VectorRouter.parseQuery(new URLSearchParams(url.slice(queryStart + 1)));
+    return parseQuery(url.slice(queryStart + 1));
   }
 
   private getRequestCookies(request: Request): Record<string, string> {
@@ -913,7 +915,7 @@ export class VectorRouter<TTypes extends VectorTypes = DefaultVectorTypes> {
       return nativeCookies as Record<string, string>;
     }
 
-    return VectorRouter.parseCookies(request.headers.get('cookie'));
+    return parseCookies(request.headers.get('cookie'));
   }
 
   private readRequestObjectField(request: Request, key: string): Record<string, unknown> | undefined {
@@ -928,51 +930,28 @@ export class VectorRouter<TTypes extends VectorTypes = DefaultVectorTypes> {
     this.setContextField(context, 'validatedInput', validatedValue as any);
   }
 
-  private issueHasBodyPath(issue: unknown): boolean {
+  /**
+   * Extracts an issue's root path segment (its `key` for object segments) as a string, or
+   * `null` when the issue carries no explicit path. Used to decide whether a body-less
+   * early validation failed ONLY on non-body fields (definitive 422) or might involve the
+   * body (parse the body and validate again).
+   */
+  private getIssueRootPath(issue: unknown): string | null {
     if (!issue || typeof issue !== 'object' || !('path' in (issue as Record<string, unknown>))) {
-      return false;
+      return null;
     }
 
     const path = (issue as { path?: unknown }).path;
     if (!Array.isArray(path) || path.length === 0) {
-      return false;
+      return null;
     }
 
     const segment = path[0];
     if (segment && typeof segment === 'object' && 'key' in (segment as Record<string, unknown>)) {
-      return (segment as { key?: unknown }).key === 'body';
+      const key = (segment as { key?: unknown }).key;
+      return typeof key === 'string' || typeof key === 'number' ? String(key) : null;
     }
-    return segment === 'body';
-  }
-
-  private issueHasExplicitNonBodyPath(issue: unknown): boolean {
-    if (!issue || typeof issue !== 'object' || !('path' in (issue as Record<string, unknown>))) {
-      return false;
-    }
-
-    const path = (issue as { path?: unknown }).path;
-    if (!Array.isArray(path) || path.length === 0) {
-      return false;
-    }
-
-    const segment = path[0];
-    if (segment && typeof segment === 'object' && 'key' in (segment as Record<string, unknown>)) {
-      return (segment as { key?: unknown }).key !== 'body';
-    }
-    return segment !== 'body';
-  }
-
-  private issueHasUnknownPath(issue: unknown): boolean {
-    if (!issue || typeof issue !== 'object' || !('path' in (issue as Record<string, unknown>))) {
-      return true;
-    }
-
-    const path = (issue as { path?: unknown }).path;
-    if (!Array.isArray(path)) {
-      return true;
-    }
-
-    return path.length === 0;
+    return typeof segment === 'string' || typeof segment === 'number' ? String(segment) : null;
   }
 
   private shouldDeferBodyValidation(
@@ -986,19 +965,20 @@ export class VectorRouter<TTypes extends VectorTypes = DefaultVectorTypes> {
 
     const request = context.request as unknown as Request;
     const mayHaveRequestBody = request.method !== 'GET' && request.method !== 'HEAD' && request.body !== null;
-    if (!mayHaveRequestBody || issues.length === 0) {
+    if (!mayHaveRequestBody) {
       return false;
     }
 
-    if (issues.some((issue) => this.issueHasBodyPath(issue))) {
+    // Success without body is not final: an optional `body` schema must not skip body reading.
+    // A failure is an early reject only when EVERY issue names an explicit non-body root path.
+    if (issues.length === 0) {
       return true;
     }
 
-    // Conservative fallback: if issues do not identify a non-body target and at least one issue
-    // has unknown/empty path, retry once with body included.
-    const hasExplicitNonBodyPath = issues.some((issue) => this.issueHasExplicitNonBodyPath(issue));
-    const hasUnknownPath = issues.some((issue) => this.issueHasUnknownPath(issue));
-    return !hasExplicitNonBodyPath && hasUnknownPath;
+    return issues.some((issue) => {
+      const rootPath = this.getIssueRootPath(issue);
+      return rootPath === null || rootPath === 'body';
+    });
   }
 
   private async validateInputSchema(
@@ -1044,7 +1024,9 @@ export class VectorRouter<TTypes extends VectorTypes = DefaultVectorTypes> {
       }
 
       this.applyValidatedInput(context, validation.value);
-      return { response: null, requiresBody: false };
+      // Success without body is not final for streaming requests: an optional `body`
+      // schema must not skip body reading and full validation.
+      return { response: null, requiresBody: this.shouldDeferBodyValidation([], context, validationOptions) };
     } catch (error) {
       const thrownIssues = extractThrownIssues(error);
       if (thrownIssues) {
@@ -1110,39 +1092,6 @@ export class VectorRouter<TTypes extends VectorTypes = DefaultVectorTypes> {
 
   private removeRouteMatcher(path: string): void {
     this.routeMatchers = this.routeMatchers.filter((matcher) => matcher.path !== path);
-  }
-
-  private static parseQuery(searchParams: URLSearchParams): Record<string, string | string[]> {
-    const query: Record<string, string | string[]> = {};
-    for (const [key, value] of searchParams) {
-      if (key in query) {
-        const existing = query[key];
-        if (Array.isArray(existing)) {
-          existing.push(value);
-        } else {
-          query[key] = [existing as string, value];
-        }
-      } else {
-        query[key] = value;
-      }
-    }
-    return query;
-  }
-
-  private static parseCookies(cookieHeader: string | null): Record<string, string> {
-    const cookies: Record<string, string> = {};
-    if (!cookieHeader) {
-      return cookies;
-    }
-
-    for (const pair of cookieHeader.split(';')) {
-      const idx = pair.indexOf('=');
-      if (idx > 0) {
-        cookies[pair.slice(0, idx).trim()] = pair.slice(idx + 1).trim();
-      }
-    }
-
-    return cookies;
   }
 
   private applyCorsResponse(response: Response, request: Request): Response {
