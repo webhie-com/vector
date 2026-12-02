@@ -7,6 +7,20 @@ import { join } from 'path';
 const PACKAGE_ROOT = join(import.meta.dir, '..', '..');
 const DIST_EXISTS = existsSync(join(PACKAGE_ROOT, 'dist'));
 
+type ExportConditions = Record<string, string | ExportConditions>;
+
+function flattenConditions(conditions: ExportConditions): Array<[string, string]> {
+  const flattened: Array<[string, string]> = [];
+  for (const [condition, value] of Object.entries(conditions)) {
+    if (typeof value === 'string') {
+      flattened.push([condition, value]);
+    } else {
+      flattened.push(...flattenConditions(value));
+    }
+  }
+  return flattened;
+}
+
 describe.skipIf(!DIST_EXISTS)('Package exports', () => {
   let tempDir: string;
 
@@ -22,7 +36,14 @@ describe.skipIf(!DIST_EXISTS)('Package exports', () => {
     const missing: string[] = [];
 
     for (const [entrypoint, conditions] of Object.entries(pkg.exports)) {
-      for (const [condition, filePath] of Object.entries(conditions as Record<string, string>)) {
+      if (typeof conditions === 'string') {
+        const abs = join(PACKAGE_ROOT, conditions);
+        if (!(await Bun.file(abs).exists())) {
+          missing.push(`${entrypoint} → ${conditions}`);
+        }
+        continue;
+      }
+      for (const [condition, filePath] of flattenConditions(conditions)) {
         const abs = join(PACKAGE_ROOT, filePath);
         const exists = await Bun.file(abs).exists();
         if (!exists) {
@@ -43,9 +64,11 @@ describe.skipIf(!DIST_EXISTS)('Package exports', () => {
     const violations: string[] = [];
 
     for (const [entrypoint, conditions] of Object.entries(pkg.exports)) {
-      const conds = conditions as Record<string, string>;
-      if (conds.require && !conds.require.endsWith('.cjs')) {
-        violations.push(`${entrypoint} require → ${conds.require} (expected .cjs)`);
+      if (typeof conditions === 'string') continue;
+      for (const [condition, filePath] of flattenConditions(conditions)) {
+        if (condition === 'require' && !filePath.endsWith('.cjs')) {
+          violations.push(`${entrypoint} require → ${filePath} (expected .cjs)`);
+        }
       }
     }
 
@@ -61,9 +84,11 @@ describe.skipIf(!DIST_EXISTS)('Package exports', () => {
     const violations: string[] = [];
 
     for (const [entrypoint, conditions] of Object.entries(pkg.exports)) {
-      const conds = conditions as Record<string, string>;
-      if (conds.import && !conds.import.endsWith('.mjs') && !conds.import.endsWith('.js')) {
-        violations.push(`${entrypoint} import → ${conds.import} (expected .mjs or .js)`);
+      if (typeof conditions === 'string') continue;
+      for (const [condition, filePath] of flattenConditions(conditions)) {
+        if (condition === 'import' && !filePath.endsWith('.mjs') && !filePath.endsWith('.js')) {
+          violations.push(`${entrypoint} import → ${filePath} (expected .mjs or .js)`);
+        }
       }
     }
 
@@ -78,17 +103,18 @@ describe.skipIf(!DIST_EXISTS)('Package exports', () => {
     const failures: string[] = [];
 
     for (const [entrypoint, conditions] of Object.entries(pkg.exports)) {
-      const conds = conditions as Record<string, string>;
-      if (!conds.require) continue;
+      if (typeof conditions === 'string') continue;
+      for (const [condition, filePath] of flattenConditions(conditions)) {
+        if (condition !== 'require') continue;
 
-      const abs = join(PACKAGE_ROOT, conds.require);
-      const content = await Bun.file(abs).text();
+        const abs = join(PACKAGE_ROOT, filePath);
+        const content = await Bun.file(abs).text();
 
-      // Bun CJS bundles start with @bun-cjs marker or use module.exports
-      const isCJS = content.includes('@bun-cjs') || content.includes('module.exports') || content.includes('exports.');
+        const isCJS = content.includes('@bun-cjs') || content.includes('module.exports') || content.includes('exports.');
 
-      if (!isCJS) {
-        failures.push(`${entrypoint} require → ${conds.require} does not contain CJS syntax`);
+        if (!isCJS) {
+          failures.push(`${entrypoint} require → ${filePath} does not contain CJS syntax`);
+        }
       }
     }
 
@@ -103,15 +129,16 @@ describe.skipIf(!DIST_EXISTS)('Package exports', () => {
     const failures: string[] = [];
 
     for (const [entrypoint, conditions] of Object.entries(pkg.exports)) {
-      const conds = conditions as Record<string, string>;
-      const esmPath = conds.import || conds.default;
-      if (!esmPath) continue;
+      if (typeof conditions === 'string') continue;
+      for (const [condition, filePath] of flattenConditions(conditions)) {
+        if (condition !== 'import' && condition !== 'default') continue;
 
-      const abs = join(PACKAGE_ROOT, esmPath);
-      const content = await Bun.file(abs).text();
+        const abs = join(PACKAGE_ROOT, filePath);
+        const content = await Bun.file(abs).text();
 
-      if (content.includes('@bun-cjs')) {
-        failures.push(`${entrypoint} ESM entry → ${esmPath} contains CJS wrapper`);
+        if (content.includes('@bun-cjs')) {
+          failures.push(`${entrypoint} ESM entry → ${filePath} contains CJS wrapper`);
+        }
       }
     }
 
