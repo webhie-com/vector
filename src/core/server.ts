@@ -1,5 +1,4 @@
 import { existsSync } from 'node:fs';
-import { join } from 'node:path';
 import type { Server } from 'bun';
 import type { CheckpointGateway } from '../checkpoint/gateway';
 import { renderOpenAPIDocsHtml } from '../openapi/docs-ui';
@@ -43,53 +42,26 @@ const OPENAPI_WEBMANIFEST_ASSET_PATH = '/_vector/openapi/favicon/site.webmanifes
 const OPENAPI_ANDROID_192_ASSET_PATH = '/_vector/openapi/favicon/android-chrome-192x192.png';
 const OPENAPI_ANDROID_512_ASSET_PATH = '/_vector/openapi/favicon/android-chrome-512x512.png';
 const OPENAPI_TAILWIND_ASSET_RELATIVE_CANDIDATES = [
+  // Bundled dist entrypoints (dist/index.mjs|dist/cli.js -> dist/openapi/assets/tailwindcdn.js)
+  './openapi/assets/tailwindcdn.js',
   // Source execution (src/core/server.ts -> src/openapi/assets/tailwindcdn.js)
   '../openapi/assets/tailwindcdn.js',
-  // Bundled dist entrypoints (dist/index.mjs|dist/cli.js -> src/openapi/assets/tailwindcdn.js)
-  '../src/openapi/assets/tailwindcdn.js',
-  // Unbundled dist/core/server.js execution (dist/core -> src/openapi/assets/tailwindcdn.js)
-  '../../src/openapi/assets/tailwindcdn.js',
 ] as const;
 const OPENAPI_LOGO_DARK_ASSET_RELATIVE_CANDIDATES = [
+  // Bundled dist entrypoints (dist/index.mjs|dist/cli.js -> dist/openapi/assets/logo_dark.svg)
+  './openapi/assets/logo_dark.svg',
   // Source execution (src/core/server.ts -> src/openapi/assets/logo_dark.svg)
   '../openapi/assets/logo_dark.svg',
-  // Bundled dist entrypoints (dist/index.mjs|dist/cli.js -> src/openapi/assets/logo_dark.svg)
-  '../src/openapi/assets/logo_dark.svg',
-  // Unbundled dist/core/server.js execution (dist/core -> src/openapi/assets/logo_dark.svg)
-  '../../src/openapi/assets/logo_dark.svg',
 ] as const;
 const OPENAPI_LOGO_WHITE_ASSET_RELATIVE_CANDIDATES = [
+  // Bundled dist entrypoints (dist/index.mjs|dist/cli.js -> dist/openapi/assets/logo_white.svg)
+  './openapi/assets/logo_white.svg',
   // Source execution (src/core/server.ts -> src/openapi/assets/logo_white.svg)
   '../openapi/assets/logo_white.svg',
-  // Bundled dist entrypoints (dist/index.mjs|dist/cli.js -> src/openapi/assets/logo_white.svg)
-  '../src/openapi/assets/logo_white.svg',
-  // Unbundled dist/core/server.js execution (dist/core -> src/openapi/assets/logo_white.svg)
-  '../../src/openapi/assets/logo_white.svg',
-] as const;
-const OPENAPI_TAILWIND_ASSET_CWD_CANDIDATES = [
-  'src/openapi/assets/tailwindcdn.js',
-  'openapi/assets/tailwindcdn.js',
-  'dist/openapi/assets/tailwindcdn.js',
-] as const;
-const OPENAPI_LOGO_DARK_ASSET_CWD_CANDIDATES = [
-  'src/openapi/assets/logo_dark.svg',
-  'openapi/assets/logo_dark.svg',
-  'dist/openapi/assets/logo_dark.svg',
-] as const;
-const OPENAPI_LOGO_WHITE_ASSET_CWD_CANDIDATES = [
-  'src/openapi/assets/logo_white.svg',
-  'openapi/assets/logo_white.svg',
-  'dist/openapi/assets/logo_white.svg',
 ] as const;
 const OPENAPI_FAVICON_ASSET_RELATIVE_BASE_CANDIDATES = [
+  './openapi/assets/favicon',
   '../openapi/assets/favicon',
-  '../src/openapi/assets/favicon',
-  '../../src/openapi/assets/favicon',
-] as const;
-const OPENAPI_FAVICON_ASSET_CWD_BASE_CANDIDATES = [
-  'src/openapi/assets/favicon',
-  'openapi/assets/favicon',
-  'dist/openapi/assets/favicon',
 ] as const;
 const OPENAPI_TAILWIND_ASSET_INLINE_FALLBACK = '/* OpenAPI docs runtime asset missing: tailwind disabled */';
 
@@ -97,10 +69,7 @@ function buildOpenAPIAssetCandidatePaths(bases: readonly string[], filename: str
   return bases.map((base) => `${base}/${filename}`);
 }
 
-function resolveOpenAPIAssetFile(
-  relativeCandidates: readonly string[],
-  cwdCandidates: readonly string[]
-): ReturnType<typeof Bun.file> | null {
+function resolveOpenAPIAssetFile(relativeCandidates: readonly string[]): ReturnType<typeof Bun.file> | null {
   for (const relativePath of relativeCandidates) {
     try {
       const fileUrl = new URL(relativePath, import.meta.url);
@@ -112,56 +81,32 @@ function resolveOpenAPIAssetFile(
     }
   }
 
-  const cwd = process.cwd();
-  for (const relativePath of cwdCandidates) {
-    const absolutePath = join(cwd, relativePath);
-    if (existsSync(absolutePath)) {
-      return Bun.file(absolutePath);
-    }
-  }
-
   return null;
 }
 
-const OPENAPI_TAILWIND_ASSET_FILE = resolveOpenAPIAssetFile(
-  OPENAPI_TAILWIND_ASSET_RELATIVE_CANDIDATES,
-  OPENAPI_TAILWIND_ASSET_CWD_CANDIDATES
-);
-const OPENAPI_LOGO_DARK_ASSET_FILE = resolveOpenAPIAssetFile(
-  OPENAPI_LOGO_DARK_ASSET_RELATIVE_CANDIDATES,
-  OPENAPI_LOGO_DARK_ASSET_CWD_CANDIDATES
-);
-const OPENAPI_LOGO_WHITE_ASSET_FILE = resolveOpenAPIAssetFile(
-  OPENAPI_LOGO_WHITE_ASSET_RELATIVE_CANDIDATES,
-  OPENAPI_LOGO_WHITE_ASSET_CWD_CANDIDATES
-);
+const OPENAPI_TAILWIND_ASSET_FILE = resolveOpenAPIAssetFile(OPENAPI_TAILWIND_ASSET_RELATIVE_CANDIDATES);
+const OPENAPI_LOGO_DARK_ASSET_FILE = resolveOpenAPIAssetFile(OPENAPI_LOGO_DARK_ASSET_RELATIVE_CANDIDATES);
+const OPENAPI_LOGO_WHITE_ASSET_FILE = resolveOpenAPIAssetFile(OPENAPI_LOGO_WHITE_ASSET_RELATIVE_CANDIDATES);
 const OPENAPI_APPLE_TOUCH_ICON_ASSET_FILE = resolveOpenAPIAssetFile(
-  buildOpenAPIAssetCandidatePaths(OPENAPI_FAVICON_ASSET_RELATIVE_BASE_CANDIDATES, 'apple-touch-icon.png'),
-  buildOpenAPIAssetCandidatePaths(OPENAPI_FAVICON_ASSET_CWD_BASE_CANDIDATES, 'apple-touch-icon.png')
+  buildOpenAPIAssetCandidatePaths(OPENAPI_FAVICON_ASSET_RELATIVE_BASE_CANDIDATES, 'apple-touch-icon.png')
 );
 const OPENAPI_FAVICON_32_ASSET_FILE = resolveOpenAPIAssetFile(
-  buildOpenAPIAssetCandidatePaths(OPENAPI_FAVICON_ASSET_RELATIVE_BASE_CANDIDATES, 'favicon-32x32.png'),
-  buildOpenAPIAssetCandidatePaths(OPENAPI_FAVICON_ASSET_CWD_BASE_CANDIDATES, 'favicon-32x32.png')
+  buildOpenAPIAssetCandidatePaths(OPENAPI_FAVICON_ASSET_RELATIVE_BASE_CANDIDATES, 'favicon-32x32.png')
 );
 const OPENAPI_FAVICON_16_ASSET_FILE = resolveOpenAPIAssetFile(
-  buildOpenAPIAssetCandidatePaths(OPENAPI_FAVICON_ASSET_RELATIVE_BASE_CANDIDATES, 'favicon-16x16.png'),
-  buildOpenAPIAssetCandidatePaths(OPENAPI_FAVICON_ASSET_CWD_BASE_CANDIDATES, 'favicon-16x16.png')
+  buildOpenAPIAssetCandidatePaths(OPENAPI_FAVICON_ASSET_RELATIVE_BASE_CANDIDATES, 'favicon-16x16.png')
 );
 const OPENAPI_FAVICON_ICO_ASSET_FILE = resolveOpenAPIAssetFile(
-  buildOpenAPIAssetCandidatePaths(OPENAPI_FAVICON_ASSET_RELATIVE_BASE_CANDIDATES, 'favicon.ico'),
-  buildOpenAPIAssetCandidatePaths(OPENAPI_FAVICON_ASSET_CWD_BASE_CANDIDATES, 'favicon.ico')
+  buildOpenAPIAssetCandidatePaths(OPENAPI_FAVICON_ASSET_RELATIVE_BASE_CANDIDATES, 'favicon.ico')
 );
 const OPENAPI_WEBMANIFEST_ASSET_FILE = resolveOpenAPIAssetFile(
-  buildOpenAPIAssetCandidatePaths(OPENAPI_FAVICON_ASSET_RELATIVE_BASE_CANDIDATES, 'site.webmanifest'),
-  buildOpenAPIAssetCandidatePaths(OPENAPI_FAVICON_ASSET_CWD_BASE_CANDIDATES, 'site.webmanifest')
+  buildOpenAPIAssetCandidatePaths(OPENAPI_FAVICON_ASSET_RELATIVE_BASE_CANDIDATES, 'site.webmanifest')
 );
 const OPENAPI_ANDROID_192_ASSET_FILE = resolveOpenAPIAssetFile(
-  buildOpenAPIAssetCandidatePaths(OPENAPI_FAVICON_ASSET_RELATIVE_BASE_CANDIDATES, 'android-chrome-192x192.png'),
-  buildOpenAPIAssetCandidatePaths(OPENAPI_FAVICON_ASSET_CWD_BASE_CANDIDATES, 'android-chrome-192x192.png')
+  buildOpenAPIAssetCandidatePaths(OPENAPI_FAVICON_ASSET_RELATIVE_BASE_CANDIDATES, 'android-chrome-192x192.png')
 );
 const OPENAPI_ANDROID_512_ASSET_FILE = resolveOpenAPIAssetFile(
-  buildOpenAPIAssetCandidatePaths(OPENAPI_FAVICON_ASSET_RELATIVE_BASE_CANDIDATES, 'android-chrome-512x512.png'),
-  buildOpenAPIAssetCandidatePaths(OPENAPI_FAVICON_ASSET_CWD_BASE_CANDIDATES, 'android-chrome-512x512.png')
+  buildOpenAPIAssetCandidatePaths(OPENAPI_FAVICON_ASSET_RELATIVE_BASE_CANDIDATES, 'android-chrome-512x512.png')
 );
 const OPENAPI_FAVICON_ASSETS = [
   {
@@ -256,7 +201,7 @@ function matchesExposePath(path: string, exposePathPattern: string): boolean {
 }
 
 export class VectorServer<TTypes extends VectorTypes = DefaultVectorTypes> {
-  private server: Server | null = null;
+  private server: Server<any> | null = null;
   private router: VectorRouter<TTypes>;
   private config: VectorConfig<TTypes>;
   private openapiConfig: NormalizedOpenAPIConfig;
@@ -694,7 +639,7 @@ export class VectorServer<TTypes extends VectorTypes = DefaultVectorTypes> {
     return response;
   }
 
-  async start(): Promise<Server> {
+  async start(): Promise<Server<any>> {
     const port = normalizePort(this.config.port);
     const hostname = this.config.hostname || 'localhost';
 
@@ -800,7 +745,7 @@ export class VectorServer<TTypes extends VectorTypes = DefaultVectorTypes> {
     }
   }
 
-  getServer(): Server | null {
+  getServer(): Server<any> | null {
     return this.server;
   }
 

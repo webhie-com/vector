@@ -19,7 +19,8 @@ bun add vector-framework
 
 Requirements:
 
-- Bun `>= 1.0.0`
+- Bun `>= 1.4.0`
+- `@types/bun` (`>= 1.2.3`) is an optional peer dependency for TypeScript typings (required when compiling consumers with `moduleResolution: node16`/`node16next`)
 
 ## Quick Start
 

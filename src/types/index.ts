@@ -223,7 +223,7 @@ export interface StartVectorOptions<TTypes extends VectorTypes = DefaultVectorTy
 }
 
 export interface StartedVectorApp<TTypes extends VectorTypes = DefaultVectorTypes> {
-  server: Server;
+  server: Server<any>;
   config: VectorConfig<TTypes>;
   stop: () => void;
   shutdown: () => Promise<void>;

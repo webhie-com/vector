@@ -11,27 +11,57 @@
   "dependencies": {},
   "devDependencies": {
     "@biomejs/biome": "2.4.6",
-    "@types/bun": "latest",
+    "@types/bun": "~1.4.5",
+    "@types/node": "^24.10",
     "arktype": "^2.2.0",
+    "dts-bundle-generator": "^10.0.0",
     "oxlint": "1.15.0",
-    "typescript": "^5.0.0",
+    "typescript": "~5.9.2",
     "valibot": "^1.2.0",
     "zod": "^4.3.6"
   },
   "exports": {
     ".": {
-      "types": "./dist/index.d.ts",
-      "import": "./dist/index.mjs",
-      "require": "./dist/index.cjs"
+      "import": {
+        "types": "./dist/index.d.ts",
+        "default": "./dist/index.mjs"
+      },
+      "require": {
+        "types": "./dist/index.d.cts",
+        "default": "./dist/index.cjs"
+      },
+      "default": "./dist/index.mjs"
     },
     "./types": {
-      "types": "./dist/types/index.d.ts",
+      "import": {
+        "types": "./dist/types/index.d.ts",
+        "default": "./dist/types/index.js"
+      },
+      "require": {
+        "types": "./dist/types/index.d.cts",
+        "default": "./dist/types/index.cjs"
+      },
       "default": "./dist/types/index.js"
     },
     "./errors": {
-      "types": "./dist/errors/index.d.ts",
-      "import": "./dist/errors/index.js",
-      "require": "./dist/errors/index.cjs"
+      "import": {
+        "types": "./dist/errors/index.d.ts",
+        "default": "./dist/errors/index.js"
+      },
+      "require": {
+        "types": "./dist/errors/index.d.cts",
+        "default": "./dist/errors/index.cjs"
+      },
+      "default": "./dist/errors/index.js"
+    },
+    "./package.json": "./package.json"
+  },
+  "peerDependencies": {
+    "@types/bun": ">=1.2.3"
+  },
+  "peerDependenciesMeta": {
+    "@types/bun": {
+      "optional": true
     }
   },
   "bin": {
@@ -42,14 +72,12 @@
   },
   "description": "A modern TypeScript API framework built with Bun",
   "engines": {
-    "bun": ">=1.0.0"
+    "bun": ">=1.4.0"
   },
   "files": [
     "dist",
-    "src",
     "README.md",
-    "LICENSE",
-    "package.json"
+    "LICENSE"
   ],
   "homepage": "https://github.com/webhie-com/vector#readme",
   "keywords": [
@@ -68,11 +96,15 @@
     "dev": "bun run src/cli/index.ts dev",
     "start": "bun run src/cli/index.ts start",
     "build": "bun run build:lib",
-    "build:lib": "bun run build:clean && bun run build:ts && bun run build:bundle && bun run build:cli",
+    "build:lib": "bun run build:clean && bun run build:ts && bun run build:bundle && bun run build:assets && bun run build:shims && bun run build:dts && bun run build:cli && bun run check:dist",
     "build:clean": "rm -rf dist",
-    "build:ts": "tsc",
-    "build:bundle": "bun build src/index.ts --target bun --format esm --minify --outfile dist/index.mjs && bun build src/index.ts --target bun --format cjs --minify --outfile dist/index.cjs && bun build src/errors/index.ts --target bun --format cjs --minify --outfile dist/errors/index.cjs",
+    "build:ts": "tsc -p tsconfig.build.json",
+    "build:bundle": "bun build src/index.ts --target bun --format esm --minify --outfile dist/index.mjs && bun build src/errors/index.ts --target bun --format esm --minify --outfile dist/errors/index.js && bun build src/types/index.ts --target bun --format esm --minify --outfile dist/types/index.js",
+    "build:assets": "mkdir -p dist/openapi && cp -r src/openapi/assets dist/openapi/assets",
+    "build:shims": "bun run scripts/write-cjs-shims.ts",
+    "build:dts": "bun run scripts/bundle-dts.ts",
     "build:cli": "bun build src/cli/index.ts --target bun --outfile dist/cli.js",
+    "check:dist": "bun run scripts/check-dist.ts",
     "local:cli:build": "bun run build:lib",
     "local:cli:dev": "bun run dist/cli.js dev --config ./vector.config.ts",
     "local:cli:start": "bun run dist/cli.js start --config ./vector.config.ts",

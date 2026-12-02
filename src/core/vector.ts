@@ -96,7 +96,7 @@ export class Vector<TTypes extends VectorTypes = DefaultVectorTypes> {
   }
 
   // Internal method to start server - only called by CLI
-  async startServer(config?: VectorConfig<TTypes>): Promise<Server> {
+  async startServer(config?: VectorConfig<TTypes>): Promise<Server<any>> {
     if (this.checkpointProcessManager) {
       await this.checkpointProcessManager.stopAll();
       this.checkpointProcessManager = null;
