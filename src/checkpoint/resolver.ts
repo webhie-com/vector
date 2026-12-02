@@ -1,5 +1,6 @@
 import type { CheckpointManager } from './manager';
 import type { CheckpointProcessManager } from './process-manager';
+import { isValidCheckpointVersion } from './version';
 
 const DEFAULT_VERSION_HEADER = 'x-vector-checkpoint-version';
 const FALLBACK_VERSION_HEADER = 'x-vector-checkpoint';
@@ -11,6 +12,15 @@ export class CheckpointUnknownVersionError extends Error {
   constructor(version: string) {
     super(`Unknown checkpoint version "${version}"`);
     this.name = 'CheckpointUnknownVersionError';
+    this.version = version;
+  }
+}
+
+export class CheckpointInvalidVersionError extends Error {
+  readonly version: string;
+  constructor(version: string) {
+    super(`Invalid checkpoint version "${version}"`);
+    this.name = 'CheckpointInvalidVersionError';
     this.version = version;
   }
 }
@@ -52,6 +62,11 @@ export class CheckpointResolver {
     if (!requestedVersion) {
       return null;
     }
+
+    if (!isValidCheckpointVersion(requestedVersion)) {
+      throw new CheckpointInvalidVersionError(requestedVersion);
+    }
+
     return await this.resolveVersion(requestedVersion);
   }
 
@@ -109,10 +124,16 @@ export class CheckpointResolver {
       const pendingResolve = (async (): Promise<string | null> => {
         try {
           const manifest = await this.manager.readManifest(version);
+          if (manifest.version !== version) {
+            throw new CheckpointUnknownVersionError(version);
+          }
           const spawned = await this.processManager.spawn(manifest, this.manager.getStorageDir());
           this.startFailures.delete(version);
           return spawned.socketPath;
         } catch (err) {
+          if (err instanceof CheckpointUnknownVersionError) {
+            throw err;
+          }
           if (isNotFoundError(err)) {
             throw new CheckpointUnknownVersionError(version);
           }

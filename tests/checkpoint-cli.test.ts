@@ -1,9 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
 import { existsSync, promises as fs } from 'node:fs';
 import { join } from 'node:path';
+import { sha256Hex } from '../src/checkpoint/artifacts/hasher';
 import { CheckpointManager } from '../src/checkpoint/manager';
 
 const TEST_STORAGE_DIR = join(process.cwd(), '.vector/test-cli-checkpoints');
+const FAKE_BUNDLE_HASH = sha256Hex(new TextEncoder().encode('// bundle'));
 
 async function cleanup() {
   if (existsSync(TEST_STORAGE_DIR)) {
@@ -22,7 +24,7 @@ async function createFakeCheckpoint(manager: CheckpointManager, version: string)
     entrypoint: 'checkpoint.js',
     routes: [{ method: 'GET', path: '/test' }],
     assets: [],
-    bundleHash: 'abc123def456',
+    bundleHash: FAKE_BUNDLE_HASH,
     bundleSize: 1024,
   };
 

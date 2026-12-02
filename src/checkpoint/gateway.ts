@@ -1,5 +1,5 @@
 import { CheckpointConnectionError, type CheckpointContextPayload, type CheckpointForwarder } from './forwarder';
-import { type CheckpointResolver, CheckpointUnknownVersionError } from './resolver';
+import { CheckpointInvalidVersionError, type CheckpointResolver, CheckpointUnknownVersionError } from './resolver';
 
 export class CheckpointGateway {
   private resolver: CheckpointResolver;
@@ -24,6 +24,9 @@ export class CheckpointGateway {
     try {
       socketPath = await this.resolver.resolve(request);
     } catch (err) {
+      if (err instanceof CheckpointInvalidVersionError) {
+        return jsonError(400, 'Invalid checkpoint version');
+      }
       if (err instanceof CheckpointUnknownVersionError) {
         return jsonError(404, `Unknown checkpoint version "${requestedVersion ?? err.version}"`);
       }

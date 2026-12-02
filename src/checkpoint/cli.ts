@@ -1,5 +1,6 @@
 import { parseArgs } from 'node:util';
 import { CheckpointManager } from './manager';
+import { isValidCheckpointVersion } from './version';
 
 export async function runCheckpointCli(argv: string[]): Promise<void> {
   const subcommand = argv[0];
@@ -35,6 +36,15 @@ async function cliPublish(args: string[]): Promise<void> {
 
   if (!values.version) {
     console.error('Error: --version is required for publish');
+    console.error('Usage: vector checkpoint publish --version <ver> [--routes <dir>]');
+    process.exit(1);
+  }
+
+  if (!isValidCheckpointVersion(values.version)) {
+    console.error(`Error: invalid --version ${JSON.stringify(values.version)}.`);
+    console.error(
+      'Version must be 1-64 characters [A-Za-z0-9._-], start with a letter or digit, and not contain "..".'
+    );
     console.error('Usage: vector checkpoint publish --version <ver> [--routes <dir>]');
     process.exit(1);
   }
@@ -113,6 +123,15 @@ async function cliRollback(args: string[]): Promise<void> {
     process.exit(1);
   }
 
+  if (!isValidCheckpointVersion(version)) {
+    console.error(`Error: invalid version ${JSON.stringify(version)}.`);
+    console.error(
+      'Version must be 1-64 characters [A-Za-z0-9._-], start with a letter or digit, and not contain "..".'
+    );
+    console.error('Usage: vector checkpoint rollback <version>');
+    process.exit(1);
+  }
+
   const manager = new CheckpointManager(values.storage ? { storageDir: values.storage } : undefined);
 
   try {
@@ -138,6 +157,15 @@ async function cliRemove(args: string[]): Promise<void> {
   const version = positionals[0];
   if (!version) {
     console.error('Error: version argument is required');
+    console.error('Usage: vector checkpoint remove <version>');
+    process.exit(1);
+  }
+
+  if (!isValidCheckpointVersion(version)) {
+    console.error(`Error: invalid version ${JSON.stringify(version)}.`);
+    console.error(
+      'Version must be 1-64 characters [A-Za-z0-9._-], start with a letter or digit, and not contain "..".'
+    );
     console.error('Usage: vector checkpoint remove <version>');
     process.exit(1);
   }

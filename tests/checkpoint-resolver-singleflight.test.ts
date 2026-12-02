@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'bun:test';
+import { sha256Hex } from '../src/checkpoint/artifacts/hasher';
 import { CheckpointResolver } from '../src/checkpoint/resolver';
 import type { CheckpointManifest } from '../src/checkpoint/types';
 
@@ -18,7 +19,7 @@ describe('CheckpointResolver single-flight', () => {
       entrypoint: 'checkpoint.js',
       routes: [],
       assets: [],
-      bundleHash: 'hash',
+      bundleHash: sha256Hex(new TextEncoder().encode('checkpoint')),
       bundleSize: 1,
     };
 

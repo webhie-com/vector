@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
 import { existsSync, promises as fs } from 'node:fs';
 import { join } from 'node:path';
+import { sha256Hex } from '../src/checkpoint/artifacts/hasher';
 import { CheckpointForwarder } from '../src/checkpoint/forwarder';
 import { CheckpointGateway } from '../src/checkpoint/gateway';
 import { CheckpointManager } from '../src/checkpoint/manager';
@@ -62,8 +63,8 @@ process.on('SIGTERM', () => { server.stop(); process.exit(0); });
       { method: 'POST', path: '/api/echo' },
     ],
     assets: [],
-    bundleHash: 'test-hash',
-    bundleSize: checkpointCode.length,
+    bundleHash: sha256Hex(new TextEncoder().encode(checkpointCode)),
+    bundleSize: Buffer.byteLength(checkpointCode),
   };
 
   await fs.writeFile(join(versionDir, 'manifest.json'), JSON.stringify(manifest, null, 2), 'utf-8');
@@ -224,5 +225,19 @@ describe('CheckpointGateway Integration', () => {
     expect(response!.status).toBe(404);
     const body = await response!.json();
     expect(body.error).toBe(true);
+  });
+
+  it('returns 400 for an invalid checkpoint version header before any FS access', async () => {
+    const response = await gateway.handle(
+      new Request('http://localhost/api/data', {
+        headers: { 'x-vector-checkpoint-version': '../x' },
+      })
+    );
+
+    expect(response).not.toBeNull();
+    expect(response!.status).toBe(400);
+    const body = await response!.json();
+    expect(body.message).toBe('Invalid checkpoint version');
+    expect(processManager.getRunningVersions()).toHaveLength(0);
   });
 });

@@ -1,9 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
 import { existsSync, promises as fs } from 'node:fs';
 import { join } from 'node:path';
+import { sha256Hex } from '../src/checkpoint/artifacts/hasher';
 import { CheckpointManager } from '../src/checkpoint/manager';
 import { CheckpointProcessManager } from '../src/checkpoint/process-manager';
-import { CheckpointResolver, CheckpointUnknownVersionError } from '../src/checkpoint/resolver';
+import {
+  CheckpointInvalidVersionError,
+  CheckpointResolver,
+  CheckpointUnknownVersionError,
+} from '../src/checkpoint/resolver';
 import type { CheckpointManifest } from '../src/checkpoint/types';
 
 const TEST_STORAGE_DIR = join(process.cwd(), '.vector/test-resolver');
@@ -50,8 +55,8 @@ process.on('SIGTERM', () => { server.stop(); process.exit(0); });
     entrypoint: 'checkpoint.js',
     routes: [],
     assets: [],
-    bundleHash: 'test',
-    bundleSize: checkpointCode.length,
+    bundleHash: sha256Hex(new TextEncoder().encode(checkpointCode)),
+    bundleSize: Buffer.byteLength(checkpointCode),
   };
   await fs.writeFile(join(versionDir, 'manifest.json'), JSON.stringify(manifest), 'utf-8');
   return manifest;
@@ -117,6 +122,50 @@ describe('CheckpointResolver', () => {
         })
       )
     ).rejects.toThrow(CheckpointUnknownVersionError);
+  });
+
+  it('rejects an invalid version header with CheckpointInvalidVersionError before any FS access', async () => {
+    let readManifestCalls = 0;
+    const countingManager = {
+      async readManifest() {
+        readManifestCalls += 1;
+        throw new Error('FS should not be reached');
+      },
+      getStorageDir: () => TEST_STORAGE_DIR,
+    } as any;
+    const testResolver = new CheckpointResolver(countingManager, processManager);
+
+    for (const headerValue of ['../x', 'a/b', "it's", 'x'.repeat(65)]) {
+      await expect(
+        testResolver.resolve(
+          new Request('http://localhost/test', {
+            headers: { 'x-vector-checkpoint-version': headerValue },
+          })
+        )
+      ).rejects.toThrow(CheckpointInvalidVersionError);
+    }
+    expect(readManifestCalls).toBe(0);
+  });
+
+  it('treats a manifest version mismatch as unknown version without spawning', async () => {
+    const fake = createFakeProcessManager();
+    fake.spawnError = null;
+    const mismatchedManager = {
+      async readManifest(): Promise<CheckpointManifest> {
+        return { version: 'v1', entrypoint: 'checkpoint.js', assets: [] } as CheckpointManifest;
+      },
+      getStorageDir: () => TEST_STORAGE_DIR,
+    } as any;
+    const testResolver = new CheckpointResolver(mismatchedManager, fake as any);
+
+    await expect(
+      testResolver.resolve(
+        new Request('http://localhost/test', {
+          headers: { 'x-vector-checkpoint-version': 'V1' },
+        })
+      )
+    ).rejects.toThrow(CheckpointUnknownVersionError);
+    expect(fake.spawnCount).toBe(0);
   });
 
   it('can route different requests to different versions via header', async () => {

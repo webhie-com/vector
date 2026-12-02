@@ -5,6 +5,7 @@ import { CheckpointArtifactMaterializer } from './artifacts/materializer';
 import { monitorCheckpointStdout } from './ipc';
 import { resolveCheckpointSocketPath } from './socket-path';
 import type { CheckpointManifest } from './types';
+import { assertValidCheckpointVersion, isSafeCheckpointEntrypoint } from './version';
 
 export interface SpawnedCheckpoint {
   version: string;
@@ -31,6 +32,7 @@ export class CheckpointProcessManager {
   private lastUsedAt: Map<string, number> = new Map();
   private stoppedPids: Set<number> = new Set();
   private materializer: CheckpointArtifactMaterializer;
+  private bundleIntegrityCache = new Map<string, { size: number; mtimeMs: number; hash: string }>();
 
   constructor(options: number | CheckpointProcessManagerOptions = DEFAULT_READY_TIMEOUT_MS) {
     if (typeof options === 'number') {
@@ -67,6 +69,12 @@ export class CheckpointProcessManager {
   }
 
   private async doSpawn(manifest: CheckpointManifest, storageDir: string): Promise<SpawnedCheckpoint> {
+    assertValidCheckpointVersion(manifest.version);
+
+    if (typeof manifest.entrypoint !== 'string' || !isSafeCheckpointEntrypoint(manifest.entrypoint)) {
+      throw new Error(`Invalid checkpoint entrypoint for ${manifest.version}: ${JSON.stringify(manifest.entrypoint)}`);
+    }
+
     const versionDir = join(storageDir, manifest.version);
     const bundlePath = join(versionDir, manifest.entrypoint);
     const socketPath = resolveCheckpointSocketPath(storageDir, manifest.version);
@@ -74,6 +82,8 @@ export class CheckpointProcessManager {
     if (!existsSync(bundlePath)) {
       throw new Error(`Checkpoint bundle not found: ${bundlePath}`);
     }
+
+    await this.verifyBundleIntegrity(bundlePath, manifest);
 
     // Materialize declared assets into the checkpoint version directory before boot.
     await this.materializer.materialize(manifest, storageDir);
@@ -223,6 +233,38 @@ export class CheckpointProcessManager {
     }
 
     this.idleTimers.set(version, timer);
+  }
+
+  /**
+   * Stream-hash the bundle (sha256) and compare against the manifest's
+   * `bundleHash`/`bundleSize` before any process is started. Results are cached
+   * per `(path, size, mtimeMs)`.
+   *
+   * Threat model: this detects accidental corruption and partial writes on disk.
+   * It is NOT a defense against an attacker who can rewrite `manifest.json`
+   * alongside the bundle (manifest signing is out of scope).
+   */
+  private async verifyBundleIntegrity(bundlePath: string, manifest: CheckpointManifest): Promise<void> {
+    const stat = await fs.stat(bundlePath);
+
+    if (manifest.bundleSize !== stat.size) {
+      throw new Error(`Checkpoint bundle hash mismatch for ${manifest.version}`);
+    }
+
+    const cached = this.bundleIntegrityCache.get(bundlePath);
+    let hash = cached?.hash;
+    if (!cached || cached.size !== stat.size || cached.mtimeMs !== stat.mtimeMs) {
+      const hasher = new Bun.CryptoHasher('sha256');
+      for await (const chunk of Bun.file(bundlePath).stream()) {
+        hasher.update(chunk);
+      }
+      hash = hasher.digest('hex');
+      this.bundleIntegrityCache.set(bundlePath, { size: stat.size, mtimeMs: stat.mtimeMs, hash });
+    }
+
+    if (hash !== manifest.bundleHash) {
+      throw new Error(`Checkpoint bundle hash mismatch for ${manifest.version}`);
+    }
   }
 
   private async handleIdleCheck(version: string): Promise<void> {
