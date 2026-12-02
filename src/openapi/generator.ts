@@ -7,6 +7,7 @@ import type {
   StandardJSONSchemaCapable,
 } from '../types';
 import { AuthKind, HttpAuthScheme, OpenApiSecuritySchemeType } from '../types';
+import { type ComponentRegistry, createComponentRegistry, normalizeConvertedSchema } from './schema-normalize';
 
 type JsonSchema = Record<string, unknown>;
 
@@ -324,19 +325,34 @@ function getResponseDescription(status: string): string {
 
 function convertInputSchema(
   routePath: string,
+  hint: string,
   inputSchema: unknown,
   target: string,
+  registry: ComponentRegistry,
   warnings: string[]
 ): JsonSchema | null {
   if (!isJSONSchemaCapable(inputSchema)) {
     const fallback = buildFallbackJSONSchema(inputSchema);
-    return isEmptyObjectSchema(fallback) ? null : fallback;
+    return isEmptyObjectSchema(fallback)
+      ? null
+      : normalizeConvertedSchema(fallback, { registry, hint, target, warnings });
   }
 
   try {
-    return inputSchema['~standard'].jsonSchema.input({ target });
+    const converted = inputSchema['~standard'].jsonSchema.input({ target });
+    return normalizeConvertedSchema(converted, { registry, hint, target, warnings });
   } catch (error) {
-    const alternate = tryAlternateTargetConversion(inputSchema, 'input', target, error, routePath, undefined, warnings);
+    const alternate = tryAlternateTargetConversion(
+      inputSchema,
+      'input',
+      target,
+      error,
+      routePath,
+      undefined,
+      registry,
+      hint,
+      warnings
+    );
     if (alternate) {
       return alternate;
     }
@@ -347,24 +363,31 @@ function convertInputSchema(
       }. Falling back to a permissive JSON Schema.`
     );
     const fallback = buildFallbackJSONSchema(inputSchema);
-    return isEmptyObjectSchema(fallback) ? null : fallback;
+    return isEmptyObjectSchema(fallback)
+      ? null
+      : normalizeConvertedSchema(fallback, { registry, hint, target, warnings });
   }
 }
 
 function convertOutputSchema(
   routePath: string,
   statusCode: string,
+  hint: string,
   outputSchema: unknown,
   target: string,
+  registry: ComponentRegistry,
   warnings: string[]
 ): JsonSchema | null {
   if (!isJSONSchemaCapable(outputSchema)) {
     const fallback = buildFallbackJSONSchema(outputSchema);
-    return isEmptyObjectSchema(fallback) ? null : fallback;
+    return isEmptyObjectSchema(fallback)
+      ? null
+      : normalizeConvertedSchema(fallback, { registry, hint, target, warnings });
   }
 
   try {
-    return outputSchema['~standard'].jsonSchema.output({ target });
+    const converted = outputSchema['~standard'].jsonSchema.output({ target });
+    return normalizeConvertedSchema(converted, { registry, hint, target, warnings });
   } catch (error) {
     const alternate = tryAlternateTargetConversion(
       outputSchema,
@@ -373,6 +396,8 @@ function convertOutputSchema(
       error,
       routePath,
       statusCode,
+      registry,
+      hint,
       warnings
     );
     if (alternate) {
@@ -384,7 +409,7 @@ function convertOutputSchema(
         error instanceof Error ? error.message : String(error)
       }. Falling back to a permissive JSON Schema.`
     );
-    return buildFallbackJSONSchema(outputSchema);
+    return normalizeConvertedSchema(buildFallbackJSONSchema(outputSchema), { registry, hint, target, warnings });
   }
 }
 
@@ -403,6 +428,8 @@ function tryAlternateTargetConversion(
   originalError: unknown,
   routePath: string,
   statusCode: string | undefined,
+  registry: ComponentRegistry,
+  hint: string,
   warnings: string[]
 ): JsonSchema | null {
   if (!isJSONSchemaCapable(schema)) {
@@ -427,7 +454,7 @@ function tryAlternateTargetConversion(
         ? `[OpenAPI] ${routePath} converter does not support openapi-3.0 target; using draft-07 conversion output.`
         : `[OpenAPI] ${routePath} (${statusCode}) converter does not support openapi-3.0 target; using draft-07 conversion output.`
     );
-    return converted;
+    return normalizeConvertedSchema(converted, { registry, hint, target, warnings });
   } catch {
     return null;
   }
@@ -460,7 +487,8 @@ function getSchemaKind(def: Record<string, unknown> | null): string | null {
 function pickSchemaChild(def: Record<string, unknown>): unknown {
   const candidates = ['innerType', 'schema', 'type', 'out', 'in', 'left', 'right', 'wrapped', 'element'];
   for (const key of candidates) {
-    if (key in def) return (def as Record<string, unknown>)[key];
+    const value = (def as Record<string, unknown>)[key];
+    if (isRecord(value)) return value;
   }
   return undefined;
 }
@@ -667,7 +695,8 @@ function buildIntrospectedFallbackJSONSchema(schema: unknown, seen: WeakSet<obje
   }
 
   if (lower.includes('literal')) {
-    const value = (def as Record<string, any>).value;
+    const defValue = (def as Record<string, any>).value;
+    const value = defValue === undefined ? (def as Record<string, any>).literal : defValue;
     if (value === undefined) return {};
     const valueType = value === null ? 'null' : typeof value;
     if (valueType === 'string' || valueType === 'number' || valueType === 'boolean' || valueType === 'null') {
@@ -779,8 +808,10 @@ function addStructuredInputToOperation(operation: Record<string, any>, inputJSON
 function addOutputSchemasToOperation(
   operation: Record<string, any>,
   routePath: string,
+  operationId: string,
   routeSchema: RouteSchemaDefinition,
   target: string,
+  registry: ComponentRegistry,
   warnings: string[]
 ): void {
   const output = routeSchema.output;
@@ -796,7 +827,15 @@ function addOutputSchemasToOperation(
 
   // Single output schema shorthand: schema.output = SomeSchema (defaults to 200)
   if (typeof output === 'object' && output !== null && '~standard' in output) {
-    const outputSchema = convertOutputSchema(routePath, '200', output, target, warnings);
+    const outputSchema = convertOutputSchema(
+      routePath,
+      '200',
+      `${operationId}_200`,
+      output,
+      target,
+      registry,
+      warnings
+    );
 
     if (outputSchema) {
       responses['200'] = {
@@ -813,7 +852,15 @@ function addOutputSchemasToOperation(
   } else {
     for (const [statusCode, schema] of Object.entries(output as Record<string, unknown>)) {
       const status = String(statusCode);
-      const outputSchema = convertOutputSchema(routePath, status, schema, target, warnings);
+      const outputSchema = convertOutputSchema(
+        routePath,
+        status,
+        `${operationId}_${status}`,
+        schema,
+        target,
+        registry,
+        warnings
+      );
       const description = getResponseDescription(status);
 
       if (outputSchema && !isNoBodyResponseStatus(status)) {
@@ -846,6 +893,7 @@ export function generateOpenAPIDocument(
 ): OpenAPIGenerationResult {
   const warnings: string[] = [];
   const paths: Record<string, Record<string, unknown>> = {};
+  const registry = createComponentRegistry();
   const defaultAuthKind = AuthKind.HttpBearer;
   const usedAuthKinds = new Set<AuthKind>();
 
@@ -857,8 +905,9 @@ export function generateOpenAPIDocument(
     if (method === 'options') continue;
 
     const openapiPath = toOpenAPIPath(route.path);
+    const operationId = createOperationId(method, openapiPath);
     const operation: Record<string, any> = {
-      operationId: createOperationId(method, openapiPath),
+      operationId,
       tags: [route.options.schema?.tag || inferTagFromPath(route.path)],
     };
     if (typeof route.options.schema?.summary === 'string' && route.options.schema.summary.trim()) {
@@ -883,7 +932,14 @@ export function generateOpenAPIDocument(
       operation.security = [{ [securitySchemeName]: [] }];
     }
 
-    const inputJSONSchema = convertInputSchema(route.path, route.options.schema?.input, options.target, warnings);
+    const inputJSONSchema = convertInputSchema(
+      route.path,
+      `${operationId}_input`,
+      route.options.schema?.input,
+      options.target,
+      registry,
+      warnings
+    );
 
     if (inputJSONSchema) {
       if (!operation.summary && typeof inputJSONSchema.title === 'string' && inputJSONSchema.title.trim()) {
@@ -900,7 +956,15 @@ export function generateOpenAPIDocument(
     }
     addMissingPathParameters(operation, route.path);
 
-    addOutputSchemasToOperation(operation, route.path, route.options.schema || {}, options.target, warnings);
+    addOutputSchemasToOperation(
+      operation,
+      route.path,
+      operationId,
+      route.options.schema || {},
+      options.target,
+      registry,
+      warnings
+    );
     if (!operation.summary || !operation.description) {
       const responseEntries = Object.values(operation.responses || {}) as any[];
       for (const response of responseEntries) {
@@ -935,15 +999,22 @@ export function generateOpenAPIDocument(
     },
     paths,
   };
-  if (usedAuthKinds.size > 0) {
-    const securitySchemes: Record<string, OpenAPISecurityScheme> = {};
-    for (const authKind of usedAuthKinds) {
-      const name = resolveSecuritySchemeName(authKind, options.auth);
-      securitySchemes[name] = resolveSecurityScheme(authKind, options.auth);
+  const schemas = registry.getSchemas();
+  const hasSchemas = Object.keys(schemas).length > 0;
+  if (usedAuthKinds.size > 0 || hasSchemas) {
+    const components: Record<string, unknown> = {};
+    if (usedAuthKinds.size > 0) {
+      const securitySchemes: Record<string, OpenAPISecurityScheme> = {};
+      for (const authKind of usedAuthKinds) {
+        const name = resolveSecuritySchemeName(authKind, options.auth);
+        securitySchemes[name] = resolveSecurityScheme(authKind, options.auth);
+      }
+      components.securitySchemes = securitySchemes;
     }
-    document.components = {
-      securitySchemes,
-    };
+    if (hasSchemas) {
+      components.schemas = schemas;
+    }
+    document.components = components;
   }
 
   return {
