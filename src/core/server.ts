@@ -12,6 +12,7 @@ import type {
   VectorTypes,
 } from '../types';
 import { type CorsConfig, cors } from '../utils/cors';
+import { resolveDevelopmentMode } from '../utils/environment';
 import type { VectorRouter } from './router';
 
 interface NormalizedOpenAPIConfig {
@@ -224,6 +225,10 @@ export class VectorServer<TTypes extends VectorTypes = DefaultVectorTypes> {
     this.config = config;
     this.openapiConfig = this.normalizeOpenAPIConfig(config.openapi, config.development);
 
+    if (this.openapiConfig.enabled && config.development !== true) {
+      console.warn('[vector] OpenAPI is enabled outside development; /openapi.json is public');
+    }
+
     if (config.cors) {
       const opts = this.normalizeCorsOptions(config.cors);
       const { preflight, corsify } = cors(opts);
@@ -260,8 +265,7 @@ export class VectorServer<TTypes extends VectorTypes = DefaultVectorTypes> {
     openapi: OpenAPIOptions | boolean | undefined,
     development: boolean | undefined
   ): NormalizedOpenAPIConfig {
-    const isDev = development !== false && process.env.NODE_ENV !== 'production';
-    const defaultEnabled = isDev;
+    const defaultEnabled = resolveDevelopmentMode(development);
 
     if (openapi === false) {
       return {
@@ -313,9 +317,7 @@ export class VectorServer<TTypes extends VectorTypes = DefaultVectorTypes> {
   }
 
   private shouldLogOpenAPIConversionWarnings(): boolean {
-    const nodeEnv = process.env.NODE_ENV;
-    const isDevelopment = this.config.development !== false && nodeEnv !== 'production';
-    if (!isDevelopment) {
+    if (!resolveDevelopmentMode(this.config.development)) {
       return false;
     }
 

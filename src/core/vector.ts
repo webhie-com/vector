@@ -132,6 +132,18 @@ export class Vector<TTypes extends VectorTypes = DefaultVectorTypes> {
       await this.discoverRoutes();
     }
 
+    // Fail fast on misconfiguration instead of returning a per-request 401 for every auth route.
+    // Routes registered on the router after startup keep the per-request 401 fallback.
+    if (!this.authManager.hasProtectedHandler()) {
+      for (const route of this.router.getRouteDefinitions()) {
+        if (route.options.auth) {
+          throw new Error(
+            `Route ${route.method} ${route.path} has auth enabled but no auth handler is configured (vector.config.ts → auth)`
+          );
+        }
+      }
+    }
+
     this.server = new VectorServer<TTypes>(this.router, this.config);
     const bunServer = await this.server.start();
     if (this.config.checkpoint && this.config.checkpoint.enabled !== false) {

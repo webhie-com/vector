@@ -917,4 +917,51 @@ describe('OpenAPI server endpoints', () => {
 
     expect(() => (server as any).validateReservedOpenAPIPaths()).toThrow(/reserved path conflict/i);
   });
+
+  it('is disabled by default when development is undefined and NODE_ENV unset', () => {
+    const previousNodeEnv = process.env.NODE_ENV;
+    delete process.env.NODE_ENV;
+
+    try {
+      const router = makeRouter();
+      router.route({ method: 'GET', path: '/health', expose: true }, async () => ({ ok: true }));
+
+      const server = new VectorServer(router, {});
+
+      expect((server as any).openapiConfig.enabled).toBe(false);
+      expect((server as any).tryHandleOpenAPIRequest(new Request('http://localhost/openapi.json'))).toBeNull();
+    } finally {
+      if (previousNodeEnv === undefined) {
+        delete process.env.NODE_ENV;
+      } else {
+        process.env.NODE_ENV = previousNodeEnv;
+      }
+    }
+  });
+
+  it('warns when enabled outside development and stays silent with development: true', () => {
+    const router = makeRouter();
+    router.route({ method: 'GET', path: '/health', expose: true }, async () => ({ ok: true }));
+
+    const originalWarn = console.warn;
+    const warnCalls: string[] = [];
+    console.warn = (...args: any[]) => {
+      warnCalls.push(args.map((arg) => String(arg)).join(' '));
+    };
+
+    try {
+      const forced = new VectorServer(router, { openapi: true });
+      expect((forced as any).openapiConfig.enabled).toBe(true);
+      expect(warnCalls).toEqual(['[vector] OpenAPI is enabled outside development; /openapi.json is public']);
+
+      new VectorServer(router, { openapi: { enabled: true } });
+      expect(warnCalls.length).toBe(2);
+
+      new VectorServer(router, { development: true, openapi: { enabled: true } });
+      new VectorServer(router, { development: true });
+      expect(warnCalls.length).toBe(2);
+    } finally {
+      console.warn = originalWarn;
+    }
+  });
 });

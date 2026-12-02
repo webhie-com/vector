@@ -2,6 +2,13 @@ import { describe, expect, it } from 'bun:test';
 import { AuthManager } from '../src/auth/protected';
 import { CacheManager } from '../src/cache/manager';
 import { VectorRouter } from '../src/core/router';
+import {
+  AuthenticationError,
+  ConfigurationError,
+  RouteNotFoundError,
+  ServerError,
+  ValidationError,
+} from '../src/errors';
 import { createResponse } from '../src/http';
 import { MiddlewareManager } from '../src/middleware/manager';
 import { AuthKind, type StandardSchemaV1 } from '../src/types';
@@ -2005,6 +2012,7 @@ describe('Router — response customization', () => {
 describe('Router — error handling', () => {
   it('returns 500 when handler throws an Error', async () => {
     const { router } = makeRouter();
+    router.setDevelopmentMode(true);
 
     router.route({ method: 'GET', path: '/boom', expose: true }, async () => {
       throw new Error('something broke');
@@ -2015,6 +2023,140 @@ describe('Router — error handling', () => {
 
     const body = await res.json();
     expect(body.message).toContain('something broke');
+  });
+
+  it('redacts 500 handler messages outside development and logs the original error', async () => {
+    const { router } = makeRouter();
+    router.setDevelopmentMode(false);
+
+    const originalError = new Error('connect ECONNREFUSED postgres://admin:hunter2@db:5432');
+    router.route({ method: 'GET', path: '/boom-prod', expose: true }, async () => {
+      throw originalError;
+    });
+
+    const originalConsoleError = console.error;
+    const errorCalls: unknown[][] = [];
+    console.error = (...args: unknown[]) => {
+      errorCalls.push(args);
+    };
+
+    try {
+      const res = await router.handle(new Request('http://localhost/boom-prod'));
+      expect(res.status).toBe(500);
+
+      const body = await res.json();
+      expect(body.error).toBe(true);
+      expect(body.message).toBe('Internal Server Error');
+      expect(body.statusCode).toBe(500);
+      expect(typeof body.timestamp).toBe('string');
+    } finally {
+      console.error = originalConsoleError;
+    }
+
+    expect(errorCalls.length).toBeGreaterThan(0);
+    expect(errorCalls[0]).toContain(originalError);
+  });
+
+  it('redacts 401 auth messages outside development and keeps them in development', async () => {
+    const { router, auth } = makeRouter();
+    auth.setProtectedHandler(async () => {
+      throw new Error('bad sig');
+    });
+
+    router.route({ method: 'GET', path: '/protected-prod', expose: true, auth: true }, async () => ({ ok: true }));
+
+    router.setDevelopmentMode(false);
+    const productionRes = await router.handle(new Request('http://localhost/protected-prod'));
+    expect(productionRes.status).toBe(401);
+    expect((await productionRes.json()).message).toBe('Unauthorized');
+
+    router.setDevelopmentMode(true);
+    const developmentRes = await router.handle(new Request('http://localhost/protected-prod'));
+    expect(developmentRes.status).toBe(401);
+    expect((await developmentRes.json()).message).toContain('bad sig');
+  });
+
+  it('omits raw validation issues outside development and includes them in development', async () => {
+    const { router } = makeRouter();
+
+    const input = standardSchema(async () => ({
+      issues: [{ message: 'Email is required', path: ['body', 'email'], code: 'required' }],
+    }));
+
+    router.route({ method: 'POST', path: '/validate-raw', expose: true, schema: { input } }, async () => ({
+      ok: true,
+    }));
+
+    router.setDevelopmentMode(false);
+    const productionBody = await (
+      await router.handle(jsonRequest('http://localhost/validate-raw', 'POST', { email: '' }))
+    ).json();
+    expect(productionBody.status).toBeUndefined();
+    expect(productionBody.issues[0].raw).toBeUndefined();
+
+    router.setDevelopmentMode(true);
+    const developmentBody = await (
+      await router.handle(jsonRequest('http://localhost/validate-raw', 'POST', { email: '' }))
+    ).json();
+    expect(developmentBody.issues[0].raw).toEqual({
+      message: 'Email is required',
+      path: ['body', 'email'],
+      code: 'required',
+    });
+  });
+
+  it('maps public VectorError classes to their status codes and messages', async () => {
+    const { router } = makeRouter();
+    router.setDevelopmentMode(false);
+
+    const cases: Array<{ error: Error; status: number; message: string }> = [
+      { error: new AuthenticationError('nope'), status: 401, message: 'nope' },
+      { error: new ValidationError('x'), status: 400, message: 'x' },
+      { error: new RouteNotFoundError('/ghost'), status: 404, message: 'Route not found: /ghost' },
+    ];
+
+    for (const [index, { error, status, message }] of cases.entries()) {
+      router.route({ method: 'GET', path: `/vector-error-${index}`, expose: true }, async () => {
+        throw error;
+      });
+
+      const res = await router.handle(new Request(`http://localhost/vector-error-${index}`));
+      expect(res.status).toBe(status);
+
+      const body = await res.json();
+      expect(body.error).toBe(true);
+      expect(body.message).toBe(message);
+      expect(body.statusCode).toBe(status);
+    }
+  });
+
+  it('redacts 5xx VectorError messages outside development and keeps them in development', async () => {
+    const { router } = makeRouter();
+
+    router.route({ method: 'GET', path: '/server-error', expose: true }, async () => {
+      throw new ServerError('secret internals');
+    });
+    router.route({ method: 'GET', path: '/config-error', expose: true }, async () => {
+      throw new ConfigurationError('missing DATABASE_URL');
+    });
+
+    router.setDevelopmentMode(false);
+    const serverRes = await router.handle(new Request('http://localhost/server-error'));
+    expect(serverRes.status).toBe(500);
+    expect((await serverRes.json()).message).toBe('Internal Server Error');
+
+    const configRes = await router.handle(new Request('http://localhost/config-error'));
+    expect(configRes.status).toBe(500);
+    expect((await configRes.json()).message).toBe('Internal Server Error');
+
+    router.setDevelopmentMode(true);
+    const devServerRes = await router.handle(new Request('http://localhost/server-error'));
+    expect(devServerRes.status).toBe(500);
+    expect((await devServerRes.json()).message).toBe('secret internals');
+
+    const devConfigRes = await router.handle(new Request('http://localhost/config-error'));
+    expect(devConfigRes.status).toBe(500);
+    expect((await devConfigRes.json()).message).toBe('missing DATABASE_URL');
   });
 
   it('applies finally middleware and CORS when handler throws an Error', async () => {
