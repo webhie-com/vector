@@ -13,11 +13,12 @@ async function cleanup() {
   }
 }
 
-async function createTestCheckpoint(
+export async function createTestCheckpoint(
   version: string,
-  options: { includeAsset?: boolean } = {}
+  options: { includeAsset?: boolean; readyProtocol?: number; storageDir?: string } = {}
 ): Promise<CheckpointManifest> {
-  const versionDir = join(TEST_STORAGE_DIR, version);
+  const storageDir = options.storageDir ?? TEST_STORAGE_DIR;
+  const versionDir = join(storageDir, version);
   await fs.mkdir(versionDir, { recursive: true });
 
   // Create a minimal working checkpoint that listens on a Unix socket
@@ -68,6 +69,7 @@ process.on('SIGTERM', () => {
     assets,
     bundleHash: 'test-hash',
     bundleSize: checkpointCode.length,
+    readyProtocol: options.readyProtocol,
   };
 
   await fs.writeFile(join(versionDir, 'manifest.json'), JSON.stringify(manifest, null, 2), 'utf-8');

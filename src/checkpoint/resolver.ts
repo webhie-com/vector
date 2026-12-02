@@ -3,6 +3,23 @@ import type { CheckpointProcessManager } from './process-manager';
 
 const DEFAULT_VERSION_HEADER = 'x-vector-checkpoint-version';
 const FALLBACK_VERSION_HEADER = 'x-vector-checkpoint';
+const INITIAL_BACKOFF_MS = 1_000;
+const MAX_BACKOFF_MS = 60_000;
+
+export class CheckpointUnknownVersionError extends Error {
+  readonly version: string;
+  constructor(version: string) {
+    super(`Unknown checkpoint version "${version}"`);
+    this.name = 'CheckpointUnknownVersionError';
+    this.version = version;
+  }
+}
+
+interface StartFailureState {
+  attempts: number;
+  backoffMs: number;
+  until: number;
+}
 
 export interface CheckpointResolverOptions {
   versionHeader?: string;
@@ -16,6 +33,7 @@ export class CheckpointResolver {
   private cacheKeyOverride: boolean;
   private allowFallbackVersionHeader: boolean;
   private pendingVersionResolves: Map<string, Promise<string | null>> = new Map();
+  private startFailures: Map<string, StartFailureState> = new Map();
 
   constructor(
     manager: CheckpointManager,
@@ -84,19 +102,32 @@ export class CheckpointResolver {
         return socketPath;
       }
 
+      if (this.isBackingOff(version)) {
+        return null;
+      }
+
       const pendingResolve = (async (): Promise<string | null> => {
         try {
           const manifest = await this.manager.readManifest(version);
           const spawned = await this.processManager.spawn(manifest, this.manager.getStorageDir());
+          this.startFailures.delete(version);
           return spawned.socketPath;
-        } catch {
+        } catch (err) {
+          if (isNotFoundError(err)) {
+            throw new CheckpointUnknownVersionError(version);
+          }
+          this.recordStartFailure(version, err);
           return null;
         }
       })();
 
       this.pendingVersionResolves.set(version, pendingResolve);
-      const socketPath = await pendingResolve;
-      this.pendingVersionResolves.delete(version);
+      let socketPath: string | null;
+      try {
+        socketPath = await pendingResolve;
+      } finally {
+        this.pendingVersionResolves.delete(version);
+      }
 
       if (!socketPath) {
         return null;
@@ -111,6 +142,29 @@ export class CheckpointResolver {
   }
 
   /**
+   * Drop a stale running entry (e.g. after the child died) so the next
+   * request respawns it.
+   */
+  invalidate(version: string): void {
+    const running = this.processManager.getRunning(version);
+    this.processManager.invalidate(version, running?.pid ?? -1);
+  }
+
+  private isBackingOff(version: string): boolean {
+    const failure = this.startFailures.get(version);
+    return !!failure && Date.now() < failure.until;
+  }
+
+  private recordStartFailure(version: string, err: unknown): void {
+    const previous = this.startFailures.get(version);
+    const attempts = (previous?.attempts ?? 0) + 1;
+    const backoffMs = Math.min(INITIAL_BACKOFF_MS * 2 ** (attempts - 1), MAX_BACKOFF_MS);
+    this.startFailures.set(version, { attempts, backoffMs, until: Date.now() + backoffMs });
+    const message = err instanceof Error ? err.message : String(err);
+    console.error(`[Checkpoint] Failed to start version ${version}: ${message}`);
+  }
+
+  /**
    * Legacy no-op retained for compatibility with tests and existing integrations.
    */
   invalidateCache(): void {
@@ -121,4 +175,8 @@ export class CheckpointResolver {
 function normalizeHeaderName(value: string): string {
   const normalized = value.trim().toLowerCase();
   return normalized.length > 0 ? normalized : DEFAULT_VERSION_HEADER;
+}
+
+function isNotFoundError(err: unknown): boolean {
+  return !!err && typeof err === 'object' && (err as { code?: unknown }).code === 'ENOENT';
 }

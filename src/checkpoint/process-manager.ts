@@ -1,7 +1,8 @@
+import { randomUUID } from 'node:crypto';
 import { existsSync, promises as fs, unlinkSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { CheckpointArtifactMaterializer } from './artifacts/materializer';
-import { waitForReady } from './ipc';
+import { monitorCheckpointStdout } from './ipc';
 import { resolveCheckpointSocketPath } from './socket-path';
 import type { CheckpointManifest } from './types';
 
@@ -28,6 +29,7 @@ export class CheckpointProcessManager {
   private idleTimeoutMs: number;
   private idleTimers: Map<string, ReturnType<typeof setTimeout>> = new Map();
   private lastUsedAt: Map<string, number> = new Map();
+  private stoppedPids: Set<number> = new Set();
   private materializer: CheckpointArtifactMaterializer;
 
   constructor(options: number | CheckpointProcessManagerOptions = DEFAULT_READY_TIMEOUT_MS) {
@@ -82,11 +84,13 @@ export class CheckpointProcessManager {
     // Clean up stale socket file if it exists
     this.tryUnlinkSocket(socketPath);
 
+    const readyNonce = randomUUID();
     const proc = Bun.spawn(['bun', 'run', bundlePath], {
       env: {
         ...process.env,
         VECTOR_CHECKPOINT_SOCKET: socketPath,
         VECTOR_CHECKPOINT_VERSION: manifest.version,
+        VECTOR_CHECKPOINT_READY_NONCE: readyNonce,
       },
       stdout: 'pipe',
       stderr: 'inherit',
@@ -94,14 +98,20 @@ export class CheckpointProcessManager {
 
     // Guard against null stdout (shouldn't happen with stdout: 'pipe' but be safe)
     if (!proc.stdout) {
-      proc.kill('SIGTERM');
+      await this.terminate(proc, socketPath);
       throw new Error(`Checkpoint process for ${manifest.version} did not provide stdout`);
     }
 
+    const monitor = monitorCheckpointStdout(proc.stdout as ReadableStream<Uint8Array>, {
+      version: manifest.version,
+      nonce: readyNonce,
+      legacyReady: manifest.readyProtocol !== 2,
+      timeoutMs: this.readyTimeoutMs,
+    });
     try {
-      await waitForReady(proc.stdout as ReadableStream<Uint8Array>, this.readyTimeoutMs);
+      await monitor.ready;
     } catch (err) {
-      proc.kill('SIGTERM');
+      await this.terminate(proc, socketPath);
       throw err;
     }
 
@@ -115,7 +125,31 @@ export class CheckpointProcessManager {
     this.running.set(manifest.version, spawned);
     this.lastUsedAt.set(manifest.version, Date.now());
     this.scheduleIdleCheck(manifest.version);
+
+    // Detect crashes (kill -9, OOM, ...): drop the entry so the next request respawns.
+    void proc.exited.then((code) => {
+      const intentional = this.stoppedPids.delete(proc.pid);
+      if (!intentional && this.running.get(manifest.version)?.process === proc) {
+        this.running.delete(manifest.version);
+        this.clearIdleTimer(manifest.version);
+        this.lastUsedAt.delete(manifest.version);
+        this.tryUnlinkSocket(socketPath);
+        console.error(`[CheckpointProcessManager] Checkpoint ${manifest.version} exited with code ${code}`);
+      }
+    });
+
     return spawned;
+  }
+
+  invalidate(version: string, pid: number): void {
+    const entry = this.running.get(version);
+    if (!entry || entry.pid !== pid) {
+      return;
+    }
+    this.running.delete(version);
+    this.clearIdleTimer(version);
+    this.lastUsedAt.delete(version);
+    this.tryUnlinkSocket(entry.socketPath);
   }
 
   markUsed(version: string): void {
@@ -132,26 +166,9 @@ export class CheckpointProcessManager {
     this.running.delete(version);
     this.clearIdleTimer(version);
     this.lastUsedAt.delete(version);
+    this.stoppedPids.add(snap.pid);
 
-    snap.process.kill('SIGTERM');
-
-    // Wait for exit with a timeout
-    const exited = await Promise.race([
-      snap.process.exited.then(() => true),
-      new Promise<false>((resolve) => setTimeout(() => resolve(false), STOP_TIMEOUT_MS)),
-    ]);
-
-    // Force kill if SIGTERM didn't work
-    if (!exited) {
-      try {
-        snap.process.kill('SIGKILL');
-        await snap.process.exited;
-      } catch {
-        // Process may have already exited between the check and SIGKILL
-      }
-    }
-
-    this.tryUnlinkSocket(snap.socketPath);
+    await this.terminate(snap.process, snap.socketPath);
   }
 
   async stopAll(): Promise<void> {
@@ -246,5 +263,32 @@ export class CheckpointProcessManager {
     } catch {
       // Ignore cleanup failures
     }
+  }
+
+  /**
+   * SIGTERM → wait STOP_TIMEOUT_MS → SIGKILL → await exit → unlink socket.
+   */
+  private async terminate(proc: ReturnType<typeof Bun.spawn>, socketPath: string): Promise<void> {
+    try {
+      proc.kill('SIGTERM');
+    } catch {
+      // Process may have already exited
+    }
+
+    const exited = await Promise.race([
+      proc.exited.then(() => true),
+      new Promise<false>((resolve) => setTimeout(() => resolve(false), STOP_TIMEOUT_MS)),
+    ]);
+
+    if (!exited) {
+      try {
+        proc.kill('SIGKILL');
+        await proc.exited;
+      } catch {
+        // Process may have already exited between the check and SIGKILL
+      }
+    }
+
+    this.tryUnlinkSocket(socketPath);
   }
 }

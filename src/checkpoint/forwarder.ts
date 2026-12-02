@@ -2,6 +2,17 @@ export const CHECKPOINT_CONTEXT_HEADER = 'x-vector-checkpoint-context';
 
 export type CheckpointContextPayload = Record<string, unknown>;
 
+const UNREACHABLE_CODES = new Set(['ECONNREFUSED', 'ENOENT']);
+
+export class CheckpointConnectionError extends Error {
+  readonly code: string;
+  constructor(code: string, message?: string) {
+    super(message ?? `Checkpoint socket unreachable: ${code}`);
+    this.name = 'CheckpointConnectionError';
+    this.code = code;
+  }
+}
+
 export class CheckpointForwarder {
   async forward(request: Request, socketPath: string, contextPayload?: CheckpointContextPayload): Promise<Response> {
     try {
@@ -25,6 +36,12 @@ export class CheckpointForwarder {
         headers: new Headers(response.headers),
       });
     } catch (error) {
+      const code = extractErrorCode(error);
+      if (code && UNREACHABLE_CODES.has(code)) {
+        // Surface unreachable-child errors to the gateway (which invalidates and
+        // retries/reports) instead of building a 503 here.
+        throw new CheckpointConnectionError(code);
+      }
       console.error('[CheckpointForwarder] Forward failed:', error);
       return new Response(JSON.stringify({ error: true, message: 'Checkpoint unavailable', statusCode: 503 }), {
         status: 503,
@@ -32,6 +49,19 @@ export class CheckpointForwarder {
       });
     }
   }
+}
+
+function extractErrorCode(error: unknown): string | null {
+  if (error && typeof error === 'object') {
+    const record = error as Record<string, unknown>;
+    for (const key of ['code', 'errno']) {
+      const value = record[key];
+      if (typeof value === 'string' && value.length > 0) {
+        return value;
+      }
+    }
+  }
+  return null;
 }
 
 function buildForwardHeaders(source: Headers, encodedContext: string | null): Headers {

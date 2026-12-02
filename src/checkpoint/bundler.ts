@@ -7,6 +7,23 @@ export interface BundleOptions {
   outputFile?: string;
 }
 
+function formatBuildErrors(err: unknown, fallbackFile: string): string {
+  const errors = (err as { errors?: unknown[] })?.errors;
+  if (Array.isArray(errors) && errors.length > 0) {
+    return errors
+      .map((entry) => {
+        const message = (entry as { message?: string })?.message ?? String(entry);
+        const position = (entry as { position?: { file?: string; line?: number; column?: number } })?.position;
+        const file = position?.file ?? fallbackFile;
+        const line = position?.line ?? '?';
+        const column = position?.column ?? '?';
+        return `${file}:${line}:${column} ${message}`;
+      })
+      .join('\n');
+  }
+  return (err as { message?: string })?.message ?? String(err);
+}
+
 export interface BundleResult {
   outputPath: string;
   hash: string;
@@ -17,14 +34,20 @@ export class CheckpointBundler {
   async bundle(options: BundleOptions): Promise<BundleResult> {
     const outfile = options.outputFile ?? 'checkpoint.js';
 
-    const result = await Bun.build({
-      entrypoints: [options.entrypointPath],
-      outdir: options.outputDir,
-      target: 'bun',
-      format: 'esm',
-      minify: true,
-      naming: { entry: outfile },
-    });
+    let result: Awaited<ReturnType<typeof Bun.build>>;
+    try {
+      result = await Bun.build({
+        entrypoints: [options.entrypointPath],
+        outdir: options.outputDir,
+        target: 'bun',
+        format: 'esm',
+        minify: true,
+        naming: { entry: outfile },
+      });
+    } catch (err) {
+      // Bun.build throws AggregateError("Bundle failed") with .errors[] on build errors.
+      throw new Error(`Checkpoint bundle failed:\n${formatBuildErrors(err, options.entrypointPath)}`, { cause: err });
+    }
 
     if (!result.success) {
       const messages = result.logs.map((l) => l.message ?? String(l)).join('\n');

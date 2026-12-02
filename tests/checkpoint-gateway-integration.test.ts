@@ -122,6 +122,28 @@ describe('CheckpointGateway Integration', () => {
     expect(capturedPayload).toEqual({ traceId: 'trace-123' });
   });
 
+  it('returns 503 with Retry-After when resolver reports the version unavailable', async () => {
+    const fakeResolver = {
+      resolve: async () => null,
+      getRequestedVersion: () => '1.0.0',
+      getCacheKeyOverrideValue: () => null,
+    };
+    const fakeForwarder = { forward: async () => new Response('ok', { status: 200 }) };
+    const testGateway = new CheckpointGateway(fakeResolver as any, fakeForwarder as any);
+
+    const response = await testGateway.handle(
+      new Request('http://localhost/api/data', {
+        headers: { 'x-vector-checkpoint-version': '1.0.0' },
+      })
+    );
+
+    expect(response).not.toBeNull();
+    expect(response!.status).toBe(503);
+    expect(response!.headers.get('retry-after')).toBe('1');
+    const body = await response!.json();
+    expect(body.message).toContain('unavailable');
+  });
+
   it('forwards request to requested checkpoint and auto-spawns if needed', async () => {
     await createTestCheckpoint(manager, '1.0.0');
     const response = await gateway.handle(
@@ -189,7 +211,7 @@ describe('CheckpointGateway Integration', () => {
     expect(response).toBeNull();
   });
 
-  it('returns 503 when requested header version does not exist', async () => {
+  it('returns 404 when requested header version does not exist', async () => {
     await createTestCheckpoint(manager, '1.0.0');
 
     const response = await gateway.handle(
@@ -199,7 +221,7 @@ describe('CheckpointGateway Integration', () => {
     );
 
     expect(response).not.toBeNull();
-    expect(response!.status).toBe(503);
+    expect(response!.status).toBe(404);
     const body = await response!.json();
     expect(body.error).toBe(true);
   });

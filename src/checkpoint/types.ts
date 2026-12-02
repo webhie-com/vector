@@ -15,6 +15,8 @@ export interface CheckpointManifest {
   checkpointArchiveHash?: string;
   checkpointArchiveSize?: number;
   checkpointArchiveCodec?: CheckpointCompressionCodec;
+  /** Handshake protocol version; 2 = nonce-based JSON READY on stdout. */
+  readyProtocol?: number;
 }
 
 export interface CheckpointRouteRecord {
