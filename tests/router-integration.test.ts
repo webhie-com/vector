@@ -189,6 +189,160 @@ describe('Router — request body parsing', () => {
     await router.handle(jsonRequest('http://localhost/raw', 'POST', { x: 1 }));
     expect(captured).toBeUndefined();
   });
+
+  it('parses +json and mixed-case JSON media types', async () => {
+    const { router } = makeRouter();
+    const seen: any = {};
+
+    router.route({ method: 'POST', path: '/media-types', expose: true }, async (req) => {
+      seen.content = req.content;
+      return { ok: true };
+    });
+
+    await router.handle(
+      new Request('http://localhost/media-types', {
+        method: 'POST',
+        headers: { 'content-type': 'application/vnd.api+json' },
+        body: JSON.stringify({ data: 'vnd' }),
+      })
+    );
+    expect(seen.content).toEqual({ data: 'vnd' });
+
+    await router.handle(
+      new Request('http://localhost/media-types', {
+        method: 'POST',
+        headers: { 'content-type': 'Application/JSON; charset=utf-8' },
+        body: JSON.stringify({ data: 'mixed' }),
+      })
+    );
+    expect(seen.content).toEqual({ data: 'mixed' });
+  });
+
+  it('returns 400 for malformed JSON without running the handler', async () => {
+    const { router } = makeRouter();
+    let handlerRan = false;
+
+    router.route({ method: 'POST', path: '/malformed-json', expose: true }, async () => {
+      handlerRan = true;
+      return { ok: true };
+    });
+
+    const response = await router.handle(
+      new Request('http://localhost/malformed-json', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: '{bad',
+      })
+    );
+
+    expect(response.status).toBe(400);
+    expect(await response.json()).toMatchObject({ message: 'Malformed JSON body', statusCode: 400 });
+    expect(handlerRan).toBe(false);
+  });
+
+  it('parses an empty JSON body as undefined content', async () => {
+    const { router } = makeRouter();
+    let seen: any = 'untouched';
+
+    router.route({ method: 'POST', path: '/empty-json', expose: true }, async (req) => {
+      seen = req.content;
+      return { ok: true };
+    });
+
+    const response = await router.handle(
+      new Request('http://localhost/empty-json', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: '',
+      })
+    );
+
+    expect(response.status).toBe(200);
+    expect(seen).toBeUndefined();
+  });
+
+  it('collects repeated urlencoded fields into arrays', async () => {
+    const { router } = makeRouter();
+    let captured: any;
+
+    router.route({ method: 'POST', path: '/form-repeats', expose: true }, async (req) => {
+      captured = req.content;
+      return { ok: true };
+    });
+
+    await router.handle(
+      new Request('http://localhost/form-repeats', {
+        method: 'POST',
+        headers: { 'content-type': 'application/x-www-form-urlencoded' },
+        body: 'a=1&a=2',
+      })
+    );
+
+    expect(captured).toEqual({ a: ['1', '2'] });
+  });
+
+  it('does not read unknown media type bodies, leaving the stream for the handler', async () => {
+    const { router } = makeRouter();
+    let seen: any = 'untouched';
+    let bodyBytes: number[] = [];
+
+    router.route({ method: 'POST', path: '/octet-unread', expose: true }, async (req) => {
+      seen = req.content;
+      bodyBytes = Array.from(new Uint8Array(await req.request.arrayBuffer()));
+      return { ok: true };
+    });
+
+    const response = await router.handle(
+      new Request('http://localhost/octet-unread', {
+        method: 'POST',
+        headers: { 'content-type': 'application/octet-stream' },
+        body: new Uint8Array([0, 255, 1, 2]),
+      })
+    );
+
+    expect(response.status).toBe(200);
+    expect(seen).toBeUndefined();
+    expect(bodyBytes).toEqual([0, 255, 1, 2]);
+  });
+
+  it('exposes prototype-named query keys as own properties', async () => {
+    const { router } = makeRouter();
+    let captured: any;
+
+    router.route({ method: 'GET', path: '/query-prototype', expose: true }, async (req) => {
+      captured = req.query;
+      return { ok: true };
+    });
+
+    await router.handle(new Request('http://localhost/query-prototype?constructor=a&toString=b&__proto__=c'));
+
+    expect(Object.getPrototypeOf(captured)).toBe(Object.prototype);
+    expect(Object.keys(captured).sort()).toEqual(['__proto__', 'constructor', 'toString']);
+    expect(Object.hasOwn(captured, '__proto__')).toBe(true);
+    expect(captured.constructor).toBe('a');
+    expect(captured.toString).toBe('b');
+    expect(captured.__proto__).toBe('c');
+  });
+
+  it('exposes prototype-named cookie names as own properties', async () => {
+    const { router } = makeRouter();
+    let captured: any;
+
+    router.route({ method: 'GET', path: '/cookie-prototype', expose: true }, async (req) => {
+      captured = req.cookies;
+      return { ok: true };
+    });
+
+    await router.handle(
+      new Request('http://localhost/cookie-prototype', { headers: { cookie: 'constructor=a; __proto__=c' } })
+    );
+
+    expect(Object.getPrototypeOf(captured)).toBe(Object.prototype);
+    expect(Object.keys(captured).sort()).toEqual(['__proto__', 'constructor']);
+    expect(Object.hasOwn(captured, '__proto__')).toBe(true);
+    expect(captured.constructor).toBe('a');
+    expect(captured.__proto__).toBe('c');
+  });
 });
 
 describe('Router — metadata handling', () => {
@@ -487,7 +641,9 @@ describe('Router — schema validation', () => {
 
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({ ok: true });
-    expect(validationCalls).toBe(1);
+    // Early validation succeeds, but the body is still parsed and the schema re-validated
+    // so an optional `body` cannot silently skip body reading.
+    expect(validationCalls).toBe(2);
     expect(bodyUsedBeforeHandler).toBe(false);
     expect(streamedBody).toBe('chunk-1chunk-2');
   });
@@ -558,6 +714,145 @@ describe('Router — schema validation', () => {
     expect(validationCalls).toBe(2);
     expect(bodyUsedBeforeHandler).toBe(false);
     expect(streamedBody).toBe('{"name":"alice"}');
+  });
+
+  it('parses chunked bodies for schemas that accept a missing body', async () => {
+    const { router } = makeRouter();
+    let validationCalls = 0;
+    let seenContent: any = 'untouched';
+    let seenValidated: any = 'untouched';
+
+    const input = standardSchema(async (value) => {
+      const payload = value as any;
+      validationCalls += 1;
+      if (payload.body !== undefined && typeof payload.body !== 'object') {
+        return { issues: [{ message: 'body must be an object', path: ['body'] }] };
+      }
+      return { value: payload };
+    });
+
+    router.route(
+      {
+        method: 'POST',
+        path: '/streaming-optional-body',
+        expose: true,
+        schema: { input },
+      },
+      async (req) => {
+        seenContent = req.content;
+        seenValidated = req.validatedInput?.body;
+        return { ok: true };
+      }
+    );
+
+    const response = await router.handle(
+      new Request('http://localhost/streaming-optional-body', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'transfer-encoding': 'chunked',
+        },
+        body: createChunkedTextBody(['{"name":"al', 'ice"}']),
+        duplex: 'half',
+      } as any)
+    );
+
+    expect(response.status).toBe(200);
+    expect(validationCalls).toBe(2);
+    expect(seenContent).toEqual({ name: 'alice' });
+    expect(seenValidated).toEqual({ name: 'alice' });
+  });
+
+  it('returns 422 without reading the chunked body when only non-body fields fail', async () => {
+    const { router } = makeRouter();
+    let validationCalls = 0;
+
+    const input = standardSchema(async (value) => {
+      const payload = value as any;
+      validationCalls += 1;
+      if (!payload.query?.token) {
+        return { issues: [{ message: 'token required', path: ['query', 'token'] }] };
+      }
+      return { value: payload };
+    });
+
+    let handlerRan = false;
+    router.route(
+      {
+        method: 'POST',
+        path: '/streaming-early-reject',
+        expose: true,
+        schema: { input },
+      },
+      async () => {
+        handlerRan = true;
+        return { ok: true };
+      }
+    );
+
+    const request = new Request('http://localhost/streaming-early-reject', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'transfer-encoding': 'chunked',
+      },
+      body: createChunkedTextBody(['{"name":"al', 'ice"}']),
+      duplex: 'half',
+    } as any);
+
+    const response = await router.handle(request);
+
+    expect(response.status).toBe(422);
+    expect(validationCalls).toBe(1);
+    expect(handlerRan).toBe(false);
+    // The early reject must not consume the stream: read() would set bodyUsed.
+    expect(request.bodyUsed).toBe(false);
+  });
+
+  it('returns 413 before parsing when Content-Length exceeds route bodyLimit', async () => {
+    const { router } = makeRouter();
+    let handlerRan = false;
+
+    router.route({ method: 'POST', path: '/body-limit-length', expose: true, bodyLimit: 100 }, async () => {
+      handlerRan = true;
+      return { ok: true };
+    });
+
+    const response = await router.handle(
+      new Request('http://localhost/body-limit-length', {
+        method: 'POST',
+        headers: { 'content-type': 'text/plain', 'content-length': '200' },
+        body: 'x'.repeat(200),
+      })
+    );
+
+    expect(response.status).toBe(413);
+    expect(handlerRan).toBe(false);
+  });
+
+  it('returns 413 while reading a chunked body that exceeds route bodyLimit', async () => {
+    const { router } = makeRouter();
+    let handlerRan = false;
+
+    router.route({ method: 'POST', path: '/body-limit-chunked', expose: true, bodyLimit: 100 }, async () => {
+      handlerRan = true;
+      return { ok: true };
+    });
+
+    const response = await router.handle(
+      new Request('http://localhost/body-limit-chunked', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'transfer-encoding': 'chunked',
+        },
+        body: createChunkedTextBody(['x'.repeat(60), 'y'.repeat(60)]),
+        duplex: 'half',
+      } as any)
+    );
+
+    expect(response.status).toBe(413);
+    expect(handlerRan).toBe(false);
   });
 
   it('maps thrown validation issues to 422', async () => {

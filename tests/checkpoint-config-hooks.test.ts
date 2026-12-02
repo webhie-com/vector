@@ -506,7 +506,9 @@ describe('Checkpoint config hooks', () => {
     expect(response.status).toBe(200);
     expect(await response.json()).toEqual({ source: 'checkpoint' });
     expect(gatewayCalls).toBe(1);
-    expect(validationCalls).toBe(1);
+    // Early validation succeeds, but the body is still parsed (from a clone) and the
+    // schema re-validated; the unknown media type leaves both streams unread.
+    expect(validationCalls).toBe(2);
     expect(bodyUsedBeforeForward).toBe(false);
     expect(forwardedBody).toBe('chunk-1chunk-2');
   });
