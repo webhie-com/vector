@@ -1,12 +1,12 @@
 import { existsSync, promises as fs } from 'node:fs';
 import { join, resolve } from 'node:path';
-import type { ActivePointer, CheckpointConfig, CheckpointManifest, CheckpointPublishOptions } from './types';
-import { CHECKPOINT_FORMAT_VERSION } from './types';
+import { CheckpointPackager } from './artifacts/packager';
 import { AssetStore } from './asset-store';
 import { CheckpointBundler } from './bundler';
 import { CheckpointEntrypointGenerator } from './entrypoint-generator';
-import { CheckpointPackager } from './artifacts/packager';
 import { resolveCheckpointSocketPath } from './socket-path';
+import type { ActivePointer, CheckpointConfig, CheckpointManifest, CheckpointPublishOptions } from './types';
+import { CHECKPOINT_FORMAT_VERSION } from './types';
 
 const DEFAULT_STORAGE_DIR = '.vector/checkpoints';
 const ACTIVE_POINTER_FILE = 'active.json';

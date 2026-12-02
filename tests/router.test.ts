@@ -4,7 +4,7 @@ import { CacheManager } from '../src/cache/manager';
 import { STATIC_RESPONSES } from '../src/constants';
 import { VectorRouter } from '../src/core/router';
 import { VectorServer } from '../src/core/server';
-import { Vector, getVectorInstance } from '../src/core/vector';
+import { getVectorInstance, Vector } from '../src/core/vector';
 import { RouteScanner } from '../src/dev/route-scanner';
 import { MiddlewareManager } from '../src/middleware/manager';
 import { AuthKind, type LegacyRouteEntry, type RouteBooleanDefaults } from '../src/types';

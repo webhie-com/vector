@@ -1,6 +1,6 @@
-import type { StandardJSONSchemaV1, StandardSchemaV1, StandardTypedV1 } from './standard-schema';
 import type { Server } from 'bun';
 import type { CheckpointConfig } from '../checkpoint/types';
+import type { StandardJSONSchemaV1, StandardSchemaV1, StandardTypedV1 } from './standard-schema';
 
 // Default AuthUser type - users can override this with their own type
 export interface DefaultAuthUser {

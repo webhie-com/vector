@@ -1,6 +1,6 @@
-import type { Server } from 'bun';
 import { existsSync } from 'node:fs';
-import { cors } from '../utils/cors';
+import type { Server } from 'bun';
+import type { CheckpointGateway } from '../checkpoint/gateway';
 import { renderOpenAPIDocsHtml } from '../openapi/docs-ui';
 import { generateOpenAPIDocument } from '../openapi/generator';
 import type {
@@ -11,7 +11,7 @@ import type {
   VectorConfig,
   VectorTypes,
 } from '../types';
-import type { CheckpointGateway } from '../checkpoint/gateway';
+import { cors } from '../utils/cors';
 import type { VectorRouter } from './router';
 
 interface NormalizedOpenAPIConfig {
@@ -713,10 +713,7 @@ export class VectorServer<TTypes extends VectorTypes = DefaultVectorTypes> {
   }
 
   private buildNativeRoutes(appFetch: (request: Request) => Promise<Response>): Record<string, unknown> {
-    const routes = this.router.getNativeRoutes({ corsEnabled: this.corsHandler !== null }) as Record<
-      string,
-      unknown
-    >;
+    const routes = this.router.getNativeRoutes({ corsEnabled: this.corsHandler !== null }) as Record<string, unknown>;
     // The built-in OpenAPI endpoints answer GET before any user route, as they do in appFetch.
     // Registering them as static paths keeps a native param route from capturing them.
     for (const path of this.getReservedOpenAPIPaths()) {

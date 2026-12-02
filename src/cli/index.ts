@@ -2,15 +2,15 @@
 
 import { watch } from 'node:fs';
 import { parseArgs } from 'node:util';
-import { resolveHost, resolvePort, resolveRoutesDir } from './option-resolution';
+import { startVector } from '../start-vector';
+import type { StartedVectorApp } from '../types';
 import { installGracefulShutdownHandlers } from './graceful-shutdown';
+import { resolveHost, resolvePort, resolveRoutesDir } from './option-resolution';
 import {
   decideUnknownChangeReload,
   shouldTrackKnownFilenameChange,
   UNKNOWN_FILENAME_EVENT_COOLDOWN_MS,
 } from './watch-reload-policy';
-import { startVector } from '../start-vector';
-import type { StartedVectorApp } from '../types';
 
 // Compatibility layer for both Node and Bun
 const args = typeof Bun !== 'undefined' ? Bun.argv.slice(2) : process.argv.slice(2);

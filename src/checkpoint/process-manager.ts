@@ -1,9 +1,9 @@
 import { existsSync, promises as fs, unlinkSync } from 'node:fs';
 import { dirname, join } from 'node:path';
-import type { CheckpointManifest } from './types';
-import { waitForReady } from './ipc';
 import { CheckpointArtifactMaterializer } from './artifacts/materializer';
+import { waitForReady } from './ipc';
 import { resolveCheckpointSocketPath } from './socket-path';
+import type { CheckpointManifest } from './types';
 
 export interface SpawnedCheckpoint {
   version: string;

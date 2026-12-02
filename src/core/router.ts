@@ -1,19 +1,16 @@
 import type { AuthManager } from '../auth/protected';
 import type { CacheManager } from '../cache/manager';
+import type { CheckpointGateway } from '../checkpoint/gateway';
+import { STATIC_RESPONSES } from '../constants';
 import { APIError, createResponse } from '../http';
 import type { MiddlewareManager } from '../middleware/manager';
-import { STATIC_RESPONSES } from '../constants';
-import { AuthKind } from '../types';
-import { buildRouteRegex } from '../utils/path';
-import type { CheckpointGateway } from '../checkpoint/gateway';
-import { routeSpecificityScore, selectNativePaths } from './native-routes';
 import type {
   BunMethodMap,
   BunRouteTable,
   DefaultVectorTypes,
   InferRouteInputFromSchemaDefinition,
-  RouteBooleanDefaults,
   LegacyRouteEntry,
+  RouteBooleanDefaults,
   RouteHandler,
   RouteOptions,
   RouteSchemaDefinition,
@@ -21,6 +18,8 @@ import type {
   VectorRequest,
   VectorTypes,
 } from '../types';
+import { AuthKind } from '../types';
+import { buildRouteRegex } from '../utils/path';
 import {
   createValidationErrorPayload,
   extractThrownIssues,
@@ -28,6 +27,7 @@ import {
   normalizeValidationIssues,
   runStandardValidation,
 } from '../utils/schema-validation';
+import { routeSpecificityScore, selectNativePaths } from './native-routes';
 
 const AUTH_KIND_VALUES = new Set<string>(Object.values(AuthKind));
 

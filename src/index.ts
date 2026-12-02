@@ -6,9 +6,9 @@ import { startVector } from './start-vector';
 export { depRoute, route };
 export { startVector };
 
+export type { CreateResponseOptions, ResponseCookie, ResponseCookieInput } from './http';
 // Export utilities for route handlers
 export { APIError, createResponse } from './http';
-export type { CreateResponseOptions, ResponseCookie, ResponseCookieInput } from './http';
 
 // Export types for TypeScript users
 export * from './types';

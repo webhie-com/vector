@@ -5,13 +5,12 @@
     "": {
       "name": "vector",
       "devDependencies": {
-        "@biomejs/biome": "^2.4.6",
-        "@biomejs/cli-darwin-arm64": "^2.4.6",
+        "@biomejs/biome": "2.4.6",
         "@types/bun": "~1.4.5",
         "@types/node": "^24.10",
         "arktype": "^2.2.0",
         "dts-bundle-generator": "^10.0.0",
-        "oxlint": "^1.15.0",
+        "oxlint": "1.15.0",
         "typescript": "~5.9.2",
         "valibot": "^1.2.0",
         "zod": "^4.3.6",
