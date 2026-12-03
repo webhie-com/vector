@@ -1,0 +1,15 @@
+{
+  "extends": "./tsconfig.json",
+  "compilerOptions": {
+    "noEmit": true,
+    "rootDir": "."
+  },
+  "include": ["src", "tests", "bench", "examples", "vector.config.ts"],
+  "exclude": [
+    "node_modules",
+    "dist",
+    "coverage",
+    "tests/fixtures/routes-syntax-error",
+    "tests/fixtures/checkpoint-contract"
+  ]
+}

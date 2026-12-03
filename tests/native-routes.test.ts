@@ -146,7 +146,7 @@ describe('native routing through Bun.serve', () => {
       { openapi: { enabled: true } }
     );
 
-    const doc = await (await fetch(`${baseUrl}/openapi.json`)).json();
+    const doc = (await (await fetch(`${baseUrl}/openapi.json`)).json()) as { openapi: string };
     expect(doc.openapi).toBeDefined();
     expect(await (await fetch(`${baseUrl}/about`)).json()).toEqual({ route: 'slug' });
   });

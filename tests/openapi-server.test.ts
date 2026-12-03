@@ -7,6 +7,19 @@ import { VectorServer } from '../src/core/server';
 import { MiddlewareManager } from '../src/middleware/manager';
 import { AuthKind, OpenApiSecuritySchemeType } from '../src/types';
 
+interface SpecResponse {
+  content: Record<string, { schema: { properties: Record<string, { description?: string }> } }>;
+}
+interface SpecOperation {
+  security?: Array<Record<string, unknown>>;
+  responses: Record<string, SpecResponse>;
+}
+interface SpecDocument {
+  openapi: string;
+  paths: Record<string, { get: SpecOperation }>;
+  components: { securitySchemes: Record<string, unknown> };
+}
+
 function makeRouter() {
   const middleware = new MiddlewareManager();
   const auth = new AuthManager();
@@ -30,7 +43,7 @@ describe('OpenAPI server endpoints', () => {
     expect(openapiResponse).toBeInstanceOf(Response);
     expect(openapiResponse.status).toBe(200);
 
-    const spec = await openapiResponse.json();
+    const spec = (await openapiResponse.json()) as SpecDocument;
     expect(spec.paths['/health']).toBeDefined();
 
     const docsResponse = (server as any).tryHandleOpenAPIRequest(new Request('http://localhost/docs'));
@@ -71,10 +84,13 @@ describe('OpenAPI server endpoints', () => {
     ) as Response;
     expect(openapiResponse.status).toBe(200);
 
-    const spec = await openapiResponse.json();
-    expect(spec.paths['/secure'].get.security).toEqual([{ jwtAuth: [] }]);
-    expect(spec.paths['/secure-true'].get.security).toEqual([{ apiKeyAuth: [] }]);
-    expect(spec.paths['/secure-default'].get.security).toEqual([{ apiKeyAuth: [] }]);
+    const spec = (await openapiResponse.json()) as SpecDocument;
+    expect(spec.paths['/secure']).toBeDefined();
+    expect(spec.paths['/secure-true']).toBeDefined();
+    expect(spec.paths['/secure-default']).toBeDefined();
+    expect(spec.paths['/secure']!.get.security).toEqual([{ jwtAuth: [] }]);
+    expect(spec.paths['/secure-true']!.get.security).toEqual([{ apiKeyAuth: [] }]);
+    expect(spec.paths['/secure-default']!.get.security).toEqual([{ apiKeyAuth: [] }]);
     expect(spec.components.securitySchemes.jwtAuth).toEqual(
       expect.objectContaining({
         type: OpenApiSecuritySchemeType.Http,
@@ -420,10 +436,14 @@ describe('OpenAPI server endpoints', () => {
     const openapiResponse = (server as any).tryHandleOpenAPIRequest(
       new Request('http://localhost/openapi.json')
     ) as Response;
-    const spec = await openapiResponse.json();
-    expect(
-      spec.paths['/zod-tooltips'].get.responses['200'].content['application/json'].schema.properties.id.description
-    ).toBe('Zod id field');
+    const spec = (await openapiResponse.json()) as SpecDocument;
+    const tooltipPath = spec.paths['/zod-tooltips'];
+    expect(tooltipPath).toBeDefined();
+    const tooltipResponse = tooltipPath!.get.responses['200'];
+    expect(tooltipResponse).toBeDefined();
+    const tooltipJson = tooltipResponse!.content['application/json'];
+    expect(tooltipJson).toBeDefined();
+    expect(tooltipJson!.schema.properties.id?.description).toBe('Zod id field');
 
     const docsResponse = (server as any).tryHandleOpenAPIRequest(new Request('http://localhost/docs')) as Response;
     const html = await docsResponse.text();
@@ -457,7 +477,7 @@ describe('OpenAPI server endpoints', () => {
     const openapiResponse = (server as any).tryHandleOpenAPIRequest(
       new Request('http://localhost/openapi.json')
     ) as Response;
-    const spec = await openapiResponse.json();
+    const spec = (await openapiResponse.json()) as SpecDocument;
     expect(spec.paths['/health']).toBeDefined();
     expect(spec.paths['/users']).toBeDefined();
   });
@@ -725,7 +745,7 @@ describe('OpenAPI server endpoints', () => {
       new Request('http://localhost/openapi.json')
     ) as Response;
 
-    const spec = await openapiResponse.json();
+    const spec = (await openapiResponse.json()) as SpecDocument;
     expect(spec.paths['/docs']).toBeDefined();
 
     const docsResponse = (server as any).tryHandleOpenAPIRequest(new Request('http://localhost/docs'));
@@ -1047,7 +1067,7 @@ describe('OpenAPI server endpoints', () => {
       const runtimeRes = await fetch(`${base}/secret-internal`);
       expect(runtimeRes.status).toBe(200);
 
-      const spec = await (await fetch(`${base}/openapi.json`)).json();
+      const spec = (await (await fetch(`${base}/openapi.json`)).json()) as SpecDocument;
       expect(spec.paths['/secret-internal']).toBeUndefined();
       expect(spec.paths['/public']).toBeDefined();
 
@@ -1079,14 +1099,14 @@ describe('OpenAPI server endpoints', () => {
       bunServer = await server.start();
       const base = `http://127.0.0.1:${bunServer.port}`;
 
-      const firstSpec = await (await fetch(`${base}/openapi.json`)).json();
+      const firstSpec = (await (await fetch(`${base}/openapi.json`)).json()) as SpecDocument;
       expect(firstSpec.paths['/late-route']).toBeUndefined();
       const firstDocs = await (await fetch(`${base}/docs`)).text();
       expect(firstDocs).not.toContain('/late-route');
 
       router.route({ method: 'GET', path: '/late-route', expose: true }, async () => ({ late: true }));
 
-      const secondSpec = await (await fetch(`${base}/openapi.json`)).json();
+      const secondSpec = (await (await fetch(`${base}/openapi.json`)).json()) as SpecDocument;
       expect(secondSpec.paths['/late-route']).toBeDefined();
       const secondDocs = await (await fetch(`${base}/docs`)).text();
       expect(secondDocs).toContain('/late-route');
@@ -1203,7 +1223,7 @@ describe('OpenAPI server endpoints', () => {
 
       const specRes = await fetch(`${base}/openapi.json`);
       expect(specRes.status).toBe(200);
-      const spec = await specRes.json();
+      const spec = (await specRes.json()) as SpecDocument;
       expect(spec.openapi).toBeDefined();
       expect(spec.paths['/openapi.json']).toBeUndefined();
     } finally {

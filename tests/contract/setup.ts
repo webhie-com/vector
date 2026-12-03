@@ -91,7 +91,7 @@ async function populateConsumer(root: string): Promise<PackedConsumer> {
   if (tarballs.length === 0) {
     throw new Error(`npm pack produced no tarball in ${packDir}`);
   }
-  const tarball = join(packDir, tarballs[0]);
+  const tarball = join(packDir, tarballs[0]!);
 
   const extract = Bun.spawnSync(['tar', '-xzf', tarball, '--strip-components=1', '-C', packageDir], {
     timeout: SPAWN_TIMEOUT_MS,

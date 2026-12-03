@@ -133,7 +133,8 @@
     "format:fix": "biome check --write .",
     "lint": "oxlint -c .oxlintrc.json --max-warnings 166",
     "lint:fix": "oxlint -c .oxlintrc.json --fix",
-    "typecheck": "tsc --noEmit"
+    "typecheck": "tsc --noEmit && tsc -p tsconfig.test.json",
+    "typecheck:tests": "tsc -p tsconfig.test.json"
   },
   "type": "module",
   "types": "./dist/index.d.ts"

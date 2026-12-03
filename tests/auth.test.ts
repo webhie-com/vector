@@ -72,8 +72,8 @@ describe('AuthManager', () => {
       const ctx = makeContext('http://localhost/protected');
       await auth.authenticate(ctx);
 
-      expect(receivedContext).toBe(ctx);
-      expect(receivedContext?.request.url).toBe('http://localhost/protected');
+      expect(receivedContext as VectorContext | null).toBe(ctx);
+      expect((receivedContext as VectorContext | null)?.request.url).toBe('http://localhost/protected');
     });
 
     it('replacing the handler uses the new one', async () => {

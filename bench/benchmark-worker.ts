@@ -9,6 +9,11 @@ interface WorkerConfig {
   endpoints: string[];
 }
 
+declare const self: {
+  onmessage: ((event: MessageEvent<WorkerConfig>) => Promise<void>) | null;
+  postMessage: (message: WorkerResult) => void;
+};
+
 export interface WorkerResult {
   total: number;
   success: number;

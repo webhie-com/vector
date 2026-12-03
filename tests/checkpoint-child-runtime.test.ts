@@ -138,7 +138,7 @@ describe('checkpoint child runtime module registration', () => {
       notARoute: { entry: {}, options: {} },
     });
 
-    expect(Object.keys(table['/thing'])!.sort()).toEqual(['GET', 'POST']);
+    expect(Object.keys(table['/thing']!).sort()).toEqual(['GET', 'POST']);
     expect(typeof table['/thing']!.GET).toBe('function');
     expect(typeof table['/thing']!.POST).toBe('function');
   });

@@ -26,7 +26,7 @@ function createSignalBus() {
 
 function createTimerSpy() {
   const created: number[] = [];
-  const cleared: number[] = [];
+  const cleared: ReturnType<typeof setTimeout>[] = [];
 
   return {
     setTimeoutImpl: (handler: () => void, ms: number) => {

@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it } from 'bun:test';
-import { getVectorInstance } from '../src/core/vector';
-import type { AfterMiddlewareHandler, BeforeMiddlewareHandler, VectorConfig } from '../src/types';
+import { getVectorInstance, type Vector } from '../src/core/vector';
+import type { AfterMiddlewareHandler, BeforeMiddlewareHandler, DefaultVectorTypes, VectorConfig } from '../src/types';
 
 describe('Middleware Integration with Auto-Discovery', () => {
   beforeEach(() => {
@@ -123,7 +123,7 @@ describe('Middleware Integration with Auto-Discovery', () => {
 
     // Make a request - should get error response
     const response = await fetch(`http://localhost:${port}/hello`);
-    const data = await response.json();
+    const data = (await response.json()) as { error: boolean; message: string };
 
     expect(response.status).toBe(500);
     expect(data.error).toBe(true);
@@ -199,11 +199,11 @@ describe('Middleware Integration with Auto-Discovery', () => {
     const port = server.port;
 
     const response = await fetch(`http://localhost:${port}/hello`);
-    const data = await response.json();
+    const data = (await response.json()) as { message?: string };
 
     expect(response.status).toBe(200);
     expect(response.headers.get('X-Test-Middleware')).toBe('true');
-    expect(data.message).toBeDefined();
+    expect((data as { message?: string }).message).toBeDefined();
 
     server.stop();
   });
@@ -224,7 +224,7 @@ describe('finally middleware runs for all responses (VEC-14)', () => {
     status: number;
     method?: string;
     before?: BeforeMiddlewareHandler[];
-    afterStart?: (vector: ReturnType<typeof getVectorInstance>) => void;
+    afterStart?: (vector: Vector<DefaultVectorTypes>) => void;
   }
 
   const cases: FinallyCase[] = [

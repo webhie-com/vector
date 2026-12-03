@@ -42,8 +42,8 @@ describe('parseQuery', () => {
     expect(Object.hasOwn(query, '__proto__')).toBe(true);
     expect(Object.hasOwn(query, 'constructor')).toBe(true);
     expect(Object.hasOwn(query, 'toString')).toBe(true);
-    expect(query.constructor).toBe('a');
-    expect(query.toString).toBe('b');
+    expect((query as { constructor: unknown }).constructor).toBe('a');
+    expect((query as { toString: unknown }).toString).toBe('b');
     expect((query as Record<string, unknown>).__proto__).toBe('c');
   });
 });
@@ -67,8 +67,8 @@ describe('parseCookies', () => {
     expect(Object.getPrototypeOf(cookies)).toBe(Object.prototype);
     expect(Object.keys(cookies).sort()).toEqual(['__proto__', 'constructor', 'toString']);
     expect(Object.hasOwn(cookies, '__proto__')).toBe(true);
-    expect(cookies.constructor).toBe('a');
-    expect(cookies.toString).toBe('b');
+    expect((cookies as { constructor: unknown }).constructor).toBe('a');
+    expect((cookies as { toString: unknown }).toString).toBe('b');
     expect((cookies as Record<string, unknown>).__proto__).toBe('c');
   });
 });

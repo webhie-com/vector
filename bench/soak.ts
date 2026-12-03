@@ -46,7 +46,7 @@ async function runSoakTest() {
     `Testing server stability over ${CONFIG.duration / 1000 / 60} minutes with ${CONFIG.requestsPerSecond} req/s`
   );
 
-  let server: Server | null = null;
+  let server: Server<any> | null = null;
   const client = createClient(CONFIG.baseUrl);
   const checkpoints: Checkpoint[] = [];
 
@@ -101,7 +101,7 @@ async function runSoakTest() {
         random -= endpoint.weight;
         if (random <= 0) return endpoint.path;
       }
-      return endpoints[0].path;
+      return endpoints[0]!.path;
     };
 
     // Request sender function
@@ -256,8 +256,8 @@ async function runSoakTest() {
 
     // Performance degradation analysis
     if (checkpoints.length >= 2) {
-      const firstCheckpoint = checkpoints[0];
-      const lastCheckpoint = checkpoints[checkpoints.length - 1];
+      const firstCheckpoint = checkpoints[0]!;
+      const lastCheckpoint = checkpoints[checkpoints.length - 1]!;
 
       const rtDegradation =
         ((lastCheckpoint.avgResponseTime - firstCheckpoint.avgResponseTime) / firstCheckpoint.avgResponseTime) * 100;

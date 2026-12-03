@@ -1377,8 +1377,9 @@ describe('OpenAPI generator', () => {
       assertOpenAPISemantics(result.document);
 
       const templatePath = Object.keys(result.document.paths as Record<string, unknown>)[0];
-      const placeholders = [...templatePath.matchAll(/\{(\w+)\}/g)].map((m) => m[1]);
-      const namedGroups = [...buildRouteRegex(path).source.matchAll(/\(\?<(\w+)>/g)].map((m) => m[1]);
+      expect(templatePath).toBeDefined();
+      const placeholders = [...templatePath!.matchAll(/\{(\w+)\}/g)].map((m) => m[1]!);
+      const namedGroups = [...buildRouteRegex(path).source.matchAll(/\(\?<(\w+)>/g)].map((m) => m[1]!);
       const wildcardCount = (path.match(/(^|\/)\*/g) || []).length;
 
       expect(placeholders.filter((name) => !/^wildcard\d*$/.test(name))).toEqual(namedGroups);

@@ -73,11 +73,16 @@ describe('handleError', () => {
   });
 
   it('redacts 5xx messages outside development and reveals them in development', async () => {
-    const production = await handleError(new ServerError('secret'), { development: false }).json();
+    const production = (await handleError(new ServerError('secret'), { development: false }).json()) as {
+      message: string;
+      statusCode: number;
+    };
     expect(production.message).toBe('Internal Server Error');
     expect(production.statusCode).toBe(500);
 
-    const development = await handleError(new ServerError('secret'), { development: true }).json();
+    const development = (await handleError(new ServerError('secret'), { development: true }).json()) as {
+      message: string;
+    };
     expect(development.message).toBe('secret');
 
     const thrown = await handleError(new Error('db down'), { development: false }).json();
@@ -90,8 +95,16 @@ describe('handleError', () => {
   });
 
   it('produces the identical body shape as APIError helpers', async () => {
-    const viaHandleError = await handleError(new ValidationError('x')).json();
-    const viaAPIError = await APIError.custom(400, 'x').json();
+    const viaHandleError = (await handleError(new ValidationError('x')).json()) as {
+      error: boolean;
+      message: string;
+      statusCode: number;
+    };
+    const viaAPIError = (await APIError.custom(400, 'x').json()) as {
+      error: boolean;
+      message: string;
+      statusCode: number;
+    };
 
     expect(Object.keys(viaHandleError).sort()).toEqual(Object.keys(viaAPIError).sort());
     expect(viaHandleError.error).toBe(viaAPIError.error);
@@ -109,9 +122,9 @@ describe('mapErrorToResponse', () => {
     expect(plain.status).toBe(500);
     expect(plain.headers.get('content-type')).toBe('text/plain; charset=utf-8');
 
-    const body = await mapErrorToResponse(new ConfigurationError('missing DATABASE_URL'), {
+    const body = (await mapErrorToResponse(new ConfigurationError('missing DATABASE_URL'), {
       development: true,
-    }).json();
+    }).json()) as { message: string; statusCode: number };
     expect(body.message).toBe('missing DATABASE_URL');
     expect(body.statusCode).toBe(500);
   });
@@ -120,7 +133,7 @@ describe('mapErrorToResponse', () => {
     const previous = process.env.NODE_ENV;
     process.env.NODE_ENV = 'production';
     try {
-      const body = await mapErrorToResponse(new ServerError('secret')).json();
+      const body = (await mapErrorToResponse(new ServerError('secret')).json()) as { message: string };
       expect(body.message).toBe('Internal Server Error');
     } finally {
       process.env.NODE_ENV = previous;

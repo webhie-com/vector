@@ -64,7 +64,8 @@ describe('CheckpointArtifactMaterializer', () => {
 
     await materializer.materialize(manifest, TEST_STORAGE_DIR);
 
-    const logicalPath = manifest.assets[0].logicalPath;
+    expect(manifest.assets[0]).toBeDefined();
+    const logicalPath = manifest.assets[0]!.logicalPath;
     const materializedPath = join(TEST_STORAGE_DIR, '1.0.0', '_materialized', logicalPath);
     expect(existsSync(materializedPath)).toBe(true);
     expect(existsSync(join(TEST_STORAGE_DIR, '1.0.0', '.assets.ready.json'))).toBe(true);
@@ -75,7 +76,8 @@ describe('CheckpointArtifactMaterializer', () => {
 
   it('fails when blob checksum does not match manifest hash', async () => {
     const manifest = await createManifest('1.1.0');
-    const asset = manifest.assets[0];
+    expect(manifest.assets[0]).toBeDefined();
+    const asset = manifest.assets[0]!;
     const blobPath = asset.blobPath ? join(TEST_STORAGE_DIR, asset.blobPath) : asset.storedPath;
     await fs.writeFile(blobPath, Bun.gzipSync(new TextEncoder().encode('tampered')));
 
@@ -88,7 +90,8 @@ describe('CheckpointArtifactMaterializer', () => {
     const materializer = new CheckpointArtifactMaterializer();
     await materializer.materialize(manifest, TEST_STORAGE_DIR);
 
-    const logicalPath = manifest.assets[0].logicalPath;
+    expect(manifest.assets[0]).toBeDefined();
+    const logicalPath = manifest.assets[0]!.logicalPath;
     const materializedPath = join(TEST_STORAGE_DIR, '1.2.0', '_materialized', logicalPath);
     await fs.rm(materializedPath, { force: true });
 
@@ -101,7 +104,8 @@ describe('CheckpointArtifactMaterializer', () => {
     const materializer = new CheckpointArtifactMaterializer();
     await materializer.materialize(manifest, TEST_STORAGE_DIR);
 
-    const materializedPath = join(TEST_STORAGE_DIR, '1.4.0', '_materialized', manifest.assets[0].logicalPath);
+    expect(manifest.assets[0]).toBeDefined();
+    const materializedPath = join(TEST_STORAGE_DIR, '1.4.0', '_materialized', manifest.assets[0]!.logicalPath);
     // Break the hard link so the shared cache inode is untouched, then truncate.
     const content = await fs.readFile(materializedPath);
     await fs.rm(materializedPath, { force: true });
@@ -117,7 +121,8 @@ describe('CheckpointArtifactMaterializer', () => {
     const materializer = new CheckpointArtifactMaterializer();
     await materializer.materialize(manifest, TEST_STORAGE_DIR);
 
-    const asset = manifest.assets[0];
+    expect(manifest.assets[0]).toBeDefined();
+    const asset = manifest.assets[0]!;
     const cachePath = join(
       TEST_STORAGE_DIR,
       '_assets/cache',
@@ -141,7 +146,8 @@ describe('CheckpointArtifactMaterializer', () => {
     const materializer = new CheckpointArtifactMaterializer();
     await materializer.materialize(manifest, TEST_STORAGE_DIR);
 
-    const asset = manifest.assets[0];
+    expect(manifest.assets[0]).toBeDefined();
+    const asset = manifest.assets[0]!;
     const cachePath = join(
       TEST_STORAGE_DIR,
       '_assets/cache',
@@ -169,7 +175,8 @@ describe('CheckpointArtifactMaterializer', () => {
 
     // Reclaimed immediately — nowhere near the 15 s wait (CKPT-14).
     expect(elapsed).toBeLessThan(5_000);
-    expect(existsSync(join(TEST_STORAGE_DIR, '2.0.0', '_materialized', manifest.assets[0].logicalPath))).toBe(true);
+    expect(manifest.assets[0]).toBeDefined();
+    expect(existsSync(join(TEST_STORAGE_DIR, '2.0.0', '_materialized', manifest.assets[0]!.logicalPath))).toBe(true);
     expect(existsSync(join(TEST_STORAGE_DIR, '2.0.0', '.assets.lock'))).toBe(false);
   });
 
@@ -186,7 +193,8 @@ describe('CheckpointArtifactMaterializer', () => {
     await materializer.materialize(manifest, TEST_STORAGE_DIR);
 
     expect(Date.now() - started).toBeLessThan(5_000);
-    expect(existsSync(join(TEST_STORAGE_DIR, '2.1.0', '_materialized', manifest.assets[0].logicalPath))).toBe(true);
+    expect(manifest.assets[0]).toBeDefined();
+    expect(existsSync(join(TEST_STORAGE_DIR, '2.1.0', '_materialized', manifest.assets[0]!.logicalPath))).toBe(true);
   });
 
   it('reclaims a lock with a missing owner.json', async () => {
@@ -198,7 +206,8 @@ describe('CheckpointArtifactMaterializer', () => {
     await materializer.materialize(manifest, TEST_STORAGE_DIR);
 
     expect(Date.now() - started).toBeLessThan(5_000);
-    expect(existsSync(join(TEST_STORAGE_DIR, '2.2.0', '_materialized', manifest.assets[0].logicalPath))).toBe(true);
+    expect(manifest.assets[0]).toBeDefined();
+    expect(existsSync(join(TEST_STORAGE_DIR, '2.2.0', '_materialized', manifest.assets[0]!.logicalPath))).toBe(true);
   });
 
   it('writes lock ownership metadata while materializing', async () => {

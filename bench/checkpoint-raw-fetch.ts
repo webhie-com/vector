@@ -4,6 +4,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { CheckpointManager } from '../src/checkpoint/manager';
 
+type HeadersInit = NonNullable<RequestInit['headers']>;
+
 const CONFIG = {
   defaultPort: 3015,
   host: '127.0.0.1',

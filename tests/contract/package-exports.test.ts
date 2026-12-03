@@ -3,7 +3,9 @@ import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { getConsumer, type PackedConsumer, releaseConsumer } from './setup';
 
-type ExportConditions = Record<string, string | ExportConditions>;
+interface ExportConditions {
+  [condition: string]: string | ExportConditions;
+}
 
 function flattenConditions(conditions: ExportConditions): Array<[string, string]> {
   const flattened: Array<[string, string]> = [];
