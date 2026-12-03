@@ -357,9 +357,56 @@ export class VectorRouter<TTypes extends VectorTypes = DefaultVectorTypes> {
       if (response) return response;
     }
 
+    // Miss path only (the hot path above is unchanged): a path that matched a route but not its
+    // method is 405 with Allow, and OPTIONS to a known path is 204 + Allow.
+    const allowedMethods = this.collectAllowedMethods(pathname, request.method);
+    if (allowedMethods) {
+      const allow = allowedMethods.join(', ');
+      if (request.method === 'OPTIONS') {
+        return await this.finalizeUnmatched(new Response(null, { status: 204, headers: { Allow: allow } }), request);
+      }
+      const methodNotAllowed = APIError.methodNotAllowed();
+      methodNotAllowed.headers.set('Allow', allow);
+      return await this.finalizeUnmatched(methodNotAllowed, request);
+    }
+
     // STATIC_RESPONSES are shared singletons; clone before per-request header mutation.
     // VEC-14: unmatched requests run global `finally` (logging/metrics) before CORS.
     return await this.finalizeUnmatched(STATIC_RESPONSES.NOT_FOUND.clone() as unknown as Response, request);
+  }
+
+  /**
+   * Methods registered for routes whose regex matches `pathname`, plus the implicit `HEAD`
+   * (when `GET` exists) and `OPTIONS`; `null` when no route matches the path at all (404) or
+   * when `requestMethod` itself was registered and merely returned a falsy value (legacy
+   * fall-through stays 404).
+   */
+  private collectAllowedMethods(pathname: string, requestMethod: string): string[] | null {
+    const methods = new Set<string>();
+    for (const matcher of this.routeMatchers) {
+      const routeEntry = this.routeTable[matcher.path];
+      if (!routeEntry || routeEntry instanceof Response) {
+        continue;
+      }
+      if (matcher.regex.test(pathname)) {
+        for (const method of Object.keys(routeEntry as BunMethodMap)) {
+          methods.add(method);
+        }
+      }
+    }
+
+    if (methods.size === 0) {
+      return null;
+    }
+    if (methods.has(requestMethod) || (requestMethod === 'HEAD' && methods.has('GET'))) {
+      return null;
+    }
+    if (methods.has('GET')) {
+      methods.add('HEAD');
+    }
+    methods.add('OPTIONS');
+
+    return [...methods].sort();
   }
 
   /**

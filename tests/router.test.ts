@@ -362,8 +362,50 @@ describe('VectorRouter', () => {
 
       const optionsResponse = await router.handle(new Request('http://localhost/options-check', { method: 'OPTIONS' }));
 
-      expect(optionsResponse.status).toBe(404);
+      expect(optionsResponse.status).toBe(204);
+      expect(optionsResponse.headers.get('Allow')).toBe('GET, HEAD, OPTIONS');
       expect(getCalled).toBe(false);
+    });
+
+    it('returns 405 with Allow when the path matches but the method does not', async () => {
+      let getCalled = false;
+      router.route({ method: 'GET', path: '/h', expose: true }, async () => {
+        getCalled = true;
+        return 'get';
+      });
+
+      const response = await router.handle(new Request('http://localhost/h', { method: 'POST' }));
+
+      expect(response.status).toBe(405);
+      expect(response.headers.get('Allow')).toBe('GET, HEAD, OPTIONS');
+      expect(getCalled).toBe(false);
+      expect(await response.json()).toMatchObject({ error: true, statusCode: 405 });
+    });
+
+    it('returns 404 (not 405) for paths no route matches', async () => {
+      router.route({ method: 'GET', path: '/known', expose: true }, async () => 'known');
+      const response = await router.handle(new Request('http://localhost/unknown', { method: 'POST' }));
+      expect(response.status).toBe(404);
+    });
+
+    it('lists every registered method plus HEAD/OPTIONS in Allow for param routes', async () => {
+      router.route({ method: 'DELETE', path: '/users/:id', expose: true }, async () => 'deleted');
+      router.route({ method: 'GET', path: '/users/:id', expose: true }, async () => 'user');
+
+      const response = await router.handle(new Request('http://localhost/users/7', { method: 'POST' }));
+
+      expect(response.status).toBe(405);
+      expect(response.headers.get('Allow')).toBe('DELETE, GET, HEAD, OPTIONS');
+    });
+
+    it('does not report 405 for OPTIONS on an explicitly registered OPTIONS route', async () => {
+      router.route(
+        { method: 'OPTIONS', path: '/explicit', expose: true },
+        async () => new Response('custom', { status: 200 })
+      );
+      const response = await router.handle(new Request('http://localhost/explicit', { method: 'OPTIONS' }));
+      expect(response.status).toBe(200);
+      expect(await response.text()).toBe('custom');
     });
 
     it('should allow HEAD to use GET handlers when HEAD is not defined', async () => {
@@ -614,6 +656,57 @@ describe('VectorRouter', () => {
             },
           })
       ).toThrow('[vector] cors: origin "*" cannot be combined with credentials: true.');
+    });
+
+    it('treats OPTIONS as preflight only with Origin and Access-Control-Request-Method', () => {
+      const server = new VectorServer(router, { cors: { origin: 'https://a.com' } });
+
+      const preflight = new Request('http://localhost/h', {
+        method: 'OPTIONS',
+        headers: { origin: 'https://a.com', 'access-control-request-method': 'POST' },
+      });
+      const bareWithOrigin = new Request('http://localhost/h', {
+        method: 'OPTIONS',
+        headers: { origin: 'https://a.com' },
+      });
+      const bareWithMethod = new Request('http://localhost/h', {
+        method: 'OPTIONS',
+        headers: { 'access-control-request-method': 'POST' },
+      });
+
+      expect((server as any).isCorsPreflightRequest(preflight)).toBe(true);
+      expect((server as any).isCorsPreflightRequest(bareWithOrigin)).toBe(false);
+      expect((server as any).isCorsPreflightRequest(bareWithMethod)).toBe(false);
+    });
+
+    it('answers true preflights and routes bare OPTIONS when CORS is enabled', async () => {
+      router.route({ method: 'GET', path: '/cors-options', expose: true }, async () => ({ ok: true }));
+      const server = new VectorServer(router, { cors: { origin: '*' }, port: 0 });
+      await server.start();
+
+      try {
+        const preflight = await fetch(`${server.getUrl()}/cors-options`, {
+          method: 'OPTIONS',
+          headers: { origin: 'https://a.com', 'access-control-request-method': 'POST' },
+        });
+        expect(preflight.status).toBe(204);
+        expect(preflight.headers.get('access-control-allow-origin')).toBe('*');
+
+        const bareKnown = await fetch(`${server.getUrl()}/cors-options`, {
+          method: 'OPTIONS',
+          headers: { origin: 'https://a.com' },
+        });
+        expect(bareKnown.status).toBe(204);
+        expect(bareKnown.headers.get('Allow')).toBe('GET, HEAD, OPTIONS');
+
+        const bareUnknown = await fetch(`${server.getUrl()}/nope`, {
+          method: 'OPTIONS',
+          headers: { origin: 'https://a.com' },
+        });
+        expect(bareUnknown.status).toBe(404);
+      } finally {
+        server.stop();
+      }
     });
 
     it('serves wildcard origin without credentials when cors: true comes from ConfigLoader', async () => {

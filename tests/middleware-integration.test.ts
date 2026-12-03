@@ -349,7 +349,12 @@ describe('finally middleware runs for all responses (VEC-14)', () => {
 
     let response: Response;
     try {
-      response = await fetch(`http://localhost:${server.port}/hello`, { method: 'OPTIONS' });
+      // VEC-15: only OPTIONS with both Origin and Access-Control-Request-Method is a
+      // preflight (bare OPTIONS goes to the router as 204 + Allow, which runs finally).
+      response = await fetch(`http://localhost:${server.port}/hello`, {
+        method: 'OPTIONS',
+        headers: { origin: 'https://app.example.com', 'access-control-request-method': 'POST' },
+      });
     } finally {
       server.stop();
     }

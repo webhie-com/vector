@@ -674,7 +674,7 @@ export class VectorServer<TTypes extends VectorTypes = DefaultVectorTypes> {
       this.server = Bun.serve({
         port,
         hostname,
-        reusePort: this.config.reusePort !== false,
+        reusePort: this.config.reusePort === true,
         // Bun matches these natively; everything else falls through to appFetch and the JS router.
         routes: this.buildNativeRoutes(appFetch) as any,
         fetch: appFetch,
