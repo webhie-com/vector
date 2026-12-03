@@ -14,7 +14,6 @@ import { APIError, createResponse } from '../http';
 import type { MiddlewareManager } from '../middleware/manager';
 import {
   AuthKind,
-  type BunMethodMap,
   type BunRouteTable,
   type CacheOptions,
   type DefaultVectorTypes,
@@ -40,7 +39,7 @@ import {
   runStandardValidation,
 } from '../utils/schema-validation';
 import { applyCors, type CorsRuntimeState } from './cors-runtime';
-import { routeSpecificityScore, selectNativePaths } from './native-routes';
+import { type RegisteredRouteDefinition, RouteTable } from './route-table';
 import { errorToResponse, resultToResponse } from './route-response';
 
 const AUTH_KIND_VALUES = new Set<string>(Object.values(AuthKind));
@@ -49,17 +48,7 @@ function isAuthKindValue(value: unknown): value is AuthKind {
   return typeof value === 'string' && AUTH_KIND_VALUES.has(value);
 }
 
-export interface RegisteredRouteDefinition<TTypes extends VectorTypes = DefaultVectorTypes> {
-  method: string;
-  path: string;
-  options: RouteOptions<TTypes>;
-}
-
-interface RouteMatcher {
-  path: string;
-  regex: RegExp;
-  specificity: number;
-}
+export type { RegisteredRouteDefinition } from './route-table';
 
 interface RequestInputs {
   params: Record<string, string>;
@@ -79,17 +68,18 @@ export class VectorRouter<TTypes extends VectorTypes = DefaultVectorTypes> {
   private routeBooleanDefaults: RouteBooleanDefaults = {};
   private developmentMode: boolean | undefined = undefined;
   private routeDefinitions: RegisteredRouteDefinition<TTypes>[] = [];
-  private routeTable: BunRouteTable = Object.create(null) as BunRouteTable;
-  private routeMatchers: RouteMatcher[] = [];
+  private routeTable = new RouteTable();
   private corsHeadersEntries: [string, string][] | null = null;
   private corsHandler: ((response: Response, request: Request) => Response) | null = null;
   private checkpointGateway: CheckpointGateway | null = null;
   private cacheIdentityResolver: ((authUser: any) => string | null | undefined) | null = null;
   private cacheIdentityWarningRoutes = new Set<string>();
-  // Handlers built by wrapHandler always resolve to a Response, so Bun may call them directly.
-  // Legacy route entries can resolve to nothing to fall through, which only the JS router supports.
-  private nativeEligibleHandlers = new WeakSet<object>();
   private routesChangedListener: (() => void) | null = null;
+
+  /** The flat, specificity-sorted matcher list; kept as a router instance member for tests. */
+  get routeMatchers(): { path: string; regex: RegExp; specificity: number }[] {
+    return this.routeTable.routeMatchers;
+  }
 
   constructor(
     middlewareManager: MiddlewareManager<TTypes>,
@@ -170,8 +160,8 @@ export class VectorRouter<TTypes extends VectorTypes = DefaultVectorTypes> {
     const path = resolvedOptions.path;
     this.warnIfCacheIgnored(method, path, resolvedOptions.cache);
     const wrappedHandler = this.wrapHandler(resolvedOptions, handler);
-    this.nativeEligibleHandlers.add(wrappedHandler);
-    const methodMap = this.getOrCreateMethodMap(path);
+    this.routeTable.markNativeEligible(wrappedHandler);
+    const methodMap = this.routeTable.getOrCreateMethodMap(path);
     methodMap[method] = wrappedHandler;
 
     this.routeDefinitions.push({
@@ -200,43 +190,8 @@ export class VectorRouter<TTypes extends VectorTypes = DefaultVectorTypes> {
     this.routesChangedListener?.();
   }
 
-  /**
-   * The routes to hand to Bun.serve's native router. Requests it does not match natively fall
-   * through to `fetch`, which must call {@link handle}; see ./native-routes.ts for why the
-   * selected subset always resolves to the route the JS router would pick.
-   */
   getNativeRoutes(options: { corsEnabled: boolean }): BunRouteTable {
-    const nativeRoutes = Object.create(null) as BunRouteTable;
-    const selectedPaths = selectNativePaths(Object.keys(this.routeTable));
-
-    for (const path of selectedPaths) {
-      const entry = this.routeTable[path];
-      if (entry instanceof Response) {
-        // The JS router adds CORS headers to static responses; Bun would serve them untouched.
-        if (!options.corsEnabled) {
-          nativeRoutes[path] = entry;
-        }
-        continue;
-      }
-
-      const methods = Object.create(null) as BunMethodMap;
-      for (const [method, handler] of Object.entries(entry as BunMethodMap)) {
-        if (!this.nativeEligibleHandlers.has(handler)) {
-          continue;
-        }
-        // With CORS on, the server answers every OPTIONS request with a preflight first.
-        if (method === 'OPTIONS' && options.corsEnabled) {
-          continue;
-        }
-        methods[method] = handler;
-      }
-
-      if (Object.keys(methods).length > 0) {
-        nativeRoutes[path] = methods;
-      }
-    }
-
-    return nativeRoutes;
+    return this.routeTable.selectNativeRoutes(options);
   }
 
   /**
@@ -247,7 +202,7 @@ export class VectorRouter<TTypes extends VectorTypes = DefaultVectorTypes> {
   addRoute(entry: LegacyRouteEntry): void {
     const [method, , handlers, path] = entry;
     if (!path) return;
-    const methodMap = this.getOrCreateMethodMap(path);
+    const methodMap = this.routeTable.getOrCreateMethodMap(path);
     methodMap[method.toUpperCase()] = handlers[0];
 
     const normalizedMethod = method.toUpperCase();
@@ -273,17 +228,12 @@ export class VectorRouter<TTypes extends VectorTypes = DefaultVectorTypes> {
   }
 
   addStaticRoute(path: string, response: Response): void {
-    const existing = this.routeTable[path];
-    if (existing && !(existing instanceof Response)) {
-      throw new Error(`Cannot register static route for path "${path}" because method routes already exist.`);
-    }
-    this.routeTable[path] = response;
-    this.removeRouteMatcher(path);
+    this.routeTable.addStatic(path, response);
     this.notifyRoutesChanged();
   }
 
   getRouteTable(): BunRouteTable {
-    return this.routeTable;
+    return this.routeTable.getTable();
   }
 
   /**
@@ -291,16 +241,7 @@ export class VectorRouter<TTypes extends VectorTypes = DefaultVectorTypes> {
    * Prefer `getRouteDefinitions()`.
    */
   getRoutes(): LegacyRouteEntry[] {
-    const routes: LegacyRouteEntry[] = [];
-    for (const matcher of this.routeMatchers) {
-      const value = this.routeTable[matcher.path];
-      if (!value || value instanceof Response) continue;
-
-      for (const [method, handler] of Object.entries(value as BunMethodMap)) {
-        routes.push([method, matcher.regex, [handler], matcher.path]);
-      }
-    }
-    return routes;
+    return this.routeTable.getLegacyRoutes();
   }
 
   getRouteDefinitions(): RegisteredRouteDefinition<TTypes>[] {
@@ -308,8 +249,7 @@ export class VectorRouter<TTypes extends VectorTypes = DefaultVectorTypes> {
   }
 
   clearRoutes(): void {
-    this.routeTable = Object.create(null) as BunRouteTable;
-    this.routeMatchers = [];
+    this.routeTable.clear();
     this.routeDefinitions = [];
     this.notifyRoutesChanged();
   }
@@ -326,57 +266,14 @@ export class VectorRouter<TTypes extends VectorTypes = DefaultVectorTypes> {
       return this.applyCorsResponse(APIError.badRequest('Malformed request URL'), request);
     }
     const pathname = url.pathname;
-    // CORE-23: a falsy exact-path response must not re-enter the matcher loop for the same path.
-    let triedExactPath = false;
-    // Fast path: exact route lookup avoids scanning regex matchers for common static/method routes.
-    const exactPathRoute = this.routeTable[pathname];
-
-    if (exactPathRoute) {
-      if (exactPathRoute instanceof Response) {
-        // Route table stores a shared Response instance for static routes; clone per request.
-        return this.applyCorsResponse(exactPathRoute.clone() as unknown as Response, request);
+    for (const candidate of this.routeTable.candidates(pathname, request.method)) {
+      if ('staticResponse' in candidate) {
+        return this.applyCorsResponse(candidate.staticResponse, request);
       }
-
-      const exactPathMethodMap = exactPathRoute as BunMethodMap;
-      const handler =
-        exactPathMethodMap[request.method] ?? (request.method === 'HEAD' ? exactPathMethodMap['GET'] : undefined);
-
-      if (handler) {
-        triedExactPath = true;
-        const response = await handler(request);
-        if (response) {
-          return response;
-        }
+      const response = await candidate.handler(request);
+      if (response) {
+        return response;
       }
-    }
-
-    for (const matcher of this.routeMatchers) {
-      const path = matcher.path;
-      if (triedExactPath && path === pathname) {
-        continue;
-      }
-      const routeEntry = this.routeTable[path];
-      if (!routeEntry) continue;
-      if (routeEntry instanceof Response) {
-        if (pathname === path) {
-          // Same reason as exact-path static route handling above.
-          return this.applyCorsResponse(routeEntry.clone() as unknown as Response, request);
-        }
-        continue;
-      }
-      const methodMap = routeEntry as BunMethodMap;
-      const handler = methodMap[request.method] ?? (request.method === 'HEAD' ? methodMap['GET'] : undefined);
-      if (!handler) {
-        continue;
-      }
-
-      const match = pathname.match(matcher.regex);
-      if (!match) {
-        continue;
-      }
-
-      const response = await handler(request);
-      if (response) return response;
     }
 
     // Miss path only (the hot path above is unchanged): a path that matched a route but not its
@@ -397,38 +294,8 @@ export class VectorRouter<TTypes extends VectorTypes = DefaultVectorTypes> {
     return await this.finalizeUnmatched(STATIC_RESPONSES.NOT_FOUND.clone() as unknown as Response, request);
   }
 
-  /**
-   * Methods registered for routes whose regex matches `pathname`, plus the implicit `HEAD`
-   * (when `GET` exists) and `OPTIONS`; `null` when no route matches the path at all (404) or
-   * when `requestMethod` itself was registered and merely returned a falsy value (legacy
-   * fall-through stays 404).
-   */
   private collectAllowedMethods(pathname: string, requestMethod: string): string[] | null {
-    const methods = new Set<string>();
-    for (const matcher of this.routeMatchers) {
-      const routeEntry = this.routeTable[matcher.path];
-      if (!routeEntry || routeEntry instanceof Response) {
-        continue;
-      }
-      if (matcher.regex.test(pathname)) {
-        for (const method of Object.keys(routeEntry as BunMethodMap)) {
-          methods.add(method);
-        }
-      }
-    }
-
-    if (methods.size === 0) {
-      return null;
-    }
-    if (methods.has(requestMethod) || (requestMethod === 'HEAD' && methods.has('GET'))) {
-      return null;
-    }
-    if (methods.has('GET')) {
-      methods.add('HEAD');
-    }
-    methods.add('OPTIONS');
-
-    return [...methods].sort();
+    return this.routeTable.collectAllowedMethods(pathname, requestMethod);
   }
 
   /**
@@ -1177,45 +1044,6 @@ export class VectorRouter<TTypes extends VectorTypes = DefaultVectorTypes> {
         requiresBody: false,
       };
     }
-  }
-
-  private getOrCreateMethodMap(path: string): BunMethodMap {
-    const existing = this.routeTable[path];
-    if (existing instanceof Response) {
-      throw new Error(`Cannot register method route for path "${path}" because a static route already exists.`);
-    }
-    if (existing) {
-      return existing as BunMethodMap;
-    }
-
-    const methodMap = Object.create(null) as BunMethodMap;
-    this.routeTable[path] = methodMap;
-    this.addRouteMatcher(path);
-    return methodMap;
-  }
-
-  private addRouteMatcher(path: string): void {
-    if (this.routeMatchers.some((matcher) => matcher.path === path)) {
-      return;
-    }
-
-    this.routeMatchers.push({
-      path,
-      regex: buildRouteRegex(path),
-      specificity: routeSpecificityScore(path),
-    });
-
-    this.routeMatchers.sort((a, b) => {
-      if (a.specificity !== b.specificity) {
-        return b.specificity - a.specificity;
-      }
-      // Deterministic code-point order (localeCompare depends on the ICU locale).
-      return a.path < b.path ? -1 : a.path > b.path ? 1 : 0;
-    });
-  }
-
-  private removeRouteMatcher(path: string): void {
-    this.routeMatchers = this.routeMatchers.filter((matcher) => matcher.path !== path);
   }
 
   private get corsState(): CorsRuntimeState {
