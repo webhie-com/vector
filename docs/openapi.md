@@ -42,6 +42,29 @@ export default config;
 - `auth.securitySchemeNames`: optional custom component key names per `AuthKind`
 - `auth.securitySchemes`: optional per-`AuthKind` OpenAPI security scheme overrides
 
+## Hiding Routes: `openapi: false` vs `expose: false` vs `docs.exposePaths`
+
+Three independent mechanisms, pick by intent:
+
+| Option | Route still served? | In `GET /openapi.json`? | In `/docs` UI? |
+| --- | --- | --- | --- |
+| `route({ openapi: false })` | Yes (normal handling) | No | No |
+| `route({ expose: false })` | No (`403 Forbidden`) | No | No |
+| `openapi.docs.exposePaths: [...]` | Yes | Yes (unfiltered) | Only matching paths |
+
+- `openapi: false` (default `true`) keeps the route live but omits it from the OpenAPI document and docs UI — useful for internal endpoints (e.g. health checks or a future `graphql()` route) that must not appear in the spec.
+- `expose: false` both hides the route and blocks it at runtime with `403`.
+- `docs.exposePaths` filters only the `/docs` UI view; `GET /openapi.json` still lists every exposed route.
+
+```ts
+export const internal = route(
+  { method: 'GET', path: '/internal', openapi: false },
+  async () => ({ ok: true }),
+); // serves 200, absent from /openapi.json and /docs
+```
+
+`openapi` is a boolean only (no object union; operation metadata stays on `schema`, e.g. `schema.tag`). There is no `defaults.route.openapi` global default.
+
 ## Route Auth -> OpenAPI Security
 
 Route `auth` supports `boolean | AuthKind`:
@@ -106,8 +129,9 @@ openapi: {
 
 ## Endpoints
 
-- `GET /openapi.json`: returns generated document when enabled
-- `GET /docs`: optional built-in docs UI when `openapi.docs.enabled` is `true`
+- `GET /openapi.json`: returns generated document when enabled; served with `etag` and `cache-control: public, max-age=0, must-revalidate`, honors `If-None-Match` with `304`, and answers `HEAD` with the same headers and an empty body
+- `GET /docs`: optional built-in docs UI when `openapi.docs.enabled` is `true`; also answers `HEAD`
+- `HEAD /openapi.json`, `HEAD /docs`: same status and headers as `GET` with no body
 
 ## Simple Output Schema Example
 
@@ -158,6 +182,7 @@ Expected result:
 - The docs UI path is excluded only when docs UI is enabled.
 - When OpenAPI/docs are enabled, these built-in paths are reserved at startup.
 - If a user route conflicts with a reserved path, server startup throws a clear error.
+- Routes added after `start()` invalidate the cached document, JSON body and docs HTML, so late registrations appear in `/openapi.json` and `/docs`; a late conflict with a reserved path logs an error and the built-in endpoint keeps precedence.
 - No-body response statuses (e.g. `204`) are emitted without response content.
 - Greedy route params and wildcards are normalized for OpenAPI templates.
 - If a schema converter throws for unsupported types, Vector now falls back instead of dropping the route:
