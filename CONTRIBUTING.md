@@ -24,7 +24,7 @@ Thank you for your interest in contributing to `vector-framework`!
 | `bun run test:coverage` | Run tests with coverage. Must meet the `coverageThreshold` floors configured in [`bunfig.toml`](bunfig.toml) (currently `lines = 0.60`, `functions = 0.35`). |
 | `bun run test:e2e` | Run the end-to-end suite (sequential, `--max-concurrency 1`). |
 | `bun run test:all` | `test` + `build` + `test:e2e`. |
-| `bun run lint` | Lint the repository with oxlint. |
+| `bun run lint` | Lint the repository with oxlint using [`.oxlintrc.json`](.oxlintrc.json) (`--max-warnings 166`; the budget covers the remaining `no-explicit-any` warnings burned down in VEC-44). |
 | `bun run lint:fix` | Lint and auto-fix with oxlint. |
 | `bun run format` | Format all files with Biome (`biome format --write .`). |
 | `bun run format:fix` | Run Biome checks and apply auto-fixes (`biome check --write .`). |

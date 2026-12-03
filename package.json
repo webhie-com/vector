@@ -137,8 +137,8 @@
     "format": "biome format --write .",
     "format:check": "biome ci .",
     "format:fix": "biome check --write .",
-    "lint": "oxlint .",
-    "lint:fix": "oxlint . --fix",
+    "lint": "oxlint -c .oxlintrc.json --max-warnings 166",
+    "lint:fix": "oxlint -c .oxlintrc.json --fix",
     "typecheck": "tsc --noEmit"
   },
   "type": "module",
