@@ -11,6 +11,7 @@ import { getVectorInstance, Vector } from '../src/core/vector';
 import { RouteScanner } from '../src/dev/route-scanner';
 import { MiddlewareManager } from '../src/middleware/manager';
 import { AuthKind, type LegacyRouteEntry, type RouteBooleanDefaults } from '../src/types';
+import { setLogSink } from '../src/utils/logger';
 
 describe('VectorRouter', () => {
   let router: VectorRouter;
@@ -467,6 +468,76 @@ describe('VectorRouter', () => {
     });
   });
 
+  // CORE-23 (VEC-14): exact-path legacy handler returning falsy must not re-run in the matcher loop
+  describe('Legacy exact-path fall-through', () => {
+    it('runs a legacy exact-path handler that returns undefined exactly once and ends 404', async () => {
+      let calls = 0;
+      const entry: LegacyRouteEntry = [
+        'GET',
+        /.*/,
+        [
+          async () => {
+            calls += 1;
+            return undefined as unknown as Response;
+          },
+        ],
+        '/legacy-fallthrough',
+      ];
+
+      router.addRoute(entry);
+
+      const response = await router.handle(new Request('http://localhost/legacy-fallthrough'));
+
+      expect(calls).toBe(1);
+      expect(response.status).toBe(404);
+    });
+
+    it('logs exactly ONE deprecation warning per process when a routes dir exports a legacy tuple', async () => {
+      const previousLevel = process.env.VECTOR_LOG_LEVEL;
+      process.env.VECTOR_LOG_LEVEL = 'warn';
+      const warnings: string[] = [];
+      setLogSink({
+        debug: () => {},
+        info: () => {},
+        warn: (message) => warnings.push(message),
+        error: () => {},
+      });
+
+      try {
+        const vector = getVectorInstance();
+        vector.stop();
+
+        const first = await vector.startServer({
+          port: 0,
+          hostname: 'localhost',
+          development: false,
+          routesDir: './tests/fixtures/legacy-routes',
+          autoDiscover: true,
+        });
+        first.stop();
+
+        const second = await vector.startServer({
+          port: 0,
+          hostname: 'localhost',
+          development: false,
+          routesDir: './tests/fixtures/legacy-routes',
+          autoDiscover: true,
+        });
+        second.stop();
+      } finally {
+        setLogSink(null);
+        if (previousLevel === undefined) {
+          delete process.env.VECTOR_LOG_LEVEL;
+        } else {
+          process.env.VECTOR_LOG_LEVEL = previousLevel;
+        }
+      }
+
+      const deprecationWarnings = warnings.filter((message) => message.includes('legacy tuple route entry'));
+      expect(deprecationWarnings).toHaveLength(1);
+    });
+  });
+
   // URL handling: unmatched routes and malformed request URLs
   describe('Request URL handling', () => {
     it('should return 404 for unmatched routes', async () => {
@@ -718,7 +789,8 @@ describe('VectorRouter', () => {
       expect(response.headers.get('access-control-allow-credentials')).toBe('true');
     });
 
-    it('applies CORS headers when auth fails without running finally middleware', async () => {
+    // VEC-14 inverted: `finally` now runs for auth-failure 401 short-circuits (previously skipped).
+    it('applies CORS headers and runs finally when auth fails', async () => {
       let finallyExecuted = false;
       middlewareManager.addFinally((response) => {
         finallyExecuted = true;
@@ -748,11 +820,12 @@ describe('VectorRouter', () => {
       expect(response.status).toBe(401);
       expect(response.headers.get('access-control-allow-origin')).toBe('https://app.example.com');
       expect(response.headers.get('access-control-allow-credentials')).toBe('true');
-      expect(response.headers.get('x-after-ran')).toBeNull();
-      expect(finallyExecuted).toBe(false);
+      expect(response.headers.get('x-after-ran')).toBe('1');
+      expect(finallyExecuted).toBe(true);
     });
 
-    it('applies CORS headers when before middleware short-circuits without running finally middleware', async () => {
+    // VEC-14 inverted: `finally` now runs for before-middleware short-circuits (previously skipped).
+    it('applies CORS headers and runs finally when before middleware short-circuits', async () => {
       let finallyExecuted = false;
       middlewareManager.addBefore(() => new Response('blocked', { status: 429 }));
       middlewareManager.addFinally((response) => {
@@ -781,8 +854,8 @@ describe('VectorRouter', () => {
       expect(await response.text()).toBe('blocked');
       expect(response.headers.get('access-control-allow-origin')).toBe('https://app.example.com');
       expect(response.headers.get('access-control-allow-credentials')).toBe('true');
-      expect(response.headers.get('x-after-ran')).toBeNull();
-      expect(finallyExecuted).toBe(false);
+      expect(response.headers.get('x-after-ran')).toBe('1');
+      expect(finallyExecuted).toBe(true);
     });
 
     it('applies CORS headers when route exposure rejects the request', async () => {

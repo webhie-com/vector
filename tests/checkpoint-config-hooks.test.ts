@@ -130,7 +130,8 @@ describe('Checkpoint config hooks', () => {
 
     expect(deniedCheckpointResponse.status).toBe(401);
     expect(checkpointGatewayCalls).toBe(1);
-    expect(callLog).toEqual(['before', 'auth']);
+    // VEC-14: `after` now runs for auth-failure 401 short-circuits (previously skipped).
+    expect(callLog).toEqual(['before', 'auth', 'after']);
   });
 
   it('forwards only supported checkpoint context fields (metadata/content/validatedInput/authUser)', async () => {
@@ -270,7 +271,8 @@ describe('Checkpoint config hooks', () => {
 
     expect(liveHandlerCalls).toBe(0);
     expect(checkpointGatewayCalls).toBe(0);
-    expect(callLog).toEqual(['before', 'before']);
+    // VEC-14: `after` now runs for before-middleware short-circuits (previously skipped).
+    expect(callLog).toEqual(['before', 'after', 'before', 'after']);
   });
 
   it('can short-circuit checkpoint-tagged requests in before hook without mutating request', async () => {

@@ -28,6 +28,9 @@ interface LoadedRouteDefinition<TTypes extends VectorTypes = DefaultVectorTypes>
   handler: RouteHandler<TTypes>;
 }
 
+// One-time-per-process deprecation notice for legacy tuple route exports (VEC-14).
+let legacyRouteDeprecationWarned = false;
+
 // Internal-only class - not exposed to users
 export class Vector<TTypes extends VectorTypes = DefaultVectorTypes> {
   private static instance: Vector<any>;
@@ -188,6 +191,14 @@ export class Vector<TTypes extends VectorTypes = DefaultVectorTypes> {
                 this.logRouteLoaded(exported.options);
               } else if (this.isRouteEntry(exported)) {
                 // Legacy support for direct RouteEntry (won't have middleware)
+                if (!legacyRouteDeprecationWarned) {
+                  legacyRouteDeprecationWarned = true;
+                  logger.warn(
+                    '[vector] Deprecated: route file exports a legacy tuple route entry ([method, regex, handlers, path]). ' +
+                      'Legacy tuples bypass middleware, auth, validation, and finally. ' +
+                      'Migrate to route(options, handler) — see docs/routing.md.'
+                  );
+                }
                 this.router.addRoute(exported);
                 this.logRouteLoaded(exported);
               } else if (typeof exported === 'function') {

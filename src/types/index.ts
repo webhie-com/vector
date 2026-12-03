@@ -56,6 +56,10 @@ type ValidatedInputField<TValidatedInput> = [TValidatedInput] extends [undefined
 export type BunRouteHandler = (req: Request) => Response | Promise<Response>;
 export type BunMethodMap = Record<string, BunRouteHandler>;
 export type BunRouteTable = Record<string, BunMethodMap | Response>;
+/**
+ * @deprecated Legacy tuple route format `[method, regex, handlers, path]`. Prefer
+ * `route(options, handler)` definitions, which apply middleware, auth, validation, and `finally`.
+ */
 export type LegacyRouteEntry = [string, RegExp, [BunRouteHandler, ...BunRouteHandler[]], string?];
 
 type VectorRequestTypeBrand<TTypes extends VectorTypes, TValidatedInput> = {

@@ -183,7 +183,7 @@ Handlers may throw `APIError` responses, plain `Error`s, or `vector-framework/er
 - Any other thrown error yields `500`. Outside development the body message is `"Internal Server Error"` and the original error is always logged server-side (`console.error`); in development the original message is returned.
 - Thrown `Response` objects are returned as-is.
 - `schema.input` failures return `422` with normalized `issues` (`message`, `path`, `code`); per-issue `raw` validator output is included only in development. If the validator itself throws a non-issue value, the `500` message is `"Internal Server Error"` outside development (with the real error logged). A malformed schema object (not a Standard Schema) keeps the stable `"Invalid route schema configuration"` message.
-- `expose: false` yields `403` and auth failures yield `401` (`"Unauthorized"` outside development, the inner message in development); neither runs `after` middleware.
+- `expose: false` yields `403` and auth failures yield `401` (`"Unauthorized"` outside development, the inner message in development); `after` middleware runs for both (`context.authUser` is unset on them).
 
 Development mode is `development ?? (NODE_ENV === "development")` (see `docs/configuration.md`); an unset `NODE_ENV` is production-safe.
 
@@ -194,7 +194,7 @@ If `defaults.route.auth` is an `AuthKind`, `auth: true` routes inherit that kind
 Startup fails fast with `Route GET /x has auth enabled but no auth handler is configured (vector.config.ts → auth)` when a registered `auth` route has no `auth` handler configured; routes added after startup fall back to a per-request `401`.
 
 If auth fails, a `401` response is returned.
-Auth-failure `401` responses are early short-circuit responses, so route `after` middleware does not run for them.
+Auth-failure `401` responses run route `after` middleware (with `context.authUser` unset).
 Outside development the body message is `"Unauthorized"`; the handler's own message is only exposed in development.
 
 `AuthKind` also controls OpenAPI `securitySchemes` generation for the route.
