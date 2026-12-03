@@ -59,6 +59,17 @@
       },
       "default": "./dist/errors/index.js"
     },
+    "./cache/redis": {
+      "import": {
+        "types": "./dist/cache/redis.d.ts",
+        "default": "./dist/cache/redis.js"
+      },
+      "require": {
+        "types": "./dist/cache/redis.d.cts",
+        "default": "./dist/cache/redis.cjs"
+      },
+      "default": "./dist/cache/redis.js"
+    },
     "./package.json": "./package.json"
   },
   "peerDependencies": {
@@ -104,7 +115,7 @@
     "build:lib": "bun run build:clean && bun run build:ts && bun run build:bundle && bun run build:assets && bun run build:ui && bun run build:shims && bun run build:dts && bun run build:cli && bun run build:child-runtime && bun run check:dist",
     "build:clean": "rm -rf dist",
     "build:ts": "tsc -p tsconfig.build.json",
-    "build:bundle": "bun build src/index.ts --target bun --format esm --minify --outfile dist/index.mjs && bun build src/errors/index.ts --target bun --format esm --minify --outfile dist/errors/index.js && bun build src/types/index.ts --target bun --format esm --minify --outfile dist/types/index.js",
+    "build:bundle": "bun build src/index.ts --target bun --format esm --minify --outfile dist/index.mjs && bun build src/errors/index.ts --target bun --format esm --minify --outfile dist/errors/index.js && bun build src/types/index.ts --target bun --format esm --minify --outfile dist/types/index.js && bun build src/cache/redis.ts --target bun --format esm --minify --outfile dist/cache/redis.js",
     "build:assets": "mkdir -p dist/openapi && cp -r src/openapi/assets dist/openapi/assets",
     "build:ui": "bun build src/openapi/ui/docs.ts --target browser --minify-whitespace --outfile dist/openapi/assets/docs.js && bunx tailwindcss -i src/openapi/ui/docs.css -o dist/openapi/assets/docs.css --minify && mkdir -p dist/openapi/ui && cp src/openapi/ui/docs.html dist/openapi/ui/docs.html",
     "build:ui:css": "bunx tailwindcss -i src/openapi/ui/docs.css -o src/openapi/assets/docs.css",
