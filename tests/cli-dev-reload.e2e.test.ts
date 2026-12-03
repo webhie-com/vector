@@ -117,15 +117,14 @@ describe('vector dev reloads (supervisor + child)', () => {
   let proc: ReturnType<typeof Bun.spawn> | null = null;
   const tempDirs: string[] = [];
 
-  const stopProcess = async (target: ReturnType<typeof Bun.spawn>): Promise<number> => {
-    return await Promise.race([
+  const stopProcess = async (target: ReturnType<typeof Bun.spawn>): Promise<number> =>
+    Promise.race([
       target.exited,
       sleep(10000).then(() => {
         target.kill(9);
         return target.exited;
       }),
     ]);
-  };
 
   afterEach(async () => {
     if (proc) {

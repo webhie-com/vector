@@ -170,5 +170,7 @@ export async function withRetry<T = any>(fn: () => Promise<T>, maxRetries = 3, d
     }
   }
 
+  // Re-throws the last caught value verbatim; typed Error but not statically provable.
+  // oxlint-disable-next-line no-throw-literal -- preserving original thrown value identity
   throw lastError;
 }

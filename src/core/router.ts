@@ -12,22 +12,22 @@ import { isValidCheckpointVersion } from '../checkpoint/version';
 import { STATIC_RESPONSES } from '../constants';
 import { APIError, createResponse } from '../http';
 import type { MiddlewareManager } from '../middleware/manager';
-import type {
-  BunMethodMap,
-  BunRouteTable,
-  CacheOptions,
-  DefaultVectorTypes,
-  InferRouteInputFromSchemaDefinition,
-  LegacyRouteEntry,
-  RouteBooleanDefaults,
-  RouteHandler,
-  RouteOptions,
-  RouteSchemaDefinition,
-  VectorContext,
-  VectorRequest,
-  VectorTypes,
+import {
+  type BunMethodMap,
+  type BunRouteTable,
+  type CacheOptions,
+  type DefaultVectorTypes,
+  type InferRouteInputFromSchemaDefinition,
+  type LegacyRouteEntry,
+  type RouteBooleanDefaults,
+  type RouteHandler,
+  type RouteOptions,
+  type RouteSchemaDefinition,
+  type VectorContext,
+  type VectorRequest,
+  type VectorTypes,
+  AuthKind,
 } from '../types';
-import { AuthKind } from '../types';
 import { resolveDevelopmentMode } from '../utils/environment';
 import { logger } from '../utils/logger';
 import { buildRouteRegex } from '../utils/path';

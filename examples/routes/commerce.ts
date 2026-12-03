@@ -74,8 +74,8 @@ export const createFestivalCheckoutSession = route(
     const totalCents = subtotalCents + serviceFeeCents;
 
     return {
-      checkoutId: 'chk_' + crypto.randomUUID().slice(0, 12),
-      paymentIntentId: 'pi_' + crypto.randomUUID().slice(0, 12),
+      checkoutId: `chk_${crypto.randomUUID().slice(0, 12)}`,
+      paymentIntentId: `pi_${crypto.randomUUID().slice(0, 12)}`,
       currency: 'usd',
       subtotalCents,
       serviceFeeCents,

@@ -24,14 +24,14 @@ const testServer = {
     vector.setProtectedHandler(testAuth);
 
     // Add basic health endpoint for testing
-    vector.addRoute({ method: 'GET', path: '/health' }, async () => {
-      return Response.json({
+    vector.addRoute({ method: 'GET', path: '/health' }, async () =>
+      Response.json({
         status: 'healthy',
         uptime: process.uptime(),
         requestCount: 0,
         memory: process.memoryUsage(),
-      });
-    });
+      })
+    );
 
     // Register all test route modules.
     for (const routeModule of ROUTE_MODULES) {

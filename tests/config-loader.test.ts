@@ -10,7 +10,9 @@ afterEach(() => {
   for (const file of tempFiles.splice(0)) {
     try {
       rmSync(file, { force: true });
-    } catch {}
+    } catch {
+      // Best-effort cleanup; ignore removal errors.
+    }
   }
 });
 

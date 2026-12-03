@@ -84,7 +84,7 @@ export const createReservation = route(
     const body = ctx.validatedInput;
 
     return {
-      reservationId: 'rsv_' + crypto.randomUUID().slice(0, 8),
+      reservationId: `rsv_${crypto.randomUUID().slice(0, 8)}`,
       status: 'confirmed',
       ...body,
       createdAt: new Date().toISOString(),

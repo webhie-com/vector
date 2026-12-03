@@ -31,7 +31,9 @@ async function waitForServer(url: string, timeoutMs = 15000): Promise<void> {
       if (response.ok) {
         return;
       }
-    } catch {}
+    } catch {
+      // Server not up yet; keep polling until the deadline.
+    }
     await new Promise((resolve) => setTimeout(resolve, 100));
   }
 
@@ -272,7 +274,7 @@ async function runSoakTest() {
     }
 
     // Final verdict
-    console.log('\n' + '='.repeat(60));
+    console.log(`\n${'='.repeat(60)}`);
     if (allPassed) {
       console.log('✅ Soak test PASSED - Server is stable under sustained load');
     } else {

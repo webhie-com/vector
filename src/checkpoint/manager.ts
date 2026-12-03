@@ -5,8 +5,13 @@ import { AssetStore } from './asset-store';
 import { CheckpointBundler } from './bundler';
 import { CheckpointEntrypointGenerator } from './entrypoint-generator';
 import { createCheckpointSpawnId, resolveCheckpointSocketPath } from './socket-path';
-import type { ActivePointer, CheckpointConfig, CheckpointManifest, CheckpointPublishOptions } from './types';
-import { CHECKPOINT_FORMAT_VERSION } from './types';
+import {
+  type ActivePointer,
+  type CheckpointConfig,
+  type CheckpointManifest,
+  type CheckpointPublishOptions,
+  CHECKPOINT_FORMAT_VERSION,
+} from './types';
 import { assertValidCheckpointVersion, isSafeCheckpointEntrypoint } from './version';
 
 const DEFAULT_STORAGE_DIR = '.vector/checkpoints';

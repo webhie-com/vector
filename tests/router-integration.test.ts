@@ -859,6 +859,8 @@ describe('Router — schema validation', () => {
     const { router } = makeRouter();
 
     const input = standardSchema(async () => {
+      // Standard-schema validate() rejects with an issues object, not an Error.
+      // oxlint-disable-next-line no-throw-literal -- spec-compliant validation rejection
       throw {
         issues: [{ message: 'Broken payload', path: ['body'] }],
       };
@@ -2658,6 +2660,7 @@ describe('Router — error handling', () => {
 
     for (const [index, { error, status, message }] of cases.entries()) {
       router.route({ method: 'GET', path: `/vector-error-${index}`, expose: true }, async () => {
+        // oxlint-disable-next-line no-throw-literal -- re-throws a typed VectorError instance
         throw error;
       });
 

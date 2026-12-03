@@ -54,6 +54,8 @@ describe('AuthManager', () => {
 
     it('wraps non-Error throws', async () => {
       auth.setProtectedHandler(async () => {
+        // Intentionally throws a non-Error to verify the wrapper stringifies it.
+        // oxlint-disable-next-line no-throw-literal -- asserting non-Error throw wrapping
         throw 'bad';
       });
 

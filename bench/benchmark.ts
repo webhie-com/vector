@@ -1,7 +1,6 @@
 import { createClient } from '../tests/e2e/utils/http-client';
 import type { WorkerResult } from './benchmark-worker';
-import type { Metrics } from './utils/metrics';
-import { CPUMonitor, MemoryMonitor, MetricsCollector } from './utils/metrics';
+import { type Metrics, CPUMonitor, MemoryMonitor, MetricsCollector } from './utils/metrics';
 import { Reporter } from './utils/reporter';
 
 // Benchmark configuration
@@ -294,7 +293,7 @@ async function runBenchmark() {
     // Each Worker runs on its own event loop (true parallelism across CPU cores),
     // bypassing the single-threaded client bottleneck that capped the old sweep.
     // Total connections = numCores × connectionsPerCore.
-    console.log('\n' + '═'.repeat(80));
+    console.log(`\n${'═'.repeat(80)}`);
     console.log(' CONCURRENCY SWEEP (max throughput — multi-core Workers)');
     console.log('═'.repeat(80));
 
@@ -370,7 +369,7 @@ async function runBenchmark() {
     );
 
     // Generate comprehensive benchmark report
-    console.log('\n' + '═'.repeat(80));
+    console.log(`\n${'═'.repeat(80)}`);
     console.log(' BENCHMARK SUMMARY');
     console.log('═'.repeat(80));
 
@@ -489,7 +488,7 @@ async function runBenchmark() {
     console.log('\nDetailed results saved to benchmark-results/results.json');
 
     // Final verdict
-    console.log('\n' + '═'.repeat(80));
+    console.log(`\n${'═'.repeat(80)}`);
     console.log('Benchmark suite completed successfully');
     console.log('═'.repeat(80));
   } catch (error) {

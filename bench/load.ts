@@ -25,7 +25,9 @@ async function waitForServer(url: string, timeoutMs = 15000): Promise<void> {
       if (response.ok) {
         return;
       }
-    } catch {}
+    } catch {
+      // Server not up yet; keep polling until the deadline.
+    }
     await new Promise((resolve) => setTimeout(resolve, 100));
   }
 
@@ -171,7 +173,7 @@ async function runLoadTest() {
       }
     }
 
-    console.log('\n' + '─'.repeat(60));
+    console.log(`\n${'─'.repeat(60)}`);
     console.log('Load testing completed successfully');
     console.log('─'.repeat(60));
   } catch (error) {
