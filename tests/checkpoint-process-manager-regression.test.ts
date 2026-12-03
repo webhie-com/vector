@@ -1,8 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
-import { existsSync, promises as fs } from 'node:fs';
+import { existsSync, promises as fs, statSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { sha256Hex } from '../src/checkpoint/artifacts/hasher';
+import { CheckpointForwarder } from '../src/checkpoint/forwarder';
+import { CheckpointGateway } from '../src/checkpoint/gateway';
+import { CheckpointManager } from '../src/checkpoint/manager';
 import { CheckpointProcessManager } from '../src/checkpoint/process-manager';
+import { CheckpointResolver } from '../src/checkpoint/resolver';
 import type { CheckpointManifest } from '../src/checkpoint/types';
 import { createTestCheckpoint } from './checkpoint-process-manager.test';
 
@@ -113,7 +118,6 @@ describe('CheckpointProcessManager regression', () => {
   it('uses a short socket path when the checkpoint storage path is too long', async () => {
     const longStorageDir = join(TEST_STORAGE_DIR, 'a'.repeat(120), 'b'.repeat(120));
     const manifest = await createManifest('long-path', longStorageDir);
-    const defaultSocketPath = join(longStorageDir, 'long-path', 'run.sock');
     let socketFromEnv = '';
 
     (Bun as any).spawn = (_cmd: string[], options: { env?: Record<string, string> }) => {
@@ -123,14 +127,10 @@ describe('CheckpointProcessManager regression', () => {
 
     const spawned = await processManager.spawn(manifest, longStorageDir);
 
-    if (process.platform === 'win32') {
-      expect(spawned.socketPath).toBe(defaultSocketPath);
-      return;
-    }
-
-    expect(spawned.socketPath).not.toBe(defaultSocketPath);
+    expect(spawned.socketPath).not.toContain(longStorageDir);
     expect(spawned.socketPath).toBe(socketFromEnv);
     expect(Buffer.byteLength(spawned.socketPath, 'utf8')).toBeLessThanOrEqual(103);
+    expect(spawned.socketPath).toMatch(/vector-long-path-[0-9a-f]{16}-\d+-[0-9a-f]{8}\.sock$/);
   });
 
   it('spawn rejects a tampered bundle with a hash mismatch and starts no child process', async () => {
@@ -187,6 +187,29 @@ async function createProtocol2Checkpoint(version: string, body: string): Promise
   const versionDir = join(TEST_STORAGE_DIR, version);
   await fs.mkdir(versionDir, { recursive: true });
   const code = createProtocol2Child(body);
+  await fs.writeFile(join(versionDir, 'checkpoint.js'), code, 'utf-8');
+  const manifest: CheckpointManifest = {
+    formatVersion: 1,
+    version,
+    createdAt: new Date().toISOString(),
+    entrypoint: 'checkpoint.js',
+    routes: [],
+    assets: [],
+    bundleHash: sha256Hex(new TextEncoder().encode(code)),
+    bundleSize: Buffer.byteLength(code),
+    readyProtocol: 2,
+  };
+  await fs.writeFile(join(versionDir, 'manifest.json'), JSON.stringify(manifest, null, 2), 'utf-8');
+  return manifest;
+}
+
+const socketPathNonce = `const socketPath = process.env.VECTOR_CHECKPOINT_SOCKET;
+const nonce = process.env.VECTOR_CHECKPOINT_READY_NONCE;
+`;
+
+async function createRawCheckpoint(version: string, code: string): Promise<CheckpointManifest> {
+  const versionDir = join(TEST_STORAGE_DIR, version);
+  await fs.mkdir(versionDir, { recursive: true });
   await fs.writeFile(join(versionDir, 'checkpoint.js'), code, 'utf-8');
   const manifest: CheckpointManifest = {
     formatVersion: 1,
@@ -348,7 +371,8 @@ setInterval(() => {}, 1000);
         }
       }
       expect(alive).toBe(false);
-      expect(existsSync(join(TEST_STORAGE_DIR, 'stubborn', 'run.sock'))).toBe(false);
+      const versionEntries = await fs.readdir(join(TEST_STORAGE_DIR, 'stubborn'));
+      expect(versionEntries.filter((entry) => entry.startsWith('run-') && entry.endsWith('.sock'))).toEqual([]);
     },
     { timeout: 20_000 }
   );
@@ -383,5 +407,215 @@ const server = Bun.serve({
     expect(liveManager.isRunning('legacy-ready')).toBe(true);
     const response = await fetch('http://localhost/test', { unix: spawned.socketPath } as any);
     expect(response.status).toBe(200);
+  });
+
+  it('concurrent stop + spawn with a slow-exit child leaves the new socket healthy', async () => {
+    const manifest = await createRawCheckpoint(
+      'race',
+      `${socketPathNonce}const server = Bun.serve({
+  unix: socketPath,
+  routes: { '/_vector/health': { GET: () => Response.json({ status: 'ok' }) } },
+  fetch: () => Response.json({ error: true }, { status: 404 }),
+});
+process.stdout.write(JSON.stringify({ type: 'ready', nonce }) + '\\n');
+// Exit only 1 s after SIGTERM so stop() is still in flight when spawn() runs.
+process.on('SIGTERM', () => {
+  setTimeout(() => {
+    try { server.stop(); } catch {}
+    process.exit(0);
+  }, 1000);
+});`
+    );
+
+    const first = await liveManager.spawn(manifest, TEST_STORAGE_DIR);
+    childPids.push(first.pid);
+
+    const stopPromise = liveManager.stop('race');
+    const respawnPromise = liveManager.spawn(manifest, TEST_STORAGE_DIR);
+    const [, respawned] = await Promise.all([stopPromise, respawnPromise]);
+    childPids.push(respawned.pid);
+
+    expect(respawned.pid).not.toBe(first.pid);
+    expect(existsSync(respawned.socketPath)).toBe(true);
+    const health = await fetch('http://localhost/_vector/health', { unix: respawned.socketPath } as any);
+    expect(health.status).toBe(200);
+  });
+
+  it('two managers sharing a storageDir keep independent sockets', async () => {
+    const manifest = await createProtocol2Checkpoint(
+      'dual',
+      `const server = Bun.serve({
+  unix: socketPath,
+  routes: { '/_vector/health': { GET: () => Response.json({ status: 'ok' }) } },
+  fetch: () => Response.json({ error: true }, { status: 404 }),
+});`
+    );
+    const managerB = new CheckpointProcessManager({ readyTimeoutMs: 5000, idleTimeoutMs: 600_000 });
+
+    const a = await liveManager.spawn(manifest, TEST_STORAGE_DIR);
+    const b = await managerB.spawn(manifest, TEST_STORAGE_DIR);
+    childPids.push(a.pid, b.pid);
+
+    expect(a.socketPath).not.toBe(b.socketPath);
+
+    await managerB.stop('dual');
+    expect(existsSync(a.socketPath)).toBe(true);
+    const response = await fetch('http://localhost/_vector/health', { unix: a.socketPath } as any);
+    expect(response.status).toBe(200);
+
+    await managerB.stopAll();
+  });
+
+  it('stopAll during a slow READY terminates the child and closes the manager', async () => {
+    const pidFile = join(TEST_STORAGE_DIR, 'slow-ready.pid');
+    const manifest = await createRawCheckpoint(
+      'slow-ready',
+      `require('node:fs').writeFileSync(${JSON.stringify(pidFile)}, String(process.pid));
+${socketPathNonce}await new Promise((resolve) => setTimeout(resolve, 500));
+const server = Bun.serve({
+  unix: socketPath,
+  routes: { '/_vector/health': { GET: () => Response.json({ status: 'ok' }) } },
+  fetch: () => Response.json({ error: true }, { status: 404 }),
+});
+process.stdout.write(JSON.stringify({ type: 'ready', nonce }) + '\\n');
+process.on('SIGTERM', () => {
+  try { server.stop(); } catch {}
+  process.exit(0);
+});`
+    );
+
+    const spawnPromise = liveManager.spawn(manifest, TEST_STORAGE_DIR).catch((err) => err);
+    await Bun.sleep(100);
+    await liveManager.stopAll();
+
+    const result = await spawnPromise;
+    expect(result).toBeInstanceOf(Error);
+    expect(liveManager.isRunning('slow-ready')).toBe(false);
+
+    const childPid = Number(await fs.readFile(pidFile, 'utf-8'));
+    childPids.push(childPid);
+    const deadline = Date.now() + 3_000;
+    let alive = true;
+    while (Date.now() < deadline) {
+      try {
+        process.kill(childPid, 0);
+        await Bun.sleep(20);
+      } catch {
+        alive = false;
+        break;
+      }
+    }
+    expect(alive).toBe(false);
+    const versionEntries = await fs.readdir(join(TEST_STORAGE_DIR, 'slow-ready'));
+    expect(versionEntries.filter((entry) => entry.startsWith('run-') && entry.endsWith('.sock'))).toEqual([]);
+    await expect(liveManager.spawn(manifest, TEST_STORAGE_DIR)).rejects.toThrow(/closed/);
+  }, 15_000);
+
+  it('streaming response longer than idleTimeoutMs completes, then child stops', async () => {
+    await createProtocol2Checkpoint(
+      'stream',
+      `const server = Bun.serve({
+  unix: socketPath,
+  routes: {
+    '/_vector/health': { GET: () => Response.json({ status: 'ok' }) },
+    '/stream': {
+      GET: () => new Response(new ReadableStream({
+        async start(controller) {
+          for (let i = 0; i < 5; i++) {
+            controller.enqueue(new TextEncoder().encode('chunk' + i + '\\n'));
+            await new Promise((resolve) => setTimeout(resolve, 200));
+          }
+          controller.enqueue(new TextEncoder().encode('done\\n'));
+          controller.close();
+        },
+      })),
+    },
+  },
+  fetch: () => Response.json({ error: true }, { status: 404 }),
+});`
+    );
+
+    const manager = new CheckpointManager({ storageDir: TEST_STORAGE_DIR });
+    const idleManager = new CheckpointProcessManager({ readyTimeoutMs: 5000, idleTimeoutMs: 200 });
+    const resolver = new CheckpointResolver(manager, idleManager);
+    const gateway = new CheckpointGateway(resolver, new CheckpointForwarder(), idleManager);
+
+    try {
+      const response = await gateway.handle(
+        new Request('http://localhost/stream', { headers: { 'x-vector-checkpoint-version': 'stream' } })
+      );
+      expect(response).not.toBeNull();
+      const running = idleManager.getRunning('stream');
+      if (running) {
+        childPids.push(running.pid);
+      }
+
+      const text = await response!.text();
+      expect(text).toContain('done');
+
+      const deadline = Date.now() + 5_000;
+      while (idleManager.isRunning('stream') && Date.now() < deadline) {
+        await Bun.sleep(25);
+      }
+      expect(idleManager.isRunning('stream')).toBe(false);
+    } finally {
+      await idleManager.stopAll();
+    }
+  }, 15_000);
+
+  it('spawns with PATH unset via absolute execPath', async () => {
+    const savedPath = process.env.PATH;
+    try {
+      process.env.PATH = '';
+      const manifest = await createProtocol2Checkpoint(
+        'no-path',
+        `const server = Bun.serve({
+  unix: socketPath,
+  routes: { '/_vector/health': { GET: () => Response.json({ status: 'ok' }) } },
+  fetch: () => Response.json({ error: true }, { status: 404 }),
+});`
+      );
+      const spawned = await liveManager.spawn(manifest, TEST_STORAGE_DIR);
+      childPids.push(spawned.pid);
+      const response = await fetch('http://localhost/_vector/health', { unix: spawned.socketPath } as any);
+      expect(response.status).toBe(200);
+    } finally {
+      process.env.PATH = savedPath;
+    }
+  });
+
+  it('sweeps dead-pid sockets and enforces a 0700 user-owned socket dir', async () => {
+    const rootDir = join(tmpdir(), `vector-sweep-test-${process.pid}-${Date.now()}`);
+    const savedOverride = process.env.VECTOR_CHECKPOINT_SOCKET_DIR;
+    process.env.VECTOR_CHECKPOINT_SOCKET_DIR = rootDir;
+    try {
+      await fs.mkdir(rootDir, { recursive: true, mode: 0o700 });
+      const stalePath = join(rootDir, 'vector-sweep-0123456789abcdef-999999-aabbccdd.sock');
+      await fs.writeFile(stalePath, 'stale');
+
+      const longStorageDir = join(TEST_STORAGE_DIR, 'a'.repeat(120), 'b'.repeat(120));
+      const manifest = await createManifest('sweep', longStorageDir);
+
+      const sweepManager = new CheckpointProcessManager({ readyTimeoutMs: 1000 });
+      (Bun as any).spawn = () => createMockSpawnProcess(createChunkedReadyStdout(['READY\n']));
+      const spawned = await sweepManager.spawn(manifest, longStorageDir);
+
+      expect(existsSync(stalePath)).toBe(false);
+      expect(spawned.socketPath.startsWith(rootDir)).toBe(true);
+      expect(Buffer.byteLength(spawned.socketPath, 'utf8')).toBeLessThanOrEqual(103);
+
+      const stat = statSync(rootDir);
+      expect(stat.mode & 0o777).toBe(0o700);
+      if (typeof process.getuid === 'function') {
+        expect(stat.uid).toBe(process.getuid());
+      }
+    } finally {
+      if (savedOverride === undefined) {
+        delete process.env.VECTOR_CHECKPOINT_SOCKET_DIR;
+      } else {
+        process.env.VECTOR_CHECKPOINT_SOCKET_DIR = savedOverride;
+      }
+      await fs.rm(rootDir, { recursive: true, force: true });
+    }
   });
 });
