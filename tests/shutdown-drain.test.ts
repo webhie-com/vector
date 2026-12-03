@@ -27,6 +27,25 @@ describe('Vector.shutdown drain ordering', () => {
     const port = server.port;
     expect(port).toBeGreaterThan(0);
 
+    // Poll until the listener accepts connections (macOS CI has been observed
+    // to return the port from `startServer` a moment before the socket binds,
+    // which raced the in-flight fetch with ECONNREFUSED).
+    const deadline = Date.now() + 30_000;
+    for (;;) {
+      try {
+        // Unmatched path: answers 404 without running the slow handler, so the
+        // probe never pollutes the handler/hook timeline.
+        const probe = await fetch(`http://127.0.0.1:${port}/__ready__`);
+        await probe.body?.cancel();
+        break;
+      } catch {
+        if (Date.now() > deadline) {
+          throw new Error(`shutdown-drain: server on port ${port} never became ready`);
+        }
+        await Bun.sleep(20);
+      }
+    }
+
     const inFlight = fetch(`http://127.0.0.1:${port}/slow`);
     // Let the handler start before shutdown begins.
     await Bun.sleep(30);

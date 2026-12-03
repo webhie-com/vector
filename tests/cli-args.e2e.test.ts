@@ -135,7 +135,7 @@ describe('vector CLI arguments (e2e)', () => {
       stdin: 'ignore',
       stdout: 'pipe',
       stderr: 'pipe',
-      env: { ...process.env, VECTOR_LOG_LEVEL: 'warn' },
+      env: { ...process.env, VECTOR_LOG_LEVEL: 'warn', VECTOR_STARTUP_TIMEOUT_MS: '60000' },
     });
 
     const baseUrl = `http://127.0.0.1:${port}/index`;
@@ -177,7 +177,7 @@ describe('vector CLI arguments (e2e)', () => {
       stdin: 'ignore',
       stdout: 'pipe',
       stderr: 'pipe',
-      env: { ...process.env, VECTOR_LOG_LEVEL: 'warn' },
+      env: { ...process.env, VECTOR_LOG_LEVEL: 'warn', VECTOR_STARTUP_TIMEOUT_MS: '60000' },
     });
 
     await pollUntil(
