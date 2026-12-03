@@ -112,6 +112,7 @@ export class Vector<TTypes extends VectorTypes = DefaultVectorTypes> {
     this.router.setRouteBooleanDefaults(routeDefaults);
     this.router.setDevelopmentMode(this.config.development);
     this.router.setCacheIdentity(this.config.cacheIdentity);
+    this.cacheManager.configure(this.config.memoryCache);
 
     // Clear previous middleware to avoid accumulation across multiple starts
     this.middlewareManager.clear();

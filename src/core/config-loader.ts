@@ -70,6 +70,7 @@ export class ConfigLoader<TTypes extends VectorTypes = DefaultVectorTypes> {
       config.maxRequestBodySize = this.config.maxRequestBodySize;
       config.defaults = this.config.defaults;
       config.cacheIdentity = this.config.cacheIdentity;
+      config.memoryCache = this.config.memoryCache;
       config.openapi = this.config.openapi;
       config.startup = this.config.startup;
       config.shutdown = this.config.shutdown;

@@ -1,5 +1,7 @@
 import { beforeEach, describe, expect, it } from 'bun:test';
+import { UncacheableResult } from '../src/cache/envelope';
 import { CacheManager } from '../src/cache/manager';
+import { setLogSink } from '../src/utils/logger';
 
 describe('CacheManager', () => {
   let cacheManager: CacheManager;
@@ -358,6 +360,178 @@ describe('CacheManager', () => {
 
       expect(retrieved.version).toBe(1);
       expect(retrieved.data).toBe('typed content');
+    });
+  });
+
+  describe('Bounded LRU (maxEntries)', () => {
+    it('should evict the oldest entry when maxEntries is exceeded', async () => {
+      const lru = new CacheManager({ maxEntries: 2 });
+
+      await lru.set('a', { n: 1 }, 60);
+      await lru.set('b', { n: 2 }, 60);
+      await lru.set('c', { n: 3 }, 60);
+
+      expect(lru.size).toBe(2);
+      expect(lru.has('a')).toBe(false);
+      expect(lru.has('b')).toBe(true);
+      expect(lru.has('c')).toBe(true);
+    });
+
+    it('should refresh recency on cache hits so recently-read keys survive', async () => {
+      const lru = new CacheManager({ maxEntries: 2 });
+
+      await lru.get('a', async () => ({ n: 1 }), 60);
+      await lru.get('b', async () => ({ n: 2 }), 60);
+      await lru.get('a', async () => ({ n: 111 }), 60);
+      await lru.get('c', async () => ({ n: 3 }), 60);
+
+      expect(lru.size).toBe(2);
+      expect(lru.has('b')).toBe(false);
+      expect(lru.has('a')).toBe(true);
+      expect(lru.has('c')).toBe(true);
+
+      expect(await lru.get('a', async () => ({ n: 999 }), 60)).toEqual({ n: 1 });
+    });
+
+    it('should keep size at or below maxEntries for many distinct keys', async () => {
+      const lru = new CacheManager({ maxEntries: 100 });
+
+      for (let i = 0; i < 5000; i++) {
+        await lru.set(`key:${i}`, { i }, 60);
+      }
+
+      expect(lru.size).toBeLessThanOrEqual(100);
+      expect(lru.has('key:4999')).toBe(true);
+      expect(lru.has('key:0')).toBe(false);
+    });
+
+    it('should evict oldest entries when maxBytes is exceeded', async () => {
+      const lru = new CacheManager({ maxBytes: 150 });
+
+      await lru.set(
+        'a',
+        { v: 1, status: 200, statusText: '', headers: [], body: 'x'.repeat(100), bodyEncoding: 'utf8' },
+        60
+      );
+      await lru.set(
+        'b',
+        { v: 1, status: 200, statusText: '', headers: [], body: 'y'.repeat(100), bodyEncoding: 'utf8' },
+        60
+      );
+
+      expect(lru.has('a')).toBe(false);
+      expect(lru.has('b')).toBe(true);
+    });
+
+    it('should apply configure() limits and evict immediately', async () => {
+      const lru = new CacheManager();
+
+      await lru.set('a', { n: 1 }, 60);
+      await lru.set('b', { n: 2 }, 60);
+      await lru.set('c', { n: 3 }, 60);
+
+      lru.configure({ maxEntries: 1 });
+
+      expect(lru.size).toBe(1);
+      expect(lru.has('c')).toBe(true);
+    });
+  });
+
+  describe('Value Isolation (structuredClone)', () => {
+    it('should isolate factory values from later mutations', async () => {
+      const value = { list: [1] };
+
+      const first = await cacheManager.get('iso-key', async () => value, 60);
+      first.list.push(2);
+
+      const second = await cacheManager.get('iso-key', async () => ({ list: [999] }), 60);
+      expect(second).toEqual({ list: [1] });
+    });
+
+    it('should isolate set values from caller and reader mutations', async () => {
+      const value = { n: 1 };
+      await cacheManager.set('iso-set', value, 60);
+
+      value.n = 2;
+      const retrieved = await cacheManager.get<{ n: number }>('iso-set', async () => ({ n: 99 }), 60);
+      expect(retrieved).toEqual({ n: 1 });
+
+      retrieved.n = 5;
+      const again = await cacheManager.get<{ n: number }>('iso-set', async () => ({ n: 99 }), 60);
+      expect(again).toEqual({ n: 1 });
+    });
+
+    it('should store and return by reference with a warning when cloning throws (functions)', async () => {
+      const warnings: string[] = [];
+      const previousLevel = process.env.VECTOR_LOG_LEVEL;
+      process.env.VECTOR_LOG_LEVEL = 'warn';
+      setLogSink({
+        debug: () => {},
+        info: () => {},
+        warn: (message) => warnings.push(message),
+        error: () => {},
+      });
+
+      try {
+        const fn = { run() {} };
+        await cacheManager.set('fn-key', fn, 60);
+        const retrieved = await cacheManager.get<typeof fn>('fn-key', async () => ({}), 60);
+
+        expect(retrieved).toBe(fn);
+        expect(warnings.filter((w) => w.includes('not structured-cloneable')).length).toBe(1);
+      } finally {
+        setLogSink(null);
+        if (previousLevel === undefined) {
+          delete process.env.VECTOR_LOG_LEVEL;
+        } else {
+          process.env.VECTOR_LOG_LEVEL = previousLevel;
+        }
+      }
+    });
+  });
+
+  describe('In-Flight Rejections', () => {
+    it('should not store anything when the factory rejects and retry on next get', async () => {
+      let calls = 0;
+      const factory = async () => {
+        calls += 1;
+        if (calls === 1) {
+          throw new Error('boom');
+        }
+        return { ok: true };
+      };
+
+      await expect(cacheManager.get('reject-key', factory, 60)).rejects.toThrow('boom');
+      expect(cacheManager.has('reject-key')).toBe(false);
+
+      const retry = await cacheManager.get('reject-key', factory, 60);
+      expect(retry).toEqual({ ok: true });
+      expect(calls).toBe(2);
+    });
+
+    it('should reject all concurrent waiters without storing', async () => {
+      let calls = 0;
+      const factory = async () => {
+        calls += 1;
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        throw new UncacheableResult({
+          v: 1,
+          status: 302,
+          statusText: 'Found',
+          headers: [],
+          body: '',
+          bodyEncoding: 'utf8',
+        });
+      };
+
+      const results = await Promise.allSettled([
+        cacheManager.get('inflight-reject', factory, 60),
+        cacheManager.get('inflight-reject', factory, 60),
+      ]);
+
+      expect(calls).toBe(1);
+      expect(results.map((r) => r.status)).toEqual(['rejected', 'rejected']);
+      expect(cacheManager.has('inflight-reject')).toBe(false);
     });
   });
 });

@@ -184,6 +184,28 @@ lowercased and `;` parameters are stripped before matching:
 - `cache: { ttl: 60 }` is equivalent to `cache: 60`.
 - Only `GET` and `HEAD` routes are cached by default. Other methods bypass the cache unless `cache.key` is a function (a one-time `[vector] cache ignored for ...` warning is logged at registration).
 
+### What is (and is not) stored
+
+The cache stores a serializable envelope (`{ v: 1, status, statusText, headers, body, bodyEncoding }`) — never a `Response` and never the raw handler value — so JSON-serializing handlers (e.g. Redis) round-trip safely and every hit rebuilds a **new** `Response` (mutating one response's headers never leaks into the next).
+
+A response is stored **only** when all of these hold:
+
+- Status is `2xx` (no `3xx`/`4xx`/`5xx`, including gateway `503`s and `422` validation failures — body parsing and `schema.input` validation run before the cache lookup and their failures are returned directly, never cached).
+- The response carries no `Set-Cookie` header (so session cookies are never served to another client; such routes run the handler on every request).
+- `cache-control` contains neither `no-store` nor `private`.
+
+Thrown errors (`APIError`, `Error`) reject the factory, so nothing is stored and concurrent waiters all see the rejection. Handlers that return `500`s re-run on every request.
+
+Note: cached routes are **fully buffered** (the body is read into the envelope). SSE and streaming responses (`text/event-stream`, chunked live output) must NOT use `cache` — use routes without `cache` for streaming.
+
+### Custom cache handlers
+
+`cache: (key, factory, ttl) => ...` in `vector.config.ts` receives the opaque `CachedResponseEnvelope` from `await factory()` — a plain JSON-serializable object (`body` is `utf8` for textual content types, `base64` for binary). `JSON.stringify`/`JSON.parse` round-trips are safe. Handlers MUST let factory errors propagate (never `try/catch` and store the failure): the built-in path rejects the in-flight promise and stores nothing when the factory throws (including the internal `UncacheableResult` signal for non-cacheable responses).
+
+### Built-in memory cache bounds
+
+Without a custom handler, entries live in an in-memory LRU bounded by `memoryCache.maxEntries` (default **1000**; oldest entries are evicted on insert, hits refresh recency) and the optional `memoryCache.maxBytes` (counted from envelope body length). Values are `structuredClone`d on store and read, so mutating a value returned by `cacheManager.get` never affects the next read (non-cloneable values, e.g. functions, are passed by reference with a one-time warning).
+
 ### Cache key composition
 
 Keys are built as `JSON.stringify([...parts])`, so parts are encoded unambiguously:

@@ -1,9 +1,13 @@
 import { DEFAULT_CONFIG } from '../constants';
-import type { CacheHandler, DefaultVectorTypes, GetCacheType, VectorTypes } from '../types';
+import type { CacheHandler, DefaultVectorTypes, GetCacheType, MemoryCacheOptions, VectorTypes } from '../types';
+import { logger } from '../utils/logger';
+import { isCachedResponseEnvelope } from './envelope';
 
 interface CacheEntry<T = any> {
   value: T;
   expires: number;
+  /** Approximate body bytes for envelope values; 0 for everything else. */
+  bytes: number;
 }
 
 /**
@@ -34,6 +38,34 @@ export class CacheManager<TTypes extends VectorTypes = DefaultVectorTypes> {
   private memoryCache: Map<string, CacheEntry> = new Map();
   private cleanupInterval: Timer | null = null;
   private inflight: Map<string, Promise<any>> = new Map();
+  private maxEntries: number;
+  private maxBytes: number | null;
+  private totalBytes = 0;
+  private cloneWarned = false;
+
+  constructor(options: MemoryCacheOptions = {}) {
+    this.maxEntries = Math.max(1, Math.floor(options.maxEntries ?? DEFAULT_CONFIG.CACHE_MAX_ENTRIES));
+    this.maxBytes = options.maxBytes !== undefined && options.maxBytes > 0 ? Math.floor(options.maxBytes) : null;
+  }
+
+  /** Applies memory-cache limits from loaded config; evicts immediately when bounds shrink. */
+  configure(options?: MemoryCacheOptions): void {
+    if (!options) {
+      return;
+    }
+    if (options.maxEntries !== undefined) {
+      this.maxEntries = Math.max(1, Math.floor(options.maxEntries));
+    }
+    if (options.maxBytes !== undefined) {
+      this.maxBytes = options.maxBytes > 0 ? Math.floor(options.maxBytes) : null;
+    }
+    this.evict();
+  }
+
+  /** Number of in-memory entries (including not-yet-swept expired ones). */
+  get size(): number {
+    return this.memoryCache.size;
+  }
 
   setCacheHandler(handler: CacheHandler) {
     this.cacheHandler = handler;
@@ -64,6 +96,7 @@ export class CacheManager<TTypes extends VectorTypes = DefaultVectorTypes> {
     const cached = this.memoryCache.get(key);
 
     if (this.isCacheValid(cached, now)) {
+      this.touch(key);
       return this.cloneCachedValue(cached!.value as T);
     }
 
@@ -91,25 +124,86 @@ export class CacheManager<TTypes extends VectorTypes = DefaultVectorTypes> {
     return entry !== undefined && entry.expires > now;
   }
 
-  private setInMemoryCache(key: string, value: any, ttl: number): void {
-    const expires = Date.now() + ttl * 1000;
-    this.memoryCache.set(key, { value: this.cloneForStore(value), expires });
+  /** Moves an existing entry to the end of the Map so insertion order tracks recency (LRU). */
+  private touch(key: string): void {
+    const entry = this.memoryCache.get(key);
+    if (!entry) {
+      return;
+    }
+    this.memoryCache.delete(key);
+    this.memoryCache.set(key, entry);
+  }
 
+  private setInMemoryCache(key: string, value: any, ttl: number): void {
+    const previous = this.memoryCache.get(key);
+    if (previous) {
+      this.totalBytes -= previous.bytes;
+      this.memoryCache.delete(key);
+    }
+
+    const expires = Date.now() + ttl * 1000;
+    const bytes = isCachedResponseEnvelope(value) ? value.body.length : 0;
+    this.memoryCache.set(key, { value: this.cloneForStore(value), expires, bytes });
+    this.totalBytes += bytes;
+
+    this.evict();
     this.scheduleCleanup();
   }
 
-  private cloneForStore<T>(value: T): T {
-    if (value instanceof Response) {
-      return value.clone() as unknown as T;
+  /** Bounded LRU: drop oldest (least recently used) entries when counts or bytes exceed limits. */
+  private evict(): void {
+    while (this.memoryCache.size > this.maxEntries) {
+      const oldest = this.memoryCache.keys().next();
+      if (oldest.done) {
+        return;
+      }
+      const entry = this.memoryCache.get(oldest.value);
+      if (entry) {
+        this.totalBytes -= entry.bytes;
+      }
+      this.memoryCache.delete(oldest.value);
     }
-    return value;
+
+    if (this.maxBytes !== null) {
+      while (this.memoryCache.size > 1 && this.totalBytes > this.maxBytes) {
+        const oldest = this.memoryCache.keys().next();
+        if (oldest.done) {
+          return;
+        }
+        const entry = this.memoryCache.get(oldest.value);
+        if (entry) {
+          this.totalBytes -= entry.bytes;
+        }
+        this.memoryCache.delete(oldest.value);
+      }
+    }
+  }
+
+  private cloneForStore<T>(value: T): T {
+    return this.cloneValue(value);
   }
 
   private cloneCachedValue<T>(value: T): T {
-    if (value instanceof Response) {
-      return value.clone() as unknown as T;
+    return this.cloneValue(value);
+  }
+
+  /**
+   * Deep-copies plain values on store AND read so callers never share mutable references
+   * to a cached object. Values structuredClone cannot handle (functions, symbols) are
+   * passed through by reference with a one-time warning.
+   */
+  private cloneValue<T>(value: T): T {
+    try {
+      return structuredClone(value);
+    } catch {
+      if (!this.cloneWarned) {
+        this.cloneWarned = true;
+        logger.warn(
+          '[vector] cache value is not structured-cloneable (e.g. contains functions); it is stored and returned by reference'
+        );
+      }
+      return value;
     }
-    return value;
   }
 
   private scheduleCleanup(): void {
@@ -128,6 +222,7 @@ export class CacheManager<TTypes extends VectorTypes = DefaultVectorTypes> {
     const now = Date.now();
     for (const [key, entry] of this.memoryCache.entries()) {
       if (entry.expires <= now) {
+        this.totalBytes -= entry.bytes;
         this.memoryCache.delete(key);
       }
     }
@@ -140,6 +235,7 @@ export class CacheManager<TTypes extends VectorTypes = DefaultVectorTypes> {
 
   clear(): void {
     this.memoryCache.clear();
+    this.totalBytes = 0;
     if (this.cleanupInterval) {
       clearInterval(this.cleanupInterval);
       this.cleanupInterval = null;
@@ -161,6 +257,11 @@ export class CacheManager<TTypes extends VectorTypes = DefaultVectorTypes> {
   }
 
   delete(key: string): boolean {
+    const entry = this.memoryCache.get(key);
+    if (!entry) {
+      return false;
+    }
+    this.totalBytes -= entry.bytes;
     return this.memoryCache.delete(key);
   }
 
@@ -169,6 +270,7 @@ export class CacheManager<TTypes extends VectorTypes = DefaultVectorTypes> {
     if (!entry) return false;
 
     if (entry.expires <= Date.now()) {
+      this.totalBytes -= entry.bytes;
       this.memoryCache.delete(key);
       return false;
     }
