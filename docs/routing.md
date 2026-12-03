@@ -31,6 +31,7 @@ interface RouteOptions {
   method: string;
   path: string;
   expose?: boolean;
+  openapi?: boolean;
   auth?: boolean | AuthKind;
   cache?: number | { ttl: number; key?: string | ((ctx) => string); shared?: boolean };
   rawRequest?: boolean;
@@ -47,6 +48,9 @@ interface RouteOptions {
   };
 }
 ```
+
+- `expose: false`: route is hidden from OpenAPI/docs and returns `403 Forbidden` at runtime
+- `openapi: false` (default `true`): route is omitted from `/openapi.json` and `/docs` but still served normally (see [OpenAPI and Docs UI](./openapi.md))
 
 ## Request Fields
 

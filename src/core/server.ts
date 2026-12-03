@@ -156,6 +156,7 @@ const OPENAPI_FAVICON_ASSETS = [
   },
 ] as const;
 const DOCS_HTML_CACHE_CONTROL = 'public, max-age=0, must-revalidate';
+const OPENAPI_JSON_CACHE_CONTROL = 'public, max-age=0, must-revalidate';
 const DOCS_ASSET_CACHE_CONTROL = 'public, max-age=31536000, immutable';
 const DOCS_ASSET_ERROR_CACHE_CONTROL = 'no-store';
 const DEFAULT_PORT = 3000;
@@ -163,6 +164,12 @@ const DEFAULT_MAX_REQUEST_BODY_SIZE = 10 * 1024 * 1024; // 10 MB framework defau
 
 interface OpenAPIDocsHtmlCacheEntry {
   html: string;
+  gzip: Uint8Array;
+  etag: string;
+}
+
+interface OpenAPIJsonCacheEntry {
+  body: string;
   gzip: Uint8Array;
   etag: string;
 }
@@ -206,6 +213,7 @@ export class VectorServer<TTypes extends VectorTypes = DefaultVectorTypes> {
   private config: VectorConfig<TTypes>;
   private openapiConfig: NormalizedOpenAPIConfig;
   private openapiDocCache: Record<string, unknown> | null = null;
+  private openapiJsonCache: OpenAPIJsonCacheEntry | null = null;
   private openapiDocsHtmlCache: OpenAPIDocsHtmlCacheEntry | null = null;
   private openapiWarningsLogged = false;
   private openapiTailwindMissingLogged = false;
@@ -399,6 +407,25 @@ export class VectorServer<TTypes extends VectorTypes = DefaultVectorTypes> {
     return this.openapiDocsHtmlCache;
   }
 
+  private getOpenAPIJsonCacheEntry(): OpenAPIJsonCacheEntry {
+    if (this.openapiJsonCache) {
+      return this.openapiJsonCache;
+    }
+
+    const body = JSON.stringify(this.getOpenAPIDocument());
+    const gzip = Bun.gzipSync(body);
+    const etag = `"${Bun.hash(body).toString(16)}"`;
+
+    this.openapiJsonCache = { body, gzip, etag };
+    return this.openapiJsonCache;
+  }
+
+  private invalidateOpenAPICaches(): void {
+    this.openapiDocCache = null;
+    this.openapiJsonCache = null;
+    this.openapiDocsHtmlCache = null;
+  }
+
   private requestAcceptsGzip(request: Request): boolean {
     const acceptEncoding = request.headers.get('accept-encoding');
     return Boolean(acceptEncoding && /\bgzip\b/i.test(acceptEncoding));
@@ -423,10 +450,10 @@ export class VectorServer<TTypes extends VectorTypes = DefaultVectorTypes> {
     return reserved;
   }
 
-  private validateReservedOpenAPIPaths(): void {
+  private findReservedOpenAPIPathConflicts(): string[] {
     const reserved = this.getReservedOpenAPIPaths();
     if (reserved.size === 0) {
-      return;
+      return [];
     }
 
     const methodConflicts = this.router
@@ -438,25 +465,63 @@ export class VectorServer<TTypes extends VectorTypes = DefaultVectorTypes> {
       .filter(([path, value]) => reserved.has(path) && value instanceof Response)
       .map(([path]) => `STATIC ${path}`);
 
-    const conflicts = [...methodConflicts, ...staticConflicts];
+    return [...methodConflicts, ...staticConflicts];
+  }
 
+  private formatReservedOpenAPIPathConflictMessage(conflicts: string[]): string {
+    return `OpenAPI reserved path conflict: ${conflicts.join(
+      ', '
+    )}. Change your route path(s) or reconfigure openapi.path/docs.path.`;
+  }
+
+  private validateReservedOpenAPIPaths(): void {
+    const conflicts = this.findReservedOpenAPIPathConflicts();
     if (conflicts.length > 0) {
-      throw new Error(
-        `OpenAPI reserved path conflict: ${conflicts.join(
-          ', '
-        )}. Change your route path(s) or reconfigure openapi.path/docs.path.`
-      );
+      throw new Error(this.formatReservedOpenAPIPathConflictMessage(conflicts));
     }
   }
 
   private tryHandleOpenAPIRequest(request: Request): Response | null {
-    if (!this.openapiConfig.enabled || request.method !== 'GET') {
+    if (!this.openapiConfig.enabled || (request.method !== 'GET' && request.method !== 'HEAD')) {
       return null;
     }
 
+    const isHead = request.method === 'HEAD';
     const pathname = new URL(request.url).pathname;
     if (pathname === this.openapiConfig.path) {
-      return Response.json(this.getOpenAPIDocument());
+      const { body, gzip, etag } = this.getOpenAPIJsonCacheEntry();
+
+      if (request.headers.get('if-none-match') === etag) {
+        return new Response(null, {
+          status: 304,
+          headers: {
+            etag,
+            'cache-control': OPENAPI_JSON_CACHE_CONTROL,
+          },
+        });
+      }
+
+      if (this.requestAcceptsGzip(request)) {
+        return new Response(isHead ? null : gzip, {
+          status: 200,
+          headers: {
+            'content-type': 'application/json; charset=utf-8',
+            'content-encoding': 'gzip',
+            etag,
+            'cache-control': OPENAPI_JSON_CACHE_CONTROL,
+            vary: 'accept-encoding',
+          },
+        });
+      }
+
+      return new Response(isHead ? null : body, {
+        status: 200,
+        headers: {
+          'content-type': 'application/json; charset=utf-8',
+          etag,
+          'cache-control': OPENAPI_JSON_CACHE_CONTROL,
+        },
+      });
     }
 
     if (this.openapiConfig.docs.enabled && pathname === this.openapiConfig.docs.path) {
@@ -473,7 +538,7 @@ export class VectorServer<TTypes extends VectorTypes = DefaultVectorTypes> {
       }
 
       if (this.requestAcceptsGzip(request)) {
-        return new Response(gzip, {
+        return new Response(isHead ? null : gzip, {
           status: 200,
           headers: {
             'content-type': 'text/html; charset=utf-8',
@@ -485,7 +550,7 @@ export class VectorServer<TTypes extends VectorTypes = DefaultVectorTypes> {
         });
       }
 
-      return new Response(html, {
+      return new Response(isHead ? null : html, {
         status: 200,
         headers: {
           'content-type': 'text/html; charset=utf-8',
@@ -503,7 +568,7 @@ export class VectorServer<TTypes extends VectorTypes = DefaultVectorTypes> {
           logger.warn('[OpenAPI] Missing docs runtime asset "tailwindcdn.js". Serving inline fallback script instead.');
         }
 
-        return new Response(OPENAPI_TAILWIND_ASSET_INLINE_FALLBACK, {
+        return new Response(isHead ? null : OPENAPI_TAILWIND_ASSET_INLINE_FALLBACK, {
           status: 200,
           headers: {
             'content-type': 'application/javascript; charset=utf-8',
@@ -512,7 +577,7 @@ export class VectorServer<TTypes extends VectorTypes = DefaultVectorTypes> {
         });
       }
 
-      return new Response(OPENAPI_TAILWIND_ASSET_FILE, {
+      return new Response(isHead ? null : OPENAPI_TAILWIND_ASSET_FILE, {
         status: 200,
         headers: {
           'content-type': 'application/javascript; charset=utf-8',
@@ -528,7 +593,7 @@ export class VectorServer<TTypes extends VectorTypes = DefaultVectorTypes> {
           logger.warn('[OpenAPI] Missing docs runtime asset "logo_dark.svg".');
         }
 
-        return new Response('OpenAPI docs runtime asset missing: logo_dark.svg', {
+        return new Response(isHead ? null : 'OpenAPI docs runtime asset missing: logo_dark.svg', {
           status: 404,
           headers: {
             'content-type': 'text/plain; charset=utf-8',
@@ -537,7 +602,7 @@ export class VectorServer<TTypes extends VectorTypes = DefaultVectorTypes> {
         });
       }
 
-      return new Response(OPENAPI_LOGO_DARK_ASSET_FILE, {
+      return new Response(isHead ? null : OPENAPI_LOGO_DARK_ASSET_FILE, {
         status: 200,
         headers: {
           'content-type': 'image/svg+xml; charset=utf-8',
@@ -553,7 +618,7 @@ export class VectorServer<TTypes extends VectorTypes = DefaultVectorTypes> {
           logger.warn('[OpenAPI] Missing docs runtime asset "logo_white.svg".');
         }
 
-        return new Response('OpenAPI docs runtime asset missing: logo_white.svg', {
+        return new Response(isHead ? null : 'OpenAPI docs runtime asset missing: logo_white.svg', {
           status: 404,
           headers: {
             'content-type': 'text/plain; charset=utf-8',
@@ -562,7 +627,7 @@ export class VectorServer<TTypes extends VectorTypes = DefaultVectorTypes> {
         });
       }
 
-      return new Response(OPENAPI_LOGO_WHITE_ASSET_FILE, {
+      return new Response(isHead ? null : OPENAPI_LOGO_WHITE_ASSET_FILE, {
         status: 200,
         headers: {
           'content-type': 'image/svg+xml; charset=utf-8',
@@ -575,7 +640,7 @@ export class VectorServer<TTypes extends VectorTypes = DefaultVectorTypes> {
       const faviconAsset = OPENAPI_FAVICON_ASSETS.find((asset) => asset.path === pathname);
       if (faviconAsset) {
         if (!faviconAsset.file) {
-          return new Response(`OpenAPI docs runtime asset missing: ${faviconAsset.filename}`, {
+          return new Response(isHead ? null : `OpenAPI docs runtime asset missing: ${faviconAsset.filename}`, {
             status: 404,
             headers: {
               'content-type': 'text/plain; charset=utf-8',
@@ -584,7 +649,7 @@ export class VectorServer<TTypes extends VectorTypes = DefaultVectorTypes> {
           });
         }
 
-        return new Response(faviconAsset.file, {
+        return new Response(isHead ? null : faviconAsset.file, {
           status: 200,
           headers: {
             'content-type': faviconAsset.contentType,
@@ -703,6 +768,16 @@ export class VectorServer<TTypes extends VectorTypes = DefaultVectorTypes> {
       // Routes added or cleared after startup must reach Bun's native table too, or a stale native
       // route could shadow a newer, more specific one.
       this.unsubscribeRoutesChanged = this.router.onRoutesChanged(() => {
+        // Drop the cached document, serialized JSON and docs HTML synchronously so the next
+        // request regenerates them from the current route table, even if a reload is coalesced.
+        this.invalidateOpenAPICaches();
+
+        // Built-in paths keep precedence at runtime; late conflicts are reported, not thrown.
+        const conflicts = this.findReservedOpenAPIPathConflicts();
+        if (conflicts.length > 0) {
+          logger.error(this.formatReservedOpenAPIPathConflictMessage(conflicts));
+        }
+
         if (this.nativeRoutesReloadScheduled) {
           return;
         }
@@ -767,6 +842,7 @@ export class VectorServer<TTypes extends VectorTypes = DefaultVectorTypes> {
       this.server.stop();
       this.server = null;
       this.openapiDocCache = null;
+      this.openapiJsonCache = null;
       this.openapiDocsHtmlCache = null;
       this.openapiWarningsLogged = false;
       logger.debug('Server stopped');
