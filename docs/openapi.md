@@ -35,10 +35,11 @@ export default config;
 
 - `enabled`: defaults to `true` in development, `false` in production
 - `path`: document endpoint (`/openapi.json` by default)
-- `target`: output target (`openapi-3.0`, `draft-2020-12`, `draft-07`, or custom string)
+- `target`: output target — `openapi-3.0`, `draft-2020-12`, or `draft-07` (anything else throws at startup); `draft-07` documents set `jsonSchemaDialect: "http://json-schema.org/draft-07/schema#"` on the `3.1.0` document
 - `docs`: `false` by default; enable to serve built-in docs UI
 - `docs.exposePaths`: optional array of OpenAPI path strings/patterns to show in `/docs` (e.g. `["/health", "/users*"]`; `*` wildcard supported)
 - `info`: OpenAPI info object fields
+- `auth.defaultKind`: default `AuthKind` for `auth: true` routes (`HttpBearer` when unset)
 - `auth.securitySchemeNames`: optional custom component key names per `AuthKind`
 - `auth.securitySchemes`: optional per-`AuthKind` OpenAPI security scheme overrides
 
@@ -67,13 +68,14 @@ export const internal = route(
 
 ## Route Auth -> OpenAPI Security
 
-Route `auth` supports `boolean | AuthKind`:
+Route `auth` supports `boolean | AuthKind`. Two independent defaults exist, and route-level values always win:
 
-- `auth: true` uses `HttpBearer`
-- `auth: AuthKind.HttpBasic` (or any `AuthKind`) uses that scheme for the operation
+- `auth: AuthKind.*` (e.g. `auth: AuthKind.HttpBasic`) always uses that exact scheme for the operation
 - `auth: false` emits no operation security
-- `defaults.route.auth: AuthKind.*` applies that kind when the route omits `auth` and when the route sets `auth: true`
-- if neither route nor defaults specify a kind, `auth: true` uses `HttpBearer`
+- `defaults.route.auth: AuthKind.*` (router-level promotion) applies that kind when the route omits `auth` **and** rewrites an explicit `auth: true` to that kind before generation
+- `openapi.auth.defaultKind: AuthKind.*` (document-level) is the fallback for `auth: true` when no `defaults.route.auth` promotion happened
+- if neither mechanism sets a kind, `auth: true` uses `HttpBearer`
+- an `auth` value that is neither `true`, `false`, nor an `AuthKind` falls back to the default kind and emits a generation warning
 
 ```ts
 import { route, AuthKind } from "vector-framework";
@@ -84,13 +86,24 @@ export const admin = route(
 );
 ```
 
+```ts
+// vector.config.ts
+export default {
+  defaults: { route: { auth: AuthKind.ApiKey } }, // promotes auth: true -> ApiKey
+  openapi: {
+    enabled: true,
+    auth: { defaultKind: AuthKind.HttpBearer }, // document-level fallback for auth: true
+  },
+};
+```
+
 This emits:
 
 - `components.securitySchemes` for used auth kinds
 - operation-level `security` per route in `/openapi.json`
 - matching auth inputs in `/docs`
 
-For `OAuth2` and `OpenIdConnect`, default URLs are placeholders unless you override them via `openapi.auth.securitySchemes`.
+For `OAuth2` and `OpenIdConnect`, default URLs are placeholders (`https://example.com/...`) unless you override them via `openapi.auth.securitySchemes`; generation warns when they are emitted without an override.
 
 ## Docs Path Filtering (`docs.exposePaths`)
 
@@ -184,7 +197,11 @@ Expected result:
 - If a user route conflicts with a reserved path, server startup throws a clear error.
 - Routes added after `start()` invalidate the cached document, JSON body and docs HTML, so late registrations appear in `/openapi.json` and `/docs`; a late conflict with a reserved path logs an error and the built-in endpoint keeps precedence.
 - No-body response statuses (e.g. `204`) are emitted without response content.
-- Greedy route params and wildcards are normalized for OpenAPI templates.
+- Response keys accept numeric statuses, wildcard ranges (`1XX`–`5XX`), and `default` (described as `Default response`, not `OK`).
+- Route paths convert by whole-path scan (`/:(\w+)\+?`, `*` → `{wildcard}`/`{wildcard2}`, …): `/files/:name.:ext` → `/files/{name}.{ext}` (2 params), and declared `in: 'path'` parameters always equal the template placeholders (extra ones are dropped with a warning naming the route and param).
+- Greedy `:name+` and `*` parameters carry `x-vector-greedy: true` plus a description noting they may contain `/` (`*` may also be empty); the docs UI keeps `/` unencoded for those values.
+- Non-object input roots (`anyOf`/`oneOf`/`allOf`/root `$ref`) are resolved and merged before splitting `params`/`query`/`headers`/`cookies`; `GET`/`HEAD`/`DELETE` never receive a `requestBody` from an unsplit root (warned).
+- `operationId`s are unique: `schema.operationId` overrides are honored verbatim (duplicates throw at generation naming both routes); generated ids get stable `_2`, `_3` suffixes on collision.
 - If a schema converter throws for unsupported types, Vector now falls back instead of dropping the route:
   - `z.date()` is mapped to `{ type: "string", format: "date-time" }`
   - `z.custom()` is mapped to `{ type: "object", additionalProperties: true }`

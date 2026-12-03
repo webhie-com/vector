@@ -4,7 +4,7 @@ import * as v from 'valibot';
 import { z } from 'zod';
 import type { RegisteredRouteDefinition } from '../src/core/router';
 import { generateOpenAPIDocument } from '../src/openapi/generator';
-import { assertValidOpenAPIDocument } from './helpers/openapi-assert';
+import { assertOpenAPISemantics, assertValidOpenAPIDocument } from './helpers/openapi-assert';
 
 function route(method: string, path: string, schema: Record<string, unknown>): RegisteredRouteDefinition {
   return {
@@ -37,6 +37,7 @@ describe.each(['openapi-3.0', 'draft-2020-12'] as const)('OpenAPI schema matrix 
     });
 
     await assertValidOpenAPIDocument(result.document);
+    assertOpenAPISemantics(result.document);
 
     const responseSchema = outputSchemaOf(result.document, '/matrix-zod-recursive', 'get', '200');
     const components = (result.document.components as any).schemas;
@@ -63,6 +64,7 @@ describe.each(['openapi-3.0', 'draft-2020-12'] as const)('OpenAPI schema matrix 
     );
 
     await assertValidOpenAPIDocument(result.document);
+    assertOpenAPISemantics(result.document);
 
     const components = (result.document.components as any).schemas;
     expect(components.User).toBeDefined();
@@ -86,6 +88,7 @@ describe.each(['openapi-3.0', 'draft-2020-12'] as const)('OpenAPI schema matrix 
     });
 
     await assertValidOpenAPIDocument(result.document);
+    assertOpenAPISemantics(result.document);
 
     const response = (result.document.paths as any)['/matrix-ark-scope'].get.responses['200'];
     expect(response.description).toBe('OK');
@@ -106,6 +109,7 @@ describe.each(['openapi-3.0', 'draft-2020-12'] as const)('OpenAPI schema matrix 
     );
 
     await assertValidOpenAPIDocument(result.document);
+    assertOpenAPISemantics(result.document);
 
     const responseSchema = outputSchemaOf(result.document, '/matrix-valibot-shapes', 'post', '200');
 
@@ -137,6 +141,7 @@ describe.each(['openapi-3.0', 'draft-2020-12'] as const)('OpenAPI schema matrix 
     });
 
     await assertValidOpenAPIDocument(result.document);
+    assertOpenAPISemantics(result.document);
 
     const responseSchema = outputSchemaOf(result.document, '/matrix-ark-nullable', 'get', '200');
 
@@ -158,6 +163,7 @@ describe.each(['openapi-3.0', 'draft-2020-12'] as const)('OpenAPI schema matrix 
 
     const result = generateOpenAPIDocument([route('GET', '/matrix-zod', { output: { 200: schema } })], { target });
     await assertValidOpenAPIDocument(result.document);
+    assertOpenAPISemantics(result.document);
 
     const responseSchema = outputSchemaOf(result.document, '/matrix-zod', 'get', '200');
     expect(responseSchema.properties.createdAt.type).toBe('string');
@@ -182,6 +188,7 @@ describe.each(['openapi-3.0', 'draft-2020-12'] as const)('OpenAPI schema matrix 
       { target }
     );
     await assertValidOpenAPIDocument(result.document);
+    assertOpenAPISemantics(result.document);
 
     const operation = (result.document.paths as any)['/matrix-valibot'].post;
     expect(operation).toBeDefined();
@@ -207,6 +214,7 @@ describe.each(['openapi-3.0', 'draft-2020-12'] as const)('OpenAPI schema matrix 
       target,
     });
     await assertValidOpenAPIDocument(result.document);
+    assertOpenAPISemantics(result.document);
 
     const responseSchema = outputSchemaOf(result.document, '/matrix-zod-enum', 'get', '200');
     expect(responseSchema.properties.status.type).toBe('string');
@@ -245,6 +253,7 @@ describe.each(['openapi-3.0', 'draft-2020-12'] as const)('OpenAPI schema matrix 
       { target }
     );
     await assertValidOpenAPIDocument(result.document);
+    assertOpenAPISemantics(result.document);
 
     const paths = result.document.paths as Record<string, any>;
 

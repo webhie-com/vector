@@ -78,3 +78,73 @@ export async function assertValidOpenAPIDocument(document: Json): Promise<void> 
     }
   }
 }
+
+const RESPONSE_STATUS_KEY = /^([1-5]\d\d|[1-5]XX|default)$/;
+const PATH_TEMPLATE_PLACEHOLDER = /\{(\w+)\}/g;
+
+/**
+ * Semantics the JSON meta-schema cannot express: unique operationIds, path
+ * parameters that exactly match template placeholders, no body on GET/HEAD,
+ * and valid response status keys.
+ */
+export function assertOpenAPISemantics(document: Json): void {
+  const paths = isPlainObject(document.paths) ? (document.paths as Record<string, unknown>) : {};
+  const seenOperationIds = new Set<string>();
+
+  for (const [pathKey, pathItem] of Object.entries(paths)) {
+    if (pathKey.includes(':')) {
+      throw new Error(`Path key "${pathKey}" still contains ":" (route params must be {name} templates).`);
+    }
+
+    const templateParams = new Set<string>();
+    for (const match of pathKey.matchAll(PATH_TEMPLATE_PLACEHOLDER)) {
+      templateParams.add(match[1]);
+    }
+
+    if (!isPlainObject(pathItem)) continue;
+
+    for (const [method, operation] of Object.entries(pathItem)) {
+      if (!isPlainObject(operation)) continue;
+      const where = `${method.toUpperCase()} ${pathKey}`;
+
+      if (typeof operation.operationId === 'string') {
+        if (seenOperationIds.has(operation.operationId)) {
+          throw new Error(`Duplicate operationId "${operation.operationId}" on ${where}.`);
+        }
+        seenOperationIds.add(operation.operationId);
+      }
+
+      const declaredPathParams = new Set<string>();
+      if (Array.isArray(operation.parameters)) {
+        for (const parameter of operation.parameters) {
+          if (isPlainObject(parameter) && parameter.in === 'path') {
+            declaredPathParams.add(String(parameter.name));
+          }
+        }
+      }
+
+      for (const name of templateParams) {
+        if (!declaredPathParams.has(name)) {
+          throw new Error(`${where}: path placeholder "{${name}}" has no matching in:'path' parameter.`);
+        }
+      }
+      for (const name of declaredPathParams) {
+        if (!templateParams.has(name)) {
+          throw new Error(`${where}: in:'path' parameter "${name}" is not declared in the path template.`);
+        }
+      }
+
+      if ((method === 'get' || method === 'head') && operation.requestBody !== undefined) {
+        throw new Error(`${where}: GET/HEAD operations must not declare a requestBody.`);
+      }
+
+      if (isPlainObject(operation.responses)) {
+        for (const status of Object.keys(operation.responses)) {
+          if (!RESPONSE_STATUS_KEY.test(status)) {
+            throw new Error(`${where}: invalid response status key "${status}".`);
+          }
+        }
+      }
+    }
+  }
+}

@@ -240,6 +240,26 @@ describe('OpenAPI server endpoints', () => {
     expect(response).toBeNull();
   });
 
+  it('throws at startup for an unknown openapi target', () => {
+    const router = makeRouter();
+
+    expect(
+      () =>
+        new VectorServer(router, {
+          development: true,
+          openapi: { enabled: true, target: 'openapi-3.2' as any },
+        })
+    ).toThrow(/Invalid openapi\.target "openapi-3.2"/);
+
+    expect(
+      () =>
+        new VectorServer(router, {
+          development: true,
+          openapi: { enabled: true, target: 'draft-2020-12' },
+        })
+    ).not.toThrow();
+  });
+
   it('serves custom docs UI HTML when docs are enabled', async () => {
     const router = makeRouter();
     router.route({ method: 'GET', path: '/health', expose: true }, async () => ({ ok: true }));
