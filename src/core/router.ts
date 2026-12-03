@@ -293,6 +293,8 @@ export class VectorRouter<TTypes extends VectorTypes = DefaultVectorTypes> {
       return this.applyCorsResponse(APIError.badRequest('Malformed request URL'), request);
     }
     const pathname = url.pathname;
+    // CORE-23: a falsy exact-path response must not re-enter the matcher loop for the same path.
+    let triedExactPath = false;
     // Fast path: exact route lookup avoids scanning regex matchers for common static/method routes.
     const exactPathRoute = this.routeTable[pathname];
 
@@ -307,6 +309,7 @@ export class VectorRouter<TTypes extends VectorTypes = DefaultVectorTypes> {
         exactPathMethodMap[request.method] ?? (request.method === 'HEAD' ? exactPathMethodMap['GET'] : undefined);
 
       if (handler) {
+        triedExactPath = true;
         const response = await handler(request);
         if (response) {
           return response;
@@ -316,6 +319,9 @@ export class VectorRouter<TTypes extends VectorTypes = DefaultVectorTypes> {
 
     for (const matcher of this.routeMatchers) {
       const path = matcher.path;
+      if (triedExactPath && path === pathname) {
+        continue;
+      }
       const routeEntry = this.routeTable[path];
       if (!routeEntry) continue;
       if (routeEntry instanceof Response) {
