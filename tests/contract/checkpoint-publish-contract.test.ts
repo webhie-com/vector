@@ -85,7 +85,7 @@ describe('checkpoint publish contract (extracted tarball)', () => {
     expect(existsSync(manifestPath)).toBe(true);
     const manifest = await Bun.file(manifestPath).json();
     expect(manifest.routes).toEqual([{ method: 'POST', path: '/ping' }]);
-    expect(manifest.readyProtocol).toBe(3);
+    expect(manifest.readyProtocol).toBe(4);
 
     const bundlePath = join(storageDir, version, 'checkpoint.js');
     expect(existsSync(bundlePath)).toBe(true);

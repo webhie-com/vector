@@ -14,7 +14,7 @@ const SERVER_SCRIPT = (mode: 'import' | 'require') => `
 ${mode === 'import' ? "import { startVector } from 'vector-framework';" : "const { startVector } = require('vector-framework');"}
 const app = await startVector({
   autoDiscover: false,
-  config: { port: 0, openapi: { enabled: true, docs: { enabled: true } } },
+  config: { hostname: '127.0.0.1', port: 0, openapi: { enabled: true, docs: { enabled: true } } },
 });
 const base = 'http://127.0.0.1:' + app.config.port;
 const tailwind = await fetch(base + '/_vector/openapi/tailwindcdn.js');
