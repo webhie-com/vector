@@ -9,6 +9,7 @@
     "node_modules",
     "dist",
     "coverage",
+    "src/openapi/ui",
     "tests/fixtures/routes-syntax-error",
     "tests/fixtures/checkpoint-contract"
   ]

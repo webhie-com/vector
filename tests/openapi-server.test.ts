@@ -16,7 +16,8 @@ interface SpecOperation {
 }
 interface SpecDocument {
   openapi: string;
-  paths: Record<string, { get: SpecOperation }>;
+  info?: { title?: string; version?: string };
+  paths: Record<string, Partial<Record<string, SpecOperation>>>;
   components: { securitySchemes: Record<string, unknown> };
 }
 
@@ -46,7 +47,7 @@ function parseVersionedAssetUrl(html: string, filename: string): string {
 function parseDocsSpecUrl(html: string): string {
   const match = /data-spec-url="([^"]+)"/.exec(html);
   expect(match).toBeTruthy();
-  return match![1];
+  return match![1] ?? '';
 }
 
 async function docsBundle(server: any): Promise<{ html: string; js: string; base: string; specUrl: string }> {
@@ -117,9 +118,9 @@ describe('OpenAPI server endpoints', () => {
     expect(spec.paths['/secure']).toBeDefined();
     expect(spec.paths['/secure-true']).toBeDefined();
     expect(spec.paths['/secure-default']).toBeDefined();
-    expect(spec.paths['/secure']!.get.security).toEqual([{ jwtAuth: [] }]);
-    expect(spec.paths['/secure-true']!.get.security).toEqual([{ apiKeyAuth: [] }]);
-    expect(spec.paths['/secure-default']!.get.security).toEqual([{ apiKeyAuth: [] }]);
+    expect(spec.paths['/secure']!.get!.security).toEqual([{ jwtAuth: [] }]);
+    expect(spec.paths['/secure-true']!.get!.security).toEqual([{ apiKeyAuth: [] }]);
+    expect(spec.paths['/secure-default']!.get!.security).toEqual([{ apiKeyAuth: [] }]);
     expect(spec.components.securitySchemes.jwtAuth).toEqual(
       expect.objectContaining({
         type: OpenApiSecuritySchemeType.Http,
@@ -442,8 +443,8 @@ describe('OpenAPI server endpoints', () => {
     expect(js).toContain('<details class="mb-4">');
     expect(js).toContain('data-param-tooltip-description');
 
-    const docsSpec = await requestAsset(server, '/docs/openapi.json').json();
-    expect(docsSpec.paths['/users'].post.responses['201']).toBeDefined();
+    const docsSpec = (await requestAsset(server, '/docs/openapi.json').json()) as SpecDocument;
+    expect(docsSpec.paths['/users']?.post?.responses['201']).toBeDefined();
   });
 
   it('publishes zod field descriptions and includes tooltip renderer wiring in docs UI', async () => {
@@ -485,7 +486,7 @@ describe('OpenAPI server endpoints', () => {
     const spec = (await openapiResponse.json()) as SpecDocument;
     const tooltipPath = spec.paths['/zod-tooltips'];
     expect(tooltipPath).toBeDefined();
-    const tooltipResponse = tooltipPath!.get.responses['200'];
+    const tooltipResponse = tooltipPath!.get!.responses['200'];
     expect(tooltipResponse).toBeDefined();
     const tooltipJson = tooltipResponse!.content['application/json'];
     expect(tooltipJson).toBeDefined();
@@ -515,7 +516,7 @@ describe('OpenAPI server endpoints', () => {
     });
 
     // The HTML no longer embeds the spec; the filter applies to the docs JSON endpoint.
-    const docsSpec = await requestAsset(server, '/docs/openapi.json').json();
+    const docsSpec = (await requestAsset(server, '/docs/openapi.json').json()) as SpecDocument;
     expect(docsSpec.paths['/health']).toBeDefined();
     expect(docsSpec.paths['/users']).toBeUndefined();
 
@@ -541,7 +542,7 @@ describe('OpenAPI server endpoints', () => {
       },
     });
 
-    const docsSpec = await requestAsset(server, '/docs/openapi.json').json();
+    const docsSpec = (await requestAsset(server, '/docs/openapi.json').json()) as SpecDocument;
     expect(docsSpec.paths['/health']).toBeDefined();
     expect(docsSpec.paths['/users']).toBeDefined();
   });
@@ -564,7 +565,7 @@ describe('OpenAPI server endpoints', () => {
       },
     });
 
-    const docsSpec = await requestAsset(server, '/docs/openapi.json').json();
+    const docsSpec = (await requestAsset(server, '/docs/openapi.json').json()) as SpecDocument;
     expect(docsSpec.paths['/health']).toBeDefined();
     expect(docsSpec.paths['/users']).toBeDefined();
   });
@@ -588,7 +589,7 @@ describe('OpenAPI server endpoints', () => {
       },
     });
 
-    const docsSpec = await requestAsset(server, '/docs/openapi.json').json();
+    const docsSpec = (await requestAsset(server, '/docs/openapi.json').json()) as SpecDocument;
     expect(docsSpec.paths['/users']).toBeDefined();
     expect(docsSpec.paths['/users/{id}']).toBeDefined();
     expect(docsSpec.paths['/health']).toBeUndefined();
@@ -1159,7 +1160,7 @@ describe('OpenAPI server endpoints', () => {
       expect(spec.paths['/secret-internal']).toBeUndefined();
       expect(spec.paths['/public']).toBeDefined();
 
-      const docsSpec = await (await fetch(`${base}/docs/openapi.json`)).json();
+      const docsSpec = (await (await fetch(`${base}/docs/openapi.json`)).json()) as SpecDocument;
       expect(docsSpec.paths['/secret-internal']).toBeUndefined();
       expect(docsSpec.paths['/public']).toBeDefined();
     } finally {
@@ -1189,14 +1190,14 @@ describe('OpenAPI server endpoints', () => {
 
       const firstSpec = (await (await fetch(`${base}/openapi.json`)).json()) as SpecDocument;
       expect(firstSpec.paths['/late-route']).toBeUndefined();
-      const firstDocs = await (await fetch(`${base}/docs/openapi.json`)).json();
+      const firstDocs = (await (await fetch(`${base}/docs/openapi.json`)).json()) as SpecDocument;
       expect(firstDocs.paths['/late-route']).toBeUndefined();
 
       router.route({ method: 'GET', path: '/late-route', expose: true }, async () => ({ late: true }));
 
       const secondSpec = (await (await fetch(`${base}/openapi.json`)).json()) as SpecDocument;
       expect(secondSpec.paths['/late-route']).toBeDefined();
-      const secondDocs = await (await fetch(`${base}/docs/openapi.json`)).json();
+      const secondDocs = (await (await fetch(`${base}/docs/openapi.json`)).json()) as SpecDocument;
       expect(secondDocs.paths['/late-route']).toBeDefined();
     } finally {
       bunServer?.stop();
@@ -1346,8 +1347,8 @@ describe('OpenAPI server endpoints', () => {
     expect(html).not.toContain('<script>alert(1)</script>');
 
     // The docs JSON endpoint returns the raw (JSON-escaped) spec.
-    const docsSpec = await requestAsset(server, '/docs/openapi.json').json();
-    expect(docsSpec.info.title).toBe('<script>alert(1)</script> and <!--<script> weird');
+    const docsSpec = (await requestAsset(server, '/docs/openapi.json').json()) as SpecDocument;
+    expect(docsSpec.info?.title).toBe('<script>alert(1)</script> and <!--<script> weird');
   });
 
   it('keeps docs HTML size independent of route count (OAPI-09/OAPI-11)', async () => {

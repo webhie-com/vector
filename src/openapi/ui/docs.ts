@@ -59,7 +59,7 @@ async function main() {
     if (!response.ok) {
       throw new Error(`HTTP ${String(response.status)}`);
     }
-    spec = await response.json();
+    spec = (await response.json()) as Spec;
   } catch (error) {
     const title = getElement('tag-title');
     const description = getElement('tag-description');
