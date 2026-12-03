@@ -623,6 +623,19 @@ export class VectorServer<TTypes extends VectorTypes = DefaultVectorTypes> {
     };
   }
 
+  /**
+   * A CORS preflight is an `OPTIONS` request carrying BOTH `Origin` and
+   * `Access-Control-Request-Method`. Any other `OPTIONS` is a normal request the
+   * router answers with `204 + Allow` (known path) or `404` (unknown path).
+   */
+  private isCorsPreflightRequest(request: Request): boolean {
+    return (
+      request.method === 'OPTIONS' &&
+      request.headers.has('origin') &&
+      request.headers.has('access-control-request-method')
+    );
+  }
+
   private applyCors(response: Response, request?: Request): Response {
     if (this.corsHeadersEntries) {
       for (const [k, v] of this.corsHeadersEntries) {
@@ -646,8 +659,8 @@ export class VectorServer<TTypes extends VectorTypes = DefaultVectorTypes> {
 
     const appFetch = async (request: Request): Promise<Response> => {
       try {
-        // Handle CORS preflight for any path
-        if (this.corsHandler && request.method === 'OPTIONS') {
+        // Handle CORS preflight for any path (only true preflights; bare OPTIONS goes to the router)
+        if (this.corsHandler && this.isCorsPreflightRequest(request)) {
           return this.corsHandler.preflight(request);
         }
 
