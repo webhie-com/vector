@@ -353,7 +353,9 @@ export class Vector<TTypes extends VectorTypes = DefaultVectorTypes> {
 
   stop(): void {
     if (this.server) {
-      this.server.stop();
+      // Fire-and-forget: callers of `stop()` do not wait for in-flight
+      // requests to drain. Use `shutdown()` to await the drain first.
+      void this.server.stop();
       this.server = null;
     }
     // Don't reset managers or routes - they persist for the singleton
@@ -366,8 +368,11 @@ export class Vector<TTypes extends VectorTypes = DefaultVectorTypes> {
     }
 
     this.shutdownPromise = (async () => {
-      // Stop accepting new traffic first.
-      this.stop();
+      // Stop accepting new traffic first and wait for in-flight requests to
+      // drain BEFORE checkpoint `stopAll()` and `shutdown` hooks run.
+      const drain = this.server ? this.server.stop() : undefined;
+      this.server = null;
+      await drain;
 
       // Stop all checkpoint child processes
       if (this.checkpointProcessManager) {

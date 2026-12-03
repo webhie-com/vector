@@ -834,19 +834,23 @@ export class VectorServer<TTypes extends VectorTypes = DefaultVectorTypes> {
     return routes;
   }
 
-  stop() {
+  stop(): Promise<void> | void {
     this.unsubscribeRoutesChanged?.();
     this.unsubscribeRoutesChanged = null;
     this.nativeRoutesReloadScheduled = false;
     if (this.server) {
-      this.server.stop();
+      // `Bun.serve().stop()` resolves once in-flight requests have drained;
+      // return the promise so `Vector.shutdown()` can await it before hooks.
+      const drain = this.server.stop();
       this.server = null;
       this.openapiDocCache = null;
       this.openapiJsonCache = null;
       this.openapiDocsHtmlCache = null;
       this.openapiWarningsLogged = false;
       logger.debug('Server stopped');
+      return drain;
     }
+    return undefined;
   }
 
   getServer(): Server<any> | null {
