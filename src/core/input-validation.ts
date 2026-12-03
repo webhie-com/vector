@@ -19,7 +19,7 @@ export function applyValidatedInput<TTypes extends VectorTypes = DefaultVectorTy
   context: VectorContext<TTypes>,
   validatedValue: unknown
 ): void {
-  setContextField(context, 'validatedInput', validatedValue as any);
+  setContextField(context, 'validatedInput', validatedValue);
 }
 
 /**

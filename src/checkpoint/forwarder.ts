@@ -1,4 +1,5 @@
 import { logger } from '../utils/logger';
+import type { BunFetchInit } from './types';
 
 export const CHECKPOINT_CONTEXT_HEADER = 'x-vector-checkpoint-context';
 export const CHECKPOINT_CONTEXT_FRAME_HEADER = 'x-vector-checkpoint-context-frame';
@@ -100,7 +101,7 @@ export class CheckpointForwarder {
     const signal = timeoutSignal ? AbortSignal.any([timeoutSignal, request.signal]) : request.signal;
 
     try {
-      const response = await fetch(request.url, {
+      const init: BunFetchInit = {
         method: request.method,
         headers,
         body,
@@ -110,8 +111,8 @@ export class CheckpointForwarder {
         decompress: false,
         signal,
         duplex,
-        // @ts-ignore - duplex required for streaming body
-      } as any);
+      };
+      const response = await fetch(request.url, init);
 
       // Clone the response so headers are mutable (fetch returns immutable headers).
       // This is required because the parent server applies CORS headers after forwarding.

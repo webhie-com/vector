@@ -35,7 +35,7 @@ export class ConfigLoader<TTypes extends VectorTypes = DefaultVectorTypes> {
         const userConfig = await import(`${userConfigPath}?t=${Date.now()}`);
         this.config = userConfig.default || userConfig;
         this.configSource = 'user';
-      } catch (error: any) {
+      } catch (error) {
         const msg = error instanceof Error ? error.message : String(error);
         logger.error(`[vector] Failed to load config from ${this.configPath}: ${msg}`);
         logger.error('[vector] Server is using default configuration. Fix your config file and restart.');

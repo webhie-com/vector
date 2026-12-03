@@ -61,6 +61,9 @@ describe('Checkpoint config hooks', () => {
         checkpointGatewayCalls += 1;
         return Response.json({ source: 'checkpoint', version });
       },
+      // CheckpointGateway always declares both resolver methods; mirror the resolver defaults.
+      getRequestedVersion: (request: Request) => request.headers.get('x-vector-checkpoint-version'),
+      getCacheKeyOverrideValue: () => null,
     } as any);
 
     const liveResponse = await router.handle(
@@ -180,6 +183,9 @@ describe('Checkpoint config hooks', () => {
         capturedPayload = payload as CapturedCheckpointPayload | undefined;
         return Response.json({ source: 'checkpoint' });
       },
+      // CheckpointGateway always declares both resolver methods; mirror the resolver defaults.
+      getRequestedVersion: (request: Request) => request.headers.get('x-vector-checkpoint-version'),
+      getCacheKeyOverrideValue: () => null,
     } as any);
 
     const response = await router.handle(
@@ -244,6 +250,9 @@ describe('Checkpoint config hooks', () => {
         checkpointGatewayCalls += 1;
         return Response.json({ source: 'checkpoint' });
       },
+      // CheckpointGateway always declares both resolver methods; mirror the resolver defaults.
+      getRequestedVersion: (request: Request) => request.headers.get('x-vector-checkpoint-version'),
+      getCacheKeyOverrideValue: () => null,
     } as any);
 
     const liveBlocked = await router.handle(new Request('http://localhost/edge-before?block=1'));
@@ -290,6 +299,9 @@ describe('Checkpoint config hooks', () => {
         checkpointGatewayCalls += 1;
         return Response.json({ source: 'checkpoint' });
       },
+      // CheckpointGateway always declares both resolver methods; mirror the resolver defaults.
+      getRequestedVersion: (request: Request) => request.headers.get('x-vector-checkpoint-version'),
+      getCacheKeyOverrideValue: () => null,
     } as any);
 
     const response = await router.handle(
@@ -340,6 +352,9 @@ describe('Checkpoint config hooks', () => {
           headers: { 'content-type': 'application/json' },
         });
       },
+      // CheckpointGateway always declares both resolver methods; mirror the resolver defaults.
+      getRequestedVersion: (request: Request) => request.headers.get('x-vector-checkpoint-version'),
+      getCacheKeyOverrideValue: () => null,
     } as any);
 
     const liveResponse = await router.handle(new Request('http://localhost/after-parity'));

@@ -8,6 +8,17 @@ export interface RequestInputs {
 }
 
 /**
+ * Extras Bun's native router attaches to a `Request` it routed (`request.params`,
+ * `request.query`, `request.cookies`); read through this typed interface instead of
+ * casting the request to `any`.
+ */
+export interface BunRequestExtras {
+  params?: Record<string, unknown>;
+  query?: Record<string, unknown>;
+  cookies?: Record<string, unknown>;
+}
+
+/**
  * Router-side request input glue: params (native + fallback decode), query/cookies
  * accessors and body parsing for the context. Shared header/query parsers live in
  * `src/utils/request-input.ts` (B5); this module is the router-side glue only.
@@ -25,8 +36,11 @@ export function hasOwnContextField<TTypes extends VectorTypes>(context: VectorCo
   return Object.prototype.hasOwnProperty.call(context, key);
 }
 
-export function readRequestObjectField(request: Request, key: string): Record<string, unknown> | undefined {
-  const value = (request as any)[key];
+export function readRequestObjectField(
+  request: Request,
+  key: keyof BunRequestExtras
+): Record<string, unknown> | undefined {
+  const value = (request as BunRequestExtras)[key];
   if (!value || typeof value !== 'object' || Array.isArray(value)) {
     return undefined;
   }

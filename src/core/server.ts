@@ -1,7 +1,7 @@
 import type { Server } from 'bun';
 import type { CheckpointGateway } from '../checkpoint/gateway';
 import { type NormalizedOpenAPIConfig, OpenAPIEndpoints, type OpenAPIRouteSource } from '../openapi/serve';
-import type { DefaultVectorTypes, VectorConfig, VectorTypes } from '../types';
+import type { BunRouteTable, DefaultVectorTypes, VectorConfig, VectorTypes } from '../types';
 import { cors } from '../utils/cors';
 import { logger } from '../utils/logger';
 import { applyCors, buildStaticCorsEntries, type CorsRuntimeState, normalizeCorsOptions } from './cors-runtime';
@@ -9,6 +9,16 @@ import type { VectorRouter } from './router';
 
 const DEFAULT_PORT = 3000;
 const DEFAULT_MAX_REQUEST_BODY_SIZE = 10 * 1024 * 1024; // 10 MB framework default
+
+/** Bun's own `Bun.serve`/`server.reload` options type (route table included). */
+type BunServeOptions = Parameters<typeof Bun.serve>[0];
+
+/** System-error shape (`code`/`message`) augmented with the reported `port`/`hostname`. */
+interface ServerStartupError extends Error {
+  code?: string;
+  port?: number;
+  hostname?: string;
+}
 
 function normalizePort(port: number | string | undefined): number {
   if (port === undefined) {
@@ -133,17 +143,18 @@ export class VectorServer<TTypes extends VectorTypes = DefaultVectorTypes> {
     };
 
     try {
-      this.server = Bun.serve({
+      const options: BunServeOptions = {
         port,
         hostname,
         reusePort: this.config.reusePort === true,
         // Bun matches these natively; everything else falls through to appFetch and the JS router.
-        routes: this.buildNativeRoutes(appFetch) as any,
+        routes: this.buildNativeRoutes(appFetch),
         fetch: appFetch,
         idleTimeout: this.config.idleTimeout ?? 60,
         maxRequestBodySize: this.resolveMaxRequestBodySize(),
-        error: errorHandler as any,
-      });
+        error: errorHandler,
+      };
+      this.server = Bun.serve(options);
 
       if (!this.server || !this.server.port) {
         throw new Error(`Failed to start server on ${hostname}:${port} - server object is invalid`);
@@ -169,27 +180,28 @@ export class VectorServer<TTypes extends VectorTypes = DefaultVectorTypes> {
         queueMicrotask(() => {
           this.nativeRoutesReloadScheduled = false;
           this.server?.reload({
-            routes: this.buildNativeRoutes(appFetch) as any,
+            routes: this.buildNativeRoutes(appFetch),
             fetch: appFetch,
             error: errorHandler,
-          } as any);
+          });
         });
       });
 
       return this.server;
-    } catch (error: any) {
-      if (error.code === 'EADDRINUSE' || error.message?.includes('address already in use')) {
-        error.message = `Port ${port} is already in use`;
-        error.port = port;
-      } else if (error.code === 'EACCES' || error.message?.includes('permission denied')) {
-        error.message = `Permission denied to bind to port ${port}`;
-        error.port = port;
-      } else if (error.message?.includes('EADDRNOTAVAIL')) {
-        error.message = `Cannot bind to hostname ${hostname}`;
-        error.hostname = hostname;
+    } catch (error) {
+      const startupError = error as ServerStartupError;
+      if (startupError.code === 'EADDRINUSE' || startupError.message?.includes('address already in use')) {
+        startupError.message = `Port ${port} is already in use`;
+        startupError.port = port;
+      } else if (startupError.code === 'EACCES' || startupError.message?.includes('permission denied')) {
+        startupError.message = `Permission denied to bind to port ${port}`;
+        startupError.port = port;
+      } else if (startupError.message?.includes('EADDRNOTAVAIL')) {
+        startupError.message = `Cannot bind to hostname ${hostname}`;
+        startupError.hostname = hostname;
       }
 
-      throw error;
+      throw startupError;
     }
   }
 
@@ -208,8 +220,8 @@ export class VectorServer<TTypes extends VectorTypes = DefaultVectorTypes> {
     return value;
   }
 
-  private buildNativeRoutes(appFetch: (request: Request) => Promise<Response>): Record<string, unknown> {
-    const routes = this.router.getNativeRoutes({ corsEnabled: this.corsHandler !== null }) as Record<string, unknown>;
+  private buildNativeRoutes(appFetch: (request: Request) => Promise<Response>): BunRouteTable {
+    const routes = this.router.getNativeRoutes({ corsEnabled: this.corsHandler !== null });
     // The built-in OpenAPI endpoints answer GET before any user route, as they do in appFetch.
     // Registering them as static paths keeps a native param route from capturing them.
     for (const path of this.openapi.getReservedOpenAPIPaths()) {

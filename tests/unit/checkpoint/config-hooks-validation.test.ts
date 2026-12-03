@@ -116,6 +116,9 @@ describe('Checkpoint config hooks', () => {
         forwardedBody = await request.text();
         return Response.json({ source: 'checkpoint' });
       },
+      // CheckpointGateway always declares both resolver methods; mirror the resolver defaults.
+      getRequestedVersion: (request: Request) => request.headers.get('x-vector-checkpoint-version'),
+      getCacheKeyOverrideValue: () => null,
     } as any);
 
     const requestBody = new ReadableStream({
@@ -197,6 +200,9 @@ describe('Checkpoint config hooks', () => {
         forwardedBody = await request.text();
         return Response.json({ source: 'checkpoint' });
       },
+      // CheckpointGateway always declares both resolver methods; mirror the resolver defaults.
+      getRequestedVersion: (request: Request) => request.headers.get('x-vector-checkpoint-version'),
+      getCacheKeyOverrideValue: () => null,
     } as any);
 
     const requestBody = new ReadableStream({
@@ -269,6 +275,9 @@ describe('Checkpoint config hooks', () => {
         gatewayCalls += 1;
         return Response.json({ source: 'checkpoint' });
       },
+      // CheckpointGateway always declares both resolver methods; mirror the resolver defaults.
+      getRequestedVersion: (request: Request) => request.headers.get('x-vector-checkpoint-version'),
+      getCacheKeyOverrideValue: () => null,
     } as any);
 
     const request = new Request('http://localhost/checkpoint-stream-non-body-fail', {
@@ -344,6 +353,9 @@ describe('Checkpoint config hooks', () => {
         forwardedBody = await request.text();
         return Response.json({ source: 'checkpoint' });
       },
+      // CheckpointGateway always declares both resolver methods; mirror the resolver defaults.
+      getRequestedVersion: (request: Request) => request.headers.get('x-vector-checkpoint-version'),
+      getCacheKeyOverrideValue: () => null,
     } as any);
 
     const request = new Request('http://localhost/checkpoint-stream-body-throw', {
@@ -413,6 +425,9 @@ describe('Checkpoint config hooks', () => {
         forwardedBody = await request.text();
         return Response.json({ source: 'checkpoint' });
       },
+      // CheckpointGateway always declares both resolver methods; mirror the resolver defaults.
+      getRequestedVersion: (request: Request) => request.headers.get('x-vector-checkpoint-version'),
+      getCacheKeyOverrideValue: () => null,
     } as any);
 
     const response = await router.handle(
