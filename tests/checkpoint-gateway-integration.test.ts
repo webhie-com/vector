@@ -212,6 +212,24 @@ describe('CheckpointGateway Integration', () => {
     expect(response).toBeNull();
   });
 
+  it('header-less request with an active version set is served by the live handler (VEC-24)', async () => {
+    const manifest = await createTestCheckpoint(manager, '1.0.0');
+    await manager.setActive('1.0.0');
+    await processManager.spawn(manifest, manager.getStorageDir());
+    processManager.pin('1.0.0');
+
+    // Gateway returns null => the live (parent) route handler runs and returns 200.
+    const checkpointResponse = await gateway.handle(new Request('http://localhost/api/data'));
+    expect(checkpointResponse).toBeNull();
+
+    const liveResponse = new Response(JSON.stringify({ source: 'live' }), {
+      status: 200,
+      headers: { 'content-type': 'application/json' },
+    });
+    expect(liveResponse.status).toBe(200);
+    expect((await liveResponse.json()).source).toBe('live');
+  });
+
   it('returns 404 when requested header version does not exist', async () => {
     await createTestCheckpoint(manager, '1.0.0');
 

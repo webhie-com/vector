@@ -141,3 +141,52 @@ describe('Checkpoint CLI (via CheckpointManager)', () => {
     });
   });
 });
+
+describe('Checkpoint CLI (real process)', () => {
+  const CLI_STORAGE_DIR = join(process.cwd(), '.vector/test-cli-activate');
+
+  async function runCli(args: string[]): Promise<{ exitCode: number; stdout: string; stderr: string }> {
+    const proc = Bun.spawn([process.execPath, 'src/cli/index.ts', 'checkpoint', ...args], {
+      cwd: process.cwd(),
+      stdout: 'pipe',
+      stderr: 'pipe',
+    });
+    const [stdout, stderr] = await Promise.all([new Response(proc.stdout).text(), new Response(proc.stderr).text()]);
+    return { exitCode: await proc.exited, stdout, stderr };
+  }
+
+  beforeEach(async () => {
+    await cleanup();
+    await fs.mkdir(CLI_STORAGE_DIR, { recursive: true });
+    await createFakeCheckpoint(new CheckpointManager({ storageDir: CLI_STORAGE_DIR }), 'v1');
+  });
+
+  afterEach(cleanup);
+
+  it('activate sets the active pointer and states the real semantics', async () => {
+    const { exitCode, stdout } = await runCli(['activate', 'v1', '--storage', CLI_STORAGE_DIR]);
+
+    expect(exitCode).toBe(0);
+    const pointer = JSON.parse(await fs.readFile(join(CLI_STORAGE_DIR, 'active.json'), 'utf-8'));
+    expect(pointer.version).toBe('v1');
+
+    expect(stdout).toContain('Active checkpoint set to v1.');
+    expect(stdout).toContain('pre-started and kept warm');
+    expect(stdout).toContain('only when they send the x-vector-checkpoint-version header');
+    expect(stdout.toLowerCase()).not.toContain('zero-downtime');
+    expect(stdout).not.toContain('deprecated');
+  });
+
+  it('rollback still works but prints a deprecation line and no default-traffic claim', async () => {
+    const { exitCode, stdout } = await runCli(['rollback', 'v1', '--storage', CLI_STORAGE_DIR]);
+
+    expect(exitCode).toBe(0);
+    const pointer = JSON.parse(await fs.readFile(join(CLI_STORAGE_DIR, 'active.json'), 'utf-8'));
+    expect(pointer.version).toBe('v1');
+
+    expect(stdout).toContain('"rollback" is deprecated; use "activate"');
+    expect(stdout).toContain('Active checkpoint set to v1.');
+    expect(stdout).toContain('only when they send the x-vector-checkpoint-version header');
+    expect(stdout.toLowerCase()).not.toContain('zero-downtime');
+  });
+});
