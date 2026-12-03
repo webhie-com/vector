@@ -30,7 +30,7 @@ describe('Vector.shutdown drain ordering', () => {
     // Poll until the listener accepts connections (macOS CI has been observed
     // to return the port from `startServer` a moment before the socket binds,
     // which raced the in-flight fetch with ECONNREFUSED).
-    const deadline = Date.now() + 30_000;
+    const deadline = Date.now() + 20_000;
     for (;;) {
       try {
         // Unmatched path: answers 404 without running the slow handler, so the
@@ -59,5 +59,5 @@ describe('Vector.shutdown drain ordering', () => {
     expect(await response.text()).toBe('done');
 
     expect(vector.getServer()).toBeNull();
-  });
+  }, 30_000);
 });
