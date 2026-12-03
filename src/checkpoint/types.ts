@@ -50,6 +50,12 @@ export interface CheckpointConfig {
   versionHeader?: string;
   idleTimeoutMs?: number;
   cacheKeyOverride?: boolean;
+  /**
+   * Milliseconds allowed for a checkpoint child to return response headers before the
+   * parent answers `504` ("Checkpoint timed out"). Streams/SSE keep flowing once headers
+   * arrive. `0` disables the timeout. Default: 30000.
+   */
+  forwardTimeoutMs?: number;
 }
 
 export interface CheckpointPublishOptions {

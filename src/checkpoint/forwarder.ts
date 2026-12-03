@@ -1,10 +1,23 @@
 import { logger } from '../utils/logger';
 
 export const CHECKPOINT_CONTEXT_HEADER = 'x-vector-checkpoint-context';
+export const CHECKPOINT_CONTEXT_FRAME_HEADER = 'x-vector-checkpoint-context-frame';
+
+/** Bundles published with `readyProtocol >= 3` receive context as a body frame, never as a header. */
+export const CHECKPOINT_FRAME_CONTEXT_PROTOCOL = 3;
+
+/**
+ * Bun's HTTP parser rejects request headers above ~16 KiB with a bare `431`. Legacy bundles
+ * still read context from a header, so the parent returns a JSON `413` before exceeding this
+ * conservative 12 KiB budget.
+ */
+export const LEGACY_CONTEXT_HEADER_LIMIT_BYTES = 12 * 1024;
 
 export type CheckpointContextPayload = Record<string, unknown>;
 
+const DEFAULT_FORWARD_TIMEOUT_MS = 30_000;
 const UNREACHABLE_CODES = new Set(['ECONNREFUSED', 'ENOENT']);
+const FORWARD_FRAME_KEYS = ['metadata', 'authUser', 'validatedInput'] as const;
 
 export class CheckpointConnectionError extends Error {
   readonly code: string;
@@ -15,29 +28,90 @@ export class CheckpointConnectionError extends Error {
   }
 }
 
-export class CheckpointForwarder {
-  async forward(request: Request, socketPath: string, contextPayload?: CheckpointContextPayload): Promise<Response> {
-    try {
-      const encodedContext = encodeCheckpointContext(contextPayload);
-      const headers = buildForwardHeaders(request.headers, encodedContext);
+export interface CheckpointForwarderOptions {
+  /**
+   * Milliseconds allowed for the child to return response HEADERS (streams/SSE keep flowing
+   * afterwards). `0` disables the timeout. Default: 30000.
+   */
+  forwardTimeoutMs?: number;
+}
 
+export interface CheckpointForwardOptions {
+  /** Manifest `readyProtocol` of the target bundle; `>= 3` selects the body-frame transport. */
+  contextProtocol?: number;
+}
+
+export class CheckpointForwarder {
+  private readonly forwardTimeoutMs: number;
+
+  constructor(options: CheckpointForwarderOptions = {}) {
+    this.forwardTimeoutMs = options.forwardTimeoutMs ?? DEFAULT_FORWARD_TIMEOUT_MS;
+  }
+
+  async forward(
+    request: Request,
+    socketPath: string,
+    contextPayload?: CheckpointContextPayload,
+    forwardOptions: CheckpointForwardOptions = {}
+  ): Promise<Response> {
+    const useFrameContext =
+      (forwardOptions.contextProtocol ?? 1) >= CHECKPOINT_FRAME_CONTEXT_PROTOCOL &&
+      request.method !== 'GET' &&
+      request.method !== 'HEAD';
+
+    // `content` never travels in a header: frame-capable bundles re-parse the forwarded
+    // body; legacy bundles keep the old header payload (guarded by the 12 KiB 413 below).
+    const headerPayload = useFrameContext ? undefined : contextPayload;
+    const encodedContext = encodeCheckpointContext(headerPayload);
+
+    if (!useFrameContext && encodedContext && encodedContext.length > LEGACY_CONTEXT_HEADER_LIMIT_BYTES) {
+      return jsonError(413, 'Checkpoint context too large');
+    }
+
+    const headers = buildForwardHeaders(request.headers, encodedContext);
+    let body: ReadableStream<Uint8Array> | null | undefined = request.body;
+    let duplex: 'half' | undefined = request.body ? 'half' : undefined;
+
+    if (useFrameContext) {
+      const frame = encodeContextFrame(contextPayload);
+      headers.set(CHECKPOINT_CONTEXT_FRAME_HEADER, String(frame.byteLength));
+      setForwardedContentLength(headers, request.headers.get('content-length'), frame.byteLength);
+      body = prependFrame(frame, request.body);
+      duplex = 'half';
+    }
+
+    const timeoutSignal = this.forwardTimeoutMs > 0 ? AbortSignal.timeout(this.forwardTimeoutMs) : undefined;
+    const signal = timeoutSignal ? AbortSignal.any([timeoutSignal, request.signal]) : request.signal;
+
+    try {
       const response = await fetch(request.url, {
         method: request.method,
         headers,
-        body: request.body,
+        body,
         unix: socketPath,
+        // Keep the child's `content-encoding`/`content-length` intact: auto-decompression
+        // would rewrite the body but not the headers.
+        decompress: false,
+        signal,
+        duplex,
         // @ts-ignore - duplex required for streaming body
-        duplex: request.body ? 'half' : undefined,
       } as any);
 
       // Clone the response so headers are mutable (fetch returns immutable headers).
       // This is required because the parent server applies CORS headers after forwarding.
+      const responseHeaders = new Headers(response.headers);
+      stripHopByHopHeaders(responseHeaders);
+
       return new Response(response.body, {
         status: response.status,
         statusText: response.statusText,
-        headers: new Headers(response.headers),
+        headers: responseHeaders,
       });
     } catch (error) {
+      if (timeoutSignal?.aborted && !request.signal.aborted) {
+        return jsonError(504, 'Checkpoint timed out');
+      }
+
       const code = extractErrorCode(error);
       if (code && UNREACHABLE_CODES.has(code)) {
         // Surface unreachable-child errors to the gateway (which invalidates and
@@ -45,10 +119,7 @@ export class CheckpointForwarder {
         throw new CheckpointConnectionError(code);
       }
       logger.error('[CheckpointForwarder] Forward failed:', error);
-      return new Response(JSON.stringify({ error: true, message: 'Checkpoint unavailable', statusCode: 503 }), {
-        status: 503,
-        headers: { 'content-type': 'application/json' },
-      });
+      return jsonError(503, 'Checkpoint unavailable');
     }
   }
 }
@@ -98,6 +169,10 @@ function stripHopByHopHeaders(headers: Headers): void {
   headers.delete('upgrade');
 }
 
+function isSerializableContextValue(value: unknown): boolean {
+  return typeof value !== 'function' && typeof value !== 'symbol' && value !== undefined;
+}
+
 function encodeCheckpointContext(contextPayload?: CheckpointContextPayload): string | null {
   if (!contextPayload) {
     return null;
@@ -113,4 +188,77 @@ function encodeCheckpointContext(contextPayload?: CheckpointContextPayload): str
   } catch {
     return null;
   }
+}
+
+/**
+ * Encodes the parent-side context (`metadata`/`authUser`/`validatedInput`, never `content`)
+ * as the length-prefixed JSON frame placed at the start of the forwarded body.
+ */
+function encodeContextFrame(contextPayload?: CheckpointContextPayload): Uint8Array {
+  const framePayload: Record<string, unknown> = {};
+  if (contextPayload) {
+    for (const key of FORWARD_FRAME_KEYS) {
+      if (
+        Object.prototype.hasOwnProperty.call(contextPayload, key) &&
+        isSerializableContextValue(contextPayload[key])
+      ) {
+        framePayload[key] = contextPayload[key];
+      }
+    }
+  }
+
+  try {
+    return new TextEncoder().encode(JSON.stringify(framePayload));
+  } catch {
+    return new TextEncoder().encode('{}');
+  }
+}
+
+function setForwardedContentLength(headers: Headers, originalLength: string | null, frameLength: number): void {
+  const declared = originalLength === null ? Number.NaN : Number(originalLength);
+  if (Number.isFinite(declared) && declared >= 0) {
+    headers.set('content-length', String(declared + frameLength));
+  } else {
+    headers.delete('content-length');
+  }
+}
+
+function prependFrame(frame: Uint8Array, body: ReadableStream<Uint8Array> | null): ReadableStream<Uint8Array> {
+  if (!body) {
+    return new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(frame);
+        controller.close();
+      },
+    });
+  }
+
+  const reader = body.getReader();
+  let frameSent = false;
+
+  return new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      if (!frameSent) {
+        frameSent = true;
+        controller.enqueue(frame);
+        return;
+      }
+      const { done, value } = await reader.read();
+      if (done) {
+        controller.close();
+      } else if (value) {
+        controller.enqueue(value);
+      }
+    },
+    cancel(reason) {
+      return reader.cancel(reason);
+    },
+  });
+}
+
+function jsonError(status: number, message: string): Response {
+  return new Response(JSON.stringify({ error: true, message, statusCode: status }), {
+    status,
+    headers: { 'content-type': 'application/json' },
+  });
 }

@@ -329,7 +329,9 @@ export class Vector<TTypes extends VectorTypes = DefaultVectorTypes> {
       versionHeader: checkpointConfig?.versionHeader,
       cacheKeyOverride: checkpointConfig?.cacheKeyOverride,
     });
-    const forwarder = new CheckpointForwarder();
+    const forwarder = new CheckpointForwarder({
+      forwardTimeoutMs: checkpointConfig?.forwardTimeoutMs,
+    });
     const gateway = new CheckpointGateway(resolver, forwarder, processManager);
 
     this.server.setCheckpointGateway(gateway);

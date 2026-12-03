@@ -18,6 +18,8 @@ export interface SpawnedCheckpoint {
   socketPath: string;
   process: ReturnType<typeof Bun.spawn>;
   pid: number;
+  /** Manifest `readyProtocol` (missing = 1); `>= 3` enables frame context transport. */
+  contextProtocol: number;
 }
 
 const DEFAULT_READY_TIMEOUT_MS = 10_000;
@@ -146,7 +148,7 @@ export class CheckpointProcessManager {
     const monitor = monitorCheckpointStdout(proc.stdout as ReadableStream<Uint8Array>, {
       version: manifest.version,
       nonce: readyNonce,
-      legacyReady: manifest.readyProtocol !== 2,
+      legacyReady: (manifest.readyProtocol ?? 1) < 2,
       timeoutMs: this.readyTimeoutMs,
     });
     try {
@@ -166,6 +168,7 @@ export class CheckpointProcessManager {
       socketPath,
       process: proc,
       pid: proc.pid,
+      contextProtocol: manifest.readyProtocol ?? 1,
     };
 
     this.running.set(manifest.version, spawned);

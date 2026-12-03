@@ -127,6 +127,7 @@ interface VectorConfigSchema {
     versionHeader?: string; // default: x-vector-checkpoint-version
     idleTimeoutMs?: number; // default: 600000 (10 minutes)
     cacheKeyOverride?: boolean; // default: false
+    forwardTimeoutMs?: number; // default: 30000; 0 disables
   };
 
   // Handlers
@@ -340,6 +341,9 @@ const config: VectorConfigSchema = {
     idleTimeoutMs: 600000,
     // boolean: append checkpoint version to explicit route cache keys for version-tagged requests
     cacheKeyOverride: true,
+    // number (ms): 504 when a checkpoint child does not return response headers in time
+    // (streams keep flowing after headers arrive; 0 disables)
+    forwardTimeoutMs: 30000,
   },
 
   // () => Promise<void> | void

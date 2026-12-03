@@ -59,7 +59,8 @@ export class CheckpointGateway {
 
     try {
       try {
-        const response = await this.forwarder.forward(request, socketPath, contextPayload);
+        const contextProtocol = requestedVersion ? this.resolver.getContextProtocol?.(requestedVersion) : undefined;
+        const response = await this.forwarder.forward(request, socketPath, contextPayload, { contextProtocol });
         return this.trackResponseBody(response, release);
       } catch (err) {
         if (err instanceof CheckpointConnectionError && requestedVersion) {
@@ -69,7 +70,9 @@ export class CheckpointGateway {
             const retrySocketPath = await this.resolver.resolve(request).catch(() => null);
             if (retrySocketPath) {
               try {
-                const retryResponse = await this.forwarder.forward(request, retrySocketPath, contextPayload);
+                const retryResponse = await this.forwarder.forward(request, retrySocketPath, contextPayload, {
+                  contextProtocol: this.resolver.getContextProtocol?.(requestedVersion),
+                });
                 return this.trackResponseBody(retryResponse, release);
               } catch {
                 // Retry also failed; fall through to 503 below.

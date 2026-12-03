@@ -98,7 +98,9 @@ export class CheckpointManager {
       checkpointArchiveHash: undefined,
       checkpointArchiveSize: undefined,
       checkpointArchiveCodec: undefined,
-      readyProtocol: 2,
+      // readyProtocol 3: nonce READY handshake (readyProtocol 2) plus frame-based
+      // context transport (metadata/authUser/validatedInput at the start of the body).
+      readyProtocol: 3,
     };
 
     await this.writeManifest(options.version, manifest);
