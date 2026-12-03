@@ -17,6 +17,11 @@ export interface VectorTypes {
   auth?: any; // Custom auth user type
   cache?: any; // Custom cache value type (future)
   metadata?: any; // Custom metadata type (future)
+  /**
+   * Custom type for the request-scoped `ctx.state` bag where middleware attaches
+   * per-request data (defaults to `Record<string, unknown>`).
+   */
+  state?: any;
 }
 
 // Default types
@@ -24,6 +29,7 @@ export interface DefaultVectorTypes extends VectorTypes {
   auth: DefaultAuthUser;
   cache: any;
   metadata: Record<string, any>;
+  state: Record<string, unknown>;
 }
 
 // Type helpers
@@ -34,6 +40,8 @@ export type GetCacheType<T extends VectorTypes> = T['cache'] extends undefined ?
 export type GetMetadataType<T extends VectorTypes> = T['metadata'] extends undefined
   ? Record<string, any>
   : T['metadata'];
+
+export type GetStateType<T extends VectorTypes> = T['state'] extends undefined ? Record<string, unknown> : T['state'];
 
 // Legacy support - keep AuthUser for backward compatibility
 export type AuthUser = DefaultAuthUser;
@@ -76,6 +84,12 @@ export type VectorContext<TTypes extends VectorTypes = DefaultVectorTypes, TVali
   request: VectorRequest<TTypes, TValidatedInput>;
   authUser?: GetAuthType<TTypes>;
   metadata: GetMetadataType<TTypes>;
+  /**
+   * Request-scoped state bag: the place for middleware-attached data. Initialized to a
+   * fresh `{}` for every request in `createContext`; `before` middleware writes here and
+   * the handler (and `finally` middleware) read it. Type it via `VectorTypes['state']`.
+   */
+  state: GetStateType<TTypes>;
   params: InferValidatedSection<TValidatedInput, 'params', Record<string, string>>;
   query: InferValidatedSection<TValidatedInput, 'query', Record<string, string | string[]>>;
   cookies: InferValidatedSection<TValidatedInput, 'cookies', Record<string, string>>;
@@ -173,7 +187,7 @@ export interface RouteOptions<TTypes extends VectorTypes = DefaultVectorTypes> {
   expose?: boolean; // defaults to true
   openapi?: boolean; // set `false` to omit from the OpenAPI document and docs UI; still served
   deprecated?: boolean; // OpenAPI operation.deprecated flag
-  cache?: CacheOptions<TTypes> | number;
+  cache?: CacheOptions<TTypes> | number | null; // `null` explicitly disables caching for the route
   rawRequest?: boolean;
   validate?: boolean; // defaults to validating schema.input unless false
   rawResponse?: boolean;
@@ -336,7 +350,7 @@ export type ShutdownHandler = () => Promise<void> | void;
 
 export type RouteHandler<TTypes extends VectorTypes = DefaultVectorTypes, TValidatedInput = undefined> = (
   context: VectorContext<TTypes, TValidatedInput>
-) => Promise<any> | any;
+) => Promise<unknown> | unknown;
 
 export type ProtectedHandler<TTypes extends VectorTypes = DefaultVectorTypes> = (
   context: VectorContext<TTypes>
@@ -344,10 +358,26 @@ export type ProtectedHandler<TTypes extends VectorTypes = DefaultVectorTypes> = 
 
 export type CacheHandler = (key: string, factory: () => Promise<any>, ttl: number) => Promise<any>;
 
-export interface RouteDefinition<TTypes extends VectorTypes = DefaultVectorTypes, TValidatedInput = undefined> {
+/**
+ * A `{ options, handler }` route registration object, e.g. the shape accepted by
+ * `vector-framework/types` consumers. The `{ entry, options, handler }` object returned
+ * by `route()` is the separate `RouteDefinition` exported from the package root.
+ */
+export interface RouteRegistration<TTypes extends VectorTypes = DefaultVectorTypes, TValidatedInput = undefined> {
   options: RouteOptions<TTypes>;
   handler: RouteHandler<TTypes, TValidatedInput>;
 }
+
+/**
+ * @deprecated Renamed to `RouteRegistration`. This `{ options; handler }` alias is kept
+ * for backward compatibility and will be removed in 2.0. Note the package-root
+ * `RouteDefinition` (from `src/http.ts`) is the `{ entry; options; handler }` object
+ * `route()` returns.
+ */
+export type RouteDefinition<
+  TTypes extends VectorTypes = DefaultVectorTypes,
+  TValidatedInput = undefined,
+> = RouteRegistration<TTypes, TValidatedInput>;
 
 export interface GeneratedRoute<TTypes extends VectorTypes = DefaultVectorTypes> {
   name: string;

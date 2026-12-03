@@ -1,6 +1,13 @@
 import { identifyCacheUser } from '../cache/manager';
 import type { CheckpointGateway } from '../checkpoint/gateway';
-import { type CacheOptions, type RouteOptions, type VectorContext, type VectorTypes } from '../types';
+import {
+  type CacheOptions,
+  type DefaultVectorTypes,
+  type GetAuthType,
+  type RouteOptions,
+  type VectorContext,
+  type VectorTypes,
+} from '../types';
 import { getCheckpointRouteKeyOverrideVersion, getRequestedCheckpointVersion } from './checkpoint-bridge';
 
 /**
@@ -8,11 +15,11 @@ import { getCheckpointRouteKeyOverrideVersion, getRequestedCheckpointVersion } f
  * namespace. Keys are `JSON.stringify([...parts])` so parts are encoded unambiguously
  * (never by joining raw values with ':').
  */
-export interface RouteCacheDeps {
+export interface RouteCacheDeps<TTypes extends VectorTypes = DefaultVectorTypes> {
   /** Live gateway accessor: `setCheckpointGateway()` may run after route registration. */
   getCheckpointGateway: () => CheckpointGateway | null;
   /** Live identity resolver accessor: `setCacheIdentity()` may run after route registration. */
-  getCacheIdentityResolver: () => ((authUser: any) => string | null | undefined) | null;
+  getCacheIdentityResolver: () => ((authUser: GetAuthType<TTypes>) => string | null | undefined) | null;
   /** Warning-once bookkeeping, shared for the router's lifetime. */
   identityWarningRoutes: Set<string>;
 }
@@ -40,11 +47,11 @@ export function applyCheckpointCacheNamespace(
  * bypass the cache: a non-GET/HEAD method without a function `cache.key`, or an `auth`
  * route without a derivable identity (which also logs a one-time warning per route).
  */
-export function buildRouteCacheKey<TTypes extends VectorTypes = VectorTypes>(
+export function buildRouteCacheKey<TTypes extends VectorTypes = DefaultVectorTypes>(
   options: RouteOptions<TTypes>,
   context: VectorContext<TTypes>,
   request: Request,
-  deps: RouteCacheDeps
+  deps: RouteCacheDeps<TTypes>
 ): string | null {
   const cache = options.cache;
   const cacheObject = typeof cache === 'object' && cache !== null ? cache : undefined;
@@ -106,11 +113,13 @@ export function buildRouteCacheKey<TTypes extends VectorTypes = VectorTypes>(
 export function resolveRouteCacheIdentity<TTypes extends VectorTypes>(
   options: RouteOptions<TTypes>,
   context: VectorContext<TTypes>,
-  cacheIdentityResolver: ((authUser: any) => string | null | undefined) | null
+  cacheIdentityResolver: ((authUser: GetAuthType<TTypes>) => string | null | undefined) | null
 ): string | null {
   const authUser = context.authUser;
   if (cacheIdentityResolver) {
-    const customIdentity = cacheIdentityResolver(authUser);
+    // Public `cacheIdentity` signature is `(authUser: GetAuthType<TTypes>)`; unauthenticated
+    // routes may reach it with `undefined` (same as before this type pass).
+    const customIdentity = cacheIdentityResolver(authUser as GetAuthType<TTypes>);
     if (customIdentity !== null && customIdentity !== undefined) {
       return String(customIdentity);
     }
@@ -149,7 +158,7 @@ export function normalizeSearch(search: string): string {
 export function warnIfCacheIgnored<TTypes extends VectorTypes>(
   method: string,
   path: string,
-  cache: CacheOptions<TTypes> | number | undefined
+  cache: CacheOptions<TTypes> | number | null | undefined
 ): void {
   if (!cache) {
     return;

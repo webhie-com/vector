@@ -1,6 +1,7 @@
 import { createHash, timingSafeEqual } from 'node:crypto';
 import { join } from 'node:path';
 import { errorToResponse, resultToResponse } from '../core/route-response';
+import type { RouteDefinition } from '../http';
 import { parseBody, parseCookies, parseQuery } from '../utils/request-input';
 import { normalizeLogicalPath } from './artifacts/manifest';
 import { CHECKPOINT_AUTH_HEADER, CHECKPOINT_CONTEXT_FRAME_HEADER, CHECKPOINT_CONTEXT_HEADER } from './forwarder';
@@ -16,10 +17,13 @@ export interface CheckpointRouteOptions {
   [key: string]: unknown;
 }
 
-export interface CheckpointRouteDefinition {
-  entry: { method: string; path: string };
+/**
+ * A route module export shaped like `route()`'s return value (`entry`/`handler` from the
+ * unified `RouteDefinition`), with the child runtime's structural options (extra keys
+ * allowed) instead of the full `RouteOptions`/`ApiOptions`.
+ */
+export interface CheckpointRouteDefinition extends Omit<RouteDefinition, 'options'> {
   options: CheckpointRouteOptions;
-  handler: (context: any) => unknown;
 }
 
 export interface CheckpointForwardedContext {

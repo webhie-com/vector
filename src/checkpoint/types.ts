@@ -1,5 +1,17 @@
 export const CHECKPOINT_FORMAT_VERSION = 1;
 
+/**
+ * `fetch` request init with Bun's non-spec extensions used by the checkpoint
+ * forwarder/health checks: `unix` (Unix socket path), `duplex` (required for
+ * streaming request bodies) and `decompress: false` (forward `content-encoding`
+ * untouched).
+ */
+export interface BunFetchInit extends RequestInit {
+  unix?: string;
+  duplex?: 'half';
+  decompress?: boolean;
+}
+
 export type CheckpointCompressionCodec = 'none' | 'gzip';
 
 export interface CheckpointManifest {

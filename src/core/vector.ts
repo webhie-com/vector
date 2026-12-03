@@ -4,6 +4,7 @@ import { CacheManager } from '../cache/manager';
 import type { CheckpointConfig } from '../checkpoint/types';
 import { RouteGenerator } from '../dev/route-generator';
 import { type RouteScanError, RouteScanner } from '../dev/route-scanner';
+import type { RouteDefinition } from '../http';
 import { MiddlewareManager } from '../middleware/manager';
 import type {
   CacheHandler,
@@ -23,10 +24,13 @@ import { toFileUrl } from '../utils/path';
 import { VectorRouter } from './router';
 import { VectorServer } from './server';
 
-interface LoadedRouteDefinition<TTypes extends VectorTypes = DefaultVectorTypes> {
-  entry: { method: string; path: string };
+/**
+ * An imported route module export shaped like `route()`'s return value: the unified
+ * `RouteDefinition` from `src/http.ts` (`entry`/`handler`) with router-side `RouteOptions`.
+ */
+interface LoadedRouteDefinition<TTypes extends VectorTypes = DefaultVectorTypes>
+  extends Omit<RouteDefinition<TTypes>, 'options'> {
   options: RouteOptions<TTypes>;
-  handler: RouteHandler<TTypes>;
 }
 
 // One-time-per-process deprecation notice for legacy tuple route exports (VEC-14).
@@ -34,7 +38,7 @@ let legacyRouteDeprecationWarned = false;
 
 // Internal-only class - not exposed to users
 export class Vector<TTypes extends VectorTypes = DefaultVectorTypes> {
-  private static instance: Vector<any>;
+  private static instance: Vector<any> | null;
   private router: VectorRouter<TTypes>;
   private server: VectorServer<TTypes> | null = null;
   private middlewareManager: MiddlewareManager<TTypes>;
@@ -222,7 +226,8 @@ export class Vector<TTypes extends VectorTypes = DefaultVectorTypes> {
         }
       }
     } catch (error) {
-      if ((error as any).code !== 'ENOENT' && (error as any).code !== 'ENOTDIR') {
+      const code = (error as { code?: string } | null)?.code;
+      if (code !== 'ENOENT' && code !== 'ENOTDIR') {
         logger.error('Failed to discover routes:', error);
       }
     }
@@ -256,7 +261,7 @@ export class Vector<TTypes extends VectorTypes = DefaultVectorTypes> {
     );
   }
 
-  async loadRoute(routeModule: any) {
+  async loadRoute(routeModule: (() => unknown) | Record<string, unknown>): Promise<void> {
     if (typeof routeModule === 'function') {
       const routeEntry = routeModule();
       if (this.isRouteEntry(routeEntry)) {
@@ -265,7 +270,7 @@ export class Vector<TTypes extends VectorTypes = DefaultVectorTypes> {
     } else if (routeModule && typeof routeModule === 'object') {
       for (const [, value] of Object.entries(routeModule)) {
         if (typeof value === 'function') {
-          const routeEntry = value();
+          const routeEntry = (value as () => unknown)();
           if (this.isRouteEntry(routeEntry)) {
             this.router.addRoute(routeEntry);
           }
@@ -412,7 +417,7 @@ export class Vector<TTypes extends VectorTypes = DefaultVectorTypes> {
 
   // Reset instance for testing purposes only
   static resetInstance(): void {
-    Vector.instance = null as any;
+    Vector.instance = null;
   }
 }
 

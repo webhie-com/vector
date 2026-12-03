@@ -8,7 +8,10 @@ export { startVector };
 
 export type { CachedResponseEnvelope } from './cache/envelope';
 export { UncacheableResult } from './cache/envelope';
-export type { CreateResponseOptions, ResponseCookie, ResponseCookieInput } from './http';
+// Package-root `RouteDefinition` is the `{ entry; options; handler }` object `route()`
+// returns (this explicit export shadows the deprecated `RouteDefinition` alias that
+// `export * from './types'` re-exports from the types module).
+export type { CreateResponseOptions, ResponseCookie, ResponseCookieInput, RouteDefinition } from './http';
 // Export utilities for route handlers
 export { APIError, createResponse } from './http';
 // Export types for TypeScript users

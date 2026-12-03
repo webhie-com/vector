@@ -12,6 +12,7 @@ import { APIError } from '../http';
 import type { MiddlewareManager } from '../middleware/manager';
 import {
   type DefaultVectorTypes,
+  type GetMetadataType,
   type RouteHandler,
   type RouteOptions,
   type VectorContext,
@@ -49,7 +50,7 @@ export interface RequestHandlerDeps<TTypes extends VectorTypes = DefaultVectorTy
   isDevelopmentMode: () => boolean;
   /** Raw `development` config value (`undefined` = resolve from environment) for error mapping. */
   getDevelopmentMode: () => boolean | undefined;
-  routeCacheDeps: RouteCacheDeps;
+  routeCacheDeps: RouteCacheDeps<TTypes>;
 }
 
 function cloneMetadata<T>(value: T): T {
@@ -67,7 +68,7 @@ function cloneMetadata<T>(value: T): T {
 export function createContext<TTypes extends VectorTypes = DefaultVectorTypes>(
   request: VectorRequest<TTypes>,
   options?: {
-    metadata?: any;
+    metadata?: GetMetadataType<TTypes>;
     params?: Record<string, string>;
     query?: Record<string, string | string[]>;
     cookies?: Record<string, string>;
@@ -77,7 +78,8 @@ export function createContext<TTypes extends VectorTypes = DefaultVectorTypes>(
     request,
   } as VectorContext<TTypes>;
 
-  setContextField(context, 'metadata', options?.metadata !== undefined ? cloneMetadata(options.metadata) : ({} as any));
+  setContextField(context, 'metadata', options?.metadata !== undefined ? cloneMetadata(options.metadata) : {});
+  setContextField(context, 'state', {});
   setContextField(context, 'params', options?.params ?? {});
   setContextField(context, 'query', options?.query ?? {});
   setContextField(context, 'cookies', options?.cookies ?? {});
@@ -239,7 +241,7 @@ export function createRequestHandler<TTypes extends VectorTypes = DefaultVectorT
           }
         }
 
-        return await handler(context as any);
+        return await handler(context);
       };
 
       const toResponse = (value: unknown): Response => resultToResponse(value, options);

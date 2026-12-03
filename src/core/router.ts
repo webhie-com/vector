@@ -8,6 +8,7 @@ import {
   AuthKind,
   type BunRouteTable,
   type DefaultVectorTypes,
+  type GetAuthType,
   type InferRouteInputFromSchemaDefinition,
   type LegacyRouteEntry,
   type RouteBooleanDefaults,
@@ -44,10 +45,10 @@ export class VectorRouter<TTypes extends VectorTypes = DefaultVectorTypes> {
   private corsHeadersEntries: [string, string][] | null = null;
   private corsHandler: ((response: Response, request: Request) => Response) | null = null;
   private checkpointGateway: CheckpointGateway | null = null;
-  private cacheIdentityResolver: ((authUser: any) => string | null | undefined) | null = null;
+  private cacheIdentityResolver: ((authUser: GetAuthType<TTypes>) => string | null | undefined) | null = null;
   private cacheIdentityWarningRoutes = new Set<string>();
   private routesChangedListener: (() => void) | null = null;
-  private routeCacheDeps: RouteCacheDeps = {
+  private routeCacheDeps: RouteCacheDeps<TTypes> = {
     getCheckpointGateway: () => this.checkpointGateway,
     getCacheIdentityResolver: () => this.cacheIdentityResolver,
     identityWarningRoutes: this.cacheIdentityWarningRoutes,
@@ -90,19 +91,12 @@ export class VectorRouter<TTypes extends VectorTypes = DefaultVectorTypes> {
 
   setRouteBooleanDefaults(defaults?: RouteBooleanDefaults): void {
     this.routeBooleanDefaults = { ...defaults };
+    const resolvedDefaults = this.routeBooleanDefaults;
 
     // Re-apply to routes registered before startServer(): wrapHandler closures hold this
     // same options object, so mutating it updates the live route resolution too.
-    const keys: (keyof RouteBooleanDefaults)[] = ['auth', 'expose', 'rawRequest', 'validate', 'rawResponse'];
     for (const route of this.routeDefinitions) {
-      for (const key of keys) {
-        if (route.options[key] === undefined && this.routeBooleanDefaults[key] !== undefined) {
-          (route.options as any)[key] = this.routeBooleanDefaults[key];
-        }
-      }
-      if (route.options.auth === true && isAuthKindValue(this.routeBooleanDefaults.auth)) {
-        route.options.auth = this.routeBooleanDefaults.auth;
-      }
+      this.applyBooleanDefault(route.options, resolvedDefaults);
     }
   }
 
@@ -110,28 +104,38 @@ export class VectorRouter<TTypes extends VectorTypes = DefaultVectorTypes> {
     this.developmentMode = mode;
   }
 
-  setCacheIdentity(resolver?: ((authUser: any) => string | null | undefined) | null): void {
+  setCacheIdentity(resolver?: ((authUser: GetAuthType<TTypes>) => string | null | undefined) | null): void {
     this.cacheIdentityResolver = resolver ?? null;
   }
 
-  private applyRouteBooleanDefaults(options: RouteOptions<TTypes>): RouteOptions<TTypes> {
-    const resolved = { ...options };
-    const defaults = this.routeBooleanDefaults;
-
-    const keys: (keyof RouteBooleanDefaults)[] = ['auth', 'expose', 'rawRequest', 'validate', 'rawResponse'];
-
-    for (const key of keys) {
-      if (resolved[key] === undefined && defaults[key] !== undefined) {
-        (resolved as any)[key] = defaults[key];
-      }
+  /** Applies each undefined boolean/`auth` route option from the shared defaults (typed per key). */
+  private applyBooleanDefault(options: RouteOptions<TTypes>, defaults: RouteBooleanDefaults): void {
+    if (options.auth === undefined && defaults.auth !== undefined) {
+      options.auth = defaults.auth;
+    }
+    if (options.expose === undefined && defaults.expose !== undefined) {
+      options.expose = defaults.expose;
+    }
+    if (options.rawRequest === undefined && defaults.rawRequest !== undefined) {
+      options.rawRequest = defaults.rawRequest;
+    }
+    if (options.validate === undefined && defaults.validate !== undefined) {
+      options.validate = defaults.validate;
+    }
+    if (options.rawResponse === undefined && defaults.rawResponse !== undefined) {
+      options.rawResponse = defaults.rawResponse;
     }
 
     // If a route explicitly sets auth:true and the global default auth is an AuthKind,
     // promote the route to that kind so OpenAPI docs and runtime defaults stay aligned.
-    if (resolved.auth === true && isAuthKindValue(defaults.auth)) {
-      resolved.auth = defaults.auth;
+    if (options.auth === true && isAuthKindValue(defaults.auth)) {
+      options.auth = defaults.auth;
     }
+  }
 
+  private applyRouteBooleanDefaults(options: RouteOptions<TTypes>): RouteOptions<TTypes> {
+    const resolved = { ...options };
+    this.applyBooleanDefault(resolved, this.routeBooleanDefaults);
     return resolved;
   }
 

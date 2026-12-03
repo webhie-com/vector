@@ -23,7 +23,7 @@ export function resultToResponse(result: unknown, options: RouteResponseOptions 
       return new Response(result, { headers: { 'content-type': 'text/plain;charset=utf-8' } });
     }
     assertSerializableBody(result, 'A route result with rawResponse: true');
-    return new Response(result as any);
+    return new Response(result as Bun.BodyInit | null);
   }
   assertSerializableBody(
     result,
