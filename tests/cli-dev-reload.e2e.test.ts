@@ -282,10 +282,11 @@ describe('vector dev reloads (supervisor + child)', () => {
       expect(rssAfter - rssBefore).toBeLessThan(RSS_GROWTH_BUDGET_KB);
     }
 
-    // SIGINT: supervisor forwards, child runs shutdown hooks, both exit.
+    // SIGINT: supervisor forwards, child runs shutdown hooks, both exit
+    // with the conventional signal code 128 + N (130).
     proc.kill('SIGINT');
     const code = await stopProcess(proc);
-    expect(code).toBe(0);
+    expect(code).toBe(130);
     proc = null;
 
     const finalStartup = readFileSync(handles.countersFile, 'utf8')

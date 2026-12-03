@@ -1,5 +1,155 @@
 import { describe, expect, it } from 'bun:test';
-import { resolveHost, resolvePort, resolveRoutesDir } from '../src/cli/option-resolution';
+import { parseCliArgs, resolveHost, resolvePort, resolveRoutesDir } from '../src/cli/option-resolution';
+
+describe('parseCliArgs', () => {
+  it('returns defaults with an empty explicit set when no options are passed', () => {
+    const result = parseCliArgs([]);
+
+    expect(result.ok).toBe(true);
+    if (!result.ok) {
+      return;
+    }
+
+    expect(result.args.values).toEqual({
+      port: '3000',
+      host: 'localhost',
+      routes: './routes',
+      watch: true,
+      cors: undefined,
+      config: undefined,
+      help: false,
+      version: false,
+    });
+    expect(result.args.positionals).toEqual([]);
+    expect(result.args.explicit.size).toBe(0);
+  });
+
+  it('detects --no-watch as an explicit watch=false (allowNegative)', () => {
+    const result = parseCliArgs(['--no-watch']);
+
+    expect(result.ok).toBe(true);
+    if (!result.ok) {
+      return;
+    }
+
+    expect(result.args.values.watch).toBe(false);
+    expect(result.args.explicit.has('watch')).toBe(true);
+  });
+
+  it('detects --no-cors as an explicit cors=false', () => {
+    const result = parseCliArgs(['--no-cors']);
+
+    expect(result.ok).toBe(true);
+    if (!result.ok) {
+      return;
+    }
+
+    expect(result.args.values.cors).toBe(false);
+    expect(result.args.explicit.has('cors')).toBe(true);
+  });
+
+  it('detects --cors as an explicit cors=true', () => {
+    const result = parseCliArgs(['--cors']);
+
+    expect(result.ok).toBe(true);
+    if (!result.ok) {
+      return;
+    }
+
+    expect(result.args.values.cors).toBe(true);
+    expect(result.args.explicit.has('cors')).toBe(true);
+  });
+
+  it.each([
+    [['-p8080']],
+    [['--port=8080']],
+    [['-p', '8080']],
+  ])('marks port explicit for %s (token-based, not string matching)', (tokens) => {
+    const result = parseCliArgs(tokens);
+
+    expect(result.ok).toBe(true);
+    if (!result.ok) {
+      return;
+    }
+
+    expect(result.args.values.port).toBe('8080');
+    expect(result.args.explicit.has('port')).toBe(true);
+  });
+
+  it('marks host explicit for -H and treats -h as help', () => {
+    const host = parseCliArgs(['-H', '0.0.0.0']);
+    expect(host.ok).toBe(true);
+    if (!host.ok) {
+      return;
+    }
+    expect(host.args.values.host).toBe('0.0.0.0');
+    expect(host.args.explicit.has('host')).toBe(true);
+
+    const help = parseCliArgs(['-h']);
+    expect(help.ok).toBe(true);
+    if (!help.ok) {
+      return;
+    }
+    expect(help.args.values.help).toBe(true);
+    expect(help.args.values.host).toBe('localhost');
+  });
+
+  it('parses -h <value> as help plus a positional (CLI renders the hint)', () => {
+    const result = parseCliArgs(['-h', '0.0.0.0']);
+
+    expect(result.ok).toBe(true);
+    if (!result.ok) {
+      return;
+    }
+
+    expect(result.args.values.help).toBe(true);
+    expect(result.args.positionals).toEqual(['0.0.0.0']);
+  });
+
+  it('parses --help and --version/-v flags', () => {
+    const help = parseCliArgs(['--help']);
+    expect(help.ok).toBe(true);
+    if (help.ok) {
+      expect(help.args.values.help).toBe(true);
+    }
+
+    const version = parseCliArgs(['--version']);
+    expect(version.ok).toBe(true);
+    if (version.ok) {
+      expect(version.args.values.version).toBe(true);
+    }
+
+    const short = parseCliArgs(['-v']);
+    expect(short.ok).toBe(true);
+    if (short.ok) {
+      expect(short.args.values.version).toBe(true);
+    }
+  });
+
+  it('keeps the command positional', () => {
+    const result = parseCliArgs(['dev', '--no-watch']);
+
+    expect(result.ok).toBe(true);
+    if (!result.ok) {
+      return;
+    }
+
+    expect(result.args.positionals).toEqual(['dev']);
+    expect(result.args.values.watch).toBe(false);
+  });
+
+  it('returns an error shape for unknown flags instead of throwing', () => {
+    const result = parseCliArgs(['--bogus']);
+
+    expect(result.ok).toBe(false);
+    if (result.ok) {
+      return;
+    }
+
+    expect(result.error.code).toBe('ERR_PARSE_ARGS_UNKNOWN_OPTION');
+    expect(result.error.message).toContain('--bogus');
+  });
+});
 
 describe('CLI option resolution', () => {
   describe('resolvePort', () => {

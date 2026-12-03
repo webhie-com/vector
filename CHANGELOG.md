@@ -11,6 +11,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/);
 
 ### Changed
 
+_Breaking (CLI): `-h`, exit codes, and negated flags._
+
+- `-h` is now `--help` (short for `--host` moved to `-H`); `--version`/`-v` prints the installed package version. `--no-watch` and `--no-cors` are accepted (`allowNegative`), `--no-watch` also disables the dev supervisor (no reloading), and `--no-cors` sets `cors: false` **even when the config file defines `cors`** — the explicit CLI flag wins. `-p8080`, `--port=8080` and `-p 8080` all override the config `port` (explicit-flag detection moved to token-based `parseCliArgs` in `src/cli/option-resolution.ts` instead of string matching).
+- **Exit codes:** `--help` exits `0`; unknown flags, `-h <value>` (one-line `-h is now --help; use -H/--host` hint) and unknown commands print the error + usage to **stderr** and exit `2` (previously usage on stdout with exit `1`). A signal-initiated graceful shutdown now exits `128 + N` (`130` for SIGINT, `143` for SIGTERM, previously `0`); a second signal while a shutdown is still in flight exits `128 + N` immediately instead of being ignored; a shutdown that never finishes exits `1` after `timeoutMs` (default 10 s) with a logged forced-exit message.
+
 _Behavior change: middleware sees more responses._
 
 - `finally` (`after`) middleware now runs for **every** matched-route response: `before` short-circuits (`before` returning `Response`), auth failures (`401`), `expose: false` rejections (`403`), and `404` for unmatched routes (previously only handler results and thrown errors/responses). With CORS enabled, CORS headers are still applied **after** `finally` on all of these. `context.authUser` is unset on `401`/`403` short-circuits, and `404` contexts carry no route `metadata`/`params`/`query`/`cookies` — `finally` handlers must tolerate that. `finally` intentionally does NOT run for CORS preflight (`OPTIONS`) responses.
