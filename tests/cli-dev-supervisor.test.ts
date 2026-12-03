@@ -1,0 +1,281 @@
+import { afterEach, describe, expect, it } from 'bun:test';
+import { runDevSupervisor, type SupervisorChild, type SupervisorDeps } from '../src/cli/dev-supervisor';
+import { type LogSink, setLogSink } from '../src/utils/logger';
+
+interface FakeWatcher {
+  on: (event: string, listener: (arg: unknown) => void) => FakeWatcher;
+  close: () => void;
+  closed: boolean;
+  listeners: Map<string, Array<(arg: unknown) => void>>;
+  emit: (event: string, arg?: unknown) => void;
+}
+
+interface FakeChild extends SupervisorChild {
+  signals: Array<NodeJS.Signals | number>;
+  resolveExit: (code: number) => void;
+}
+
+function createFakeWatcher(): FakeWatcher {
+  const listeners = new Map<string, Array<(arg: unknown) => void>>();
+  const watcher: FakeWatcher = {
+    listeners,
+    closed: false,
+    on: (event, listener) => {
+      const existing = listeners.get(event) ?? [];
+      existing.push(listener);
+      listeners.set(event, existing);
+      return watcher;
+    },
+    close: () => {
+      watcher.closed = true;
+    },
+    emit: (event, arg) => {
+      for (const listener of listeners.get(event) ?? []) {
+        listener(arg);
+      }
+    },
+  };
+  return watcher;
+}
+
+function createFakeChild(pid: number): FakeChild {
+  let resolveExit: (code: number) => void = () => {};
+  const exited = new Promise<number>((resolve) => {
+    resolveExit = resolve;
+  });
+  const child: FakeChild = {
+    pid,
+    signals: [],
+    exited,
+    kill: (signal) => {
+      child.signals.push(signal ?? 'SIGTERM');
+      return true;
+    },
+    resolveExit,
+  };
+  return child;
+}
+
+async function pollUntil(condition: () => boolean, deadlineMs = 2000): Promise<void> {
+  const start = Date.now();
+  while (!condition()) {
+    if (Date.now() - start > deadlineMs) {
+      throw new Error('pollUntil: deadline exceeded');
+    }
+    await new Promise((resolve) => setTimeout(resolve, 10));
+  }
+}
+
+function createDeps(overrides: Partial<SupervisorDeps> = {}): {
+  deps: SupervisorDeps;
+  watchers: FakeWatcher[];
+  children: FakeChild[];
+  logLines: string[];
+  exitCode: { value: number | null };
+} {
+  const watchers: FakeWatcher[] = [];
+  const children: FakeChild[] = [];
+  const logLines: string[] = [];
+  const exitCode = { value: null as number | null };
+  process.env.VECTOR_LOG_LEVEL = 'debug';
+
+  const sink: LogSink = {
+    debug: (message) => logLines.push(`debug:${message}`),
+    info: (message) => logLines.push(`info:${message}`),
+    warn: (message) => logLines.push(`warn:${message}`),
+    error: (message) => logLines.push(`error:${message}`),
+  };
+  setLogSink(sink);
+
+  const deps: SupervisorDeps = {
+    spawn: (_command, _options) => {
+      const child = createFakeChild(1000 + children.length);
+      children.push(child);
+      return child;
+    },
+    watch: ((_path: string, _options: unknown, listener: (eventType: string, filename: string | null) => void) => {
+      const watcher = createFakeWatcher();
+      watcher.listeners.set('change', [listener as (arg: unknown) => void]);
+      watchers.push(watcher);
+      return watcher as unknown as ReturnType<SupervisorDeps['watch']>;
+    }) as SupervisorDeps['watch'],
+    execPath: process.execPath,
+    scriptPath: '/tmp/vector-cli.ts',
+    args: ['dev'],
+    cwd: process.cwd(),
+    onSignal: () => {},
+    offSignal: () => {},
+    exit: (code) => {
+      exitCode.value = code;
+    },
+    debounceMs: 40,
+    childExitTimeoutMs: 120,
+    ...overrides,
+  };
+
+  return { deps, watchers, children, logLines, exitCode };
+}
+
+function triggerChange(watchers: FakeWatcher[]): void {
+  for (const watcher of watchers) {
+    for (const listener of watcher.listeners.get('change') ?? []) {
+      (listener as (eventType: string, filename: string | null) => void)('change', 'routes/index.ts');
+    }
+  }
+}
+
+describe('dev supervisor', () => {
+  afterEach(() => {
+    setLogSink(null);
+  });
+
+  it('starts a child immediately and attaches an error listener to every watcher', async () => {
+    const { deps, watchers, children, logLines } = createDeps();
+
+    await runDevSupervisor(deps);
+
+    expect(children).toHaveLength(1);
+    expect(watchers.length).toBeGreaterThan(0);
+    for (const watcher of watchers) {
+      expect(watcher.listeners.has('error')).toBe(true);
+    }
+    expect(logLines.some((line) => line.includes('dev child started'))).toBe(true);
+  });
+
+  it('logs a watcher error once, closes only that watcher and keeps watching others', async () => {
+    const { deps, watchers, logLines } = createDeps();
+
+    await runDevSupervisor(deps);
+
+    expect(watchers.length).toBeGreaterThanOrEqual(2);
+    watchers[0].emit('error', new Error('ENOSPC: System limit for number of file watchers reached'));
+    watchers[0].emit('error', new Error('ENOSPC again'));
+
+    const errorLines = logLines.filter((line) => line.startsWith('error:'));
+    expect(errorLines).toHaveLength(1);
+    expect(errorLines[0]).toContain('ENOSPC');
+    expect(watchers[0].closed).toBe(true);
+    expect(watchers[1].closed).toBe(false);
+  });
+
+  it('forwards the signal to the child, waits for exit and exits with the child code', async () => {
+    const signalListeners = new Map<string, Array<() => void>>();
+    const { deps, watchers, children, exitCode } = createDeps({
+      onSignal: (event, listener) => {
+        signalListeners.set(event, [...(signalListeners.get(event) ?? []), listener]);
+      },
+      offSignal: (event, listener) => {
+        signalListeners.set(
+          event,
+          (signalListeners.get(event) ?? []).filter((l) => l !== listener)
+        );
+      },
+    });
+
+    await runDevSupervisor(deps);
+    const child = children[0];
+
+    signalListeners.get('SIGINT')![0]();
+
+    await pollUntil(() => child.signals.includes('SIGINT'));
+    expect(watchers.every((watcher) => watcher.closed)).toBe(true);
+    expect(exitCode.value).toBeNull();
+
+    child.resolveExit(0);
+    await pollUntil(() => exitCode.value === 0);
+  });
+
+  it('kills a SIGTERM-ignoring child after the timeout and spawns a fresh child on reload', async () => {
+    const { deps, watchers, children, logLines } = createDeps();
+
+    await runDevSupervisor(deps);
+    const first = children[0];
+
+    triggerChange(watchers);
+
+    await pollUntil(() => first.signals.includes('SIGTERM'));
+
+    // Child never resolves `exited`, so the supervisor must SIGKILL it.
+    await pollUntil(() => first.signals.includes(9));
+    expect(logLines.some((line) => line.startsWith('warn:') && line.includes('SIGKILL'))).toBe(true);
+
+    first.resolveExit(137);
+
+    await pollUntil(() => children.length === 2);
+    expect(children[1].pid).not.toBe(first.pid);
+  });
+
+  it('does not respawn on child self-exit; waits for the next change', async () => {
+    const { deps, watchers, children, logLines } = createDeps();
+
+    await runDevSupervisor(deps);
+    const first = children[0];
+
+    first.resolveExit(1);
+
+    await pollUntil(() => logLines.some((line) => line.includes('exited with code 1')));
+    expect(children).toHaveLength(1);
+
+    triggerChange(watchers);
+
+    await pollUntil(() => children.length === 2);
+  });
+
+  it('coalesces changes during a restart into a single follow-up reload', async () => {
+    const { deps, watchers, children } = createDeps();
+
+    await runDevSupervisor(deps);
+    const first = children[0];
+
+    triggerChange(watchers);
+    await pollUntil(() => first.signals.includes('SIGTERM'));
+
+    triggerChange(watchers);
+    triggerChange(watchers);
+
+    first.resolveExit(0);
+
+    await pollUntil(() => children.length === 2);
+    const second = children[1];
+
+    // The two queued changes must result in exactly ONE additional restart.
+    await pollUntil(() => second.signals.includes('SIGTERM'));
+    await pollUntil(() => children.length === 3);
+    await new Promise((resolve) => setTimeout(resolve, 200));
+    expect(children).toHaveLength(3);
+  });
+
+  it('SIGKILLs an abandoned live child on shutdown when its exit was never reported', async () => {
+    const signalListeners = new Map<string, Array<() => void>>();
+    const { deps, watchers, children, exitCode } = createDeps({
+      onSignal: (event, listener) => {
+        signalListeners.set(event, [...(signalListeners.get(event) ?? []), listener]);
+      },
+      offSignal: (event, listener) => {
+        signalListeners.set(
+          event,
+          (signalListeners.get(event) ?? []).filter((l) => l !== listener)
+        );
+      },
+    });
+
+    await runDevSupervisor(deps);
+    const first = children[0];
+
+    // First child ignores SIGTERM and SIGKILL: the restart gives up and a
+    // second child is spawned while the first is still "live".
+    triggerChange(watchers);
+    await pollUntil(() => first.signals.includes(9));
+    await pollUntil(() => children.length === 2);
+    const second = children[1];
+
+    signalListeners.get('SIGINT')![0]();
+    await pollUntil(() => second.signals.includes('SIGINT'));
+    second.resolveExit(0);
+    await pollUntil(() => exitCode.value === 0);
+
+    // The abandoned child must be swept (SIGKILL again) before the
+    // supervisor exits, so no dev child outlives it.
+    expect(first.signals.filter((signal) => signal === 9)).toHaveLength(2);
+  });
+});

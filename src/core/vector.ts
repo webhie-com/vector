@@ -176,9 +176,9 @@ export class Vector<TTypes extends VectorTypes = DefaultVectorTypes> {
 
         for (const route of routes) {
           try {
-            const importPath = toFileUrl(route.path);
-
-            const module = await import(`${importPath}?t=${Date.now()}`);
+            // RouteScanner already imported the file once per scan; reuse the
+            // captured namespace instead of re-importing (no cache-busting).
+            const module = route.module ?? (await import(toFileUrl(route.path)));
             const exported = route.name === 'default' ? module.default : module[route.name];
 
             if (exported) {

@@ -333,6 +333,8 @@ export interface GeneratedRoute<TTypes extends VectorTypes = DefaultVectorTypes>
   path: string;
   method: string;
   options: RouteOptions<TTypes>;
+  /** Imported module namespace, captured once by RouteScanner.scan() so consumers do not re-import the file. */
+  module?: Record<string, unknown>;
 }
 
 export type { StandardJSONSchemaV1, StandardSchemaV1, StandardTypedV1 };
