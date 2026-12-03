@@ -1,8 +1,41 @@
 import { describe, expect, it } from 'bun:test';
-import { createResponse } from '../../../src/http';
+import ApiResponse, { createResponse } from '../../../src/http';
 import { chunkedBody, makeRouter } from '../../helpers/router';
 
 describe('Router — response customization', () => {
+  it('throws a TypeError when an object body is created with a non-JSON content type', () => {
+    expect(() => ApiResponse.success({ ok: true }, 'text/plain')).toThrow(TypeError);
+    expect(() => ApiResponse.success({ ok: true }, 'text/plain')).toThrow(/text\/plain/);
+    expect(() => ApiResponse.created({ ok: true }, 'text/html')).toThrow(TypeError);
+  });
+
+  it('returns 500 when a route result is an object with a non-JSON responseContentType', async () => {
+    const { router } = makeRouter();
+    router.setDevelopmentMode(false);
+
+    router.route(
+      { method: 'GET', path: '/plain-object-result', expose: true, responseContentType: 'text/plain' },
+      async () => ({ ok: true })
+    );
+
+    const response = await router.handle(new Request('http://localhost/plain-object-result'));
+    expect(response.status).toBe(500);
+    expect(await response.text()).toContain('Internal Server Error');
+  });
+
+  it('returns 500 when rawResponse is enabled and the route result is a plain object', async () => {
+    const { router } = makeRouter();
+    router.setDevelopmentMode(false);
+
+    router.route({ method: 'GET', path: '/raw-object-result', expose: true, rawResponse: true }, async () => ({
+      ok: true,
+    }));
+
+    const response = await router.handle(new Request('http://localhost/raw-object-result'));
+    expect(response.status).toBe(500);
+    expect(await response.text()).toContain('Internal Server Error');
+  });
+
   it('supports createResponse options with all cookie fields on live routes', async () => {
     const { router } = makeRouter();
     const expiresAt = new Date('2030-01-01T00:00:00Z');

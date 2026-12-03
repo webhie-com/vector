@@ -114,6 +114,20 @@ export class VectorRouter<TTypes extends VectorTypes = DefaultVectorTypes> {
 
   setRouteBooleanDefaults(defaults?: RouteBooleanDefaults): void {
     this.routeBooleanDefaults = { ...defaults };
+
+    // Re-apply to routes registered before startServer(): wrapHandler closures hold this
+    // same options object, so mutating it updates the live route resolution too.
+    const keys: (keyof RouteBooleanDefaults)[] = ['auth', 'expose', 'rawRequest', 'validate', 'rawResponse'];
+    for (const route of this.routeDefinitions) {
+      for (const key of keys) {
+        if (route.options[key] === undefined && this.routeBooleanDefaults[key] !== undefined) {
+          (route.options as any)[key] = this.routeBooleanDefaults[key];
+        }
+      }
+      if (route.options.auth === true && isAuthKindValue(this.routeBooleanDefaults.auth)) {
+        route.options.auth = this.routeBooleanDefaults.auth;
+      }
+    }
   }
 
   setDevelopmentMode(mode?: boolean): void {
@@ -1194,7 +1208,8 @@ export class VectorRouter<TTypes extends VectorTypes = DefaultVectorTypes> {
       if (a.specificity !== b.specificity) {
         return b.specificity - a.specificity;
       }
-      return a.path.localeCompare(b.path);
+      // Deterministic code-point order (localeCompare depends on the ICU locale).
+      return a.path < b.path ? -1 : a.path > b.path ? 1 : 0;
     });
   }
 

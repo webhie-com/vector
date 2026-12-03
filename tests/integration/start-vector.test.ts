@@ -39,6 +39,59 @@ describe('startVector', () => {
     }
   });
 
+  it('keeps before/finally middleware when a second startServer() is called without config', async () => {
+    expect.hasAssertions();
+    const vector = getVectorInstance();
+    let beforeCalls = 0;
+    let finallyCalls = 0;
+
+    vector.addRoute({ method: 'GET', path: '/restart-middleware', expose: true }, async () => 'ok');
+
+    await vector.startServer({
+      autoDiscover: false,
+      before: [
+        async () => {
+          beforeCalls += 1;
+        },
+      ],
+      finally: [
+        async (response) => {
+          finallyCalls += 1;
+          return response;
+        },
+      ],
+    });
+
+    await vector.getRouter().handle(new Request('http://localhost/restart-middleware'));
+    expect(beforeCalls).toBe(1);
+    expect(finallyCalls).toBe(1);
+
+    await vector.startServer();
+
+    await vector.getRouter().handle(new Request('http://localhost/restart-middleware'));
+    expect(beforeCalls).toBe(2);
+    expect(finallyCalls).toBe(2);
+  });
+
+  it('applies defaults.route.auth to routes registered before startServer()', async () => {
+    expect.hasAssertions();
+    const vector = getVectorInstance();
+
+    vector.setProtectedHandler(async (context) => {
+      if (!context.request.headers.get('authorization')) {
+        throw new Error('missing token');
+      }
+      return { id: 'u-1' } as any;
+    });
+
+    vector.addRoute({ method: 'GET', path: '/late-route-defaults', expose: true }, async () => 'ok');
+
+    await vector.startServer({ autoDiscover: false, defaults: { route: { auth: true } } });
+
+    const response = await vector.getRouter().handle(new Request('http://localhost/late-route-defaults'));
+    expect(response.status).toBe(401);
+  });
+
   it('loads handlers from config and returns lifecycle helpers', async () => {
     const tempPath = join(tempDir, `config.${Date.now()}.mjs`);
     tempFiles.push(tempPath);

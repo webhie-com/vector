@@ -47,16 +47,16 @@ describe('schema-validation utils', () => {
     }
   });
 
-  it('treats empty issues arrays as success', async () => {
+  it('treats a present empty issues array as a failure (Standard Schema presence rule)', async () => {
     const schema = makeSchema((value) => ({
       issues: [],
       value: { wrapped: value },
     }));
     const result = await runStandardValidation(schema as any, { ok: true });
 
-    expect(result.success).toBe(true);
-    if (result.success) {
-      expect(result.value).toEqual({ wrapped: { ok: true } });
+    expect(result.success).toBe(false);
+    if (!result.success) {
+      expect(result.issues).toEqual([]);
     }
   });
 
