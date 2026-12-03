@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'bun:test';
 import type { Server } from 'bun';
-import testServer from './test-server';
-import { createClient, withRetry } from './utils/http-client';
+import { createClient, withRetry } from './support/http-client';
+import testServer from './support/test-server';
 
 describe('E2E Zod + IO Workflows', () => {
   let server: Server<any> | null = null;

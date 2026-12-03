@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, it } from 'bun:test';
 import type { Server } from 'bun';
-import testServer from './test-server';
-import { createClient, withRetry } from './utils/http-client';
+import { createClient, withRetry } from './support/http-client';
+import testServer from './support/test-server';
 
 describe('E2E Tests', () => {
   let server: Server<any> | null = null;

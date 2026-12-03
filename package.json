@@ -116,11 +116,11 @@
     "local:cli:build": "bun run build:lib",
     "local:cli:dev": "bun run dist/cli.js dev --config ./vector.config.ts",
     "local:cli:start": "bun run dist/cli.js start --config ./vector.config.ts",
-    "test": "bun test ./tests/*.test.ts",
-    "test:unit": "bun test ./tests/*.test.ts",
-    "test:watch": "bun test --watch ./tests/*.test.ts",
-    "test:coverage": "bun test --coverage ./tests/*.test.ts",
-    "test:e2e": "bun test --max-concurrency 1 tests/e2e/e2e.test.ts tests/e2e/zod-io.e2e.test.ts tests/e2e/examples.e2e.test.ts",
+    "test": "bun test ./tests/unit ./tests/integration ./tests/property",
+    "test:unit": "bun test ./tests/unit",
+    "test:watch": "bun test --watch ./tests",
+    "test:coverage": "bun test --coverage ./tests/unit ./tests/integration ./tests/property",
+    "test:e2e": "bun test --max-concurrency 1 ./tests/e2e",
     "test:contract": "bun test --timeout 60000 --max-concurrency 1 ./tests/contract",
     "test:all": "bun run test && bun run build && bun run test:contract && bun run test:e2e",
     "bench:load": "bun run bench/load.ts",
@@ -138,7 +138,8 @@
     "lint": "oxlint -c .oxlintrc.json --max-warnings 166",
     "lint:fix": "oxlint -c .oxlintrc.json --fix",
     "typecheck": "tsc --noEmit && tsc -p tsconfig.ui.json && tsc -p tsconfig.test.json",
-    "typecheck:tests": "tsc -p tsconfig.test.json"
+    "typecheck:tests": "tsc -p tsconfig.test.json",
+    "test:integration": "bun test ./tests/integration"
   },
   "type": "module",
   "types": "./dist/index.d.ts"

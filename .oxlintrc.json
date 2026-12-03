@@ -33,9 +33,20 @@
     "no-duplicate-imports": "error",
     "typescript/no-explicit-any": "warn",
     "typescript/no-non-null-assertion": "warn",
-    "typescript/no-unused-vars": ["warn", { "argsIgnorePattern": "^_" }],
+    "typescript/no-unused-vars": [
+      "warn",
+      {
+        "argsIgnorePattern": "^_"
+      }
+    ],
     "typescript/explicit-module-boundary-types": "off",
-    "typescript/consistent-type-imports": ["error", { "prefer": "type-imports" }]
+    "typescript/consistent-type-imports": [
+      "error",
+      {
+        "prefer": "type-imports"
+      }
+    ],
+    "jest/no-export": "off"
   },
   "env": {
     "browser": false,
@@ -64,6 +75,13 @@
         "typescript/no-explicit-any": "off",
         "typescript/no-non-null-assertion": "off"
       }
+    },
+    {
+      "files": ["tests/**"],
+      "rules": {
+        "jest/expect-expect": "warn",
+        "jest/no-conditional-expect": "warn"
+      }
     }
   ],
   "ignorePatterns": [
@@ -76,5 +94,6 @@
     "benchmark-results/**",
     "src/openapi/assets/**",
     "tests/fixtures/routes-syntax-error/**"
-  ]
+  ],
+  "plugins": ["import", "typescript", "unicorn", "oxc", "jest"]
 }

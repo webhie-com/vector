@@ -3,7 +3,7 @@ import * as commerceRoutes from '../../examples/routes/commerce';
 import * as eventsRoutes from '../../examples/routes/events';
 import { startVector } from '../../src/index';
 import type { StandardSchemaV1, StartedVectorApp } from '../../src/types';
-import { createClient, withRetry } from './utils/http-client';
+import { createClient, withRetry } from './support/http-client';
 
 type OutputSchemaMap = Record<string | number, StandardSchemaV1> | StandardSchemaV1 | undefined;
 
