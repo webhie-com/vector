@@ -3,6 +3,7 @@ import { rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { ConfigLoader } from '../src/core/config-loader';
 import { AuthKind } from '../src/types';
+import { setLogSink } from '../src/utils/logger';
 
 const tempFiles: string[] = [];
 
@@ -243,5 +244,95 @@ describe('ConfigLoader', () => {
     const config = await loader.load();
 
     expect(config.cors).toBe(false);
+  });
+});
+
+// VEC-41: bad-config error paths (missing file, syntax error, non-object
+// default export) — `ConfigLoader.load()` must fall back to defaults instead
+// of crashing startup, logging the failure through the injectable sink.
+describe('ConfigLoader error paths', () => {
+  function captureSink() {
+    const messages: string[] = [];
+    const previousLevel = process.env.VECTOR_LOG_LEVEL;
+    process.env.VECTOR_LOG_LEVEL = 'error';
+    setLogSink({
+      debug: () => {},
+      info: () => {},
+      warn: () => {},
+      error: (message: string) => {
+        messages.push(message);
+      },
+    });
+    return {
+      messages,
+      restore: () => {
+        setLogSink(null);
+        if (previousLevel === undefined) {
+          delete process.env.VECTOR_LOG_LEVEL;
+        } else {
+          process.env.VECTOR_LOG_LEVEL = previousLevel;
+        }
+      },
+    };
+  }
+
+  it('missing config file: silent defaults, source "default"', async () => {
+    const loader = new ConfigLoader(join(process.cwd(), `.tmp.vector.config.missing.${Date.now()}.mjs`));
+
+    const config = await loader.load();
+
+    expect(loader.getConfigSource()).toBe('default');
+    expect(loader.getConfig()).toEqual({});
+    expect(config.routesDir).toBe('./routes');
+    expect(config.autoDiscover).toBe(true);
+    expect(config.port).toBeUndefined();
+  });
+
+  it('syntax error in the config file: logged, falls back to defaults, source "default"', async () => {
+    const tempPath = join(process.cwd(), `.tmp.vector.config.syntax.${Date.now()}.mjs`);
+    tempFiles.push(tempPath);
+    await Bun.write(tempPath, 'export default { port: ;\n');
+
+    const sink = captureSink();
+    try {
+      const loader = new ConfigLoader(tempPath);
+      const config = await loader.load();
+
+      expect(loader.getConfigSource()).toBe('default');
+      expect(config.routesDir).toBe('./routes');
+      expect(config.autoDiscover).toBe(true);
+      expect(sink.messages.some((m) => m.includes(`Failed to load config from ${tempPath}`))).toBe(true);
+      expect(sink.messages.some((m) => m.includes('using default configuration'))).toBe(true);
+    } finally {
+      sink.restore();
+    }
+  });
+
+  it('non-object default export (number): does not throw, legacy config keeps defaults', async () => {
+    const tempPath = join(process.cwd(), `.tmp.vector.config.scalar.${Date.now()}.mjs`);
+    tempFiles.push(tempPath);
+    await Bun.write(tempPath, 'export default 42;\n');
+
+    const loader = new ConfigLoader(tempPath);
+    const config = await loader.load();
+
+    expect(loader.getConfigSource()).toBe('user');
+    expect(config.routesDir).toBe('./routes');
+    expect(config.autoDiscover).toBe(true);
+    expect(config.port).toBeUndefined();
+    expect(config.hostname).toBeUndefined();
+  });
+
+  it('null default export falls back to the module namespace (still defaults)', async () => {
+    const tempPath = join(process.cwd(), `.tmp.vector.config.null-default.${Date.now()}.mjs`);
+    tempFiles.push(tempPath);
+    await Bun.write(tempPath, 'export const port = 8080;\nexport default null;\n');
+
+    const loader = new ConfigLoader(tempPath);
+    const config = await loader.load();
+
+    // `null || module` → namespace object; its `port` is picked up, others default.
+    expect(config.port).toBe(8080);
+    expect(config.routesDir).toBe('./routes');
   });
 });

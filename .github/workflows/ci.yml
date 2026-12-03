@@ -129,6 +129,12 @@ jobs:
         if: matrix.os == 'ubuntu-latest'
         run: bun run test:coverage
 
+      - name: Check every src file is covered
+        # VEC-41: blocking gate — every non type-only `src/**/*.ts` must appear
+        # as an SF: record in coverage/lcov.info.
+        if: matrix.os == 'ubuntu-latest'
+        run: bun run scripts/check-coverage-files.ts
+
       - name: Upload coverage
         # Only the default branch accepts tokenless uploads: Codecov treats
         # feature branches as "protected" and rejects them with "Token required"
