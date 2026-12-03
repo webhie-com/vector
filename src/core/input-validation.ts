@@ -99,10 +99,19 @@ export async function buildInputValidationPayload<TTypes extends VectorTypes = D
     }
   }
 
+  let headers: Record<string, string> | undefined;
   return {
     params: requestInputs.params,
     query: requestInputs.query,
-    headers: Object.fromEntries(request.headers.entries()),
+    // VEC-16: lazy, memoized getter declared in the object literal (fixed shape; no
+    // post-construction `Object.defineProperty` hidden-class transition): a schema
+    // without `headers` never copies the request headers.
+    get headers(): Record<string, string> {
+      if (headers === undefined) {
+        headers = Object.fromEntries(request.headers.entries());
+      }
+      return headers;
+    },
     cookies: requestInputs.cookies,
     body,
   };

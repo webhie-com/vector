@@ -8,7 +8,9 @@ import {
   type VectorContext,
   type VectorTypes,
 } from '../types';
+import { parseUrl } from '../utils/url-parse';
 import { getCheckpointRouteKeyOverrideVersion, getRequestedCheckpointVersion } from './checkpoint-bridge';
+import type { RequestRoutingInfo } from './request-input';
 
 /**
  * Route cache key building (B2), cacheability warnings and the checkpoint version
@@ -51,7 +53,8 @@ export function buildRouteCacheKey<TTypes extends VectorTypes = DefaultVectorTyp
   options: RouteOptions<TTypes>,
   context: VectorContext<TTypes>,
   request: Request,
-  deps: RouteCacheDeps<TTypes>
+  deps: RouteCacheDeps<TTypes>,
+  routing?: RequestRoutingInfo
 ): string | null {
   const cache = options.cache;
   const cacheObject = typeof cache === 'object' && cache !== null ? cache : undefined;
@@ -93,14 +96,22 @@ export function buildRouteCacheKey<TTypes extends VectorTypes = DefaultVectorTyp
     return JSON.stringify(parts);
   }
 
-  let pathname = '';
-  let search = '';
-  try {
-    const url = new URL(request.url);
-    pathname = url.pathname;
-    search = normalizeSearch(url.search);
-  } catch {
-    // Ignore malformed URLs; route matching already guards them.
+  let pathname: string;
+  let search: string;
+  if (routing) {
+    // VEC-16: `appFetch`/`handle()` already parsed the URL once; reuse pathname/search.
+    pathname = routing.pathname;
+    search = normalizeSearch(routing.search);
+  } else {
+    pathname = '';
+    search = '';
+    try {
+      const url = parseUrl(request.url);
+      pathname = url.pathname;
+      search = normalizeSearch(url.search);
+    } catch {
+      // Ignore malformed URLs; route matching already guards them.
+    }
   }
 
   const parts: unknown[] = [method, routePath, pathname, search];

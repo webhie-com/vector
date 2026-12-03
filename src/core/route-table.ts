@@ -1,6 +1,5 @@
 import {
   type BunMethodMap,
-  type BunRouteHandler,
   type BunRouteTable,
   type DefaultVectorTypes,
   type LegacyRouteEntry,
@@ -9,6 +8,7 @@ import {
 } from '../types';
 import { buildRouteRegex } from '../utils/path';
 import { routeSpecificityScore, selectNativePaths } from './native-routes';
+import type { RequestRoutingInfo } from './request-input';
 
 export interface RegisteredRouteDefinition<TTypes extends VectorTypes = DefaultVectorTypes> {
   method: string;
@@ -22,6 +22,43 @@ interface RouteMatcher {
   specificity: number;
 }
 
+/** Wrapped handlers accept the internal routing info as an optional second argument. */
+type RoutingAwareHandler = (request: Request, routing?: RequestRoutingInfo) => Response | Promise<Response>;
+
+/** Same comparator as the flat sort: specificity descending, then deterministic path order. */
+function compareRouteMatchers(a: RouteMatcher, b: RouteMatcher): number {
+  if (a.specificity !== b.specificity) {
+    return b.specificity - a.specificity;
+  }
+  // Deterministic code-point order (localeCompare depends on the ICU locale).
+  return a.path < b.path ? -1 : a.path > b.path ? 1 : 0;
+}
+
+/**
+ * Normalized segment count used by `buildRouteRegex` (`/a//b` and `/a/b/` are both 2, `/` is 0):
+ * counts non-empty `/`-separated segments without allocating (`charCodeAt(47)` is `/`).
+ */
+function normalizedSegmentCount(path: string): number {
+  let count = 0;
+  let inSegment = false;
+  for (let i = 0; i < path.length; i += 1) {
+    if (path.charCodeAt(i) === 47) {
+      inSegment = false;
+    } else if (!inSegment) {
+      inSegment = true;
+      count += 1;
+    }
+  }
+  return count;
+}
+
+/** True when the regex can match pathnames with a different segment count (`*` or `:x+`). */
+function isMultiSegmentMatcher(regex: RegExp): boolean {
+  const source = regex.source;
+  // `RegExp.prototype.source` escapes `/` as `\/`, so check both spellings.
+  return source.includes('(/.*)?') || source.includes('(\\/.*)?') || source.includes('[\\s\\S]+');
+}
+
 /**
  * The route table: method maps per path, static `Response` entries and the flat,
  * specificity-sorted matcher list. Owns registration mutations (add/remove/sort) and the
@@ -30,6 +67,11 @@ interface RouteMatcher {
 export class RouteTable {
   private entries: BunRouteTable = Object.create(null) as BunRouteTable;
   private matchers: RouteMatcher[] = [];
+  // VEC-16 index (separate from the flat `matchers` list tests read): matchers whose regex
+  // matches exactly one segment count, bucketed by that count, plus one bucket for
+  // wildcard/greedy (`*`, `:x+`) matchers that can span segment counts.
+  private matchersBySegmentCount = new Map<number, RouteMatcher[]>();
+  private multiSegmentMatchers: RouteMatcher[] = [];
   // Handlers built by wrapHandler always resolve to a Response, so Bun may call them directly.
   // Legacy route entries can resolve to nothing to fall through, which only the JS router supports.
   private nativeEligibleHandlers = new WeakSet<object>();
@@ -74,6 +116,8 @@ export class RouteTable {
   clear(): void {
     this.entries = Object.create(null) as BunRouteTable;
     this.matchers = [];
+    this.matchersBySegmentCount = new Map();
+    this.multiSegmentMatchers = [];
   }
 
   /**
@@ -81,11 +125,16 @@ export class RouteTable {
    * (static `Response` clones per request), then specificity-sorted regex matchers.
    * CORE-23: once the exact-path method map produced a handler, the matcher loop never
    * re-tests the same path, so a falsy legacy return stays a single pass.
+   * VEC-16: instead of scanning every matcher, only the bucket for the pathname's
+   * normalized segment count and the wildcard/greedy bucket can match; both buckets
+   * preserve the flat sort order, so merging their heads by the same comparator yields
+   * the identical sequence a full linear scan would visit (a same-segment route and a
+   * greedy `:x+` route can tie on specificity, so cross-bucket order is preserved).
    */
   *candidates(
     pathname: string,
     method: string
-  ): Generator<{ handler: BunRouteHandler } | { staticResponse: Response }> {
+  ): Generator<{ handler: RoutingAwareHandler; groups?: Record<string, string> } | { staticResponse: Response }> {
     // Fast path: exact route lookup avoids scanning regex matchers for common static/method routes.
     let triedExactPath = false;
     const exactPathRoute = this.entries[pathname];
@@ -102,11 +151,38 @@ export class RouteTable {
 
       if (handler) {
         triedExactPath = true;
-        yield { handler };
+        yield { handler: handler as unknown as RoutingAwareHandler };
       }
     }
 
-    for (const matcher of this.matchers) {
+    const sameSegmentBucket = this.matchersBySegmentCount.get(normalizedSegmentCount(pathname));
+    const multiSegment = this.multiSegmentMatchers;
+    let bucketIndex = 0;
+    let multiIndex = 0;
+
+    while (true) {
+      const inBucket = sameSegmentBucket !== undefined && bucketIndex < sameSegmentBucket.length;
+      const inMulti = multiIndex < multiSegment.length;
+      if (!inBucket && !inMulti) {
+        return;
+      }
+
+      let matcher: RouteMatcher;
+      if (!inBucket) {
+        matcher = multiSegment[multiIndex++] as RouteMatcher;
+      } else if (!inMulti) {
+        matcher = sameSegmentBucket[bucketIndex++] as RouteMatcher;
+      } else if (
+        compareRouteMatchers(
+          sameSegmentBucket[bucketIndex] as RouteMatcher,
+          multiSegment[multiIndex] as RouteMatcher
+        ) <= 0
+      ) {
+        matcher = sameSegmentBucket[bucketIndex++] as RouteMatcher;
+      } else {
+        matcher = multiSegment[multiIndex++] as RouteMatcher;
+      }
+
       const path = matcher.path;
       if (triedExactPath && path === pathname) {
         continue;
@@ -132,7 +208,11 @@ export class RouteTable {
         continue;
       }
 
-      yield { handler };
+      // VEC-16: hand the named groups to the handler so `resolveFallbackParams` never re-runs the regex.
+      yield {
+        handler: handler as unknown as RoutingAwareHandler,
+        groups: match.groups as Record<string, string> | undefined,
+      };
     }
   }
 
@@ -237,16 +317,35 @@ export class RouteTable {
       specificity: routeSpecificityScore(path),
     });
 
-    this.matchers.sort((a, b) => {
-      if (a.specificity !== b.specificity) {
-        return b.specificity - a.specificity;
-      }
-      // Deterministic code-point order (localeCompare depends on the ICU locale).
-      return a.path < b.path ? -1 : a.path > b.path ? 1 : 0;
-    });
+    this.matchers.sort(compareRouteMatchers);
+    this.rebuildMatcherIndex();
   }
 
   private removeRouteMatcher(path: string): void {
     this.matchers = this.matchers.filter((matcher) => matcher.path !== path);
+    this.rebuildMatcherIndex();
+  }
+
+  /** Buckets the freshly sorted flat list; each bucket keeps the flat order (it is a subsequence). */
+  private rebuildMatcherIndex(): void {
+    const buckets = new Map<number, RouteMatcher[]>();
+    const multiSegment: RouteMatcher[] = [];
+
+    for (const matcher of this.matchers) {
+      if (isMultiSegmentMatcher(matcher.regex)) {
+        multiSegment.push(matcher);
+        continue;
+      }
+      const count = normalizedSegmentCount(matcher.path);
+      const bucket = buckets.get(count);
+      if (bucket) {
+        bucket.push(matcher);
+      } else {
+        buckets.set(count, [matcher]);
+      }
+    }
+
+    this.matchersBySegmentCount = buckets;
+    this.multiSegmentMatchers = multiSegment;
   }
 }

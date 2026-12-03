@@ -1,6 +1,7 @@
 import { DEFAULT_CONFIG } from '../constants';
 import type { CacheHandler, DefaultVectorTypes, GetCacheType, MemoryCacheOptions, VectorTypes } from '../types';
 import { logger } from '../utils/logger';
+import { parseUrl } from '../utils/url-parse';
 import { isCachedResponseEnvelope } from './envelope';
 
 interface CacheEntry<T = unknown> {
@@ -278,9 +279,22 @@ export class CacheManager<TTypes extends VectorTypes = DefaultVectorTypes> {
     return true;
   }
 
-  generateKey(request: Request & { _parsedUrl?: URL }, options?: { authUser?: unknown }): string {
-    const url = request._parsedUrl ?? new URL(request.url);
+  generateKey(
+    request: Request & { _parsedUrl?: URL },
+    options?: { authUser?: unknown; routing?: { pathname: string; search: string } }
+  ): string {
+    // VEC-16: honor `_parsedUrl` or pre-parsed routing info before reaching for `new URL`.
+    let pathname: string;
+    let search: string;
+    if (options?.routing) {
+      pathname = options.routing.pathname;
+      search = options.routing.search;
+    } else {
+      const url = request._parsedUrl ?? parseUrl(request.url);
+      pathname = url.pathname;
+      search = url.search;
+    }
     const userId = identifyCacheUser(options?.authUser) ?? 'anonymous';
-    return `${request.method}:${url.pathname}:${url.search}:${userId}`;
+    return `${request.method}:${pathname}:${search}:${userId}`;
   }
 }

@@ -2,6 +2,7 @@ import type { OpenAPIAuthOptions, OpenAPIOptions } from '../types';
 import { resolveDevelopmentMode } from '../utils/environment';
 import { logger } from '../utils/logger';
 import { escapeRegex } from '../utils/path';
+import { parseUrl } from '../utils/url-parse';
 import {
   buildDocsAssetResponse,
   DOCS_HTML_CACHE_CONTROL,
@@ -369,14 +370,18 @@ export class OpenAPIEndpoints {
       throw new Error(this.formatReservedOpenAPIPathConflictMessage(conflicts));
     }
   }
-  tryHandleOpenAPIRequest(request: Request): Response | null {
+  /**
+   * VEC-16: `appFetch` passes its already-parsed `pathname`; direct callers (tests) may
+   * still call with `(request)` alone, in which case the URL is parsed here.
+   */
+  tryHandleOpenAPIRequest(request: Request, pathname?: string): Response | null {
     if (!this.config.enabled || (request.method !== 'GET' && request.method !== 'HEAD')) {
       return null;
     }
 
     const isHead = request.method === 'HEAD';
-    const pathname = new URL(request.url).pathname;
-    if (pathname === this.config.path) {
+    const requestPathname = pathname ?? parseUrl(request.url).pathname;
+    if (requestPathname === this.config.path) {
       return this.serveCacheEntry(this.getOpenAPIJsonCacheEntry(false), request, isHead, SPEC_JSON_RESPONSE);
     }
 
@@ -384,17 +389,17 @@ export class OpenAPIEndpoints {
       return null;
     }
 
-    if (pathname === this.config.docs.path) {
+    if (requestPathname === this.config.docs.path) {
       return this.serveCacheEntry(this.getOpenAPIDocsHtmlCacheEntry(), request, isHead, DOCS_HTML_RESPONSE);
     }
 
     // Internal docs-only JSON endpoint: the page fetches the docs-filtered
     // document instead of the server inlining it into the HTML (OAPI-09).
-    if (pathname === this.getOpenAPIDocsSpecPath()) {
+    if (requestPathname === this.getOpenAPIDocsSpecPath()) {
       return this.serveCacheEntry(this.getOpenAPIJsonCacheEntry(true), request, isHead, DOCS_SPEC_JSON_RESPONSE);
     }
 
-    return buildDocsAssetResponse(pathname, isHead, this.openapiMissingAssetLogged);
+    return buildDocsAssetResponse(requestPathname, isHead, this.openapiMissingAssetLogged);
   }
 }
 

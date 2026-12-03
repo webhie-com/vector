@@ -18,7 +18,9 @@ import {
   type VectorTypes,
 } from '../types';
 import { resolveDevelopmentMode } from '../utils/environment';
+import { parseUrl } from '../utils/url-parse';
 import { applyCors, type CorsRuntimeState } from './cors-runtime';
+import type { RequestRoutingInfo } from './request-input';
 import { createRequestHandler, finalizeUnmatched, type RequestHandlerDeps } from './request-pipeline';
 import { type RouteCacheDeps, warnIfCacheIgnored } from './route-cache';
 import { type RegisteredRouteDefinition, RouteTable } from './route-table';
@@ -247,19 +249,28 @@ export class VectorRouter<TTypes extends VectorTypes = DefaultVectorTypes> {
   sortRoutes(): void {}
 
   // Compatibility handle() for unit tests — mirrors Bun's native routing without a server
-  async handle(request: Request): Promise<Response> {
-    let url: URL;
-    try {
-      url = new URL(request.url);
-    } catch {
-      return this.applyCorsResponse(APIError.badRequest('Malformed request URL'), request);
+  async handle(request: Request, routing?: RequestRoutingInfo): Promise<Response> {
+    let pathname: string;
+    let search: string;
+    if (routing) {
+      pathname = routing.pathname;
+      search = routing.search;
+    } else {
+      let url: URL;
+      try {
+        url = parseUrl(request.url);
+      } catch {
+        return this.applyCorsResponse(APIError.badRequest('Malformed request URL'), request);
+      }
+      pathname = url.pathname;
+      search = url.search;
     }
-    const pathname = url.pathname;
     for (const candidate of this.routeTable.candidates(pathname, request.method)) {
       if ('staticResponse' in candidate) {
         return this.applyCorsResponse(candidate.staticResponse, request);
       }
-      const response = await candidate.handler(request);
+      // VEC-16: reuse the parse and the matched groups; the handler never re-parses.
+      const response = await candidate.handler(request, { pathname, search, groups: candidate.groups });
       if (response) {
         return response;
       }
