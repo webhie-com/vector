@@ -8,10 +8,11 @@
 coverageThreshold = { lines = 0.60, functions = 0.35 }
 coverageSkipTestFiles = true
 # Ignore test scratch files: tests write generated .tmp.vector.* configs/entry
-# points to the repo root and Bun 1.4.5 counts them as 0%-covered source files,
+# points to the repo root and route-scanner tests import generated routes from
+# /tmp/vector-scanner-*; Bun 1.4.5 counts them as 0%-covered source files,
 # which fails the per-file coverageThreshold (oven-sh/bun#49598) for any value
 # above 0. Real src/** files are never ignored.
-coveragePathIgnorePatterns = ["tests/**", "bench/**", ".tmp.vector.*"]
+coveragePathIgnorePatterns = ["tests/**", "bench/**", ".tmp.vector.*", "**/vector-scanner-*/**"]
 coverageReporter = ["text", "lcov"]
 coverageDir = "coverage"
 preload = ["./tests/setup.ts"]
