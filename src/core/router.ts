@@ -30,7 +30,7 @@ import {
 import { resolveDevelopmentMode } from '../utils/environment';
 import { logger } from '../utils/logger';
 import { buildRouteRegex } from '../utils/path';
-import { parseBody, parseCookies, parseQuery } from '../utils/request-input';
+import { parseBody } from '../utils/request-input';
 import {
   createValidationErrorPayload,
   extractThrownIssues,
@@ -39,6 +39,18 @@ import {
   runStandardValidation,
 } from '../utils/schema-validation';
 import { applyCors, type CorsRuntimeState } from './cors-runtime';
+import {
+  getRequestCookies,
+  getRequestParams,
+  getRequestQuery,
+  hasNativeParams,
+  hasOwnContextField,
+  isLikelyStreamingBodyRequest,
+  parseRequestBodyForContext,
+  type RequestInputs,
+  resolveFallbackParams,
+  setContextField,
+} from './request-input';
 import { type RegisteredRouteDefinition, RouteTable } from './route-table';
 import { errorToResponse, resultToResponse } from './route-response';
 
@@ -49,12 +61,6 @@ function isAuthKindValue(value: unknown): value is AuthKind {
 }
 
 export type { RegisteredRouteDefinition } from './route-table';
-
-interface RequestInputs {
-  params: Record<string, string>;
-  query: Record<string, string | string[]>;
-  cookies: Record<string, string>;
-}
 
 interface InputValidationResult {
   response: Response | null;
@@ -334,31 +340,23 @@ export class VectorRouter<TTypes extends VectorTypes = DefaultVectorTypes> {
       request,
     } as VectorContext<TTypes>;
 
-    this.setContextField(
+    setContextField(
       context,
       'metadata',
       options?.metadata !== undefined ? this.cloneMetadata(options.metadata) : ({} as any)
     );
-    this.setContextField(context, 'params', options?.params ?? {});
-    this.setContextField(context, 'query', options?.query ?? {});
-    this.setContextField(context, 'cookies', options?.cookies ?? {});
+    setContextField(context, 'params', options?.params ?? {});
+    setContextField(context, 'query', options?.query ?? {});
+    setContextField(context, 'cookies', options?.cookies ?? {});
 
     return context;
-  }
-
-  private setContextField(context: VectorContext<TTypes>, key: string, value: unknown): void {
-    (context as Record<string, unknown>)[key] = value;
-  }
-
-  private hasOwnContextField(context: VectorContext<TTypes>, key: string): boolean {
-    return Object.prototype.hasOwnProperty.call(context, key);
   }
 
   private buildCheckpointContextPayload(context: VectorContext<TTypes>): Record<string, unknown> {
     const payload: Record<string, unknown> = {};
     const allowedKeys = ['metadata', 'content', 'validatedInput', 'authUser'] as const;
     for (const key of allowedKeys) {
-      if (!this.hasOwnContextField(context, key)) {
+      if (!hasOwnContextField(context, key)) {
         continue;
       }
 
@@ -369,42 +367,6 @@ export class VectorRouter<TTypes extends VectorTypes = DefaultVectorTypes> {
       payload[key] = value;
     }
     return payload;
-  }
-
-  private resolveFallbackParams(pathname: string, routeMatcher: RegExp | null): Record<string, string> | undefined {
-    if (!routeMatcher) {
-      return undefined;
-    }
-
-    const matched = pathname.match(routeMatcher);
-    if (!matched?.groups) {
-      return undefined;
-    }
-
-    // Decode like Bun's native router does, so a param has the same value however it was routed.
-    const params: Record<string, string> = {};
-    for (const [key, value] of Object.entries(matched.groups)) {
-      if (value === undefined) {
-        continue;
-      }
-      try {
-        params[key] = decodeURIComponent(value);
-      } catch {
-        params[key] = value;
-      }
-    }
-    return params;
-  }
-
-  private hasNativeParams(request: Request): boolean {
-    const params = this.readRequestObjectField(request, 'params');
-    if (!params) {
-      return false;
-    }
-    for (const _ in params) {
-      return true;
-    }
-    return false;
   }
 
   private getRequestedCheckpointVersion(request: Request): string | null {
@@ -484,47 +446,6 @@ export class VectorRouter<TTypes extends VectorTypes = DefaultVectorTypes> {
     return separator === -1 ? override : override.slice(separator + 1);
   }
 
-  private async parseRequestBodyForContext(
-    context: VectorContext<TTypes>,
-    request: Request,
-    checkpointRequested: boolean,
-    options: { bodyLimit?: number; responseContentType?: string } = {}
-  ): Promise<void> {
-    // For checkpoint requests we may forward the original stream later, so parse from a clone.
-    const bodyReadRequest = (checkpointRequested ? request.clone() : request) as Request;
-    const parsedContent = await parseBody(bodyReadRequest, {
-      mode: 'content',
-      bodyLimit: options.bodyLimit,
-      responseContentType: options.responseContentType,
-    });
-
-    this.setContextField(context, 'content', parsedContent);
-  }
-
-  private isLikelyStreamingBodyRequest(request: Request): boolean {
-    if (request.method === 'GET' || request.method === 'HEAD') {
-      return false;
-    }
-
-    if (!request.body) {
-      return false;
-    }
-
-    if ((request as { duplex?: unknown }).duplex === 'half') {
-      return true;
-    }
-
-    const transferEncoding = request.headers.get('transfer-encoding');
-    if (transferEncoding) {
-      const hasChunked = transferEncoding.split(',').some((value) => value.trim().toLowerCase() === 'chunked');
-      if (hasChunked) {
-        return true;
-      }
-    }
-
-    return false;
-  }
-
   private wrapHandler(options: RouteOptions<TTypes>, handler: RouteHandler<TTypes>) {
     const routePath = options.path;
     const routeMatcher = routePath.includes(':') ? buildRouteRegex(routePath) : null;
@@ -533,20 +454,20 @@ export class VectorRouter<TTypes extends VectorTypes = DefaultVectorTypes> {
       const vectorRequest = request as unknown as VectorRequest<TTypes>;
       // Bun's native router sets request.params; only requests routed in JS need the regex.
       let fallbackParams: Record<string, string> | undefined;
-      if (routeMatcher && !this.hasNativeParams(request)) {
+      if (routeMatcher && !hasNativeParams(request)) {
         let pathname = '';
         try {
           pathname = new URL(request.url).pathname;
         } catch {
           // Ignore malformed URLs here; router.handle() already guards route matching.
         }
-        fallbackParams = this.resolveFallbackParams(pathname, routeMatcher);
+        fallbackParams = resolveFallbackParams(pathname, routeMatcher);
       }
       // Parsed once per request and shared by the context and input validation.
       const requestInputs: RequestInputs = {
-        params: this.getRequestParams(request, fallbackParams),
-        query: this.getRequestQuery(request),
-        cookies: this.getRequestCookies(request),
+        params: getRequestParams(request, fallbackParams),
+        query: getRequestQuery(request),
+        cookies: getRequestCookies(request),
       };
       const context = this.createContext(vectorRequest, {
         metadata: options.metadata,
@@ -595,7 +516,7 @@ export class VectorRouter<TTypes extends VectorTypes = DefaultVectorTypes> {
         // Library-wide behavior: applies to any streaming request with input schema validation enabled,
         // regardless of whether checkpoint routing is in play.
         const shouldDeferStreamingValidation =
-          this.isLikelyStreamingBodyRequest(requestForRoute) &&
+          isLikelyStreamingBodyRequest(requestForRoute) &&
           options.schema?.input !== undefined &&
           options.validate !== false;
 
@@ -606,7 +527,7 @@ export class VectorRouter<TTypes extends VectorTypes = DefaultVectorTypes> {
           responseContentType: options.responseContentType,
         };
         if (!options.rawRequest && req.method !== 'GET' && req.method !== 'HEAD' && !shouldDeferStreamingValidation) {
-          await this.parseRequestBodyForContext(context, requestForRoute, checkpointRequested, bodyParseOptions);
+          await parseRequestBodyForContext(context, requestForRoute, checkpointRequested, bodyParseOptions);
         }
 
         if (shouldDeferStreamingValidation) {
@@ -620,7 +541,7 @@ export class VectorRouter<TTypes extends VectorTypes = DefaultVectorTypes> {
 
           if (validationWithoutBody.requiresBody) {
             if (!options.rawRequest && req.method !== 'GET' && req.method !== 'HEAD') {
-              await this.parseRequestBodyForContext(context, requestForRoute, checkpointRequested, bodyParseOptions);
+              await parseRequestBodyForContext(context, requestForRoute, checkpointRequested, bodyParseOptions);
             }
 
             const fullValidation = await this.validateInputSchema(context, options, requestInputs);
@@ -847,7 +768,7 @@ export class VectorRouter<TTypes extends VectorTypes = DefaultVectorTypes> {
   ): Promise<Record<string, unknown>> {
     const request = context.request;
     const includeBody = validationOptions?.includeBody !== false;
-    let body = includeBody && this.hasOwnContextField(context, 'content') ? context.content : undefined;
+    let body = includeBody && hasOwnContextField(context, 'content') ? context.content : undefined;
 
     if (includeBody && options.rawRequest && request.method !== 'GET' && request.method !== 'HEAD') {
       try {
@@ -873,51 +794,8 @@ export class VectorRouter<TTypes extends VectorTypes = DefaultVectorTypes> {
     };
   }
 
-  private getRequestParams(request: Request, fallbackParams?: Record<string, string>): Record<string, string> {
-    const nativeParams = this.readRequestObjectField(request, 'params');
-    if (nativeParams && Object.keys(nativeParams).length > 0) {
-      return nativeParams as Record<string, string>;
-    }
-    return fallbackParams ?? {};
-  }
-
-  private getRequestQuery(request: Request): Record<string, string | string[]> {
-    const nativeQuery = this.readRequestObjectField(request, 'query');
-    if (nativeQuery) {
-      return nativeQuery as Record<string, string | string[]>;
-    }
-
-    // request.url never carries a fragment, so everything after the first '?' is the query.
-    const url = request.url;
-    const queryStart = url.indexOf('?');
-    if (queryStart === -1 || queryStart === url.length - 1) {
-      return {};
-    }
-    return parseQuery(url.slice(queryStart + 1));
-  }
-
-  private getRequestCookies(request: Request): Record<string, string> {
-    const nativeCookies = this.readRequestObjectField(request, 'cookies');
-    // Bun's native router sets request.cookies to a CookieMap (values behind .get()), which decodes
-    // values and keeps the first duplicate. Parse the header instead so cookies look the same
-    // however the request was routed.
-    if (nativeCookies && typeof (nativeCookies as { get?: unknown }).get !== 'function') {
-      return nativeCookies as Record<string, string>;
-    }
-
-    return parseCookies(request.headers.get('cookie'));
-  }
-
-  private readRequestObjectField(request: Request, key: string): Record<string, unknown> | undefined {
-    const value = (request as any)[key];
-    if (!value || typeof value !== 'object' || Array.isArray(value)) {
-      return undefined;
-    }
-    return value as Record<string, unknown>;
-  }
-
   private applyValidatedInput(context: VectorContext<TTypes>, validatedValue: unknown): void {
-    this.setContextField(context, 'validatedInput', validatedValue as any);
+    setContextField(context, 'validatedInput', validatedValue as any);
   }
 
   /**
