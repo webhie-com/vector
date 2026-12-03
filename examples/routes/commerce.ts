@@ -61,7 +61,7 @@ const checkoutSchema = {
 };
 
 export const createFestivalCheckoutSession = route(
-  { method: 'POST', path: '/commerce/checkout/:tenantId', auth: true, schema: checkoutSchema },
+  { method: 'POST', path: '/commerce/checkout/:tenantId', auth: false, schema: checkoutSchema },
   async (ctx) => {
     if (!ctx.content) {
       return { error: true, message: 'Missing checkout payload' };

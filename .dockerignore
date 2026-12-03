@@ -1,0 +1,22 @@
+# Dependencies (reinstalled from bun.lock in the deps stage)
+node_modules
+
+# VCS
+.git
+
+# Build output (rebuilt inside the image)
+dist
+
+# Test / coverage artifacts
+coverage
+test-results
+benchmark-results
+
+# Generated framework state
+.vector
+
+# Logs
+*.log
+
+# NOTE: `tests/` and `examples/` are intentionally NOT ignored — the `test`
+# stage runs the suites and the `example` stage serves examples/routes.

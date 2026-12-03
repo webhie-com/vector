@@ -69,7 +69,6 @@ benchmark-results/
 load-test-results.json
 
 # Docker
-.dockerignore
 docker-compose.override.yml
 
 # OS files
