@@ -1,5 +1,4 @@
-import { afterAll, beforeEach, describe, expect, it } from 'bun:test';
-import { rmdirSync, rmSync } from 'node:fs';
+import { beforeEach, describe, expect, it } from 'bun:test';
 import { getVectorInstance, type Vector } from '../../../src/core/vector';
 import type {
   AfterMiddlewareHandler,
@@ -8,18 +7,6 @@ import type {
   VectorConfig,
 } from '../../../src/types';
 import { useVectorApp } from '../../helpers/vector-app';
-
-afterAll(() => {
-  // The development-mode auto-discovery test writes ./.vector/routes.generated.ts
-  // (RouteGenerator's fixed default path); undo that repo side effect. An rmdir
-  // only succeeds when the directory is empty, so user data is never touched.
-  rmSync('.vector/routes.generated.ts', { force: true });
-  try {
-    rmdirSync('.vector');
-  } catch {
-    // Not empty — not ours to remove.
-  }
-});
 
 describe('Middleware Integration with Auto-Discovery', () => {
   useVectorApp();

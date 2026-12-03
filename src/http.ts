@@ -1,19 +1,13 @@
 import { CONTENT_TYPES, HTTP_STATUS } from './constants';
-import { VectorRequestContext } from './core/context';
-import { getVectorInstance } from './core/vector';
 import type {
   CacheOptions,
   DefaultVectorTypes,
-  GetAuthType,
-  GetMetadataType,
   InferRouteInputFromSchemaDefinition,
   RouteAuthOption,
   RouteSchemaDefinition,
   VectorContext,
-  VectorRequest,
   VectorTypes,
 } from './types';
-import { parseBody, parseCookies, parseQuery } from './utils/request-input';
 
 interface ExtendedApiOptions<TSchemaDef extends RouteSchemaDefinition | undefined = RouteSchemaDefinition | undefined>
   extends ApiOptions<TSchemaDef> {
@@ -402,25 +396,6 @@ export function createResponse(
   });
 }
 
-export const protectedRoute = async <TTypes extends VectorTypes = DefaultVectorTypes>(
-  context: VectorContext<TTypes>,
-  responseContentType?: string
-) => {
-  const vector = getVectorInstance();
-
-  const protectedHandler = vector.getProtectedHandler();
-  if (!protectedHandler) {
-    throw APIError.unauthorized('Authentication not configured', responseContentType);
-  }
-
-  try {
-    const authUser = await protectedHandler(context as any);
-    context.authUser = authUser as GetAuthType<TTypes>;
-  } catch (error) {
-    throw APIError.unauthorized(error instanceof Error ? error.message : 'Authentication failed', responseContentType);
-  }
-};
-
 export interface ApiOptions<TSchemaDef extends RouteSchemaDefinition | undefined = RouteSchemaDefinition | undefined> {
   auth?: RouteAuthOption;
   expose?: boolean;
@@ -433,58 +408,6 @@ export interface ApiOptions<TSchemaDef extends RouteSchemaDefinition | undefined
   responseContentType?: string;
   bodyLimit?: number;
   schema?: TSchemaDef;
-}
-
-export function api<TTypes extends VectorTypes = DefaultVectorTypes, TValidatedInput = undefined>(
-  options: ApiOptions,
-  fn: (context: VectorContext<TTypes, TValidatedInput>) => Promise<unknown> | unknown
-) {
-  const {
-    auth = false,
-    expose = false,
-    rawRequest = false,
-    rawResponse = false,
-    responseContentType = CONTENT_TYPES.JSON,
-    bodyLimit,
-  } = options;
-
-  return async (request: Request) => {
-    const req = request as unknown as VectorRequest<TTypes, TValidatedInput>;
-    let query: Record<string, string | string[]> = {};
-    try {
-      query = parseQuery(new URL(request.url).search);
-    } catch {
-      query = {};
-    }
-    const ctx = new VectorRequestContext<TTypes, TValidatedInput>(req, {
-      metadata: {} as GetMetadataType<TTypes>,
-      query,
-      cookies: parseCookies(request.headers.get('cookie')),
-    });
-
-    if (!expose) {
-      return APIError.forbidden('Forbidden');
-    }
-
-    try {
-      if (auth) {
-        await protectedRoute(ctx as unknown as VectorContext<TTypes>, responseContentType);
-      }
-
-      if (!rawRequest && req.method !== 'GET' && req.method !== 'HEAD') {
-        ctx.setContent(await parseBody(req as unknown as Request, { mode: 'content', bodyLimit, responseContentType }));
-      }
-
-      const result = await fn(ctx);
-
-      return rawResponse ? result : ApiResponse.success(result, responseContentType);
-    } catch (err: unknown) {
-      if (err instanceof Response) {
-        return err;
-      }
-      return APIError.internalServerError(String(err), responseContentType);
-    }
-  };
 }
 
 export default ApiResponse;

@@ -21,15 +21,15 @@ describe('Route Specificity Scoring', () => {
     router.route({ method: 'GET', path: '/api/:version/users', expose: true }, async () => 'param');
     router.route({ method: 'GET', path: '/api/*/users', expose: true }, async () => 'wildcard');
 
-    const routes = router.getRoutes();
+    const matchers = router.routeMatchers;
 
     // Exact path should have highest priority
-    expect(routes[0]).toBeDefined();
-    expect(routes[1]).toBeDefined();
-    expect(routes[2]).toBeDefined();
-    expect(routes[0]![3]).toBe('/api/v1/users');
-    expect(routes[1]![3]).toBe('/api/:version/users');
-    expect(routes[2]![3]).toBe('/api/*/users');
+    expect(matchers[0]).toBeDefined();
+    expect(matchers[1]).toBeDefined();
+    expect(matchers[2]).toBeDefined();
+    expect(matchers[0]!.path).toBe('/api/v1/users');
+    expect(matchers[1]!.path).toBe('/api/:version/users');
+    expect(matchers[2]!.path).toBe('/api/*/users');
   });
 
   it('should handle complex path patterns', () => {
@@ -46,13 +46,13 @@ describe('Route Specificity Scoring', () => {
       router.route({ method: 'GET', path, expose: true }, async () => path);
     });
 
-    const routes = router.getRoutes();
+    const matchers = router.routeMatchers;
 
     // Most specific (static segments) should come first
-    expect(routes[0]).toBeDefined();
-    expect(routes[1]).toBeDefined();
-    expect(routes[0]![3]).toBe('/api/users/admin/posts');
-    expect(routes[1]![3]).toBe('/api/users');
+    expect(matchers[0]).toBeDefined();
+    expect(matchers[1]).toBeDefined();
+    expect(matchers[0]!.path).toBe('/api/users/admin/posts');
+    expect(matchers[1]!.path).toBe('/api/users');
   });
 
   it('breaks specificity ties with deterministic code-point order', () => {
@@ -60,8 +60,8 @@ describe('Route Specificity Scoring', () => {
     router.route({ method: 'GET', path: '/Z', expose: true }, async () => 'Z');
     router.route({ method: 'GET', path: '/b', expose: true }, async () => 'b');
 
-    const routes = router.getRoutes();
+    const matchers = router.routeMatchers;
 
-    expect(routes.map((route) => route[3])).toEqual(['/Z', '/a', '/b']);
+    expect(matchers.map((matcher) => matcher.path)).toEqual(['/Z', '/a', '/b']);
   });
 });

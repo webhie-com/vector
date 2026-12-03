@@ -125,10 +125,6 @@ export class CheckpointManager {
         assets,
         bundleHash: bundleResult.hash,
         bundleSize: bundleResult.size,
-        checkpointArchivePath: undefined,
-        checkpointArchiveHash: undefined,
-        checkpointArchiveSize: undefined,
-        checkpointArchiveCodec: undefined,
         // readyProtocol 4: nonce READY handshake (2), frame-based context transport (3),
         // and per-spawn `x-vector-checkpoint-auth` context authentication (CKPT-10).
         readyProtocol: 4,

@@ -2,7 +2,6 @@ import type { Server } from 'bun';
 import { AuthManager } from '../auth/protected';
 import { CacheManager } from '../cache/manager';
 import type { CheckpointConfig } from '../checkpoint/types';
-import { RouteGenerator } from '../dev/route-generator';
 import { type RouteScanError, RouteScanner } from '../dev/route-scanner';
 import type { RouteDefinition } from '../http';
 import { MiddlewareManager } from '../middleware/manager';
@@ -10,7 +9,6 @@ import type {
   CacheHandler,
   DefaultVectorTypes,
   InferRouteInputFromSchemaDefinition,
-  LegacyRouteEntry,
   ProtectedHandler,
   RouteHandler,
   RouteOptions,
@@ -33,9 +31,6 @@ interface LoadedRouteDefinition<TTypes extends VectorTypes = DefaultVectorTypes>
   options: RouteOptions<TTypes>;
 }
 
-// One-time-per-process deprecation notice for legacy tuple route exports (VEC-14).
-let legacyRouteDeprecationWarned = false;
-
 // Internal-only class - not exposed to users
 export class Vector<TTypes extends VectorTypes = DefaultVectorTypes> {
   private static instance: Vector<any> | null;
@@ -46,7 +41,6 @@ export class Vector<TTypes extends VectorTypes = DefaultVectorTypes> {
   private cacheManager: CacheManager<TTypes>;
   private config: VectorConfig<TTypes> = {};
   private routeScanner: RouteScanner | null = null;
-  private routeGenerator: RouteGenerator | null = null;
   private _protectedHandler: ProtectedHandler<TTypes> | null = null;
   private _cacheHandler: CacheHandler | null = null;
   private shutdownPromise: Promise<void> | null = null;
@@ -173,10 +167,6 @@ export class Vector<TTypes extends VectorTypes = DefaultVectorTypes> {
     // to ensure we're using the correct path from the user's config
     this.routeScanner = new RouteScanner(routesDir, excludePatterns);
 
-    if (!this.routeGenerator) {
-      this.routeGenerator = new RouteGenerator();
-    }
-
     const loadErrors: RouteScanError[] = [];
 
     try {
@@ -184,10 +174,6 @@ export class Vector<TTypes extends VectorTypes = DefaultVectorTypes> {
       loadErrors.push(...this.routeScanner.errors);
 
       if (routes.length > 0) {
-        if (this.config.development) {
-          await this.routeGenerator.generate(routes);
-        }
-
         for (const route of routes) {
           try {
             // RouteScanner already imported the file once per scan; reuse the
@@ -199,25 +185,11 @@ export class Vector<TTypes extends VectorTypes = DefaultVectorTypes> {
               if (this.isRouteDefinition(exported)) {
                 // Use router.route() to ensure middleware is applied
                 this.router.route(exported.options, exported.handler);
-                this.logRouteLoaded(exported.options);
-              } else if (this.isRouteEntry(exported)) {
-                // Legacy support for direct RouteEntry (won't have middleware)
-                if (!legacyRouteDeprecationWarned) {
-                  legacyRouteDeprecationWarned = true;
-                  logger.warn(
-                    '[vector] Deprecated: route file exports a legacy tuple route entry ([method, regex, handlers, path]). ' +
-                      'Legacy tuples bypass middleware, auth, validation, and finally. ' +
-                      'Migrate to route(options, handler) — see docs/routing.md.'
-                  );
-                }
-                this.router.addRoute(exported);
-                this.logRouteLoaded(exported);
               } else if (typeof exported === 'function') {
                 this.router.route(
                   route.options as unknown as RouteOptions<TTypes>,
                   exported as unknown as RouteHandler<TTypes>
                 );
-                this.logRouteLoaded(route.options as unknown as RouteOptions<TTypes>);
               }
             }
           } catch (error) {
@@ -261,40 +233,6 @@ export class Vector<TTypes extends VectorTypes = DefaultVectorTypes> {
     );
   }
 
-  async loadRoute(routeModule: (() => unknown) | Record<string, unknown>): Promise<void> {
-    if (typeof routeModule === 'function') {
-      const routeEntry = routeModule();
-      if (this.isRouteEntry(routeEntry)) {
-        this.router.addRoute(routeEntry);
-      }
-    } else if (routeModule && typeof routeModule === 'object') {
-      for (const [, value] of Object.entries(routeModule)) {
-        if (typeof value === 'function') {
-          const routeEntry = (value as () => unknown)();
-          if (this.isRouteEntry(routeEntry)) {
-            this.router.addRoute(routeEntry);
-          }
-        }
-      }
-    }
-  }
-
-  private isRouteEntry(value: unknown): value is LegacyRouteEntry {
-    if (!Array.isArray(value) || value.length < 3) {
-      return false;
-    }
-
-    const [method, matcher, handlers, path] = value;
-    return (
-      typeof method === 'string' &&
-      matcher instanceof RegExp &&
-      Array.isArray(handlers) &&
-      handlers.length > 0 &&
-      handlers.every((handler) => typeof handler === 'function') &&
-      (path === undefined || typeof path === 'string')
-    );
-  }
-
   private isRouteDefinition(value: unknown): value is LoadedRouteDefinition<TTypes> {
     return (
       value !== null &&
@@ -304,10 +242,6 @@ export class Vector<TTypes extends VectorTypes = DefaultVectorTypes> {
       'handler' in value &&
       typeof (value as LoadedRouteDefinition<TTypes>).handler === 'function'
     );
-  }
-
-  private logRouteLoaded(_: RouteOptions<TTypes> | LegacyRouteEntry): void {
-    // Silent - no logging
   }
 
   async enableCheckpointGateway(checkpointConfig?: CheckpointConfig): Promise<void> {

@@ -117,6 +117,10 @@ export interface RouteSchemaDefinition<
   tag?: string;
   summary?: string;
   description?: string;
+  /**
+   * @deprecated Use `description`. The misspelled alias is still read (until 2.0) when
+   * `description` is absent, for backward compatibility with existing route files.
+   */
   descrition?: string;
   /** Explicit OpenAPI `operationId`; must be unique across generated routes (duplicates throw at generation). */
   operationId?: string;

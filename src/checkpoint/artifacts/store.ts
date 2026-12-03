@@ -1,6 +1,7 @@
 import { existsSync, promises as fs } from 'node:fs';
 import { join } from 'node:path';
 import type { CheckpointAssetRecord, CheckpointCompressionCodec } from '../types';
+import { collectAssets, isAlreadyExistsOrLocked } from '../utils';
 import { compressBytes, DEFAULT_ASSET_CODEC } from './compressor';
 import { sha256Hex } from './hasher';
 import { normalizeLogicalPath, normalizeRelativePath } from './manifest';
@@ -26,17 +27,12 @@ export class CheckpointArtifactStore {
   }
 
   async collect(embeddedPaths: string[], sidecarPaths: string[]): Promise<CheckpointAssetRecord[]> {
-    const records: CheckpointAssetRecord[] = [];
-
-    for (const sourcePath of embeddedPaths) {
-      records.push(await this.addEmbedded(sourcePath, sourcePath));
-    }
-
-    for (const sourcePath of sidecarPaths) {
-      records.push(await this.addSidecar(sourcePath, sourcePath));
-    }
-
-    return records;
+    return collectAssets(
+      embeddedPaths,
+      sidecarPaths,
+      (path) => this.addEmbedded(path, path),
+      (path) => this.addSidecar(path, path)
+    );
   }
 
   private async addAsset(
@@ -85,19 +81,11 @@ export class CheckpointArtifactStore {
     try {
       await fs.rename(tempPath, path);
     } catch (error) {
-      if (!isAlreadyExists(error)) {
+      if (!isAlreadyExistsOrLocked(error)) {
         throw error;
       }
       await fs.rm(path, { force: true });
       await fs.rename(tempPath, path);
     }
   }
-}
-
-function isAlreadyExists(error: unknown): boolean {
-  if (typeof error !== 'object' || error === null || !('code' in error)) {
-    return false;
-  }
-  const code = (error as { code?: string }).code;
-  return code === 'EEXIST' || code === 'EPERM';
 }

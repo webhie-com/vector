@@ -3,7 +3,7 @@
 import { existsSync, readFileSync, watch } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { startVector } from '../start-vector';
-import type { StartedVectorApp } from '../types';
+import type { StartedVectorApp, VectorConfig } from '../types';
 import { CHILD_ENV_FLAG, runDevSupervisor, type SupervisorChild } from './dev-supervisor';
 import { installGracefulShutdownHandlers } from './graceful-shutdown';
 import { parseCliArgs, resolveCors, resolveHost, resolvePort, resolveRoutesDir } from './option-resolution';
@@ -134,14 +134,14 @@ async function runDev() {
     return;
   }
 
-  let app: StartedVectorApp<any> | null = null;
+  let app: StartedVectorApp | null = null;
   let removeShutdownHandlers: (() => void) | null = null;
 
-  const serverStartPromise = (async (): Promise<{ server: any; app: StartedVectorApp<any>; config: any }> => {
+  const serverStartPromise = (async (): Promise<StartedVectorApp> => {
     const started = await startVector({
       configPath: explicitConfigPath,
       mutateConfig: (loadedConfig) => {
-        const config = { ...loadedConfig } as Record<string, any>;
+        const config: VectorConfig = { ...loadedConfig };
         config.port = resolvePort(config.port, explicit.has('port'), values.port);
         config.hostname = resolveHost(config.hostname, explicit.has('host'), values.host);
         config.routesDir = resolveRoutesDir(config.routesDir, explicit.has('routes'), values.routes);
@@ -155,7 +155,7 @@ async function runDev() {
     });
 
     const startedServer = started.server;
-    const config = started.config as Record<string, any>;
+    const config = started.config;
 
     // Verify the server is actually running
     if (!startedServer || !startedServer.port) {
@@ -167,16 +167,15 @@ async function runDev() {
 
     console.log(`\nListening on ${cyan}http://${config.hostname}:${config.port}${reset}\n`);
 
-    return { server: startedServer, app: started, config };
+    return started;
   })();
 
   try {
     // `app` is assigned ONLY from the resolved race result; a start that
     // finishes after the timeout is torn down by `startWithTimeout`.
-    const result = await startWithTimeout(() => serverStartPromise, startupTimeoutMs, {
-      onLateStart: (late) => late.app.shutdown(),
+    app = await startWithTimeout(() => serverStartPromise, startupTimeoutMs, {
+      onLateStart: (late) => late.shutdown(),
     });
-    app = result.app;
 
     if (!removeShutdownHandlers) {
       removeShutdownHandlers = installGracefulShutdownHandlers({

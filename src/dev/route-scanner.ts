@@ -147,37 +147,12 @@ export class RouteScanner {
                 module,
               });
             }
-            // Legacy RouteEntry format support
-            else if (Array.isArray(value) && value.length >= 4) {
-              const [method, , , path] = value;
-              routes.push({
-                name,
-                path: fullPath,
-                method: method as string,
-                options: {
-                  method: method as string,
-                  path: path as string,
-                  expose: true,
-                },
-                module,
-              });
-            }
           }
         } catch (error) {
           // Collected (not swallowed): Vector logs in development and throws at startup otherwise.
           this.scanErrors.push({ path: fullPath, error });
         }
       }
-    }
-  }
-
-  enableWatch(callback: () => void) {
-    if (typeof Bun !== 'undefined' && Bun.env.NODE_ENV === 'development') {
-      logger.info(`Watching for route changes in ${this.routesDir}`);
-
-      setInterval(async () => {
-        await callback();
-      }, 1000);
     }
   }
 }
