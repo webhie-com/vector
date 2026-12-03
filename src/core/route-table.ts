@@ -1,10 +1,10 @@
-import type { RouteOptions } from '../types';
 import {
   type BunMethodMap,
   type BunRouteHandler,
   type BunRouteTable,
   type DefaultVectorTypes,
   type LegacyRouteEntry,
+  type RouteOptions,
   type VectorTypes,
 } from '../types';
 import { buildRouteRegex } from '../utils/path';

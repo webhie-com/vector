@@ -8,7 +8,7 @@ import {
   normalizeValidationIssues,
   runStandardValidation,
 } from '../utils/schema-validation';
-import { type RequestInputs, hasOwnContextField, setContextField } from './request-input';
+import { hasOwnContextField, type RequestInputs, setContextField } from './request-input';
 
 export interface InputValidationResult {
   response: Response | null;

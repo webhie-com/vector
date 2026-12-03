@@ -1,7 +1,6 @@
 import type { Server } from 'bun';
 import type { CheckpointGateway } from '../checkpoint/gateway';
-import type { NormalizedOpenAPIConfig, OpenAPIRouteSource } from '../openapi/serve';
-import { OpenAPIEndpoints } from '../openapi/serve';
+import { type NormalizedOpenAPIConfig, OpenAPIEndpoints, type OpenAPIRouteSource } from '../openapi/serve';
 import type { DefaultVectorTypes, VectorConfig, VectorTypes } from '../types';
 import { cors } from '../utils/cors';
 import { logger } from '../utils/logger';
