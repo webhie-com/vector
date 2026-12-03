@@ -422,6 +422,12 @@ export class CheckpointProcessManager {
       return;
     }
 
+    // On platforms without getuid (win32), a missing parent directory could
+    // mean EACCES on the real one; skip rather than sweep speculatively.
+    if (!existsSync(dir)) {
+      return;
+    }
+
     if (typeof process.getuid === 'function' && dirStat.uid !== process.getuid()) {
       return;
     }

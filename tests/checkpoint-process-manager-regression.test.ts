@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
-import { existsSync, promises as fs, statSync } from 'node:fs';
+import { existsSync, promises as fs, mkdtempSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { sha256Hex } from '../src/checkpoint/artifacts/hasher';
@@ -590,7 +590,9 @@ process.on('SIGTERM', () => {
   });
 
   it('sweeps dead-pid sockets and enforces a 0700 user-owned socket dir', async () => {
-    const rootDir = join(tmpdir(), `vector-sweep-test-${process.pid}-${Date.now()}`);
+    // mkdtemp keeps the override root short enough that `root + fallback
+    // filename` stays within 103 bytes even under macOS's long $TMPDIR.
+    const rootDir = mkdtempSync(join(tmpdir(), 'vsw-'));
     const savedOverride = process.env.VECTOR_CHECKPOINT_SOCKET_DIR;
     process.env.VECTOR_CHECKPOINT_SOCKET_DIR = rootDir;
     try {
