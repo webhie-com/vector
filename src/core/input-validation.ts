@@ -1,5 +1,5 @@
 import { APIError, createResponse } from '../http';
-import { type DefaultVectorTypes, type RouteOptions, type VectorContext, type VectorTypes } from '../types';
+import { type DefaultVectorTypes, type RouteOptions, type VectorTypes } from '../types';
 import { parseBody } from '../utils/request-input';
 import {
   createValidationErrorPayload,
@@ -8,7 +8,8 @@ import {
   normalizeValidationIssues,
   runStandardValidation,
 } from '../utils/schema-validation';
-import { hasOwnContextField, type RequestInputs, setContextField } from './request-input';
+import type { VectorRequestContext } from './context';
+import type { RequestInputs } from './request-input';
 
 export interface InputValidationResult {
   response: Response | null;
@@ -16,10 +17,10 @@ export interface InputValidationResult {
 }
 
 export function applyValidatedInput<TTypes extends VectorTypes = DefaultVectorTypes>(
-  context: VectorContext<TTypes>,
+  context: VectorRequestContext<TTypes>,
   validatedValue: unknown
 ): void {
-  setContextField(context, 'validatedInput', validatedValue);
+  context.validatedInput = validatedValue;
 }
 
 /**
@@ -48,7 +49,7 @@ export function getIssueRootPath(issue: unknown): string | null {
 
 export function shouldDeferBodyValidation<TTypes extends VectorTypes = DefaultVectorTypes>(
   issues: readonly unknown[],
-  context: VectorContext<TTypes>,
+  context: VectorRequestContext<TTypes>,
   validationOptions?: { includeBody?: boolean; allowBodyDeferral?: boolean }
 ): boolean {
   if (!(validationOptions?.allowBodyDeferral === true && validationOptions?.includeBody === false)) {
@@ -74,14 +75,14 @@ export function shouldDeferBodyValidation<TTypes extends VectorTypes = DefaultVe
 }
 
 export async function buildInputValidationPayload<TTypes extends VectorTypes = DefaultVectorTypes>(
-  context: VectorContext<TTypes>,
+  context: VectorRequestContext<TTypes>,
   options: RouteOptions<TTypes>,
   requestInputs: RequestInputs,
   validationOptions?: { includeBody?: boolean }
 ): Promise<Record<string, unknown>> {
   const request = context.request;
   const includeBody = validationOptions?.includeBody !== false;
-  let body = includeBody && hasOwnContextField(context, 'content') ? context.content : undefined;
+  let body = includeBody && context.hasContent ? context.content : undefined;
 
   if (includeBody && options.rawRequest && request.method !== 'GET' && request.method !== 'HEAD') {
     try {
@@ -108,7 +109,7 @@ export async function buildInputValidationPayload<TTypes extends VectorTypes = D
 }
 
 export async function validateInputSchema<TTypes extends VectorTypes = DefaultVectorTypes>(
-  context: VectorContext<TTypes>,
+  context: VectorRequestContext<TTypes>,
   options: RouteOptions<TTypes>,
   requestInputs: RequestInputs,
   isDevelopmentMode: boolean,

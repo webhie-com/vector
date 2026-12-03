@@ -29,7 +29,7 @@ describe('Router — schema validation', () => {
       },
       async (ctx) => {
         validatedInput = ctx.validatedInput;
-        return { normalized: (ctx.validatedInput as any).body?.name, original: ctx.content.name };
+        return { normalized: (ctx.validatedInput as any).body?.name, original: (ctx.content as any).name };
       }
     );
     const res = await router.handle(

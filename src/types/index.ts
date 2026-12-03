@@ -48,15 +48,9 @@ export type AuthUser = DefaultAuthUser;
 
 type BaseVectorRequest = Request;
 
-type InferValidatedSection<TValidatedInput, TKey extends string, TFallback> = [TValidatedInput] extends [undefined]
-  ? TFallback
-  : TValidatedInput extends Record<string, unknown>
-    ? TKey extends keyof TValidatedInput
-      ? TValidatedInput[TKey]
-      : TFallback
-    : TFallback;
-
-type InferValidatedInputValue<TValidatedInput> = [TValidatedInput] extends [undefined] ? unknown : TValidatedInput;
+export type InferValidatedInputValue<TValidatedInput> = [TValidatedInput] extends [undefined]
+  ? unknown
+  : TValidatedInput;
 type ValidatedInputField<TValidatedInput> = [TValidatedInput] extends [undefined]
   ? { validatedInput?: InferValidatedInputValue<TValidatedInput> }
   : { validatedInput: InferValidatedInputValue<TValidatedInput> };
@@ -90,10 +84,14 @@ export type VectorContext<TTypes extends VectorTypes = DefaultVectorTypes, TVali
    * the handler (and `finally` middleware) read it. Type it via `VectorTypes['state']`.
    */
   state: GetStateType<TTypes>;
-  params: InferValidatedSection<TValidatedInput, 'params', Record<string, string>>;
-  query: InferValidatedSection<TValidatedInput, 'query', Record<string, string | string[]>>;
-  cookies: InferValidatedSection<TValidatedInput, 'cookies', Record<string, string>>;
-  content?: InferValidatedSection<TValidatedInput, 'body', any>;
+  /** Raw path params (`Record<string, string>`); schema-coerced values live on `validatedInput.params`. */
+  params: Record<string, string>;
+  /** Raw query values (`Record<string, string | string[]>`); schema-coerced values live on `validatedInput.query`. */
+  query: Record<string, string | string[]>;
+  /** Raw cookie values (`Record<string, string>`); schema-coerced values live on `validatedInput.cookies`. */
+  cookies: Record<string, string>;
+  /** Raw parsed body (unvalidated `JSON.parse()` output); the schema-typed body is `validatedInput.body`. */
+  content?: unknown;
   [key: string]: any;
 } & ValidatedInputField<TValidatedInput>;
 

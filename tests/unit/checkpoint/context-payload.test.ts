@@ -46,4 +46,16 @@ describe('buildCheckpointContextPayload allow-list', () => {
     // `state` is initialized `{}` by createContext, so it is always present as an own key.
     expect(payload.state).toEqual({});
   });
+
+  it('forwards authUser once authenticated and omits unparsed content/validatedInput', () => {
+    const context = makeContext();
+    context.authUser = { id: '7', role: 'admin' };
+
+    const payload = buildCheckpointContextPayload(context);
+    expect(payload.authUser).toEqual({ id: '7', role: 'admin' });
+    // Fixed layout pre-initializes `content`/`validatedInput` as undefined own keys; the
+    // direct typed reads still skip `undefined` values exactly like the old allow-list loop.
+    expect('content' in payload).toBe(false);
+    expect('validatedInput' in payload).toBe(false);
+  });
 });
