@@ -6,9 +6,15 @@ export function normalizePath(path: string): string {
   return path.replace(/\\/g, '/').replace(/\/+/g, '/');
 }
 
-/** Escapes every RegExp metacharacter so `value` matches as a literal string. */
+/**
+ * Escapes every RegExp metacharacter so `value` matches as a literal string.
+ *
+ * The replacer is a function: a `'$'`-containing match (e.g. `'\$&'`) would
+ * otherwise expand as a `String.replace` pattern (`$$`, `$&`, `$1`, …) and
+ * corrupt the escaped output.
+ */
 export function escapeRegex(value: string): string {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  return value.replace(/[.*+?^${}()|[\]\\]/g, (match) => `\\${match}`);
 }
 
 /**
@@ -22,9 +28,10 @@ export function escapeRegex(value: string): string {
 export function buildRouteRegex(path: string): RegExp {
   const segments = path.replace(/\/+(\/|$)/g, '$1').split('/');
   let source = '';
+  const usedNames = new Set<string>();
 
   for (let i = 0; i < segments.length; i++) {
-    const part = segmentToRegexSource(segments[i] ?? '');
+    const part = segmentToRegexSource(segments[i] ?? '', usedNames);
     // `*` keeps the legacy `(\/?)\*` semantics: the separator belongs to its optional group.
     if (i > 0 && part !== '(/.*)?') {
       source += '/';
@@ -35,19 +42,41 @@ export function buildRouteRegex(path: string): RegExp {
   return new RegExp(`^${source}\\/*$`);
 }
 
-function segmentToRegexSource(segment: string): string {
+function segmentToRegexSource(segment: string, usedNames: Set<string>): string {
   let source = '';
   let i = 0;
 
   while (i < segment.length) {
-    // Params start at a segment boundary or after a dot (the legacy `(\/?\.?):name` separator).
     const char = segment[i];
+
+    // `*` keeps the legacy `(\/?)\*` semantics: the separator belongs to its optional group.
+    if (char === '*' && i === 0) {
+      source += '(/.*)?';
+      i += 1;
+      continue;
+    }
+
+    // Params start at a segment boundary or after a dot (the legacy `(\/?\.?):name` separator).
     const param = i === 0 || char === '.' ? /^\.?:(\w+)(\+?)/.exec(segment.slice(i)) : null;
     if (param) {
       if (param[0].startsWith('.')) {
-        source += '\\.';
+        // `escapeRegex('.')` (not the legacy raw `\.` literal) so every
+        // emitted metacharacter is produced through one escaper (VEC-41).
+        source += escapeRegex('.');
       }
-      source += param[2] ? `(?<${param[1]}>[\\s\\S]+)` : `(?<${param[1]}>[^/]+?)`;
+      // `(?<name>)` requires a unique JS identifier: degenerate names like
+      // `:1` and duplicates like `:a/:a` fall back to a positional group so
+      // the regex always compiles (same defect family as VEC-15's escaping
+      // work; VEC-41 "never throws" criterion).
+      const capture = param[2] ? '[\\s\\S]+' : '[^/]+?';
+      const name = param[1] ?? '';
+      const isValidName = /^\p{ID_Start}[\p{ID_Continue}$]*$/u.test(name);
+      if (isValidName && !usedNames.has(name)) {
+        usedNames.add(name);
+        source += `(?<${name}>${capture})`;
+      } else {
+        source += `(${capture})`;
+      }
       i += param[0].length;
       continue;
     }

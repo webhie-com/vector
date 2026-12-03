@@ -1,0 +1,101 @@
+import { describe, expect, it } from 'bun:test';
+import { mkdir, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { RouteScanner } from '../../../src/dev/route-scanner';
+import { withTempDir } from '../../helpers/tmp';
+
+/**
+ * VEC-41: `RouteScanner` over a temp fixture tree (nested dirs, non-route
+ * files, `__tests__` exclusion, multiple exports). `RouteGenerator` and the
+ * legacy tuple entry format were removed by VEC-45.
+ */
+async function makeFixtureTree(): Promise<string> {
+  const root = await withTempDir('vec-scanner-fixture-');
+
+  await writeFile(join(root, 'index.ts'), `export default async () => Response.json({ ok: true });\n`);
+
+  await mkdir(join(root, 'users'), { recursive: true });
+  await writeFile(
+    join(root, 'users', 'index.ts'),
+    `export default async () => Response.json({ users: true });
+export const getUser = { entry: { method: 'GET', path: '/users/:id' }, options: { method: 'GET', path: '/users/:id' }, handler: async () => Response.json({ id: 1 }) };
+`
+  );
+
+  await writeFile(
+    join(root, 'users', 'posts.ts'),
+    `export const listPosts = { entry: { method: 'GET', path: '/users/posts' }, options: { method: 'GET', path: '/users/posts' }, handler: async () => Response.json([]) };
+export const createPost = { entry: { method: 'POST', path: '/users/posts' }, options: { method: 'POST', path: '/users/posts' }, handler: async () => Response.json({}) };
+export const notARoute = 'just a string';
+`
+  );
+
+  await writeFile(join(root, 'notes.md'), '# not a route\n');
+  await writeFile(join(root, 'data.json'), '{}');
+
+  await mkdir(join(root, '__tests__'), { recursive: true });
+  await writeFile(join(root, '__tests__', 'index.ts'), `export default async () => Response.json({ test: true });\n`);
+  await mkdir(join(root, 'users', '__tests__'), { recursive: true });
+  await writeFile(join(root, 'users', '__tests__', 'helper.ts'), `export default async () => Response.json({});\n`);
+
+  return root;
+}
+
+describe('RouteScanner (temp fixture tree)', () => {
+  it('discovers default and named route-definition exports across nested dirs', async () => {
+    const root = await makeFixtureTree();
+
+    const routes = await new RouteScanner(root).scan();
+    const byKey = new Map(routes.map((r) => [`${r.method} ${r.options.path}`, r]));
+
+    expect(routes).toHaveLength(5);
+    expect(routes.map((r) => r.name).sort()).toEqual(['createPost', 'default', 'default', 'getUser', 'listPosts']);
+
+    expect(byKey.get('GET /users/:id')?.name).toBe('getUser');
+    expect(byKey.get('GET /users/posts')?.name).toBe('listPosts');
+    expect(byKey.get('POST /users/posts')?.name).toBe('createPost');
+
+    // No import failures for a clean tree.
+    expect(new RouteScanner(root).errors).toEqual([]);
+  });
+
+  it('ignores non-route files and excludes __tests__ directories (top-level and nested)', async () => {
+    const root = await makeFixtureTree();
+
+    const routes = await new RouteScanner(root).scan();
+    const paths = routes.map((r) => r.path);
+
+    expect(paths).not.toContain(join(root, 'notes.md'));
+    expect(paths).not.toContain(join(root, 'data.json'));
+    expect(paths).not.toContain(join(root, '__tests__', 'index.ts'));
+    expect(paths).not.toContain(join(root, 'users', '__tests__', 'helper.ts'));
+    expect(paths.every((p) => !p.includes('__tests__'))).toBe(true);
+  });
+
+  it('returns [] for a missing routes directory and resets errors per scan', async () => {
+    const root = await makeFixtureTree();
+    const missing = join(root, 'does-not-exist');
+
+    const scanner = new RouteScanner(missing);
+    expect(await scanner.scan()).toEqual([]);
+    expect(scanner.errors).toEqual([]);
+
+    const existing = new RouteScanner(root);
+    await existing.scan();
+    expect(existing.errors).toEqual([]);
+  });
+
+  it('collects import failures in `errors` (scan still resolves with the routes that loaded)', async () => {
+    const root = await withTempDir('vec-scanner-broken-');
+    await writeFile(join(root, 'broken.ts'), 'export default () => { syntax ??? error };\n');
+    await writeFile(join(root, 'ok.ts'), 'export default async () => new Response("ok");\n');
+
+    const scanner = new RouteScanner(root);
+    const routes = await scanner.scan();
+
+    expect(routes.map((r) => r.name)).toEqual(['default']);
+    expect(scanner.errors).toHaveLength(1);
+    expect(scanner.errors[0]!.path).toBe(join(root, 'broken.ts'));
+    expect(scanner.errors[0]!.error).toBeInstanceOf(Error);
+  });
+});

@@ -71,6 +71,26 @@ describe('parseCookies', () => {
     expect((cookies as { toString: unknown }).toString).toBe('b');
     expect((cookies as Record<string, unknown>).__proto__).toBe('c');
   });
+
+  // VEC-41 edge cases (encoded values stay raw, whitespace, nameless pairs).
+  it('keeps percent- and plus-encoded values raw and trims surrounding whitespace', () => {
+    expect(parseCookies('note=hello%20world; path=%2Fapi; plus=a+b')).toEqual({
+      note: 'hello%20world',
+      path: '%2Fapi',
+      plus: 'a+b',
+    });
+    expect(parseCookies('  session = abc123  ; theme=dark')).toEqual({ session: 'abc123', theme: 'dark' });
+  });
+
+  it('leaves malformed percent sequences untouched and ignores nameless pairs', () => {
+    expect(parseCookies('bad=%zz; half=%41')).toEqual({ bad: '%zz', half: '%41' });
+    expect(parseCookies('=novalue; ok=1')).toEqual({ ok: '1' });
+    expect(parseCookies('')).toEqual({});
+  });
+
+  it('keeps everything after the first "=" in the value', () => {
+    expect(parseCookies('token=a=b=c')).toEqual({ token: 'a=b=c' });
+  });
 });
 
 describe('media type detection', () => {

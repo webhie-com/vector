@@ -220,3 +220,120 @@ describe('route helper', () => {
     expect(typeof definition.handler).toBe('function');
   });
 });
+
+// VEC-41: table-driven coverage of EVERY `APIError` helper. Iterating
+// `Object.keys(APIError)` against `API_ERROR_EXPECTATIONS` means adding a new
+// helper without a table entry fails `expect(Object.keys(APIError).sort())`
+// below (acceptance criterion: no helper ships untested).
+type NamedApiErrorHelper = Exclude<keyof typeof APIError, 'custom'>;
+
+const API_ERROR_EXPECTATIONS: Record<NamedApiErrorHelper, { status: number; defaultMessage: string }> = {
+  badRequest: { status: 400, defaultMessage: 'Bad Request' },
+  unauthorized: { status: 401, defaultMessage: 'Unauthorized' },
+  paymentRequired: { status: 402, defaultMessage: 'Payment Required' },
+  forbidden: { status: 403, defaultMessage: 'Forbidden' },
+  notFound: { status: 404, defaultMessage: 'Not Found' },
+  methodNotAllowed: { status: 405, defaultMessage: 'Method Not Allowed' },
+  notAcceptable: { status: 406, defaultMessage: 'Not Acceptable' },
+  requestTimeout: { status: 408, defaultMessage: 'Request Timeout' },
+  conflict: { status: 409, defaultMessage: 'Conflict' },
+  gone: { status: 410, defaultMessage: 'Gone' },
+  lengthRequired: { status: 411, defaultMessage: 'Length Required' },
+  preconditionFailed: { status: 412, defaultMessage: 'Precondition Failed' },
+  payloadTooLarge: { status: 413, defaultMessage: 'Payload Too Large' },
+  uriTooLong: { status: 414, defaultMessage: 'URI Too Long' },
+  unsupportedMediaType: { status: 415, defaultMessage: 'Unsupported Media Type' },
+  rangeNotSatisfiable: { status: 416, defaultMessage: 'Range Not Satisfiable' },
+  expectationFailed: { status: 417, defaultMessage: 'Expectation Failed' },
+  imATeapot: { status: 418, defaultMessage: "I'm a teapot" },
+  misdirectedRequest: { status: 421, defaultMessage: 'Misdirected Request' },
+  unprocessableEntity: { status: 422, defaultMessage: 'Unprocessable Entity' },
+  locked: { status: 423, defaultMessage: 'Locked' },
+  failedDependency: { status: 424, defaultMessage: 'Failed Dependency' },
+  tooEarly: { status: 425, defaultMessage: 'Too Early' },
+  upgradeRequired: { status: 426, defaultMessage: 'Upgrade Required' },
+  preconditionRequired: { status: 428, defaultMessage: 'Precondition Required' },
+  tooManyRequests: { status: 429, defaultMessage: 'Too Many Requests' },
+  requestHeaderFieldsTooLarge: { status: 431, defaultMessage: 'Request Header Fields Too Large' },
+  unavailableForLegalReasons: { status: 451, defaultMessage: 'Unavailable For Legal Reasons' },
+  internalServerError: { status: 500, defaultMessage: 'Internal Server Error' },
+  notImplemented: { status: 501, defaultMessage: 'Not Implemented' },
+  badGateway: { status: 502, defaultMessage: 'Bad Gateway' },
+  serviceUnavailable: { status: 503, defaultMessage: 'Service Unavailable' },
+  gatewayTimeout: { status: 504, defaultMessage: 'Gateway Timeout' },
+  httpVersionNotSupported: { status: 505, defaultMessage: 'HTTP Version Not Supported' },
+  variantAlsoNegotiates: { status: 506, defaultMessage: 'Variant Also Negotiates' },
+  insufficientStorage: { status: 507, defaultMessage: 'Insufficient Storage' },
+  loopDetected: { status: 508, defaultMessage: 'Loop Detected' },
+  notExtended: { status: 510, defaultMessage: 'Not Extended' },
+  networkAuthenticationRequired: { status: 511, defaultMessage: 'Network Authentication Required' },
+  // Aliases for common use cases
+  invalidArgument: { status: 422, defaultMessage: 'Invalid Argument' },
+  rateLimitExceeded: { status: 429, defaultMessage: 'Rate Limit Exceeded' },
+  maintenance: { status: 503, defaultMessage: 'Service Under Maintenance' },
+};
+
+interface ErrorBody {
+  error: boolean;
+  message: string;
+  statusCode: number;
+  timestamp: string;
+}
+
+describe('APIError table-driven coverage (every helper key)', () => {
+  it('has exactly one expectation entry per APIError helper (new helpers must be added to the table)', () => {
+    expect(Object.keys(APIError).sort()).toEqual([...Object.keys(API_ERROR_EXPECTATIONS), 'custom'].sort());
+  });
+
+  for (const name of Object.keys(API_ERROR_EXPECTATIONS) as NamedApiErrorHelper[]) {
+    const { status, defaultMessage } = API_ERROR_EXPECTATIONS[name];
+    const helper = APIError[name];
+
+    describe(`APIError.${name}`, () => {
+      it(`defaults: status ${status}, JSON body, default message, JSON content type`, async () => {
+        const response = helper();
+
+        expect(response.status).toBe(status);
+        expect(response.headers.get('content-type')).toBe('application/json');
+
+        const body = await json<ErrorBody>(response);
+        expect(body.error).toBe(true);
+        expect(body.message).toBe(defaultMessage);
+        expect(body.statusCode).toBe(status);
+        expect(typeof body.timestamp).toBe('string');
+        expect(Number.isNaN(Date.parse(body.timestamp))).toBe(false);
+      });
+
+      it('custom message keeps status and body shape', async () => {
+        const response = helper(`custom message for ${name}`);
+        const body = await json<ErrorBody>(response);
+
+        expect(response.status).toBe(status);
+        expect(body.message).toBe(`custom message for ${name}`);
+        expect(body.statusCode).toBe(status);
+      });
+
+      it('custom content-type argument is passed through', () => {
+        const response = helper('boom', 'text/plain');
+
+        expect(response.status).toBe(status);
+        expect(response.headers.get('content-type')).toBe('text/plain');
+      });
+    });
+  }
+
+  it('APIError.custom: arbitrary status, message and content type', async () => {
+    const response = APIError.custom(499, 'Client Closed Request', 'text/plain');
+    expect(response.status).toBe(499);
+    expect(response.headers.get('content-type')).toBe('text/plain');
+
+    const jsonResponse = APIError.custom(499, 'Client Closed Request');
+    const body = await json<ErrorBody>(jsonResponse);
+    expect(body).toEqual({
+      error: true,
+      message: 'Client Closed Request',
+      statusCode: 499,
+      timestamp: expect.any(String),
+    });
+  });
+});

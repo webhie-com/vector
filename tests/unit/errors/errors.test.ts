@@ -139,4 +139,65 @@ describe('mapErrorToResponse', () => {
       process.env.NODE_ENV = previous;
     }
   });
+
+  it('stringifies non-Error throwables in development', async () => {
+    const body = (await mapErrorToResponse('plain string', { development: true }).json()) as {
+      message: string;
+      statusCode: number;
+    };
+    expect(body.message).toBe('plain string');
+    expect(body.statusCode).toBe(500);
+  });
+});
+
+// VEC-41: subclass identity details (name, instanceof, extra fields) that VEC-11's
+// tests/errors.test.ts (brand, handleError shape, status per class) does not cover.
+describe('VectorError subclass identity', () => {
+  it('sets the documented `name` on every subclass and the base', () => {
+    expect(new VectorError('base', 'CUSTOM_CODE').name).toBe('VectorError');
+    expect(new AuthenticationError().name).toBe('AuthenticationError');
+    expect(new ValidationError('x').name).toBe('ValidationError');
+    expect(new RouteNotFoundError('/missing').name).toBe('RouteNotFoundError');
+    expect(new ConfigurationError('cfg').name).toBe('ConfigurationError');
+    expect(new ServerError().name).toBe('ServerError');
+  });
+
+  it('every subclass is an `instanceof` its class, VectorError and Error', () => {
+    const errors = [
+      new VectorError('base', 'CODE'),
+      new AuthenticationError(),
+      new ValidationError('x'),
+      new RouteNotFoundError('/missing'),
+      new ConfigurationError('cfg'),
+      new ServerError(),
+    ];
+
+    for (const error of errors) {
+      expect(error instanceof Error).toBe(true);
+      expect(error instanceof VectorError).toBe(true);
+    }
+
+    expect(new AuthenticationError() instanceof ValidationError).toBe(false);
+    expect(new ValidationError('x') instanceof ServerError).toBe(false);
+  });
+
+  it('carries constructor fields: base code/statusCode, ValidationError.field, RouteNotFoundError path', () => {
+    const base = new VectorError('manual message', 'MANUAL_CODE', 418);
+    expect(base.message).toBe('manual message');
+    expect(base.code).toBe('MANUAL_CODE');
+    expect(base.statusCode).toBe(418);
+
+    expect(new ValidationError('invalid email', 'email').field).toBe('email');
+    expect(new ValidationError('invalid email').field).toBeUndefined();
+
+    expect(new RouteNotFoundError('/ghost/town').message).toBe('Route not found: /ghost/town');
+    expect(new AuthenticationError().message).toBe('Authentication failed');
+    expect(new ServerError('custom').message).toBe('custom');
+  });
+
+  it('isVectorError rejects prototype-polluted lookalikes without the brand symbol', () => {
+    expect(isVectorError({ name: 'VectorError', code: 'FAKE', statusCode: 400 })).toBe(false);
+    expect(isVectorError(0)).toBe(false);
+    expect(isVectorError({})).toBe(false);
+  });
 });

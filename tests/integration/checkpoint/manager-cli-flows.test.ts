@@ -1,10 +1,11 @@
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
 import { existsSync, promises as fs } from 'node:fs';
 import { join, resolve } from 'node:path';
+import { runCheckpointCli } from '../../../src/checkpoint/cli';
 import { CheckpointManager } from '../../../src/checkpoint/manager';
 import { CheckpointProcessManager } from '../../../src/checkpoint/process-manager';
 import { cleanupDir, createFakeCheckpoint } from '../../helpers/checkpoint';
-import { withTempDir } from '../../helpers/tmp';
+import { makeTempDir, withTempDir } from '../../helpers/tmp';
 
 const TEST_STORAGE_DIR = await withTempDir('vec-test-cli-checkpoints-');
 describe('Checkpoint CLI (via CheckpointManager)', () => {
@@ -179,5 +180,148 @@ describe('Checkpoint CLI (real process)', async () => {
     expect(stdout).toContain('Active checkpoint set to v1.');
     expect(stdout).toContain('only when they send the x-vector-checkpoint-version header');
     expect(stdout.toLowerCase()).not.toContain('zero-downtime');
+  });
+});
+
+// VEC-41: `runCheckpointCli` itself (previously 0% — it called `process.exit`
+// directly). It now returns the exit code and accepts an injected `log`.
+describe('runCheckpointCli (in-process, exit codes + injected log)', () => {
+  interface LogLine {
+    message: string;
+    level: string;
+  }
+
+  function makeLog() {
+    const lines: LogLine[] = [];
+    return {
+      lines,
+      log: (message: string, level: 'info' | 'error' = 'info') => {
+        lines.push({ message, level });
+      },
+    };
+  }
+
+  async function withStorage<T>(fn: (dir: string) => Promise<T>): Promise<T> {
+    const dir = await makeTempDir('vec-cli-run-');
+    try {
+      return await fn(dir);
+    } finally {
+      await fs.rm(dir, { recursive: true, force: true });
+    }
+  }
+
+  it('publish without --version returns 1 and prints the usage error', async () => {
+    const { lines, log } = makeLog();
+
+    expect(await runCheckpointCli(['publish'], { log })).toBe(1);
+    expect(lines).toContainEqual({ message: 'Error: --version is required for publish', level: 'error' });
+    expect(lines.some((l) => l.message.includes('Usage: vector checkpoint publish --version <ver>'))).toBe(true);
+  });
+
+  it('publish with an invalid --version returns 1 with the validation message', async () => {
+    const { lines, log } = makeLog();
+
+    expect(await runCheckpointCli(['publish', '--version', '../evil'], { log })).toBe(1);
+    expect(lines.some((l) => l.level === 'error' && l.message.includes('invalid --version'))).toBe(true);
+  });
+
+  it('publish success publishes a checkpoint and returns 0', async () => {
+    await withStorage(async (dir) => {
+      const { lines, log } = makeLog();
+
+      const code = await runCheckpointCli(['publish', '--version', '1.0.0', '--storage', dir], { log });
+
+      expect(code).toBe(0);
+      expect(lines.some((l) => l.message.includes('Checkpoint 1.0.0 published successfully.'))).toBe(true);
+      expect(lines.some((l) => l.message.includes('  Routes:'))).toBe(true);
+      expect(existsSync(join(dir, '1.0.0', 'manifest.json'))).toBe(true);
+    });
+  });
+
+  it('list on empty storage returns 0 with "No checkpoints found."', async () => {
+    await withStorage(async (dir) => {
+      const { lines, log } = makeLog();
+
+      expect(await runCheckpointCli(['list', '--storage', dir], { log })).toBe(0);
+      expect(lines).toEqual([{ message: 'No checkpoints found.', level: 'info' }]);
+    });
+  });
+
+  it('list on non-empty storage returns 0 and marks the active version', async () => {
+    await withStorage(async (dir) => {
+      const manager = new CheckpointManager({ storageDir: dir });
+      await createFakeCheckpoint(manager, '1.0.0');
+      await createFakeCheckpoint(manager, '2.0.0');
+      await manager.setActive('2.0.0');
+
+      const { lines, log } = makeLog();
+      expect(await runCheckpointCli(['list', '--storage', dir], { log })).toBe(0);
+
+      const printed = lines.map((l) => l.message).join('\n');
+      expect(printed).toContain('1.0.0');
+      expect(printed).toContain('2.0.0');
+      expect(printed).toContain('● active');
+      expect(printed.match(/● active/g)).toHaveLength(1);
+    });
+  });
+
+  it('rollback <version> sets the active pointer and returns 0 (with deprecation notice)', async () => {
+    await withStorage(async (dir) => {
+      const manager = new CheckpointManager({ storageDir: dir });
+      await createFakeCheckpoint(manager, 'v1');
+
+      const { lines, log } = makeLog();
+      expect(await runCheckpointCli(['rollback', 'v1', '--storage', dir], { log })).toBe(0);
+
+      expect((await manager.getActive())?.version).toBe('v1');
+      expect(lines.some((l) => l.message.includes('"rollback" is deprecated; use "activate"'))).toBe(true);
+      expect(lines.some((l) => l.message.includes('Active checkpoint set to v1.'))).toBe(true);
+    });
+  });
+
+  it('activate without a version argument returns 1 with usage', async () => {
+    const { lines, log } = makeLog();
+
+    expect(await runCheckpointCli(['activate'], { log })).toBe(1);
+    expect(lines).toContainEqual({ message: 'Error: version argument is required', level: 'error' });
+    expect(lines.some((l) => l.message.includes('Usage: vector checkpoint activate <version>'))).toBe(true);
+  });
+
+  it('remove <version> deletes the checkpoint and returns 0', async () => {
+    await withStorage(async (dir) => {
+      const manager = new CheckpointManager({ storageDir: dir });
+      await createFakeCheckpoint(manager, 'v1');
+
+      const { lines, log } = makeLog();
+      expect(await runCheckpointCli(['remove', 'v1', '--storage', dir], { log })).toBe(0);
+
+      expect(existsSync(manager.versionDir('v1'))).toBe(false);
+      expect(lines.some((l) => l.message.includes('Checkpoint v1 removed.'))).toBe(true);
+    });
+  });
+
+  it('remove of an unknown version returns 1 with the failure line', async () => {
+    await withStorage(async (dir) => {
+      const { lines, log } = makeLog();
+
+      expect(await runCheckpointCli(['remove', 'missing', '--storage', dir], { log })).toBe(1);
+      expect(lines.some((l) => l.level === 'error' && l.message.includes('Failed to remove checkpoint'))).toBe(true);
+    });
+  });
+
+  it('unknown subcommand prints help plus the error and returns 1', async () => {
+    const { lines, log } = makeLog();
+
+    expect(await runCheckpointCli(['warp'], { log })).toBe(1);
+    expect(lines.some((l) => l.message.includes('Usage: vector checkpoint <command>'))).toBe(true);
+    expect(lines).toContainEqual({ message: '\nUnknown checkpoint command: warp', level: 'error' });
+  });
+
+  it('no subcommand prints help and returns 1 without an unknown-command error', async () => {
+    const { lines, log } = makeLog();
+
+    expect(await runCheckpointCli([], { log })).toBe(1);
+    expect(lines.some((l) => l.message.includes('Usage: vector checkpoint <command>'))).toBe(true);
+    expect(lines.some((l) => l.level === 'error')).toBe(false);
   });
 });

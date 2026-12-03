@@ -1,5 +1,6 @@
 // Type-only assertions (VEC-44): compiled by `tsc -p tsconfig.test.json` via `bun run typecheck`,
 // never executed (`bun test` does not match the `.test-d.ts` suffix).
+import { expectTypeOf } from 'expect-type';
 import type { RouteDefinition as HttpRouteDefinition, route } from '../../src/http';
 import type { DefaultVectorTypes, GetStateType, VectorContext, VectorTypes } from '../../src/types';
 
@@ -19,16 +20,16 @@ export type _stateUsesCustomVectorTypes = Expect<Equals<CustomState, { requestId
 export type _stateDefaultsToUnknownRecord = Expect<Equals<GetStateType<DefaultVectorTypes>, Record<string, unknown>>>;
 
 // `ctx.state` is always present on the context (initialized `{}` per request at runtime).
-type IsOptional<T, K extends keyof T> = {} extends Pick<T, K> ? true : false;
+type IsOptionalKey<T, K extends keyof T> = {} extends Pick<T, K> ? true : false;
 export type _stateIsRequiredOnContext = Expect<
-  IsOptional<VectorContext<AppTypes>, 'state'> extends false ? true : false
+  IsOptionalKey<VectorContext<AppTypes>, 'state'> extends false ? true : false
 >;
 
 // 2. The `route()` return type is assignable to the package-root `RouteDefinition`.
 type RouteReturn = ReturnType<typeof route>;
 export type _routeReturnAssignsToRouteDefinition = Expect<RouteReturn extends HttpRouteDefinition ? true : false>;
 export type _exportedRouteDefinitionHasEntry = Expect<
-  IsOptional<HttpRouteDefinition, 'entry'> extends false ? true : false
+  IsOptionalKey<HttpRouteDefinition, 'entry'> extends false ? true : false
 >;
 
 // 3. Gated until 2.0 (VEC-44 decision 2: `[key: string]: any` stays on `VectorContext` in 1.x,
@@ -38,3 +39,38 @@ export type _exportedRouteDefinitionHasEntry = Expect<
 //   // @ts-expect-error 'parmas' is not a property of VectorContext
 //   return ctx.parmas;
 // };
+
+// --- VEC-41: `validatedInput` required/optional inference (expect-type) ---
+
+type InferredInput = { body: { id: string }; params: { eventId: string } };
+
+// ctx.validatedInput is REQUIRED when the route declares schema.input
+{
+  type CtxWithSchema = VectorContext<DefaultVectorTypes, InferredInput>;
+
+  expectTypeOf<CtxWithSchema['validatedInput']>().toEqualTypeOf<InferredInput>();
+  expectTypeOf<{} extends Pick<CtxWithSchema, 'validatedInput'> ? true : false>().toEqualTypeOf<false>();
+}
+
+// ctx.validatedInput is OPTIONAL when no schema is declared
+{
+  type CtxWithoutSchema = VectorContext<DefaultVectorTypes>;
+
+  expectTypeOf<CtxWithoutSchema['validatedInput']>().toEqualTypeOf<unknown>();
+  expectTypeOf<{} extends Pick<CtxWithoutSchema, 'validatedInput'> ? true : false>().toEqualTypeOf<true>();
+}
+
+// ctx fields: params, authUser and metadata are present
+{
+  type Ctx = VectorContext<DefaultVectorTypes, InferredInput>;
+
+  expectTypeOf<Ctx['params']>().toEqualTypeOf<Record<string, string>>();
+  expectTypeOf<Ctx['authUser']>().toEqualTypeOf<DefaultVectorTypes['auth'] | undefined>();
+  expectTypeOf<Ctx['metadata']>().toEqualTypeOf<DefaultVectorTypes['metadata']>();
+}
+
+type ValidatedInputIsOptional =
+  {} extends Pick<VectorContext<DefaultVectorTypes, InferredInput>, 'validatedInput'> ? true : false;
+
+// @ts-expect-error — with `schema.input` the input type is required, so `true` is wrong here
+expectTypeOf<ValidatedInputIsOptional>().toEqualTypeOf<true>();

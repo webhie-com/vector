@@ -3,30 +3,45 @@ import { CheckpointManager } from './manager';
 import { formatBytes } from './utils';
 import { isValidCheckpointVersion } from './version';
 
-export async function runCheckpointCli(argv: string[]): Promise<void> {
+export interface CheckpointCliDeps {
+  /** Injectable for tests (VEC-41); defaults to `console.log`/`console.error`. */
+  log?: (message: string, level?: 'info' | 'error') => void;
+}
+
+function defaultLog(message: string, level: 'info' | 'error' = 'info'): void {
+  if (level === 'error') {
+    console.error(message);
+    return;
+  }
+  console.log(message);
+}
+
+/** Runs `vector checkpoint ...`; resolves with the process exit code (VEC-41). */
+export async function runCheckpointCli(argv: string[], deps: CheckpointCliDeps = {}): Promise<number> {
+  const log = deps.log ?? defaultLog;
   const subcommand = argv[0];
 
   switch (subcommand) {
     case 'publish':
-      return await cliPublish(argv.slice(1));
+      return await cliPublish(argv.slice(1), log);
     case 'list':
-      return await cliList(argv.slice(1));
+      return await cliList(argv.slice(1), log);
     case 'activate':
-      return await cliActivate(argv.slice(1), false);
+      return await cliActivate(argv.slice(1), false, log);
     case 'rollback':
-      return await cliActivate(argv.slice(1), true);
+      return await cliActivate(argv.slice(1), true, log);
     case 'remove':
-      return await cliRemove(argv.slice(1));
+      return await cliRemove(argv.slice(1), log);
     default:
-      printCheckpointHelp();
+      printCheckpointHelp(log);
       if (subcommand) {
-        console.error(`\nUnknown checkpoint command: ${subcommand}`);
+        log(`\nUnknown checkpoint command: ${subcommand}`, 'error');
       }
-      process.exit(1);
+      return 1;
   }
 }
 
-async function cliPublish(args: string[]): Promise<void> {
+async function cliPublish(args: string[], log: NonNullable<CheckpointCliDeps['log']>): Promise<number> {
   const { values } = parseArgs({
     args,
     options: {
@@ -41,24 +56,22 @@ async function cliPublish(args: string[]): Promise<void> {
   });
 
   if (!values.version) {
-    console.error('Error: --version is required for publish');
-    console.error('Usage: vector checkpoint publish --version <ver> [--routes <dir>]');
-    process.exit(1);
+    log('Error: --version is required for publish', 'error');
+    log('Usage: vector checkpoint publish --version <ver> [--routes <dir>]', 'error');
+    return 1;
   }
 
   if (!isValidCheckpointVersion(values.version)) {
-    console.error(`Error: invalid --version ${JSON.stringify(values.version)}.`);
-    console.error(
-      'Version must be 1-64 characters [A-Za-z0-9._-], start with a letter or digit, and not contain "..".'
-    );
-    console.error('Usage: vector checkpoint publish --version <ver> [--routes <dir>]');
-    process.exit(1);
+    log(`Error: invalid --version ${JSON.stringify(values.version)}.`, 'error');
+    log('Version must be 1-64 characters [A-Za-z0-9._-], start with a letter or digit, and not contain "..".', 'error');
+    log('Usage: vector checkpoint publish --version <ver> [--routes <dir>]', 'error');
+    return 1;
   }
 
   const manager = new CheckpointManager(values.storage ? { storageDir: values.storage } : undefined);
 
   try {
-    console.log(`Publishing checkpoint ${values.version}...`);
+    log(`Publishing checkpoint ${values.version}...`);
 
     const manifest = await manager.publish({
       version: values.version,
@@ -68,18 +81,19 @@ async function cliPublish(args: string[]): Promise<void> {
       sidecarAssetPaths: values.sidecar as string[],
     });
 
-    console.log(`Checkpoint ${manifest.version} published successfully.`);
-    console.log(`  Bundle hash: ${manifest.bundleHash.slice(0, 12)}...`);
-    console.log(`  Bundle size: ${formatBytes(manifest.bundleSize)}`);
-    console.log(`  Routes: ${manifest.routes.length}`);
-    console.log(`  Assets: ${manifest.assets.length}`);
+    log(`Checkpoint ${manifest.version} published successfully.`);
+    log(`  Bundle hash: ${manifest.bundleHash.slice(0, 12)}...`);
+    log(`  Bundle size: ${formatBytes(manifest.bundleSize)}`);
+    log(`  Routes: ${manifest.routes.length}`);
+    log(`  Assets: ${manifest.assets.length}`);
+    return 0;
   } catch (err: any) {
-    console.error(`Failed to publish checkpoint: ${err.message}`);
-    process.exit(1);
+    log(`Failed to publish checkpoint: ${err.message}`, 'error');
+    return 1;
   }
 }
 
-async function cliList(args: string[]): Promise<void> {
+async function cliList(args: string[], log: NonNullable<CheckpointCliDeps['log']>): Promise<number> {
   const { values } = parseArgs({
     args,
     options: {
@@ -94,13 +108,13 @@ async function cliList(args: string[]): Promise<void> {
   const active = await manager.getActive();
 
   if (manifests.length === 0) {
-    console.log('No checkpoints found.');
-    return;
+    log('No checkpoints found.');
+    return 0;
   }
 
-  console.log('');
-  console.log('  Version      Created                    Bundle Hash     Size       Status');
-  console.log('  ─────────────────────────────────────────────────────────────────────────');
+  log('');
+  log('  Version      Created                    Bundle Hash     Size       Status');
+  log('  ────────────────────────────────────────────────────────────────────────');
 
   for (const m of manifests) {
     const isActive = active?.version === m.version;
@@ -109,13 +123,18 @@ async function cliList(args: string[]): Promise<void> {
     const size = formatBytes(m.bundleSize).padEnd(10);
     const created = new Date(m.createdAt).toISOString().replace('T', ' ').slice(0, 19);
 
-    console.log(`  ${m.version.padEnd(12)} ${created}   ${hash}...   ${size} ${status}`);
+    log(`  ${m.version.padEnd(12)} ${created}   ${hash}...   ${size} ${status}`);
   }
 
-  console.log('');
+  log('');
+  return 0;
 }
 
-async function cliActivate(args: string[], deprecated: boolean): Promise<void> {
+async function cliActivate(
+  args: string[],
+  deprecated: boolean,
+  log: NonNullable<CheckpointCliDeps['log']>
+): Promise<number> {
   const { positionals, values } = parseArgs({
     args,
     options: {
@@ -128,39 +147,38 @@ async function cliActivate(args: string[], deprecated: boolean): Promise<void> {
   const usage = `Usage: vector checkpoint ${deprecated ? 'rollback' : 'activate'} <version>`;
   const version = positionals[0];
   if (!version) {
-    console.error('Error: version argument is required');
-    console.error(usage);
-    process.exit(1);
+    log('Error: version argument is required', 'error');
+    log(usage, 'error');
+    return 1;
   }
 
   if (!isValidCheckpointVersion(version)) {
-    console.error(`Error: invalid version ${JSON.stringify(version)}.`);
-    console.error(
-      'Version must be 1-64 characters [A-Za-z0-9._-], start with a letter or digit, and not contain "..".'
-    );
-    console.error(usage);
-    process.exit(1);
+    log(`Error: invalid version ${JSON.stringify(version)}.`, 'error');
+    log('Version must be 1-64 characters [A-Za-z0-9._-], start with a letter or digit, and not contain "..".', 'error');
+    log(usage, 'error');
+    return 1;
   }
 
   if (deprecated) {
-    console.log('"rollback" is deprecated; use "activate"');
+    log('"rollback" is deprecated; use "activate"');
   }
 
   const manager = new CheckpointManager(values.storage ? { storageDir: values.storage } : undefined);
 
   try {
     await manager.setActive(version);
-    console.log(
+    log(
       `Active checkpoint set to ${version}. On the next server start ${version} is pre-started and kept warm. ` +
         'Requests are served by a checkpoint only when they send the x-vector-checkpoint-version header.'
     );
+    return 0;
   } catch (err: any) {
-    console.error(`Failed to activate checkpoint: ${err.message}`);
-    process.exit(1);
+    log(`Failed to activate checkpoint: ${err.message}`, 'error');
+    return 1;
   }
 }
 
-async function cliRemove(args: string[]): Promise<void> {
+async function cliRemove(args: string[], log: NonNullable<CheckpointCliDeps['log']>): Promise<number> {
   const { positionals, values } = parseArgs({
     args,
     options: {
@@ -172,33 +190,32 @@ async function cliRemove(args: string[]): Promise<void> {
 
   const version = positionals[0];
   if (!version) {
-    console.error('Error: version argument is required');
-    console.error('Usage: vector checkpoint remove <version>');
-    process.exit(1);
+    log('Error: version argument is required', 'error');
+    log('Usage: vector checkpoint remove <version>', 'error');
+    return 1;
   }
 
   if (!isValidCheckpointVersion(version)) {
-    console.error(`Error: invalid version ${JSON.stringify(version)}.`);
-    console.error(
-      'Version must be 1-64 characters [A-Za-z0-9._-], start with a letter or digit, and not contain "..".'
-    );
-    console.error('Usage: vector checkpoint remove <version>');
-    process.exit(1);
+    log(`Error: invalid version ${JSON.stringify(version)}.`, 'error');
+    log('Version must be 1-64 characters [A-Za-z0-9._-], start with a letter or digit, and not contain "..".', 'error');
+    log('Usage: vector checkpoint remove <version>', 'error');
+    return 1;
   }
 
   const manager = new CheckpointManager(values.storage ? { storageDir: values.storage } : undefined);
 
   try {
     await manager.remove(version);
-    console.log(`Checkpoint ${version} removed.`);
+    log(`Checkpoint ${version} removed.`);
+    return 0;
   } catch (err: any) {
-    console.error(`Failed to remove checkpoint: ${err.message}`);
-    process.exit(1);
+    log(`Failed to remove checkpoint: ${err.message}`, 'error');
+    return 1;
   }
 }
 
-function printCheckpointHelp(): void {
-  console.log(`
+function printCheckpointHelp(log: NonNullable<CheckpointCliDeps['log']>): void {
+  log(`
 Usage: vector checkpoint <command>
 
 Commands:
