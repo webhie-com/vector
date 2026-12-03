@@ -51,6 +51,7 @@ describe('CheckpointResolver single-flight', () => {
           socketPath,
           process: {} as any,
           pid: 1234,
+          secret: 'a'.repeat(64),
         };
         running.set(requestedManifest.version, spawned);
         return spawned;
@@ -73,7 +74,8 @@ describe('CheckpointResolver single-flight', () => {
     const concurrent = 30;
     const results = await Promise.all(Array.from({ length: concurrent }, () => resolver.resolve(request)));
 
-    expect(results.every((result) => result === socketPath)).toBe(true);
+    expect(results.every((result) => result?.socketPath === socketPath)).toBe(true);
+    expect(results.every((result) => result?.secret === 'a'.repeat(64))).toBe(true);
     expect(readManifestCalls).toBe(1);
     expect(spawnCalls).toBe(1);
     expect(markUsedCalls).toBe(concurrent);

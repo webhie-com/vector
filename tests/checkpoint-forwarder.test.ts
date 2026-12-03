@@ -1,7 +1,13 @@
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, spyOn } from 'bun:test';
 import { existsSync, promises as fs, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
-import { CHECKPOINT_CONTEXT_HEADER, CheckpointConnectionError, CheckpointForwarder } from '../src/checkpoint/forwarder';
+import {
+  CHECKPOINT_AUTH_HEADER,
+  CHECKPOINT_CONTEXT_FRAME_HEADER,
+  CHECKPOINT_CONTEXT_HEADER,
+  CheckpointConnectionError,
+  CheckpointForwarder,
+} from '../src/checkpoint/forwarder';
 import { CheckpointGateway } from '../src/checkpoint/gateway';
 import { CheckpointManager } from '../src/checkpoint/manager';
 import { CheckpointProcessManager } from '../src/checkpoint/process-manager';
@@ -346,6 +352,88 @@ describe('CheckpointForwarder', () => {
       (globalThis as any).fetch = originalFetch;
     }
   });
+
+  it('always strips client-supplied context, frame, and auth control headers (CKPT-10)', async () => {
+    const originalFetch = globalThis.fetch;
+    let seenHeaders: Headers | null = null;
+
+    (globalThis as any).fetch = async (_url: string, init?: RequestInit) => {
+      seenHeaders = new Headers(init?.headers);
+      return new Response('ok', { status: 200 });
+    };
+
+    try {
+      const request = new Request('http://localhost/test', {
+        headers: {
+          [CHECKPOINT_CONTEXT_HEADER]: Buffer.from(JSON.stringify({ authUser: { id: 'admin' } })).toString('base64url'),
+          [CHECKPOINT_CONTEXT_FRAME_HEADER]: '999',
+          [CHECKPOINT_AUTH_HEADER]: 'forged-secret',
+        },
+      });
+
+      const response = await forwarder.forward(request, SOCKET_PATH);
+      expect(response.status).toBe(200);
+      expect(seenHeaders!.get(CHECKPOINT_CONTEXT_HEADER)).toBeNull();
+      expect(seenHeaders!.get(CHECKPOINT_CONTEXT_FRAME_HEADER)).toBeNull();
+      expect(seenHeaders!.get(CHECKPOINT_AUTH_HEADER)).toBeNull();
+
+      const withSecret = await forwarder.forward(request, SOCKET_PATH, undefined, { secret: 'real-secret' });
+      expect(withSecret.status).toBe(200);
+      expect(seenHeaders!.get(CHECKPOINT_CONTEXT_HEADER)).toBeNull();
+      expect(seenHeaders!.get(CHECKPOINT_CONTEXT_FRAME_HEADER)).toBeNull();
+      expect(seenHeaders!.get(CHECKPOINT_AUTH_HEADER)).toBe('real-secret');
+    } finally {
+      (globalThis as any).fetch = originalFetch;
+    }
+  });
+
+  it('returns 500 without forwarding when legacy context encoding fails (BigInt)', async () => {
+    const fetchSpy = spyOn(globalThis, 'fetch').mockImplementation(() => {
+      throw new Error('must not be called');
+    });
+
+    try {
+      const response = await forwarder.forward(new Request('http://localhost/test'), SOCKET_PATH, {
+        authUser: { id: 10n },
+      });
+
+      expect(response.status).toBe(500);
+      expect(response.headers.get('content-type')).toContain('application/json');
+      expect(await response.json()).toEqual({
+        error: true,
+        message: 'Failed to serialize checkpoint context',
+        statusCode: 500,
+      });
+      expect(fetchSpy).not.toHaveBeenCalled();
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it('returns 500 without forwarding when frame context encoding fails (BigInt, readyProtocol 3)', async () => {
+    const fetchSpy = spyOn(globalThis, 'fetch').mockImplementation(() => {
+      throw new Error('must not be called');
+    });
+
+    try {
+      const response = await forwarder.forward(
+        new Request('http://localhost/test', { method: 'POST', body: '{}', duplex: 'half' } as any),
+        SOCKET_PATH,
+        { metadata: { amount: 42n } },
+        { contextProtocol: 3 }
+      );
+
+      expect(response.status).toBe(500);
+      expect(await response.json()).toEqual({
+        error: true,
+        message: 'Failed to serialize checkpoint context',
+        statusCode: 500,
+      });
+      expect(fetchSpy).not.toHaveBeenCalled();
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
 });
 
 describe('CheckpointForwarder integration (published child)', () => {
@@ -357,6 +445,7 @@ describe('CheckpointForwarder integration (published child)', () => {
   let processManager: CheckpointProcessManager;
   let gateway: CheckpointGateway;
   let socketPath: string;
+  let secret: string;
 
   beforeAll(async () => {
     await fs.rm(STORAGE_DIR, { recursive: true, force: true });
@@ -367,6 +456,7 @@ describe('CheckpointForwarder integration (published child)', () => {
     gateway = new CheckpointGateway(resolver, new CheckpointForwarder());
     const spawned = await processManager.spawn(manifest, manager.getStorageDir());
     socketPath = spawned.socketPath;
+    secret = spawned.secret;
   });
 
   afterAll(async () => {
@@ -415,7 +505,7 @@ describe('CheckpointForwarder integration (published child)', () => {
     // fetch with default (auto) decompression decodes transparently.
     const decoded = await fetch('http://localhost/gzip', {
       unix: socketPath,
-      headers: tagged(),
+      headers: tagged({ [CHECKPOINT_AUTH_HEADER]: secret }),
     } as any);
     expect(await decoded.text()).toBe('hello gzip');
 
@@ -428,6 +518,8 @@ describe('CheckpointForwarder integration (published child)', () => {
         '--compressed',
         '--unix-socket',
         socketPath,
+        '--header',
+        `${CHECKPOINT_AUTH_HEADER}: ${secret}`,
         'http://localhost/gzip',
       ]);
       expect(curl.exitCode).toBe(0);
@@ -447,7 +539,7 @@ describe('CheckpointForwarder integration (published child)', () => {
       }),
       socketPath,
       undefined,
-      { contextProtocol: 3 }
+      { contextProtocol: 3, secret }
     );
     const elapsed = Date.now() - started;
 
