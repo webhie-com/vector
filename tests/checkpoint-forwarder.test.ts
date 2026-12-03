@@ -13,8 +13,9 @@ import { CheckpointManager } from '../src/checkpoint/manager';
 import { CheckpointProcessManager } from '../src/checkpoint/process-manager';
 import { CheckpointResolver } from '../src/checkpoint/resolver';
 import { createResponse } from '../src/http';
+import { withTempDir } from './helpers/tmp';
 
-const TEST_DIR = join(process.cwd(), '.vector/test-forwarder');
+const TEST_DIR = await withTempDir('vec-test-forwarder-');
 const SOCKET_PATH = join(TEST_DIR, 'test.sock');
 
 async function cleanup() {
@@ -442,8 +443,8 @@ describe('CheckpointForwarder', () => {
   });
 });
 
-describe('CheckpointForwarder integration (published child)', () => {
-  const STORAGE_DIR = join(process.cwd(), '.vector/test-forwarder-integration');
+describe('CheckpointForwarder integration (published child)', async () => {
+  const STORAGE_DIR = await withTempDir('vec-test-forwarder-integration-');
   const ROUTES_DIR = join(process.cwd(), 'tests/fixtures/checkpoint-forwarder');
   const VERSION = '1.0.0';
 

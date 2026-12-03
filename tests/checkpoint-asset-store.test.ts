@@ -2,8 +2,9 @@ import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
 import { existsSync, promises as fs } from 'node:fs';
 import { join } from 'node:path';
 import { AssetStore } from '../src/checkpoint/asset-store';
+import { withTempDir } from './helpers/tmp';
 
-const TEST_DIR = join(process.cwd(), '.vector/test-assets');
+const TEST_DIR = await withTempDir('vec-test-assets-');
 const FIXTURES_DIR = join(TEST_DIR, 'fixtures');
 
 async function cleanup() {

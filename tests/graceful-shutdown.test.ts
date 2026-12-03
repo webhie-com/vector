@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'bun:test';
 import { installGracefulShutdownHandlers } from '../src/cli/graceful-shutdown';
+import { waitFor } from './helpers/wait';
 
 type SignalEvent = 'SIGINT' | 'SIGTERM';
 
@@ -216,7 +217,7 @@ describe('graceful shutdown handlers', () => {
     });
 
     bus.emit('SIGTERM');
-    await Bun.sleep(50);
+    await waitFor(() => exitCodes.length > 0, { timeoutMs: 2000 });
 
     expect(exitCodes).toEqual([1]);
     expect(logs.join(' ')).toContain('forcing exit');

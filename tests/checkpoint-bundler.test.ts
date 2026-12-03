@@ -2,8 +2,9 @@ import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
 import { existsSync, promises as fs } from 'node:fs';
 import { join } from 'node:path';
 import { CheckpointBundler } from '../src/checkpoint/bundler';
+import { withTempDir } from './helpers/tmp';
 
-const TEST_OUTPUT_DIR = join(process.cwd(), '.vector/test-bundler');
+const TEST_OUTPUT_DIR = await withTempDir('vec-test-bundler-');
 
 async function cleanup() {
   if (existsSync(TEST_OUTPUT_DIR)) {

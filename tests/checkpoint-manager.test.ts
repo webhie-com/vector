@@ -1,10 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
 import { existsSync, promises as fs, readFileSync, utimesSync } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { sha256Hex } from '../src/checkpoint/artifacts/hasher';
 import { CheckpointManager } from '../src/checkpoint/manager';
+import { resolveCheckpointSocketPath } from '../src/checkpoint/socket-path';
+import { withTempDir } from './helpers/tmp';
 
-const TEST_STORAGE_DIR = join(process.cwd(), '.vector/test-checkpoints');
+const TEST_STORAGE_DIR = await withTempDir('vec-test-checkpoints-');
 const FAKE_BUNDLE_HASH = sha256Hex(new TextEncoder().encode('// fake bundle'));
 
 async function cleanup() {
@@ -85,8 +87,13 @@ describe('CheckpointManager', () => {
   describe('socketPath', () => {
     it('returns a per-spawn socket path inside the version dir', () => {
       const manager = createManager();
-      expect(manager.socketPath('1.0.0')).toMatch(/^[/\\].*[/\\]1\.0\.0[/\\]run-\d+-[0-9a-f]{8}\.sock$/);
-      expect(manager.socketPath('1.0.0')).not.toBe(manager.socketPath('1.0.0'));
+      const socketPath = manager.socketPath('1.0.0');
+
+      // Same version-dir root the resolver derives for short storage dirs.
+      expect(dirname(resolveCheckpointSocketPath(TEST_STORAGE_DIR, '1.0.0'))).toBe(manager.versionDir('1.0.0'));
+      expect(dirname(socketPath)).toBe(manager.versionDir('1.0.0'));
+      expect(socketPath).toMatch(/run-\d+-[0-9a-f]{8}\.sock$/);
+      expect(manager.socketPath('1.0.0')).not.toBe(socketPath);
     });
 
     it('falls back to a short socket path when default path is too long', () => {
@@ -95,6 +102,7 @@ describe('CheckpointManager', () => {
       const socketPath = manager.socketPath('1.0.0');
 
       expect(socketPath).not.toContain(longStorageDir);
+      expect(dirname(socketPath)).toBe(dirname(resolveCheckpointSocketPath(longStorageDir, '1.0.0')));
       expect(Buffer.byteLength(socketPath, 'utf8')).toBeLessThanOrEqual(103);
       expect(socketPath).toMatch(/vector-[0-9a-f]{16}-\d+-[0-9a-f]{8}\.sock$/);
     });

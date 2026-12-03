@@ -1,17 +1,17 @@
-import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, it, spyOn } from 'bun:test';
 import { VectorServer } from '../src/core/server';
 import { getVectorInstance, Vector } from '../src/core/vector';
 
 describe('startup hook', () => {
-  let originalStart: typeof VectorServer.prototype.start;
+  let startSpy: ReturnType<typeof spyOn<typeof VectorServer.prototype, 'start'>>;
 
   beforeEach(() => {
     Vector.resetInstance();
-    originalStart = VectorServer.prototype.start;
+    startSpy = spyOn(VectorServer.prototype, 'start').mockImplementation(async () => ({ port: 3000 }) as any);
   });
 
   afterEach(() => {
-    (VectorServer.prototype as any).start = originalStart;
+    startSpy.mockRestore();
     Vector.resetInstance();
   });
 
@@ -19,11 +19,11 @@ describe('startup hook', () => {
     let startupComplete = false;
     let startCalled = false;
 
-    (VectorServer.prototype as any).start = async function () {
+    startSpy.mockImplementation(async () => {
       startCalled = true;
       expect(startupComplete).toBe(true);
       return { port: 3000 } as any;
-    };
+    });
 
     const vector = getVectorInstance();
     await vector.startServer({
@@ -41,10 +41,10 @@ describe('startup hook', () => {
   it('bubbles startup errors and skips server start', async () => {
     let startCalled = false;
 
-    (VectorServer.prototype as any).start = async function () {
+    startSpy.mockImplementation(async () => {
       startCalled = true;
       return { port: 3000 } as any;
-    };
+    });
 
     const vector = getVectorInstance();
     await expect(

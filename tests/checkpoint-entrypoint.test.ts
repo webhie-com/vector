@@ -2,8 +2,9 @@ import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
 import { existsSync, promises as fs } from 'node:fs';
 import { join, relative, sep } from 'node:path';
 import { CheckpointEntrypointGenerator } from '../src/checkpoint/entrypoint-generator';
+import { withTempDir } from './helpers/tmp';
 
-const TEST_OUTPUT_DIR = join(process.cwd(), '.vector/test-entrypoint');
+const TEST_OUTPUT_DIR = await withTempDir('vec-test-entrypoint-');
 const TEST_ROUTES_DIR = join(process.cwd(), 'tests/fixtures/routes');
 
 async function cleanup() {

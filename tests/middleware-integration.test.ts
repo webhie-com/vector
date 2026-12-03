@@ -1,15 +1,28 @@
-import { beforeEach, describe, expect, it } from 'bun:test';
+import { afterAll, beforeEach, describe, expect, it } from 'bun:test';
+import { rmdirSync, rmSync } from 'node:fs';
 import { getVectorInstance, type Vector } from '../src/core/vector';
 import type { AfterMiddlewareHandler, BeforeMiddlewareHandler, DefaultVectorTypes, VectorConfig } from '../src/types';
+import { useVectorApp } from './helpers/vector-app';
+
+afterAll(() => {
+  // The development-mode auto-discovery test writes ./.vector/routes.generated.ts
+  // (RouteGenerator's fixed default path); undo that repo side effect. An rmdir
+  // only succeeds when the directory is empty, so user data is never touched.
+  rmSync('.vector/routes.generated.ts', { force: true });
+  try {
+    rmdirSync('.vector');
+  } catch {
+    // Not empty — not ours to remove.
+  }
+});
 
 describe('Middleware Integration with Auto-Discovery', () => {
+  useVectorApp();
+
   beforeEach(() => {
-    // Reset Vector instance
-    const vector = getVectorInstance();
-    vector.stop();
     // Auto-discovered fixtures include an `auth: true` route; startServer fails fast
     // without a protected handler, so configure one for every start in this suite.
-    vector.setProtectedHandler(async () => ({ id: 'fixture-user' }));
+    getVectorInstance().setProtectedHandler(async () => ({ id: 'fixture-user' }));
   });
 
   it('should execute before middleware for auto-discovered routes', async () => {
@@ -212,10 +225,10 @@ describe('Middleware Integration with Auto-Discovery', () => {
 // VEC-14: `finally` must run for every matched-route response (401/403/before short-circuit/
 // 200/500) AND 404s, with CORS applied after `finally`. Preflight is the documented exception.
 describe('finally middleware runs for all responses (VEC-14)', () => {
+  useVectorApp();
+
   beforeEach(() => {
-    const vector = getVectorInstance();
-    vector.stop();
-    vector.setProtectedHandler(async () => ({ id: 'fixture-user' }));
+    getVectorInstance().setProtectedHandler(async () => ({ id: 'fixture-user' }));
   });
 
   interface FinallyCase {

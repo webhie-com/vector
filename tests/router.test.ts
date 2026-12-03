@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from 'bun:test';
+import { beforeEach, describe, expect, it, spyOn } from 'bun:test';
 import { rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { AuthManager } from '../src/auth/protected';
@@ -543,7 +543,12 @@ describe('VectorRouter', () => {
       expect(response.status).toBe(404);
     });
 
+    // `bun test --rerun-each` re-evaluates this module per run, so the
+    // invocation count lives on globalThis (stable within the process).
+    const legacyGlobals = globalThis as { __vectorLegacyDeprecationRuns?: number };
+
     it('logs exactly ONE deprecation warning per process when a routes dir exports a legacy tuple', async () => {
+      legacyGlobals.__vectorLegacyDeprecationRuns = (legacyGlobals.__vectorLegacyDeprecationRuns ?? 0) + 1;
       const previousLevel = process.env.VECTOR_LOG_LEVEL;
       process.env.VECTOR_LOG_LEVEL = 'warn';
       const warnings: string[] = [];
@@ -585,7 +590,9 @@ describe('VectorRouter', () => {
       }
 
       const deprecationWarnings = warnings.filter((message) => message.includes('legacy tuple route entry'));
-      expect(deprecationWarnings).toHaveLength(1);
+      // The module-level warn-once flag can only fire on the first discovery in
+      // the process; under `bun test --rerun-each` later runs must see none.
+      expect(deprecationWarnings).toHaveLength(legacyGlobals.__vectorLegacyDeprecationRuns === 1 ? 1 : 0);
     });
   });
 
@@ -1084,7 +1091,14 @@ describe('Vector Config Defaults Wiring', () => {
     const router = vector.getRouter();
     const originalSetDefaults = router.setRouteBooleanDefaults.bind(router);
     const originalSetDevelopmentMode = router.setDevelopmentMode.bind(router);
-    const originalStart = VectorServer.prototype.start;
+    const startSpy = spyOn(VectorServer.prototype, 'start').mockImplementation(
+      async () =>
+        ({
+          stop() {},
+          port: 0,
+          hostname: 'localhost',
+        }) as any
+    );
     let capturedDefaults: RouteBooleanDefaults | undefined;
     let capturedDevelopmentMode: boolean | undefined;
 
@@ -1095,14 +1109,6 @@ describe('Vector Config Defaults Wiring', () => {
     (router as any).setDevelopmentMode = (mode?: boolean) => {
       capturedDevelopmentMode = mode;
       return originalSetDevelopmentMode(mode);
-    };
-
-    VectorServer.prototype.start = async function () {
-      return {
-        stop() {},
-        port: 0,
-        hostname: 'localhost',
-      } as any;
     };
 
     try {
@@ -1129,7 +1135,7 @@ describe('Vector Config Defaults Wiring', () => {
       });
       expect(capturedDevelopmentMode).toBe(false);
     } finally {
-      VectorServer.prototype.start = originalStart;
+      startSpy.mockRestore();
       (router as any).setRouteBooleanDefaults = originalSetDefaults;
       (router as any).setDevelopmentMode = originalSetDevelopmentMode;
       vector.stop();

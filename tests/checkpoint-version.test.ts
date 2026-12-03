@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'bun:test';
 import { existsSync } from 'node:fs';
-import { join } from 'node:path';
 import { assertValidCheckpointVersion, isValidCheckpointVersion } from '../src/checkpoint/version';
+import { withTempDir } from './helpers/tmp';
 
 describe('isValidCheckpointVersion', () => {
   const cases: Array<[string, boolean]> = [
@@ -38,8 +38,8 @@ describe('assertValidCheckpointVersion', () => {
   });
 });
 
-describe('CLI version rejection', () => {
-  const STORAGE_DIR = join(process.cwd(), '.vector/test-version-cli');
+describe('CLI version rejection', async () => {
+  const STORAGE_DIR = await withTempDir('vec-test-version-cli-');
 
   // Cold `bun run src/cli/index.ts` startup can exceed the default test
   // timeout under parallel CI load.

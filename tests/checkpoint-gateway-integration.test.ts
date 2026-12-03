@@ -8,8 +8,9 @@ import { CheckpointManager } from '../src/checkpoint/manager';
 import { CheckpointProcessManager } from '../src/checkpoint/process-manager';
 import { CheckpointResolver } from '../src/checkpoint/resolver';
 import type { CheckpointManifest } from '../src/checkpoint/types';
+import { withTempDir } from './helpers/tmp';
 
-const TEST_STORAGE_DIR = join(process.cwd(), '.vector/test-gateway');
+const TEST_STORAGE_DIR = await withTempDir('vec-test-gateway-');
 
 async function cleanup() {
   if (existsSync(TEST_STORAGE_DIR)) {
@@ -260,8 +261,8 @@ describe('CheckpointGateway Integration', () => {
   });
 });
 
-describe('CheckpointGateway context auth (CKPT-10)', () => {
-  const STORAGE_DIR = join(process.cwd(), '.vector/test-gateway-auth');
+describe('CheckpointGateway context auth (CKPT-10)', async () => {
+  const STORAGE_DIR = await withTempDir('vec-test-gateway-auth-');
   const ROUTES_DIR = join(process.cwd(), 'tests/fixtures/checkpoint-context-auth');
   const VERSION = '1.0.0';
 

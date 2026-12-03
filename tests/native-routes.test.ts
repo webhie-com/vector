@@ -1,6 +1,6 @@
-import { afterEach, describe, expect, it } from 'bun:test';
+import { describe, expect, it } from 'bun:test';
 import { isNativeCompatiblePath, selectNativePaths } from '../src/core/native-routes';
-import { getVectorInstance } from '../src/core/vector';
+import { useVectorApp } from './helpers/vector-app';
 
 describe('isNativeCompatiblePath', () => {
   it('accepts plain segments and whole-segment params', () => {
@@ -44,14 +44,12 @@ describe('selectNativePaths', () => {
 });
 
 describe('native routing through Bun.serve', () => {
-  const vector = getVectorInstance();
+  const app = useVectorApp();
   let baseUrl = '';
 
   async function start(register: () => void, config: Record<string, unknown> = {}) {
-    vector.stop();
-    vector.getRouter().clearRoutes();
     register();
-    const server = await vector.startServer({
+    const server = await app.vector.startServer({
       port: 0,
       hostname: '127.0.0.1',
       autoDiscover: false,
@@ -62,18 +60,15 @@ describe('native routing through Bun.serve', () => {
     baseUrl = `http://127.0.0.1:${server.port}`;
   }
 
-  afterEach(() => {
-    vector.stop();
-    vector.getRouter().clearRoutes();
-  });
-
   it('serves params decoded, falls through for missing methods, and keeps the catch-all', async () => {
     await start(() => {
-      vector.addRoute({ method: 'GET', path: '/users/:id', auth: false }, async (ctx: any) => ({ id: ctx.params.id }));
-      vector.addRoute({ method: 'POST', path: '/:resource/:id', auth: false }, async (ctx: any) => ({
+      app.vector.addRoute({ method: 'GET', path: '/users/:id', auth: false }, async (ctx: any) => ({
+        id: ctx.params.id,
+      }));
+      app.vector.addRoute({ method: 'POST', path: '/:resource/:id', auth: false }, async (ctx: any) => ({
         resource: ctx.params.resource,
       }));
-      vector.addRoute(
+      app.vector.addRoute(
         { method: 'GET', path: '*', auth: false, rawResponse: true },
         async () => new Response('custom 404', { status: 404 })
       );
@@ -89,7 +84,7 @@ describe('native routing through Bun.serve', () => {
 
   it("parses cookies from the header on native routes, not from Bun's CookieMap", async () => {
     await start(() => {
-      vector.addRoute({ method: 'GET', path: '/me/:id', auth: false }, async (ctx: any) => ({
+      app.vector.addRoute({ method: 'GET', path: '/me/:id', auth: false }, async (ctx: any) => ({
         cookies: ctx.cookies,
         query: ctx.query,
       }));
@@ -107,7 +102,7 @@ describe('native routing through Bun.serve', () => {
   it('answers CORS preflight for native routes', async () => {
     await start(
       () => {
-        vector.addRoute({ method: 'GET', path: '/users/:id', auth: false }, async () => ({ ok: true }));
+        app.vector.addRoute({ method: 'GET', path: '/users/:id', auth: false }, async () => ({ ok: true }));
       },
       { cors: { origin: ['https://app.example.com'], credentials: true } }
     );
@@ -127,11 +122,11 @@ describe('native routing through Bun.serve', () => {
 
   it('picks up routes added after the server started', async () => {
     await start(() => {
-      vector.addRoute({ method: 'GET', path: '/users/:id', auth: false }, async () => ({ route: 'param' }));
+      app.vector.addRoute({ method: 'GET', path: '/users/:id', auth: false }, async () => ({ route: 'param' }));
     });
     expect(await (await fetch(`${baseUrl}/users/me`)).json()).toEqual({ route: 'param' });
 
-    vector.addRoute({ method: 'GET', path: '/users/me', auth: false }, async () => ({ route: 'me' }));
+    app.vector.addRoute({ method: 'GET', path: '/users/me', auth: false }, async () => ({ route: 'me' }));
     await Promise.resolve();
 
     expect(await (await fetch(`${baseUrl}/users/me`)).json()).toEqual({ route: 'me' });
@@ -141,7 +136,7 @@ describe('native routing through Bun.serve', () => {
   it('keeps the OpenAPI document ahead of a native param route', async () => {
     await start(
       () => {
-        vector.addRoute({ method: 'GET', path: '/:slug', auth: false }, async () => ({ route: 'slug' }));
+        app.vector.addRoute({ method: 'GET', path: '/:slug', auth: false }, async () => ({ route: 'slug' }));
       },
       { openapi: { enabled: true } }
     );

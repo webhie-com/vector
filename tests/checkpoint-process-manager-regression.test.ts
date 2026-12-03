@@ -10,8 +10,9 @@ import { CheckpointProcessManager } from '../src/checkpoint/process-manager';
 import { CheckpointResolver } from '../src/checkpoint/resolver';
 import type { CheckpointManifest } from '../src/checkpoint/types';
 import { createTestCheckpoint } from './checkpoint-process-manager.test';
+import { withTempDir } from './helpers/tmp';
 
-const TEST_STORAGE_DIR = join(process.cwd(), '.vector/test-process-mgr-regression');
+const TEST_STORAGE_DIR = await withTempDir('vec-test-process-mgr-regression-');
 const REAL_SPAWN = Bun.spawn;
 const encoder = new TextEncoder();
 

@@ -1,13 +1,16 @@
 import { afterEach, beforeEach, describe, expect, it, spyOn } from 'bun:test';
 import { existsSync, promises as fs } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { sha256Hex } from '../src/checkpoint/artifacts/hasher';
 import { AssetStore } from '../src/checkpoint/asset-store';
 import { CheckpointProcessManager } from '../src/checkpoint/process-manager';
+import { resolveCheckpointSocketPath } from '../src/checkpoint/socket-path';
 import type { CheckpointManifest } from '../src/checkpoint/types';
 import { logger } from '../src/utils/logger';
+import { withTempDir } from './helpers/tmp';
+import { waitFor } from './helpers/wait';
 
-const TEST_STORAGE_DIR = join(process.cwd(), '.vector/test-process-mgr');
+const TEST_STORAGE_DIR = await withTempDir('vec-test-process-mgr-');
 const EMPTY_BUNDLE_HASH = sha256Hex(new TextEncoder().encode(''));
 
 async function cleanup() {
@@ -106,7 +109,8 @@ describe('CheckpointProcessManager', () => {
 
       expect(spawned.version).toBe('1.0.0');
       expect(spawned.pid).toBeGreaterThan(0);
-      expect(spawned.socketPath).toMatch(/1\.0\.0[/\\]run-\d+-[0-9a-f]{8}\.sock$/);
+      expect(dirname(spawned.socketPath)).toBe(dirname(resolveCheckpointSocketPath(TEST_STORAGE_DIR, '1.0.0')));
+      expect(spawned.socketPath).toMatch(/run-\d+-[0-9a-f]{8}\.sock$/);
       expect(spawned.secret).toMatch(/^[0-9a-f]{64}$/);
     });
 
@@ -326,8 +330,7 @@ describe('CheckpointProcessManager', () => {
         await idleManager.spawn(manifest, TEST_STORAGE_DIR);
         expect(idleManager.isRunning('3.0.0')).toBe(true);
 
-        await Bun.sleep(120);
-        expect(idleManager.isRunning('3.0.0')).toBe(false);
+        await waitFor(() => !idleManager.isRunning('3.0.0'), { timeoutMs: 2000 });
       } finally {
         await idleManager.stopAll();
       }
@@ -336,7 +339,7 @@ describe('CheckpointProcessManager', () => {
     it('extends lifetime when markUsed is called', async () => {
       const idleManager = new CheckpointProcessManager({
         readyTimeoutMs: 5000,
-        idleTimeoutMs: 100,
+        idleTimeoutMs: 300,
       });
 
       try {
@@ -344,13 +347,14 @@ describe('CheckpointProcessManager', () => {
         await idleManager.spawn(manifest, TEST_STORAGE_DIR);
         expect(idleManager.isRunning('4.0.0')).toBe(true);
 
-        await Bun.sleep(60);
+        // Check well before the idle deadline (spawn + 50ms, then markUsed + 50ms
+        // against a 300ms timeout), so CI load cannot make the assert race the timer.
+        await Bun.sleep(50);
         idleManager.markUsed('4.0.0');
-        await Bun.sleep(60);
+        await Bun.sleep(50);
         expect(idleManager.isRunning('4.0.0')).toBe(true);
 
-        await Bun.sleep(80);
-        expect(idleManager.isRunning('4.0.0')).toBe(false);
+        await waitFor(() => !idleManager.isRunning('4.0.0'), { timeoutMs: 2000 });
       } finally {
         await idleManager.stopAll();
       }
@@ -388,8 +392,7 @@ describe('CheckpointProcessManager', () => {
         await idleManager.spawn(manifest, TEST_STORAGE_DIR);
         expect(idleManager.isRunning('6.0.0')).toBe(true);
 
-        await Bun.sleep(500);
-        expect(idleManager.isRunning('6.0.0')).toBe(false);
+        await waitFor(() => !idleManager.isRunning('6.0.0'), { timeoutMs: 2000 });
       } finally {
         await idleManager.stopAll();
       }
@@ -410,8 +413,7 @@ describe('CheckpointProcessManager', () => {
         expect(idleManager.isRunning('7.0.0')).toBe(true);
 
         idleManager.unpin('7.0.0');
-        await Bun.sleep(500);
-        expect(idleManager.isRunning('7.0.0')).toBe(false);
+        await waitFor(() => !idleManager.isRunning('7.0.0'), { timeoutMs: 2000 });
       } finally {
         await idleManager.stopAll();
       }

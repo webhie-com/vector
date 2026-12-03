@@ -25,10 +25,18 @@ describe('CheckpointResolver single-flight', () => {
 
     const running = new Map<string, { socketPath: string }>();
 
+    // Deferred gate: fakes block until the test releases them, so all 30
+    // concurrent resolve() calls are guaranteed to be in flight before the
+    // first manifest read completes — no timing-dependent sleeps.
+    let releaseGate: () => void = () => {};
+    const gate = new Promise<void>((resolve) => {
+      releaseGate = resolve;
+    });
+
     const manager = {
       async readManifest(requestedVersion: string) {
         readManifestCalls += 1;
-        await Bun.sleep(15);
+        await gate;
         if (requestedVersion !== version) {
           throw new Error('unknown');
         }
@@ -45,7 +53,7 @@ describe('CheckpointResolver single-flight', () => {
       },
       async spawn(requestedManifest: CheckpointManifest) {
         spawnCalls += 1;
-        await Bun.sleep(25);
+        await gate;
         const spawned = {
           version: requestedManifest.version,
           socketPath,
@@ -72,7 +80,10 @@ describe('CheckpointResolver single-flight', () => {
     });
 
     const concurrent = 30;
-    const results = await Promise.all(Array.from({ length: concurrent }, () => resolver.resolve(request)));
+    const pending = Array.from({ length: concurrent }, () => resolver.resolve(request));
+    await Bun.sleep(5);
+    releaseGate();
+    const results = await Promise.all(pending);
 
     expect(results.every((result) => result?.socketPath === socketPath)).toBe(true);
     expect(results.every((result) => result?.secret === 'a'.repeat(64))).toBe(true);
