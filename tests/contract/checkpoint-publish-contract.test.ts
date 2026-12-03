@@ -8,12 +8,15 @@ const PACKAGE_ROOT = join(import.meta.dir, '..', '..');
 const DIST_CLI = join(PACKAGE_ROOT, 'dist', 'cli.js');
 const FIXTURE_ROUTES = join(PACKAGE_ROOT, 'tests', 'fixtures', 'checkpoint-contract');
 
-describe.skipIf(!existsSync(DIST_CLI))('checkpoint publish contract (extracted tarball)', () => {
+describe('checkpoint publish contract (extracted tarball)', () => {
   let workDir: string;
   let consumerDir: string;
   let storageDir: string;
 
   beforeAll(async () => {
+    if (!existsSync(DIST_CLI)) {
+      throw new Error('run bun run build first');
+    }
     workDir = await mkdtemp(join(tmpdir(), 'vector-contract-'));
     const packDir = join(workDir, 'pack');
     await mkdir(packDir, { recursive: true });
