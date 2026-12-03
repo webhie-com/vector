@@ -39,6 +39,7 @@ const requiredFiles = [
   'dist/types/index.d.ts',
   'dist/types/index.d.cts',
   'dist/openapi/assets/tailwindcdn.js',
+  'dist/checkpoint-child-runtime.js',
 ];
 
 for (const file of requiredFiles) {

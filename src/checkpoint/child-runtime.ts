@@ -1,0 +1,299 @@
+import { errorToResponse, resultToResponse } from '../core/route-response';
+import { parseBody, parseCookies, parseQuery } from '../utils/request-input';
+import { CHECKPOINT_CONTEXT_FRAME_HEADER, CHECKPOINT_CONTEXT_HEADER } from './forwarder';
+
+export interface CheckpointRouteOptions {
+  method: string;
+  path: string;
+  rawResponse?: boolean;
+  rawRequest?: boolean;
+  responseContentType?: string;
+  bodyLimit?: number;
+  metadata?: Record<string, unknown>;
+  [key: string]: unknown;
+}
+
+export interface CheckpointRouteDefinition {
+  entry: { method: string; path: string };
+  options: CheckpointRouteOptions;
+  handler: (context: any) => unknown;
+}
+
+export interface CheckpointForwardedContext {
+  metadata?: Record<string, unknown>;
+  authUser?: unknown;
+  validatedInput?: unknown;
+}
+
+export interface CheckpointRouteTable {
+  [path: string]: { [method: string]: (request: Request) => Response | Promise<Response> };
+}
+
+export function isRouteDefinition(value: unknown): value is CheckpointRouteDefinition {
+  return (
+    value !== null &&
+    typeof value === 'object' &&
+    'entry' in value &&
+    'options' in value &&
+    'handler' in value &&
+    typeof (value as any).handler === 'function'
+  );
+}
+
+/**
+ * Wraps a route handler in the checkpoint child runtime: a fixed-shape context object
+ * (every `VectorContext` field initialized upfront, so the JIT sees one hidden class per
+ * handler), the same body-parsing rules as the live router (`GET`/`HEAD` and `rawRequest`
+ * routes never consume the body; `bodyLimit`/`responseContentType` are honored), and the
+ * shared `resultToResponse`/`errorToResponse` pipeline (thrown `APIError` produces the
+ * same JSON error response as the live router — never Bun's HTML dev page).
+ */
+export function createCheckpointRouteHandler(
+  options: CheckpointRouteOptions,
+  handler: (context: any) => unknown
+): (request: Request) => Promise<Response> {
+  return async (request: Request): Promise<Response> => {
+    try {
+      const context = await createCheckpointContext(request, options);
+      const result = await handler(context);
+      return resultToResponse(result, options);
+    } catch (error) {
+      return errorToResponse(error, options);
+    }
+  };
+}
+
+/**
+ * Registers every `RouteDefinition` export of a route module into the child route table.
+ * Default-export functions need path context the checkpoint runtime does not have, so they
+ * stay skipped (same as before this restructure).
+ */
+export function registerCheckpointModule(routeTable: CheckpointRouteTable, module: Record<string, unknown>): void {
+  for (const value of Object.values(module)) {
+    if (!isRouteDefinition(value)) {
+      continue;
+    }
+    const path = value.options.path;
+    const method = value.options.method.toUpperCase();
+    if (!routeTable[path]) {
+      routeTable[path] = {};
+    }
+    routeTable[path][method] = createCheckpointRouteHandler(value.options, value.handler);
+  }
+}
+
+/**
+ * Collects the declared `{ method, path }` of every route export, used at publish time to
+ * record accurate `manifest.routes` (instead of filename-derived `{ method: '*' }`).
+ */
+export function collectDeclaredRoutes(module: Record<string, unknown>): Array<{ method: string; path: string }> {
+  const routes: Array<{ method: string; path: string }> = [];
+  for (const value of Object.values(module)) {
+    if (isRouteDefinition(value)) {
+      routes.push({ method: value.options.method, path: value.options.path });
+    }
+  }
+  return routes;
+}
+
+function extractRouteParams(request: Request): Record<string, string> {
+  const nativeParams = (request as Request & { params?: Record<string, string> }).params;
+  if (nativeParams && typeof nativeParams === 'object' && !Array.isArray(nativeParams)) {
+    return nativeParams;
+  }
+  return {};
+}
+
+function parseRequestQuery(request: Request): Record<string, string | string[]> {
+  try {
+    return parseQuery(new URL(request.url).searchParams);
+  } catch {
+    return {};
+  }
+}
+
+function parseHeaderContext(request: Request): CheckpointForwardedContext {
+  const encoded = request.headers.get(CHECKPOINT_CONTEXT_HEADER);
+  if (!encoded) {
+    return {};
+  }
+
+  try {
+    const parsed = JSON.parse(Buffer.from(encoded, 'base64url').toString('utf-8'));
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return {};
+    }
+    return pickForwardedContextKeys(parsed as Record<string, unknown>);
+  } catch {
+    return {};
+  }
+}
+
+function parseFrameLength(request: Request): number | null {
+  const raw = request.headers.get(CHECKPOINT_CONTEXT_FRAME_HEADER);
+  if (raw === null) {
+    return null;
+  }
+  const length = Number(raw);
+  return Number.isInteger(length) && length >= 0 ? length : null;
+}
+
+function pickForwardedContextKeys(source: Record<string, unknown>): CheckpointForwardedContext {
+  const context: CheckpointForwardedContext = {};
+  for (const key of ['metadata', 'authUser', 'validatedInput'] as const) {
+    if (Object.prototype.hasOwnProperty.call(source, key)) {
+      context[key] = source[key] as any;
+    }
+  }
+  return context;
+}
+
+/**
+ * Splits the forwarded body into `[frame JSON][original body]`, returning the parsed
+ * context and a `Request` whose stream yields only the original bytes (so `parseBody`
+ * sees the untouched payload, including `multipart/form-data`).
+ */
+async function splitContextFrame(
+  request: Request,
+  frameLength: number
+): Promise<{ context: CheckpointForwardedContext; request: Request }> {
+  if (!request.body) {
+    return { context: {}, request };
+  }
+
+  const reader = request.body.getReader();
+  const chunks: Uint8Array[] = [];
+  let collected = 0;
+  while (collected < frameLength) {
+    const { done, value } = await reader.read();
+    if (done) {
+      break;
+    }
+    if (value) {
+      chunks.push(value);
+      collected += value.byteLength;
+    }
+  }
+
+  const frameBytes = new Uint8Array(Math.min(collected, frameLength));
+  const leftoverParts: Uint8Array[] = [];
+  let remainingFrame = frameLength;
+  let offset = 0;
+  for (const chunk of chunks) {
+    if (remainingFrame > 0) {
+      const take = Math.min(remainingFrame, chunk.byteLength);
+      frameBytes.set(chunk.subarray(0, take), offset);
+      offset += take;
+      remainingFrame -= take;
+      if (remainingFrame > 0) {
+        // Chunk fully consumed into the frame; no leftover bytes from it yet.
+        continue;
+      }
+      if (take < chunk.byteLength) {
+        leftoverParts.push(chunk.subarray(take));
+      }
+      continue;
+    }
+    leftoverParts.push(chunk);
+  }
+
+  let context: CheckpointForwardedContext = {};
+  try {
+    const parsed = JSON.parse(new TextDecoder().decode(frameBytes));
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+      context = pickForwardedContextKeys(parsed as Record<string, unknown>);
+    }
+  } catch {
+    context = {};
+  }
+
+  const headers = new Headers(request.headers);
+  headers.delete(CHECKPOINT_CONTEXT_FRAME_HEADER);
+  const declaredLengthRaw = headers.get('content-length');
+  const declaredLength = declaredLengthRaw === null ? Number.NaN : Number(declaredLengthRaw);
+  if (Number.isFinite(declaredLength) && declaredLength >= frameLength) {
+    headers.set('content-length', String(declaredLength - frameLength));
+  } else {
+    headers.delete('content-length');
+  }
+
+  const originalRequest = new Request(request.url, {
+    method: request.method,
+    headers,
+    body: buildLeftoverStream(reader, leftoverParts),
+    // Preserve client-disconnect propagation: `ctx.request.signal` aborts like the live
+    // router's `req.signal` (a fresh `new Request` would otherwise carry a dead signal).
+    signal: request.signal,
+    duplex: 'half',
+  } as any);
+
+  return { context, request: originalRequest };
+}
+
+interface FrameStreamReader {
+  read(): Promise<{ done?: boolean; value?: Uint8Array | undefined }>;
+  cancel(reason?: any): Promise<void>;
+}
+
+function buildLeftoverStream(reader: FrameStreamReader, parts: Uint8Array[]): ReadableStream<Uint8Array> {
+  return new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      if (parts.length > 0) {
+        controller.enqueue(parts.shift());
+        return;
+      }
+      const { done, value } = await reader.read();
+      if (done) {
+        controller.close();
+      } else if (value) {
+        controller.enqueue(value);
+      }
+    },
+    cancel(reason) {
+      return reader.cancel(reason);
+    },
+  });
+}
+
+async function createCheckpointContext(
+  request: Request,
+  options: CheckpointRouteOptions
+): Promise<Record<string, unknown>> {
+  const frameLength = parseFrameLength(request);
+
+  let forwardedContext: CheckpointForwardedContext;
+  let bodyRequest = request;
+  if (frameLength !== null) {
+    const split = await splitContextFrame(request, frameLength);
+    forwardedContext = split.context;
+    bodyRequest = split.request;
+  } else {
+    forwardedContext = parseHeaderContext(request);
+  }
+
+  // Fixed shape: every always-present VectorContext field is initialized upfront so all
+  // requests through this handler share one hidden class. `bodyRequest` carries the
+  // original bytes after the frame (the raw request's stream is already locked here) and
+  // never exposes the internal frame header to handlers.
+  const context: Record<string, unknown> = {
+    request: bodyRequest,
+    params: extractRouteParams(request),
+    query: parseRequestQuery(request),
+    cookies: parseCookies(request.headers.get('cookie')),
+    metadata: forwardedContext.metadata ?? options.metadata ?? {},
+    authUser: forwardedContext.authUser,
+    content: undefined,
+    validatedInput: forwardedContext.validatedInput,
+  };
+
+  // Same gating as the live router: rawRequest and GET/HEAD requests never parse a body.
+  if (!options.rawRequest && request.method !== 'GET' && request.method !== 'HEAD') {
+    context.content = await parseBody(bodyRequest, {
+      mode: 'content',
+      bodyLimit: options.bodyLimit,
+      responseContentType: options.responseContentType,
+    });
+  }
+
+  return context;
+}

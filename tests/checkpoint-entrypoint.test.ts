@@ -200,7 +200,7 @@ describe('CheckpointEntrypointGenerator', () => {
     expect(content).toContain('VECTOR_CHECKPOINT_SOCKET');
   });
 
-  it('hydrates ctx from forwarded checkpoint context header', async () => {
+  it('imports the shared child runtime module and disables Bun development mode', async () => {
     const generator = new CheckpointEntrypointGenerator();
 
     const outputPath = await generator.generate({
@@ -211,17 +211,30 @@ describe('CheckpointEntrypointGenerator', () => {
     });
 
     const content = await fs.readFile(outputPath, 'utf-8');
-    expect(content).toContain('x-vector-checkpoint-context');
-    expect(content).toContain('const ctx: Record<string, unknown> = Object.create(null);');
-    expect(content).toContain("setContextField(ctx, 'request', req)");
-    expect(content).toContain(
-      "const allowedCheckpointKeys = ['metadata', 'content', 'validatedInput', 'authUser'] as const;"
-    );
-    expect(content).toContain('function setContextField(');
-    expect(content).toContain('parseCheckpointContext');
+    expect(content).toContain('registerCheckpointModule');
+    expect(content).toContain('child-runtime');
+    expect(content).toContain('development: false');
   });
 
-  it('initializes params, query, cookies, and metadata defaults in createContext', async () => {
+  it('records declared { method, path } per route export, not filename-derived stars', async () => {
+    const generator = new CheckpointEntrypointGenerator();
+
+    await generator.generate({
+      version: '1.0.0',
+      outputDir: TEST_OUTPUT_DIR,
+      routesDir: TEST_ROUTES_DIR,
+      socketPath: '/tmp/test-checkpoint.sock',
+    });
+
+    const routes = generator.getDiscoveredRoutes();
+    expect([...routes].sort((a, b) => a.path.localeCompare(b.path))).toEqual([
+      { method: 'GET', path: '/hello' },
+      { method: 'GET', path: '/hello/cached' },
+      { method: 'GET', path: '/hello/protected' },
+    ]);
+  });
+
+  it('no longer embeds the legacy Object.create(null) + setContextField context builder', async () => {
     const generator = new CheckpointEntrypointGenerator();
 
     const outputPath = await generator.generate({
@@ -232,20 +245,9 @@ describe('CheckpointEntrypointGenerator', () => {
     });
 
     const content = await fs.readFile(outputPath, 'utf-8');
-
-    // params derived from req.params (Bun native route params) with fallback to {}
-    expect(content).toContain('function extractRouteParams(');
-    expect(content).toContain("setContextField(ctx, 'params', extractRouteParams(req))");
-
-    // query parsed from URL searchParams
-    expect(content).toContain('function parseQuery(');
-    expect(content).toContain("setContextField(ctx, 'query', parseQuery(new URL(req.url)))");
-
-    // cookies parsed from Cookie header
-    expect(content).toContain('function parseCookies(');
-    expect(content).toContain("setContextField(ctx, 'cookies', parseCookies(req.headers.get('cookie')))");
-
-    // metadata initialized to empty object before forwarded context may override it
-    expect(content).toContain("setContextField(ctx, 'metadata', {})");
+    expect(content).not.toContain('Object.create(null)');
+    expect(content).not.toContain('setContextField');
+    expect(content).not.toContain('parseCheckpointContext');
+    expect(content).not.toContain('allowedCheckpointKeys');
   });
 });

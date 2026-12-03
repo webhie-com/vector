@@ -87,6 +87,14 @@ export class CheckpointResolver {
     return `${requestedHeader.name}:${requestedHeader.value}`;
   }
 
+  /**
+   * `readyProtocol` of the running bundle for `version` (missing/unknown = 1, i.e. the
+   * legacy header context transport).
+   */
+  getContextProtocol(version: string): number {
+    return this.processManager.getRunning(version)?.contextProtocol ?? 1;
+  }
+
   private getRequestedHeader(request: Request): { name: string; value: string } | null {
     const primary = request.headers.get(this.versionHeader);
     if (primary && primary.trim().length > 0) {

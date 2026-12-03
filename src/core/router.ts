@@ -10,7 +10,6 @@ import { type CacheManager, identifyCacheUser } from '../cache/manager';
 import type { CheckpointGateway } from '../checkpoint/gateway';
 import { isValidCheckpointVersion } from '../checkpoint/version';
 import { STATIC_RESPONSES } from '../constants';
-import { mapErrorToResponse } from '../errors';
 import { APIError, createResponse } from '../http';
 import type { MiddlewareManager } from '../middleware/manager';
 import type {
@@ -41,6 +40,7 @@ import {
   runStandardValidation,
 } from '../utils/schema-validation';
 import { routeSpecificityScore, selectNativePaths } from './native-routes';
+import { errorToResponse, resultToResponse } from './route-response';
 
 const AUTH_KIND_VALUES = new Set<string>(Object.values(AuthKind));
 
@@ -768,12 +768,7 @@ export class VectorRouter<TTypes extends VectorTypes = DefaultVectorTypes> {
           return await handler(context as any);
         };
 
-        const toResponse = (value: unknown): Response => {
-          if (options.rawResponse || value instanceof Response) {
-            return value instanceof Response ? value : new Response(value as any);
-          }
-          return createResponse(200, value, options.responseContentType);
-        };
+        const toResponse = (value: unknown): Response => resultToResponse(value, options);
 
         let response: Response;
         const cacheOptions = options.cache;
@@ -819,7 +814,10 @@ export class VectorRouter<TTypes extends VectorTypes = DefaultVectorTypes> {
 
         logger.error('Route handler error:', error);
         return await finalizeResponse(
-          mapErrorToResponse(error, { development: this.developmentMode, contentType: options.responseContentType })
+          errorToResponse(error, {
+            development: this.developmentMode,
+            responseContentType: options.responseContentType,
+          })
         );
       }
     };
