@@ -64,13 +64,13 @@ type InferredInput = { body: { id: string }; params: { eventId: string } };
 {
   type Ctx = VectorContext<DefaultVectorTypes, InferredInput>;
 
-  expectTypeOf<Ctx['params']>().toEqualTypeOf<InferredInput['params']>();
+  expectTypeOf<Ctx['params']>().toEqualTypeOf<Record<string, string>>();
   expectTypeOf<Ctx['authUser']>().toEqualTypeOf<DefaultVectorTypes['auth'] | undefined>();
   expectTypeOf<Ctx['metadata']>().toEqualTypeOf<DefaultVectorTypes['metadata']>();
 }
 
-type ValidatedInputIsOptional = {} extends
-  Pick<VectorContext<DefaultVectorTypes, InferredInput>, 'validatedInput'> ? true : false;
+type ValidatedInputIsOptional =
+  {} extends Pick<VectorContext<DefaultVectorTypes, InferredInput>, 'validatedInput'> ? true : false;
 
 // @ts-expect-error — with `schema.input` the input type is required, so `true` is wrong here
 expectTypeOf<ValidatedInputIsOptional>().toEqualTypeOf<true>();

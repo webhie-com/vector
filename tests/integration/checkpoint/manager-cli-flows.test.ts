@@ -1,7 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
 import { existsSync, promises as fs } from 'node:fs';
 import { join, resolve } from 'node:path';
-import { sha256Hex } from '../../../src/checkpoint/artifacts/hasher';
 import { runCheckpointCli } from '../../../src/checkpoint/cli';
 import { CheckpointManager } from '../../../src/checkpoint/manager';
 import { CheckpointProcessManager } from '../../../src/checkpoint/process-manager';
