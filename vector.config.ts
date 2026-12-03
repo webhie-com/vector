@@ -1,13 +1,15 @@
-import type { VectorConfigSchema, VectorContext } from './src/types';
+import type { VectorConfigSchema } from './src/types';
 
 // Vector Framework Configuration
 // This file replaces all programmatic API calls
+const development = process.env.NODE_ENV !== 'production';
+
 const config: VectorConfigSchema = {
   // Server configuration
   port: process.env.PORT ?? 3000,
   hostname: 'localhost',
   reusePort: true,
-  development: process.env.NODE_ENV !== 'production',
+  development,
   routesDir: './examples/routes',
   defaults: {
     route: {
@@ -16,9 +18,13 @@ const config: VectorConfigSchema = {
       rawResponse: false,
     },
   },
-  // CORS configuration
+
+  // CORS configuration: explicit dev allowlist, never credentials with a wildcard origin.
+  // `origin: '*'` combined with `credentials: true` is rejected at startup (fail-closed);
+  // reflection only happens for origins present in this allowlist.
   cors: {
-    origin: '*',
+    origin: ['http://localhost:3000', 'http://localhost:5173'],
+    credentials: false,
     allowHeaders: ['Content-Type', 'Authorization'],
     allowMethods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
     exposeHeaders: ['Authorization'],
@@ -27,11 +33,11 @@ const config: VectorConfigSchema = {
 
   // Local OpenAPI endpoints for development
   openapi: {
-    enabled: true,
+    enabled: development,
     path: '/openapi.json',
     target: 'openapi-3.0',
     docs: {
-      enabled: true,
+      enabled: development,
       path: '/docs',
     },
     info: {
@@ -41,21 +47,16 @@ const config: VectorConfigSchema = {
     },
   },
 
-  // Checkpoint configuration
-  checkpoint: {
-    enabled: true,
-    storageDir: './.vector/checkpoints',
-    maxCheckpoints: 10,
-    versionHeader: 'x-vector-checkpoint-version',
-    idleTimeoutMs: 600000,
-    cacheKeyOverride: true,
-  },
-
-  before: [
-    (ctx: VectorContext) => {
-      console.log(ctx.request.headers.get('x-vector-checkpoint-version') ?? 'latest');
-    },
-  ],
+  // Checkpoints are disabled by default so a fresh clone never spawns checkpoint
+  // machinery (storage dirs, idle timers, cache-key overrides). Uncomment to try:
+  // checkpoint: {
+  //   enabled: true,
+  //   storageDir: './.vector/checkpoints',
+  //   maxCheckpoints: 10,
+  //   versionHeader: 'x-vector-checkpoint-version',
+  //   idleTimeoutMs: 600000,
+  //   cacheKeyOverride: true,
+  // },
 
   // Optional: Custom TypeScript types
   // types: {
