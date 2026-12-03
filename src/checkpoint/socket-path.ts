@@ -24,15 +24,10 @@ export function createCheckpointSpawnId(): string {
 }
 
 function socketFileName(storageDir: string, version: string, spawnId: string): string {
-  const versionLabel = version
-    .toLowerCase()
-    .replace(/[^a-z0-9]+/g, '-')
-    .replace(/(^-+|-+$)/g, '')
-    .slice(0, 12);
-
   const digest = createHash('sha256').update(storageDir).update('\0').update(version).digest('hex').slice(0, 16);
-  const label = versionLabel.length > 0 ? `${versionLabel}-` : '';
-  return `vector-${label}${digest}-${spawnId}.sock`;
+  // No version label: macOS `$TMPDIR/vector-<uid>` roots leave <103 bytes only
+  // without it; the digest already keys the path to `(storageDir, version)`.
+  return `vector-${digest}-${spawnId}.sock`;
 }
 
 function candidateSocketRoots(): string[] {
@@ -47,8 +42,10 @@ function candidateSocketRoots(): string[] {
     roots.add(join(toAbsolute(xdgRuntimeDir), 'vector'));
   }
 
+  // `getconf DARWIN_USER_TEMP_DIR` returns a trailing slash on macOS; a
+  // doubled separator would push the candidate past the 103-byte limit.
   const uid = typeof process.getuid === 'function' ? process.getuid() : undefined;
-  roots.add(join(toAbsolute(tmpdir()), uid === undefined ? 'vector' : `vector-${uid}`));
+  roots.add(join(toAbsolute(tmpdir().replace(/\/+$/, '')), uid === undefined ? 'vector' : `vector-${uid}`));
   return [...roots];
 }
 
@@ -87,7 +84,7 @@ function ensureSocketRoot(root: string): void {
  * Resolve the socket path for one spawn of `(storageDir, version)`.
  *
  * Default: `<versionDir>/run-<spawnId>.sock`. When that exceeds the 103-byte
- * `AF_UNIX` limit, fall back to `vector-<label>-<digest>-<spawnId>.sock` under
+ * `AF_UNIX` limit, fall back to `vector-<digest>-<spawnId>.sock` under
  * a short user-owned root (`VECTOR_CHECKPOINT_SOCKET_DIR` → `$XDG_RUNTIME_DIR/vector`
  * → `<tmpdir>/vector-<uid>`). If nothing fits, throw — never return an
  * over-long path (CKPT-26).

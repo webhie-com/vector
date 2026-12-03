@@ -27,7 +27,7 @@ const DEFAULT_IDLE_TIMEOUT_MS = 10 * 60 * 1000;
 const STOP_TIMEOUT_MS = 5_000;
 
 const STALE_RUN_SOCKET = /^run-(\d+)-[0-9a-f]{8}\.sock$/;
-const STALE_ROOT_SOCKET = /^vector-[a-z0-9-]*?-[0-9a-f]{16}-(\d+)-[0-9a-f]{8}\.sock$/;
+const STALE_ROOT_SOCKET = /^vector-(?:[a-z0-9-]+-)?[0-9a-f]{16}-(\d+)-[0-9a-f]{8}\.sock$/;
 
 export interface CheckpointProcessManagerOptions {
   readyTimeoutMs?: number;
@@ -403,7 +403,7 @@ export class CheckpointProcessManager {
     const roots = [
       ...(override ? [toAbsolute(override)] : []),
       ...(xdgRuntimeDir && isAbsolute(xdgRuntimeDir) ? [join(toAbsolute(xdgRuntimeDir), 'vector')] : []),
-      join(toAbsolute(tmpdir()), uid === undefined ? 'vector' : `vector-${uid}`),
+      join(toAbsolute(tmpdir().replace(/\/+$/, '')), uid === undefined ? 'vector' : `vector-${uid}`),
     ];
     for (const root of roots) {
       this.sweepStaleSockets(root);

@@ -130,7 +130,7 @@ describe('CheckpointProcessManager regression', () => {
     expect(spawned.socketPath).not.toContain(longStorageDir);
     expect(spawned.socketPath).toBe(socketFromEnv);
     expect(Buffer.byteLength(spawned.socketPath, 'utf8')).toBeLessThanOrEqual(103);
-    expect(spawned.socketPath).toMatch(/vector-long-path-[0-9a-f]{16}-\d+-[0-9a-f]{8}\.sock$/);
+    expect(spawned.socketPath).toMatch(/vector-[0-9a-f]{16}-\d+-[0-9a-f]{8}\.sock$/);
   });
 
   it('spawn rejects a tampered bundle with a hash mismatch and starts no child process', async () => {

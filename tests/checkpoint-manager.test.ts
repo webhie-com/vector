@@ -96,7 +96,7 @@ describe('CheckpointManager', () => {
 
       expect(socketPath).not.toContain(longStorageDir);
       expect(Buffer.byteLength(socketPath, 'utf8')).toBeLessThanOrEqual(103);
-      expect(socketPath).toMatch(/vector-1-0-0-[0-9a-f]{16}-\d+-[0-9a-f]{8}\.sock$/);
+      expect(socketPath).toMatch(/vector-[0-9a-f]{16}-\d+-[0-9a-f]{8}\.sock$/);
     });
   });
 
