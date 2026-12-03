@@ -198,7 +198,10 @@ function encodeContextFrame(contextPayload?: CheckpointContextPayload): Uint8Arr
   const framePayload: Record<string, unknown> = {};
   if (contextPayload) {
     for (const key of FORWARD_FRAME_KEYS) {
-      if (Object.prototype.hasOwnProperty.call(contextPayload, key) && isSerializableContextValue(contextPayload[key])) {
+      if (
+        Object.prototype.hasOwnProperty.call(contextPayload, key) &&
+        isSerializableContextValue(contextPayload[key])
+      ) {
         framePayload[key] = contextPayload[key];
       }
     }

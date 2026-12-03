@@ -14,7 +14,15 @@ export interface RouteResponseOptions {
  */
 export function resultToResponse(result: unknown, options: RouteResponseOptions = {}): Response {
   if (options.rawResponse || result instanceof Response) {
-    return result instanceof Response ? result : new Response(result as any);
+    if (result instanceof Response) {
+      return result;
+    }
+    // Explicitly set Bun.serve's own wire default for string bodies, so in-process
+    // responses and checkpoint-child responses carry the identical `content-type`.
+    if (typeof result === 'string') {
+      return new Response(result, { headers: { 'content-type': 'text/plain;charset=utf-8' } });
+    }
+    return new Response(result as any);
   }
   return createResponse(200, result, options.responseContentType);
 }

@@ -214,20 +214,34 @@ async function splitContextFrame(
   const originalRequest = new Request(request.url, {
     method: request.method,
     headers,
-    body: buildLeftoverStream(leftoverParts),
+    body: buildLeftoverStream(reader, leftoverParts),
     duplex: 'half',
   } as any);
 
   return { context, request: originalRequest };
 }
 
-function buildLeftoverStream(parts: Uint8Array[]): ReadableStream<Uint8Array> {
+interface FrameStreamReader {
+  read(): Promise<{ done?: boolean; value?: Uint8Array | undefined }>;
+  cancel(reason?: any): Promise<void>;
+}
+
+function buildLeftoverStream(reader: FrameStreamReader, parts: Uint8Array[]): ReadableStream<Uint8Array> {
   return new ReadableStream<Uint8Array>({
-    start(controller) {
-      for (const part of parts) {
-        controller.enqueue(part);
+    async pull(controller) {
+      if (parts.length > 0) {
+        controller.enqueue(parts.shift());
+        return;
       }
-      controller.close();
+      const { done, value } = await reader.read();
+      if (done) {
+        controller.close();
+      } else if (value) {
+        controller.enqueue(value);
+      }
+    },
+    cancel(reason) {
+      return reader.cancel(reason);
     },
   });
 }

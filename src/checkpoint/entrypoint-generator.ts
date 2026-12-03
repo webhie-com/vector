@@ -1,6 +1,6 @@
 import { existsSync, promises as fs } from 'node:fs';
+import { join, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { relative, join, sep } from 'node:path';
 import { logger } from '../utils/logger';
 import { collectDeclaredRoutes } from './child-runtime';
 import type { CheckpointRouteRecord } from './types';
