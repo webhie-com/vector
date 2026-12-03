@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'bun:test';
-import { promises as fs, mkdirSync, writeFileSync } from 'node:fs';
+import { promises as fs, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 
@@ -85,10 +85,22 @@ setInterval(() => {}, 1000);
 function isPidAlive(pid: number): boolean {
   try {
     process.kill(pid, 0);
-    return true;
   } catch {
     return false;
   }
+  // In containers the orphaned child is reparented to PID 1, which may not
+  // reap it: an exited-but-unreaped zombie answers `kill(pid, 0)` with
+  // success. Treat the `Z` state in /proc/<pid>/stat as dead on Linux.
+  if (process.platform === 'linux') {
+    try {
+      const stat = readFileSync(`/proc/${pid}/stat`, 'utf-8');
+      const state = stat.slice(stat.lastIndexOf(')') + 2).split(' ')[0];
+      return state !== 'Z';
+    } catch {
+      return false;
+    }
+  }
+  return true;
 }
 
 describe('checkpoint parent-death detection', () => {

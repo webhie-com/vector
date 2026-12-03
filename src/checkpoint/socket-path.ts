@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from 'node:crypto';
-import { mkdirSync, statSync } from 'node:fs';
+import { chmodSync, mkdirSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { isAbsolute, join, resolve } from 'node:path';
 
@@ -74,6 +74,16 @@ function ensureSocketRoot(root: string): void {
     );
   }
 
+  // `mkdir(mode: 0700)` is masked by the umask (0750 under macOS's default
+  // 022). Force the exact owner-only mode after the ownership check, then
+  // verify below.
+  try {
+    chmodSync(root, SOCKET_ROOT_MODE);
+  } catch {
+    // Surface via the stat check below.
+  }
+
+  stat = statSync(root);
   const mode = stat.mode & 0o777;
   if (mode !== SOCKET_ROOT_MODE) {
     throw new Error(`Checkpoint socket directory "${root}" must have mode 0700, found 0${mode.toString(8)}`);
