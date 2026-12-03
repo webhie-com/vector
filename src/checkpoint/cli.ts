@@ -10,8 +10,10 @@ export async function runCheckpointCli(argv: string[]): Promise<void> {
       return await cliPublish(argv.slice(1));
     case 'list':
       return await cliList(argv.slice(1));
+    case 'activate':
+      return await cliActivate(argv.slice(1), false);
     case 'rollback':
-      return await cliRollback(argv.slice(1));
+      return await cliActivate(argv.slice(1), true);
     case 'remove':
       return await cliRemove(argv.slice(1));
     default:
@@ -106,7 +108,7 @@ async function cliList(args: string[]): Promise<void> {
   console.log('');
 }
 
-async function cliRollback(args: string[]): Promise<void> {
+async function cliActivate(args: string[], deprecated: boolean): Promise<void> {
   const { positionals, values } = parseArgs({
     args,
     options: {
@@ -116,10 +118,11 @@ async function cliRollback(args: string[]): Promise<void> {
     allowPositionals: true,
   });
 
+  const usage = `Usage: vector checkpoint ${deprecated ? 'rollback' : 'activate'} <version>`;
   const version = positionals[0];
   if (!version) {
     console.error('Error: version argument is required');
-    console.error('Usage: vector checkpoint rollback <version>');
+    console.error(usage);
     process.exit(1);
   }
 
@@ -128,18 +131,24 @@ async function cliRollback(args: string[]): Promise<void> {
     console.error(
       'Version must be 1-64 characters [A-Za-z0-9._-], start with a letter or digit, and not contain "..".'
     );
-    console.error('Usage: vector checkpoint rollback <version>');
+    console.error(usage);
     process.exit(1);
+  }
+
+  if (deprecated) {
+    console.log('"rollback" is deprecated; use "activate"');
   }
 
   const manager = new CheckpointManager(values.storage ? { storageDir: values.storage } : undefined);
 
   try {
     await manager.setActive(version);
-    console.log(`Active checkpoint set to ${version}.`);
-    console.log('Note: Restart the server for the change to take effect.');
+    console.log(
+      `Active checkpoint set to ${version}. On the next server start ${version} is pre-started and kept warm. ` +
+        'Requests are served by a checkpoint only when they send the x-vector-checkpoint-version header.'
+    );
   } catch (err: any) {
-    console.error(`Failed to rollback: ${err.message}`);
+    console.error(`Failed to activate checkpoint: ${err.message}`);
     process.exit(1);
   }
 }
@@ -188,7 +197,8 @@ Usage: vector checkpoint <command>
 Commands:
   publish   --version <ver> [--routes <dir>]   Build and store a checkpoint
   list                                          List all stored checkpoints
-  rollback  <version>                           Activate a specific checkpoint
+  activate  <version>                           Set the active checkpoint (pre-started and kept warm on next server start)
+  rollback  <version>                           Deprecated alias for activate
   remove    <version>                           Delete a checkpoint
 
 Options:

@@ -342,6 +342,9 @@ export class Vector<TTypes extends VectorTypes = DefaultVectorTypes> {
       try {
         const manifest = await manager.readManifest(active.version);
         await processManager.spawn(manifest, manager.getStorageDir());
+        // VEC-24: keep the active child warm — exempt from the idle stop.
+        // "Active" means pre-start + pin; requests still route by header only.
+        processManager.pin(active.version);
       } catch (err) {
         logger.error(`[Checkpoint] Failed to start active checkpoint ${active.version}:`, err);
       }

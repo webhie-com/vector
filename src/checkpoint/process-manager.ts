@@ -47,6 +47,7 @@ export class CheckpointProcessManager {
   private idleTimers: Map<string, ReturnType<typeof setTimeout>> = new Map();
   private lastUsedAt: Map<string, number> = new Map();
   private inFlight: Map<string, number> = new Map();
+  private pinned: Set<string> = new Set();
   private stoppedPids: Set<number> = new Set();
   private materializer: CheckpointArtifactMaterializer;
   private bundleIntegrityCache = new Map<string, { size: number; mtimeMs: number; hash: string }>();
@@ -250,6 +251,27 @@ export class CheckpointProcessManager {
     }
   }
 
+  /**
+   * Protect a version from the idle stop (VEC-24): the active version is
+   * pinned so its pre-spawned child is kept warm. Pins survive crashes —
+   * the respawned child stays pinned (VEC-19 respawn-on-next-request is
+   * unchanged). In-flight draining (CKPT-18) still applies.
+   */
+  pin(version: string): void {
+    this.pinned.add(version);
+  }
+
+  unpin(version: string): void {
+    this.pinned.delete(version);
+    if (this.running.has(version)) {
+      this.scheduleIdleCheck(version);
+    }
+  }
+
+  isPinned(version: string): boolean {
+    return this.pinned.has(version);
+  }
+
   async stop(version: string): Promise<void> {
     const inProgress = this.stopping.get(version);
     if (inProgress) {
@@ -371,6 +393,11 @@ export class CheckpointProcessManager {
 
   private async handleIdleCheck(version: string): Promise<void> {
     if (!this.running.has(version)) {
+      return;
+    }
+
+    // Pinned versions (active child, VEC-24) are exempt from the idle stop.
+    if (this.pinned.has(version)) {
       return;
     }
 
