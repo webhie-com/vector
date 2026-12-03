@@ -194,34 +194,6 @@ describe('MiddlewareManager', () => {
     });
   });
 
-  describe('Middleware Cloning', () => {
-    it('should create independent copy', () => {
-      expect.hasAssertions();
-      manager.addBefore(async () => {});
-      manager.addFinally(async (res) => res);
-
-      const clone = manager.clone();
-
-      manager.addBefore(async () => {});
-
-      expect(clone).not.toBe(manager);
-    });
-
-    it('should preserve middleware functions in clone', async () => {
-      expect.hasAssertions();
-      let originalCalled = false;
-
-      manager.addBefore(async () => {
-        originalCalled = true;
-      });
-
-      const clone = manager.clone();
-      await clone.executeBefore(makeContext());
-
-      expect(originalCalled).toBe(true);
-    });
-  });
-
   describe('Multiple Middleware Additions', () => {
     it('should support adding multiple before middleware at once', async () => {
       expect.hasAssertions();

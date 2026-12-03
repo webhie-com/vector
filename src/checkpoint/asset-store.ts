@@ -1,6 +1,7 @@
 import { promises as fs } from 'node:fs';
 import { CheckpointArtifactStore } from './artifacts/store';
 import type { CheckpointAssetRecord } from './types';
+import { collectAssets, formatBytes } from './utils';
 
 const EMBEDDED_PER_FILE_BUDGET = 64 * 1024; // 64 KB per file
 const EMBEDDED_TOTAL_BUDGET = 512 * 1024; // 512 KB total
@@ -30,17 +31,12 @@ export class AssetStore {
   }
 
   async collect(embeddedPaths: string[], sidecarPaths: string[]): Promise<CheckpointAssetRecord[]> {
-    const records: CheckpointAssetRecord[] = [];
-
-    for (const p of embeddedPaths) {
-      records.push(await this.addEmbedded(p, p));
-    }
-
-    for (const p of sidecarPaths) {
-      records.push(await this.addSidecar(p, p));
-    }
-
-    return records;
+    return collectAssets(
+      embeddedPaths,
+      sidecarPaths,
+      (path) => this.addEmbedded(path, path),
+      (path) => this.addSidecar(path, path)
+    );
   }
 
   validateBudgets(records: CheckpointAssetRecord[]): void {
@@ -54,10 +50,4 @@ export class AssetStore {
       );
     }
   }
-}
-
-function formatBytes(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }

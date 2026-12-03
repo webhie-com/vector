@@ -22,13 +22,7 @@
     "noFallthroughCasesInSwitch": true,
     "noUncheckedIndexedAccess": true,
     "allowJs": false,
-    "types": ["bun"],
-    "paths": {
-      "@vector/*": ["./src/*"],
-      "@middleware/*": ["./src/middleware/*"],
-      "@types/*": ["./src/types/*"],
-      "@utils/*": ["./src/utils/*"]
-    }
+    "types": ["bun"]
   },
   "include": ["src/**/*.ts"],
   "exclude": ["node_modules", "dist", "tests", "examples", "src/openapi/ui"]

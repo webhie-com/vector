@@ -14,6 +14,10 @@ export function compressBytes(input: Uint8Array, codec: CheckpointCompressionCod
   }
 }
 
+/**
+ * Kept (CKPT-25 deviation): used by `materializer.ts` (in-thread fallback) and
+ * `worker-decompressor.ts`; the audit's "unused" premise predates VEC-41.
+ */
 export function decompressBytes(
   input: Uint8Array,
   codec: CheckpointCompressionCodec = DEFAULT_ASSET_CODEC

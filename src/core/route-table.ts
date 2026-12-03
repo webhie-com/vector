@@ -2,7 +2,6 @@ import {
   type BunMethodMap,
   type BunRouteTable,
   type DefaultVectorTypes,
-  type LegacyRouteEntry,
   type RouteOptions,
   type VectorTypes,
 } from '../types';
@@ -189,14 +188,7 @@ export class RouteTable {
       }
       const routeEntry = this.entries[path];
       if (!routeEntry) continue;
-      if (routeEntry instanceof Response) {
-        if (pathname === path) {
-          // Same reason as exact-path static route handling above.
-          yield { staticResponse: routeEntry.clone() as unknown as Response };
-          return;
-        }
-        continue;
-      }
+      // `addStatic` removes the matcher, so a matcher-list path never holds a static Response.
       const methodMap = routeEntry as BunMethodMap;
       const handler = methodMap[method] ?? (method === 'HEAD' ? methodMap['GET'] : undefined);
       if (!handler) {
@@ -287,23 +279,6 @@ export class RouteTable {
     }
 
     return nativeRoutes;
-  }
-
-  /**
-   * @deprecated Legacy compatibility: returns route entries in a flat list for tests.
-   * Prefer `VectorRouter.getRouteDefinitions()`.
-   */
-  getLegacyRoutes(): LegacyRouteEntry[] {
-    const routes: LegacyRouteEntry[] = [];
-    for (const matcher of this.matchers) {
-      const value = this.entries[matcher.path];
-      if (!value || value instanceof Response) continue;
-
-      for (const [method, handler] of Object.entries(value as BunMethodMap)) {
-        routes.push([method, matcher.regex, [handler], matcher.path]);
-      }
-    }
-    return routes;
   }
 
   private addRouteMatcher(path: string): void {

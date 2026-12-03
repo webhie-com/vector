@@ -399,5 +399,3 @@ describe('Request Handling', () => {
     expect(await response.json()).toEqual({ ok: true });
   });
 });
-
-// Bug B2: bulkAddRoutes method

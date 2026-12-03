@@ -1,4 +1,4 @@
-import type { OpenAPIAuthOptions, OpenAPIOptions } from '../types';
+import type { OpenAPIAuthOptions, OpenAPIOptions, RouteOptions } from '../types';
 import { resolveDevelopmentMode } from '../utils/environment';
 import { logger } from '../utils/logger';
 import { escapeRegex } from '../utils/path';
@@ -36,9 +36,11 @@ export interface NormalizedOpenAPIConfig {
 /**
  * Structural view of the router used for document generation and reserved-path
  * conflict detection; `serve.ts` must not import `core/router.ts` (VEC-43).
+ * `options` is the router-side `RouteOptions` the generator consumes (OAPI-14:
+ * typed input, no `as any` at the `generateOpenAPIDocument` boundary).
  */
 export interface OpenAPIRouteSource {
-  getRouteDefinitions(): readonly { method: string; path: string }[];
+  getRouteDefinitions(): readonly { method: string; path: string; options: RouteOptions }[];
   getRouteTable(): Record<string, unknown>;
 }
 
@@ -173,7 +175,7 @@ export class OpenAPIEndpoints {
       (this.config.docs.enabled && (path === this.config.docs.path || path === this.getOpenAPIDocsSpecPath()));
     const routes = this.routeSource.getRouteDefinitions().filter((route) => !isReserved(route.path));
 
-    const result = generateOpenAPIDocument(routes as any, {
+    const result = generateOpenAPIDocument(routes, {
       target: this.config.target,
       info: this.config.info,
       auth: this.config.auth,

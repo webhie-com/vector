@@ -10,7 +10,6 @@ import {
   type DefaultVectorTypes,
   type GetAuthType,
   type InferRouteInputFromSchemaDefinition,
-  type LegacyRouteEntry,
   type RouteBooleanDefaults,
   type RouteHandler,
   type RouteOptions,
@@ -185,39 +184,6 @@ export class VectorRouter<TTypes extends VectorTypes = DefaultVectorTypes> {
     return this.routeTable.selectNativeRoutes(options);
   }
 
-  /**
-   * @deprecated Legacy tuple registration. Prefer `route(options, handler)`, which applies
-   * middleware, auth, validation, and `finally`. Kept for backward compatibility;
-   * `discoverRoutes` logs a one-time deprecation warning when a route file exports a tuple.
-   */
-  addRoute(entry: LegacyRouteEntry): void {
-    const [method, , handlers, path] = entry;
-    if (!path) return;
-    const methodMap = this.routeTable.getOrCreateMethodMap(path);
-    methodMap[method.toUpperCase()] = handlers[0];
-
-    const normalizedMethod = method.toUpperCase();
-    this.routeDefinitions.push({
-      method: normalizedMethod,
-      path,
-      options: {
-        method: normalizedMethod,
-        path,
-        expose: true,
-      } as RouteOptions<TTypes>,
-    });
-    this.notifyRoutesChanged();
-  }
-
-  /**
-   * @deprecated Legacy tuple registration. Prefer `route(options, handler)`.
-   */
-  bulkAddRoutes(entries: LegacyRouteEntry[]): void {
-    for (const entry of entries) {
-      this.addRoute(entry);
-    }
-  }
-
   addStaticRoute(path: string, response: Response): void {
     this.routeTable.addStatic(path, response);
     this.notifyRoutesChanged();
@@ -225,14 +191,6 @@ export class VectorRouter<TTypes extends VectorTypes = DefaultVectorTypes> {
 
   getRouteTable(): BunRouteTable {
     return this.routeTable.getTable();
-  }
-
-  /**
-   * @deprecated Legacy compatibility: returns route entries in a flat list for tests.
-   * Prefer `getRouteDefinitions()`.
-   */
-  getRoutes(): LegacyRouteEntry[] {
-    return this.routeTable.getLegacyRoutes();
   }
 
   getRouteDefinitions(): RegisteredRouteDefinition<TTypes>[] {
@@ -244,9 +202,6 @@ export class VectorRouter<TTypes extends VectorTypes = DefaultVectorTypes> {
     this.routeDefinitions = [];
     this.notifyRoutesChanged();
   }
-
-  // Legacy shim — no-op (Bun handles route priority natively)
-  sortRoutes(): void {}
 
   // Compatibility handle() for unit tests — mirrors Bun's native routing without a server
   async handle(request: Request, routing?: RequestRoutingInfo): Promise<Response> {

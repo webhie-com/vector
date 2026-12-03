@@ -1,5 +1,6 @@
 import { parseArgs } from 'node:util';
 import { CheckpointManager } from './manager';
+import { formatBytes } from './utils';
 import { isValidCheckpointVersion } from './version';
 
 export async function runCheckpointCli(argv: string[]): Promise<void> {
@@ -216,10 +217,4 @@ Options:
       --embed     Embed an asset file (repeatable)
       --sidecar   Publish an asset as a sidecar blob (repeatable)
 `);
-}
-
-function formatBytes(bytes: number): string {
-  if (bytes < 1024) return `${bytes} B`;
-  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
-  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
 }

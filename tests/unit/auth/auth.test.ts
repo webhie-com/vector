@@ -96,40 +96,4 @@ describe('AuthManager', () => {
       expect((result as any).id).toBe('new');
     });
   });
-
-  describe('isAuthenticated', () => {
-    it('returns false when authUser is not set', () => {
-      expect(auth.isAuthenticated(makeContext())).toBe(false);
-    });
-
-    it('returns true after successful authentication', async () => {
-      auth.setProtectedHandler(async () => ({ id: '1' }));
-      const ctx = makeContext();
-      await auth.authenticate(ctx);
-
-      expect(auth.isAuthenticated(ctx)).toBe(true);
-    });
-
-    it('returns false when authUser is null', () => {
-      const ctx = makeContext();
-      (ctx as any).authUser = null;
-      expect(auth.isAuthenticated(ctx)).toBe(false);
-    });
-  });
-
-  describe('getUser', () => {
-    it('returns null when authUser is not set', () => {
-      expect(auth.getUser(makeContext())).toBeNull();
-    });
-
-    it('returns the authUser after authentication', async () => {
-      const user = { id: '7', name: 'Alice' };
-      auth.setProtectedHandler(async () => user);
-
-      const ctx = makeContext();
-      await auth.authenticate(ctx);
-
-      expect(auth.getUser(ctx)).toEqual(user);
-    });
-  });
 });

@@ -3,6 +3,7 @@ import { existsSync, promises as fs } from 'node:fs';
 import { hostname } from 'node:os';
 import { dirname, extname, join, relative } from 'node:path';
 import type { CheckpointAssetRecord, CheckpointManifest } from '../types';
+import { isAlreadyExists } from '../utils';
 import { writeJsonAtomic } from './atomic-json';
 import { decompressBytes } from './compressor';
 import { sha256Hex } from './hasher';
@@ -347,12 +348,6 @@ export class CheckpointArtifactMaterializer {
 
 function normalizePath(path: string): string {
   return path.replace(/\\/g, '/');
-}
-
-function isAlreadyExists(error: unknown): boolean {
-  return (
-    typeof error === 'object' && error !== null && 'code' in error && (error as { code?: string }).code === 'EEXIST'
-  );
 }
 
 function sleep(ms: number): Promise<void> {

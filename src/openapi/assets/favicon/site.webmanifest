@@ -1,6 +1,6 @@
 {
-  "name": "",
-  "short_name": "",
+  "name": "API Docs",
+  "short_name": "API Docs",
   "icons": [
     {
       "src": "/_vector/openapi/__ASSET_HASH__/favicon/android-chrome-192x192.png",

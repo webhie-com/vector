@@ -64,13 +64,6 @@ export class MiddlewareManager<TTypes extends VectorTypes = DefaultVectorTypes> 
     return currentResponse;
   }
 
-  clone(): MiddlewareManager<TTypes> {
-    const manager = new MiddlewareManager<TTypes>();
-    manager.beforeHandlers = [...this.beforeHandlers];
-    manager.finallyHandlers = [...this.finallyHandlers];
-    return manager;
-  }
-
   clear(): void {
     this.beforeHandlers = [];
     this.finallyHandlers = [];

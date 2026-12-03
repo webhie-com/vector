@@ -198,13 +198,6 @@ export class CheckpointResolver {
     const message = err instanceof Error ? err.message : String(err);
     console.error(`[Checkpoint] Failed to start version ${version}: ${message}`);
   }
-
-  /**
-   * Legacy no-op retained for compatibility with tests and existing integrations.
-   */
-  invalidateCache(): void {
-    // No caching, so nothing to invalidate.
-  }
 }
 
 function normalizeHeaderName(value: string): string {
