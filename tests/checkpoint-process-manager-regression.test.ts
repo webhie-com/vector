@@ -237,6 +237,11 @@ describe('CheckpointProcessManager child-process regressions', () => {
   });
 
   afterEach(async () => {
+    // Restore the real `Bun.spawn` unconditionally: the 'sweeps dead-pid
+    // sockets' test mocks it mid-test, and a leaked mock (whose fake
+    // `exited` never resolves) hangs every later file in the same
+    // `bun test` process.
+    (Bun as any).spawn = REAL_SPAWN;
     for (const pid of childPids) {
       try {
         process.kill(pid, 'SIGKILL');
@@ -610,6 +615,7 @@ process.on('SIGTERM', () => {
         expect(stat.uid).toBe(process.getuid());
       }
     } finally {
+      (Bun as any).spawn = REAL_SPAWN;
       if (savedOverride === undefined) {
         delete process.env.VECTOR_CHECKPOINT_SOCKET_DIR;
       } else {
