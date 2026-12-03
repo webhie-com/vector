@@ -108,19 +108,19 @@ describe('AssetStore', () => {
       expect(existsSync(record.storedPath)).toBe(true);
     });
 
-    it('rewrites stale blob when existing compressed content is corrupted', async () => {
+    it('trusts an existing content-addressed blob without re-reading/re-hashing (CKPT-24)', async () => {
       const filePath = await createFixture('data.json', '{"ok":true}');
       const first = await store.addSidecar('data/data.json', filePath);
 
-      await fs.writeFile(first.storedPath, Bun.gzipSync(new TextEncoder().encode('corrupted')));
-
+      const before = await fs.stat(first.storedPath);
       const second = await store.addSidecar('data/data.json', filePath);
-      const compressed = await fs.readFile(second.storedPath);
-      const decompressed = Bun.gunzipSync(
-        new Uint8Array(compressed.buffer, compressed.byteOffset, compressed.byteLength)
-      );
-      const text = new TextDecoder().decode(decompressed);
-      expect(text).toBe('{"ok":true}');
+
+      // Same content-addressed name implies same bytes: the blob is not
+      // re-read/re-hashed nor rewritten, and the record matches the first.
+      const after = await fs.stat(second.storedPath);
+      expect(second.storedPath).toBe(first.storedPath);
+      expect(second.blobHash).toBe(first.blobHash);
+      expect(after.mtimeMs).toBe(before.mtimeMs);
     });
   });
 

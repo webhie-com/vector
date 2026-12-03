@@ -63,6 +63,7 @@
     "*.d.ts",
     "test-results/**",
     "benchmark-results/**",
-    "src/openapi/assets/**"
+    "src/openapi/assets/**",
+    "tests/fixtures/routes-syntax-error/**"
   ]
 }

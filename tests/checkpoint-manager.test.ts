@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
-import { existsSync, promises as fs, readFileSync } from 'node:fs';
+import { existsSync, promises as fs, readFileSync, utimesSync } from 'node:fs';
 import { join } from 'node:path';
 import { sha256Hex } from '../src/checkpoint/artifacts/hasher';
 import { CheckpointManager } from '../src/checkpoint/manager';
@@ -520,6 +520,177 @@ describe('CheckpointManager', () => {
       const versions = await manager.listVersions();
       expect(versions).toHaveLength(1);
       expect(versions[0].version).toBe('2.0.0');
+    });
+
+    it('throws when publishing a version that already exists (immutable versions)', async () => {
+      const manager = createManager();
+
+      await manager.publish({ version: '1.0.0', routesDir: './tests/fixtures/routes' });
+
+      await expect(manager.publish({ version: '1.0.0', routesDir: './tests/fixtures/routes' })).rejects.toThrow(
+        'Checkpoint version 1.0.0 already exists'
+      );
+    });
+
+    it('force publish fully replaces the version directory and archive (no stale _materialized)', async () => {
+      const manager = createManager();
+      const versionDir = manager.versionDir('1.0.0');
+
+      await manager.publish({ version: '1.0.0', routesDir: './tests/fixtures/routes' });
+
+      // Simulate a previously materialized + marked version directory.
+      await fs.mkdir(join(versionDir, '_materialized', 'fixtures'), { recursive: true });
+      await fs.writeFile(join(versionDir, '_materialized', 'fixtures', 'stale.json'), 'stale', 'utf-8');
+      await fs.writeFile(join(versionDir, '.assets.ready.json'), '{"fingerprint":"stale"}', 'utf-8');
+
+      const manifest2 = await manager.publish({ version: '1.0.0', routesDir: './tests/fixtures/routes', force: true });
+
+      expect(manifest2.version).toBe('1.0.0');
+      expect(existsSync(join(versionDir, '_materialized'))).toBe(false);
+      expect(existsSync(join(versionDir, '.assets.ready.json'))).toBe(false);
+      expect(existsSync(join(versionDir, 'checkpoint.js'))).toBe(true);
+      expect(existsSync(join(manager.getStorageDir(), manifest2.checkpointArchivePath!))).toBe(true);
+
+      const versions = await manager.listVersions();
+      expect(versions.filter((v) => v.version === '1.0.0')).toHaveLength(1);
+
+      // No staging/trash leftovers.
+      const entries = await fs.readdir(manager.getStorageDir());
+      expect(entries.filter((e) => e.startsWith('.staging-') || e.startsWith('.trash-'))).toEqual([]);
+    });
+
+    it('leaves no version dir, staging dir, or archive when the bundle fails (syntax-error route)', async () => {
+      const manager = createManager();
+
+      await expect(
+        manager.publish({ version: '9.9.9', routesDir: './tests/fixtures/routes-syntax-error' })
+      ).rejects.toThrow(/bundle failed/i);
+
+      expect(existsSync(manager.versionDir('9.9.9'))).toBe(false);
+      expect(existsSync(join(manager.getStorageDir(), '_archives', '9.9.9.tar.gz'))).toBe(false);
+
+      const entries = await fs.readdir(manager.getStorageDir());
+      expect(entries.filter((e) => e.startsWith('.staging-') || e.startsWith('.trash-'))).toEqual([]);
+
+      // No half-written archive temps either.
+      const archivesDir = join(manager.getStorageDir(), '_archives');
+      const archives = existsSync(archivesDir) ? await fs.readdir(archivesDir) : [];
+      expect(archives.filter((e) => e.includes('9.9.9') || e.includes('.tmp'))).toEqual([]);
+    });
+
+    it('writes manifests atomically (no .tmp leftovers in storage)', async () => {
+      const manager = createManager();
+
+      await manager.publish({ version: '1.0.0', routesDir: './tests/fixtures/routes' });
+      await manager.setActive('1.0.0');
+
+      const leftovers: string[] = [];
+      const walk = async (dir: string): Promise<void> => {
+        for (const entry of await fs.readdir(dir, { withFileTypes: true })) {
+          const full = join(dir, entry.name);
+          if (entry.isDirectory()) {
+            await walk(full);
+          } else if (entry.name.includes('.tmp')) {
+            leftovers.push(full);
+          }
+        }
+      };
+      await walk(manager.getStorageDir());
+      expect(leftovers).toEqual([]);
+    });
+  });
+
+  describe('remove + asset GC', () => {
+    it('prune removes version archives and GC deletes unreferenced files older than 1 hour', async () => {
+      const manager = createManager({ maxCheckpoints: 2 });
+      const fixtureDir = join(TEST_STORAGE_DIR, 'fixture-assets');
+      await fs.mkdir(fixtureDir, { recursive: true });
+
+      const contents: Record<string, string> = {
+        '1.0.0': '{"v":1}',
+        '2.0.0': '{"v":2}',
+        '3.0.0': '{"v":3}',
+      };
+
+      for (const version of ['1.0.0', '2.0.0', '3.0.0']) {
+        const assetFile = join(fixtureDir, `${version}.json`);
+        await fs.writeFile(assetFile, contents[version]!, 'utf-8');
+        await manager.publish({
+          version,
+          routesDir: './tests/fixtures/routes',
+          sidecarAssetPaths: [assetFile],
+        });
+      }
+
+      // Prune kept exactly maxCheckpoints=2 archives (1.0.0's archive is gone).
+      const archives = await fs.readdir(join(TEST_STORAGE_DIR, '_archives'));
+      expect(archives).toHaveLength(2);
+      expect(archives.sort()).toEqual(['2.0.0.tar.gz', '3.0.0.tar.gz']);
+      expect(existsSync(manager.versionDir('1.0.0'))).toBe(false);
+
+      const blobDir = join(TEST_STORAGE_DIR, '_assets', 'blobs');
+      const cacheDir = join(TEST_STORAGE_DIR, '_assets', 'cache');
+      await fs.mkdir(blobDir, { recursive: true });
+      await fs.mkdir(cacheDir, { recursive: true });
+      const oldTime = new Date(Date.now() - 2 * 60 * 60 * 1000);
+
+      const orphanBlob = join(blobDir, 'a'.repeat(64));
+      const orphanCache = join(cacheDir, `${'b'.repeat(64)}.json`);
+      const recentOrphanBlob = join(blobDir, 'c'.repeat(64));
+      await fs.writeFile(orphanBlob, 'orphan blob', 'utf-8');
+      await fs.writeFile(orphanCache, 'orphan cache', 'utf-8');
+      await fs.writeFile(recentOrphanBlob, 'recent orphan', 'utf-8');
+      utimesSync(orphanBlob, oldTime, oldTime);
+      utimesSync(orphanCache, oldTime, oldTime);
+
+      await manager.gcAssets();
+
+      expect(existsSync(orphanBlob)).toBe(false);
+      expect(existsSync(orphanCache)).toBe(false);
+      expect(existsSync(recentOrphanBlob)).toBe(true);
+
+      // Blobs still referenced by surviving manifests are kept.
+      const survivingBlobs = (await manager.readManifest('2.0.0')).assets
+        .concat((await manager.readManifest('3.0.0')).assets)
+        .map((asset) => join(TEST_STORAGE_DIR, asset.blobPath ?? asset.storedPath));
+      for (const blob of survivingBlobs) {
+        expect(existsSync(blob)).toBe(true);
+      }
+    });
+
+    it('remove deletes the version dir, its archive, then GCs', async () => {
+      const manager = createManager();
+      const fixtureDir = join(TEST_STORAGE_DIR, 'fixture-assets');
+      await fs.mkdir(fixtureDir, { recursive: true });
+      const assetFile = join(fixtureDir, 'rm.json');
+      await fs.writeFile(assetFile, '{"rm":true}', 'utf-8');
+
+      await manager.publish({
+        version: '1.0.0',
+        routesDir: './tests/fixtures/routes',
+        sidecarAssetPaths: [assetFile],
+      });
+
+      expect(existsSync(join(TEST_STORAGE_DIR, '_archives', '1.0.0.tar.gz'))).toBe(true);
+
+      await manager.remove('1.0.0');
+
+      expect(existsSync(manager.versionDir('1.0.0'))).toBe(false);
+      expect(existsSync(join(TEST_STORAGE_DIR, '_archives', '1.0.0.tar.gz'))).toBe(false);
+    });
+
+    it('remove refuses a version whose directory holds a live run socket, unless force', async () => {
+      const manager = createManager();
+      await createFakeCheckpoint(manager, '1.0.0');
+
+      const socketPath = join(manager.versionDir('1.0.0'), `run-${process.pid}-deadbee0.sock`);
+      await fs.writeFile(socketPath, '', 'utf-8');
+
+      await expect(manager.remove('1.0.0')).rejects.toThrow(/running/i);
+      expect(existsSync(manager.versionDir('1.0.0'))).toBe(true);
+
+      await manager.remove('1.0.0', { force: true });
+      expect(existsSync(manager.versionDir('1.0.0'))).toBe(false);
     });
   });
 });

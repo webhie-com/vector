@@ -151,6 +151,9 @@ export class CheckpointProcessManager {
         VECTOR_CHECKPOINT_VERSION: manifest.version,
         VECTOR_CHECKPOINT_READY_NONCE: readyNonce,
         VECTOR_CHECKPOINT_SECRET: secret,
+        // `resolveCheckpointAsset(logicalPath)` maps to `<versionDir>/_materialized`
+        // inside the child (CKPT-24).
+        VECTOR_CHECKPOINT_ASSETS_DIR: join(versionDir, '_materialized'),
       },
       stdin: 'pipe',
       stdout: 'pipe',

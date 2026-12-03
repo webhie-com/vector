@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import { promises as fs } from 'node:fs';
 import { join, relative } from 'node:path';
 import type { CheckpointCompressionCodec } from '../types';
@@ -15,21 +16,34 @@ export class CheckpointPackager {
     this.codec = codec;
   }
 
-  async packageVersion(version: string): Promise<CheckpointArtifactPackageRecord> {
-    const versionDir = join(this.storageDir, version);
+  /**
+   * Bundle `sourceDir` (default: `<storageDir>/<version>`) into
+   * `_archives/<version>.tar.gz`. The archive is written to a temp name and
+   * renamed (CKPT-17), so a failed packaging never leaves a partial archive at
+   * the final path; the caller cleans the temp file up on error.
+   */
+  async packageVersion(version: string, sourceDir?: string): Promise<CheckpointArtifactPackageRecord> {
+    const versionDir = sourceDir ?? join(this.storageDir, version);
     const archiveRelPath = join(ARCHIVE_DIR, `${version}${this.archiveSuffix()}`).replace(/\\/g, '/');
     const archivePath = join(this.storageDir, archiveRelPath);
     await fs.mkdir(join(this.storageDir, ARCHIVE_DIR), { recursive: true });
 
-    const files = await collectFiles(versionDir);
-    const archiveBytes = await this.buildArchiveBytes(versionDir, archivePath, files);
+    const tempPath = `${archivePath}.tmp-${randomBytes(6).toString('hex')}`;
+    try {
+      const files = await collectFiles(versionDir);
+      const archiveBytes = await this.buildArchiveBytes(versionDir, tempPath, files);
+      await fs.rename(tempPath, archivePath);
 
-    return {
-      archivePath: archiveRelPath,
-      archiveHash: sha256Hex(archiveBytes),
-      archiveSize: archiveBytes.byteLength,
-      codec: this.codec,
-    };
+      return {
+        archivePath: archiveRelPath,
+        archiveHash: sha256Hex(archiveBytes),
+        archiveSize: archiveBytes.byteLength,
+        codec: this.codec,
+      };
+    } catch (error) {
+      await fs.rm(tempPath, { force: true }).catch(() => {});
+      throw error;
+    }
   }
 
   private async buildArchiveBytes(versionDir: string, archivePath: string, files: string[]): Promise<Uint8Array> {

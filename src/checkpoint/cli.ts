@@ -30,6 +30,9 @@ async function cliPublish(args: string[]): Promise<void> {
       version: { type: 'string', short: 'v' },
       routes: { type: 'string', short: 'r', default: './routes' },
       storage: { type: 'string', short: 's' },
+      force: { type: 'boolean', default: false },
+      embed: { type: 'string', multiple: true, default: [] },
+      sidecar: { type: 'string', multiple: true, default: [] },
     },
     strict: true,
   });
@@ -57,6 +60,9 @@ async function cliPublish(args: string[]): Promise<void> {
     const manifest = await manager.publish({
       version: values.version,
       routesDir: values.routes!,
+      force: values.force,
+      embeddedAssetPaths: values.embed as string[],
+      sidecarAssetPaths: values.sidecar as string[],
     });
 
     console.log(`Checkpoint ${manifest.version} published successfully.`);
@@ -186,7 +192,8 @@ function printCheckpointHelp(): void {
 Usage: vector checkpoint <command>
 
 Commands:
-  publish   --version <ver> [--routes <dir>]   Build and store a checkpoint
+  publish   --version <ver> [--routes <dir>] [--embed <path>] [--sidecar <path>] [--force]
+                                              Build and store a checkpoint
   list                                          List all stored checkpoints
   rollback  <version>                           Activate a specific checkpoint
   remove    <version>                           Delete a checkpoint
@@ -195,6 +202,9 @@ Options:
   -v, --version   Semver version string (e.g. 1.2.0)
   -r, --routes    Routes directory (default: ./routes)
   -s, --storage   Checkpoint storage dir (default: .vector/checkpoints)
+      --force     Replace an existing version (dir + archive) instead of failing
+      --embed     Embed an asset file (repeatable)
+      --sidecar   Publish an asset as a sidecar blob (repeatable)
 `);
 }
 

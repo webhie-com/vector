@@ -1,6 +1,8 @@
 import { createHash, timingSafeEqual } from 'node:crypto';
+import { join } from 'node:path';
 import { errorToResponse, resultToResponse } from '../core/route-response';
 import { parseBody, parseCookies, parseQuery } from '../utils/request-input';
+import { normalizeLogicalPath } from './artifacts/manifest';
 import { CHECKPOINT_AUTH_HEADER, CHECKPOINT_CONTEXT_FRAME_HEADER, CHECKPOINT_CONTEXT_HEADER } from './forwarder';
 
 export interface CheckpointRouteOptions {
@@ -54,6 +56,21 @@ export function readCheckpointSecret(): string | null {
     delete process.env.VECTOR_CHECKPOINT_SECRET;
   }
   return cachedCheckpointSecret;
+}
+
+/**
+ * Resolve a checkpoint asset's `logicalPath` to a readable filesystem path
+ * (CKPT-24): inside a spawned checkpoint (`VECTOR_CHECKPOINT_ASSETS_DIR` set by
+ * the parent) this is the materialized copy under `<versionDir>/_materialized`,
+ * sanitized against `..`/absolute traversal; when running live (no env) the
+ * original path is returned unchanged.
+ */
+export function resolveCheckpointAsset(logicalPath: string): string {
+  const assetsDir = process.env.VECTOR_CHECKPOINT_ASSETS_DIR?.trim();
+  if (!assetsDir) {
+    return logicalPath;
+  }
+  return join(assetsDir, normalizeLogicalPath(logicalPath));
 }
 
 /**
