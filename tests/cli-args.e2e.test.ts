@@ -130,7 +130,9 @@ describe('vector CLI arguments (e2e)', () => {
     writeFileSync(join(dir, 'routes', 'index.ts'), `export default async () => Response.json({ ok: true });\n`);
 
     const port = await getFreePort();
-    proc = Bun.spawn([process.execPath, CLI_PATH, 'dev', '-p', String(port), '--no-cors'], {
+    // `-H 127.0.0.1`: CI runners resolve `localhost` to `::1` first, which
+    // would bind the server to IPv6 while the readiness poll targets 127.0.0.1.
+    proc = Bun.spawn([process.execPath, CLI_PATH, 'dev', '-p', String(port), '-H', '127.0.0.1', '--no-cors'], {
       cwd: dir,
       stdin: 'ignore',
       stdout: 'pipe',
@@ -172,7 +174,7 @@ describe('vector CLI arguments (e2e)', () => {
     writeFileSync(join(dir, 'routes', 'index.ts'), `export default async () => Response.json({ ok: true });\n`);
 
     const port = await getFreePort();
-    proc = Bun.spawn([process.execPath, CLI_PATH, 'dev', '-p', String(port), '--no-watch'], {
+    proc = Bun.spawn([process.execPath, CLI_PATH, 'dev', '-p', String(port), '-H', '127.0.0.1', '--no-watch'], {
       cwd: dir,
       stdin: 'ignore',
       stdout: 'pipe',
