@@ -48,6 +48,17 @@
   },
   "overrides": [
     {
+      "files": ["src/openapi/ui/**"],
+      "env": {
+        "browser": true,
+        "node": false,
+        "worker": false
+      },
+      "rules": {
+        "no-use-before-define": "off"
+      }
+    },
+    {
       "files": ["tests/**", "bench/**", "examples/**"],
       "rules": {
         "typescript/no-explicit-any": "off",
