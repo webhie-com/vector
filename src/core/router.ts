@@ -8,9 +8,13 @@ import {
 } from '../cache/envelope';
 import { type CacheManager, identifyCacheUser } from '../cache/manager';
 import type { CheckpointGateway } from '../checkpoint/gateway';
-import { isValidCheckpointVersion } from '../checkpoint/version';
 import { STATIC_RESPONSES } from '../constants';
 import { APIError, createResponse } from '../http';
+import {
+  buildCheckpointContextPayload,
+  getCheckpointRouteKeyOverrideVersion,
+  getRequestedCheckpointVersion,
+} from './checkpoint-bridge';
 import type { MiddlewareManager } from '../middleware/manager';
 import {
   AuthKind,
@@ -352,98 +356,13 @@ export class VectorRouter<TTypes extends VectorTypes = DefaultVectorTypes> {
     return context;
   }
 
-  private buildCheckpointContextPayload(context: VectorContext<TTypes>): Record<string, unknown> {
-    const payload: Record<string, unknown> = {};
-    const allowedKeys = ['metadata', 'content', 'validatedInput', 'authUser'] as const;
-    for (const key of allowedKeys) {
-      if (!hasOwnContextField(context, key)) {
-        continue;
-      }
-
-      const value = (context as Record<string, unknown>)[key];
-      if (typeof value === 'function' || typeof value === 'symbol' || value === undefined) {
-        continue;
-      }
-      payload[key] = value;
-    }
-    return payload;
-  }
-
-  private getRequestedCheckpointVersion(request: Request): string | null {
-    if (!this.checkpointGateway) {
-      return null;
-    }
-
-    const gateway = this.checkpointGateway as unknown as {
-      getRequestedVersion?: (request: Request) => string | null;
-    } | null;
-    if (gateway?.getRequestedVersion) {
-      const value = gateway.getRequestedVersion(request);
-      return value && isValidCheckpointVersion(value) ? value : null;
-    }
-
-    const primary = request.headers.get('x-vector-checkpoint-version');
-    if (primary && isValidCheckpointVersion(primary.trim())) {
-      return primary.trim();
-    }
-
-    const fallback = request.headers.get('x-vector-checkpoint');
-    if (fallback && isValidCheckpointVersion(fallback.trim())) {
-      return fallback.trim();
-    }
-
-    return null;
-  }
-
-  private getCheckpointCacheKeyOverrideValue(request: Request): string | null {
-    if (!this.checkpointGateway) {
-      return null;
-    }
-
-    const gateway = this.checkpointGateway as unknown as {
-      getCacheKeyOverrideValue?: (request: Request) => string | null;
-    } | null;
-    if (gateway?.getCacheKeyOverrideValue) {
-      const value = gateway.getCacheKeyOverrideValue(request);
-      if (!value) {
-        return null;
-      }
-      const separator = value.indexOf(':');
-      const headerValue = separator >= 0 ? value.slice(separator + 1) : value;
-      return isValidCheckpointVersion(headerValue) ? value : null;
-    }
-
-    const primary = request.headers.get('x-vector-checkpoint-version');
-    if (primary && isValidCheckpointVersion(primary.trim())) {
-      return `x-vector-checkpoint-version:${primary.trim()}`;
-    }
-
-    const fallback = request.headers.get('x-vector-checkpoint');
-    if (fallback && isValidCheckpointVersion(fallback.trim())) {
-      return `x-vector-checkpoint:${fallback.trim()}`;
-    }
-
-    return null;
-  }
-
   private applyCheckpointCacheNamespace(cacheKey: string, request: Request): string {
-    const checkpointVersion = this.getRequestedCheckpointVersion(request);
+    const checkpointVersion = getRequestedCheckpointVersion(this.checkpointGateway, request);
     if (!checkpointVersion) {
       return cacheKey;
     }
 
     return `${cacheKey}:checkpoint=${checkpointVersion}`;
-  }
-
-  private getCheckpointRouteKeyOverrideVersion(request: Request): string | null {
-    const override = this.getCheckpointCacheKeyOverrideValue(request);
-    if (!override) {
-      return null;
-    }
-
-    // Resolver format is "<header>:<version>"; append the version part, never replace the key.
-    const separator = override.indexOf(':');
-    return separator === -1 ? override : override.slice(separator + 1);
   }
 
   private wrapHandler(options: RouteOptions<TTypes>, handler: RouteHandler<TTypes>) {
@@ -512,7 +431,7 @@ export class VectorRouter<TTypes extends VectorTypes = DefaultVectorTypes> {
 
         const req = context.request;
         const requestForRoute = req as unknown as Request;
-        const checkpointRequested = this.getRequestedCheckpointVersion(requestForRoute) !== null;
+        const checkpointRequested = getRequestedCheckpointVersion(this.checkpointGateway, requestForRoute) !== null;
         // Library-wide behavior: applies to any streaming request with input schema validation enabled,
         // regardless of whether checkpoint routing is in play.
         const shouldDeferStreamingValidation =
@@ -561,7 +480,7 @@ export class VectorRouter<TTypes extends VectorTypes = DefaultVectorTypes> {
           if (this.checkpointGateway) {
             const checkpointResponse = await this.checkpointGateway.handle(
               requestForRoute,
-              this.buildCheckpointContextPayload(context)
+              buildCheckpointContextPayload(context)
             );
             if (checkpointResponse) {
               return checkpointResponse;
@@ -670,7 +589,7 @@ export class VectorRouter<TTypes extends VectorTypes = DefaultVectorTypes> {
         parts.push(identity);
       }
 
-      const overrideVersion = this.getCheckpointRouteKeyOverrideVersion(request);
+      const overrideVersion = getCheckpointRouteKeyOverrideVersion(this.checkpointGateway, request);
       if (overrideVersion !== null) {
         parts.push(`checkpoint=${overrideVersion}`);
       }
