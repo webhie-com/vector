@@ -7,7 +7,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/);
 
 ### Added
 
-<!-- No new features recorded in this cycle yet. Add your bullet here. -->
+- OpenAPI: new `schema.operationId` route option (explicit `operationId`; duplicate overrides throw at generation naming both routes), `openapi.auth.defaultKind` (document-level default `AuthKind` for `auth: true` routes when `defaults.route.auth` did not promote them), `1XX`–`5XX` wildcard response range keys in `RouteSchemaStatusCode`, and `x-vector-greedy: true` + "may contain `/`" descriptions on greedy `:name+` / `*` path parameters (the docs UI no longer percent-encodes `/` in those values).
 
 ### Changed
 
@@ -16,6 +16,8 @@ _Breaking (CLI): `-h`, exit codes, and negated flags._
 - `-h` is now `--help` (short for `--host` moved to `-H`); `--version`/`-v` prints the installed package version. `--no-watch` and `--no-cors` are accepted (`allowNegative`), `--no-watch` also disables the dev supervisor (no reloading), and `--no-cors` sets `cors: false` **even when the config file defines `cors`** — the explicit CLI flag wins. `-p8080`, `--port=8080` and `-p 8080` all override the config `port` (explicit-flag detection moved to token-based `parseCliArgs` in `src/cli/option-resolution.ts` instead of string matching).
 - **Exit codes:** `--help` exits `0`; unknown flags, `-h <value>` (one-line `-h is now --help; use -H/--host` hint) and unknown commands print the error + usage to **stderr** and exit `2` (previously usage on stdout with exit `1`). A signal-initiated graceful shutdown now exits `128 + N` (`130` for SIGINT, `143` for SIGTERM, previously `0`); a second signal while a shutdown is still in flight exits `128 + N` immediately instead of being ignored; a shutdown that never finishes exits `1` after `timeoutMs` (default 10 s) with a logged forced-exit message.
 
+- **Breaking (types only):** `openapi.target` is narrowed to `'openapi-3.0' | 'draft-2020-12' | 'draft-07'` (previously any string); an unknown value now throws at server startup instead of silently emitting a `3.1.0` document.
+
 _Behavior change: middleware sees more responses._
 
 - `finally` (`after`) middleware now runs for **every** matched-route response: `before` short-circuits (`before` returning `Response`), auth failures (`401`), `expose: false` rejections (`403`), and `404` for unmatched routes (previously only handler results and thrown errors/responses). With CORS enabled, CORS headers are still applied **after** `finally` on all of these. `context.authUser` is unset on `401`/`403` short-circuits, and `404` contexts carry no route `metadata`/`params`/`query`/`cookies` — `finally` handlers must tolerate that. `finally` intentionally does NOT run for CORS preflight (`OPTIONS`) responses.
@@ -23,6 +25,8 @@ _Behavior change: middleware sees more responses._
 - `addRoute`, `bulkAddRoutes`, `getRoutes`, and `LegacyRouteEntry` are deprecated (kept for backward compatibility); `discoverRoutes` logs a one-time warning when a route file exports a legacy tuple.
 
 ### Fixed
+
+- OpenAPI operation shape (`src/openapi/generator.ts`): non-object input roots (`z.union` `anyOf`, `.and()` `allOf`, root `$ref` from `.meta({ id })` / arktype `#/$defs`) are now resolved and merged before splitting into `params`/`query`/`headers`/`cookies`, so `GET` routes get query/header parameters instead of a required `application/json` `requestBody` (an unsplit root warns and only attaches a body for non-`GET`/`HEAD`/`DELETE`); path templates convert with a whole-path scan mirroring `buildRouteRegex` (`/files/:name.:ext` → `/files/{name}.{ext}`, `:name+`/`*` indexed as `wildcard`/`wildcard2`) and every operation's declared `in: 'path'` parameters now exactly equal the template placeholders (mismatched `input.params` properties are dropped with a warning naming route and param); `GET /a-b` and `GET /a_b` no longer collide on `operationId` (later registrations get `_2`, `_3` suffixes in stable registration order); `default` responses describe as `Default response` (not `OK`) and `1XX`–`5XX` ranges use the standard range labels; `draft-07` target documents emit `jsonSchemaDialect: "http://json-schema.org/draft-07/schema#"`; truthy non-`true`/`AuthKind` route `auth` values warn instead of silently becoming Bearer, and `OAuth2`/`OpenIdConnect` schemes warn when emitted with `https://example.com/...` placeholder URLs.
 
 _Behavior change expected in next minor._
 

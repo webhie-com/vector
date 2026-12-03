@@ -17,6 +17,8 @@ import { logger } from '../utils/logger';
 import { escapeRegex } from '../utils/path';
 import type { VectorRouter } from './router';
 
+const OPENAPI_TARGETS: readonly string[] = ['openapi-3.0', 'draft-2020-12', 'draft-07'];
+
 interface NormalizedOpenAPIConfig {
   enabled: boolean;
   path: string;
@@ -307,10 +309,15 @@ export class VectorServer<TTypes extends VectorTypes = DefaultVectorTypes> {
               : undefined,
           };
 
+    const target = openapiObject.target || 'openapi-3.0';
+    if (!OPENAPI_TARGETS.includes(target)) {
+      throw new Error(`[OpenAPI] Invalid openapi.target "${target}"; expected one of: ${OPENAPI_TARGETS.join(', ')}.`);
+    }
+
     return {
       enabled: openapiObject.enabled ?? defaultEnabled,
       path: openapiObject.path || '/openapi.json',
-      target: openapiObject.target || 'openapi-3.0',
+      target,
       docs,
       info: openapiObject.info,
       auth: openapiObject.auth,
