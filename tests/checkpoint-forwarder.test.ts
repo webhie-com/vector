@@ -467,6 +467,9 @@ describe('CheckpointForwarder integration (published child)', () => {
 
     const child = Bun.spawn(['bun', 'run', bundlePath], {
       env: { ...process.env, VECTOR_CHECKPOINT_SOCKET: abortSocketPath },
+      // VEC-20 children treat stdin EOF as parent death; a direct-spawn test
+      // runner must hold the pipe open like CheckpointProcessManager does.
+      stdin: 'pipe',
       stdout: 'pipe',
       stderr: 'ignore',
     });

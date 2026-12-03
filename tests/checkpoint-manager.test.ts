@@ -82,27 +82,21 @@ describe('CheckpointManager', () => {
       expect(manager.versionDir('1.0.0')).toBe(join(TEST_STORAGE_DIR, '1.0.0'));
     });
   });
-
   describe('socketPath', () => {
-    it('returns socket path inside version dir', () => {
+    it('returns a per-spawn socket path inside the version dir', () => {
       const manager = createManager();
-      expect(manager.socketPath('1.0.0')).toBe(join(TEST_STORAGE_DIR, '1.0.0', 'run.sock'));
+      expect(manager.socketPath('1.0.0')).toMatch(/^[/\\].*[/\\]1\.0\.0[/\\]run-\d+-[0-9a-f]{8}\.sock$/);
+      expect(manager.socketPath('1.0.0')).not.toBe(manager.socketPath('1.0.0'));
     });
 
     it('falls back to a short socket path when default path is too long', () => {
       const longStorageDir = join(TEST_STORAGE_DIR, 'a'.repeat(120), 'b'.repeat(120));
       const manager = new CheckpointManager({ storageDir: longStorageDir });
-      const defaultPath = join(longStorageDir, '1.0.0', 'run.sock');
       const socketPath = manager.socketPath('1.0.0');
 
-      if (process.platform === 'win32') {
-        expect(socketPath).toBe(defaultPath);
-        return;
-      }
-
-      expect(socketPath).not.toBe(defaultPath);
+      expect(socketPath).not.toContain(longStorageDir);
       expect(Buffer.byteLength(socketPath, 'utf8')).toBeLessThanOrEqual(103);
-      expect(socketPath.endsWith('.sock')).toBe(true);
+      expect(socketPath).toMatch(/vector-[0-9a-f]{16}-\d+-[0-9a-f]{8}\.sock$/);
     });
   });
 

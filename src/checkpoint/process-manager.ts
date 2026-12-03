@@ -1,12 +1,17 @@
 import { randomUUID } from 'node:crypto';
-import { existsSync, promises as fs, unlinkSync } from 'node:fs';
-import { dirname, join } from 'node:path';
+import { existsSync, promises as fs, readdirSync, statSync, unlinkSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { logger } from '../utils/logger';
 import { CheckpointArtifactMaterializer } from './artifacts/materializer';
 import { monitorCheckpointStdout } from './ipc';
-import { resolveCheckpointSocketPath } from './socket-path';
+import { createCheckpointSpawnId, resolveCheckpointSocketPath } from './socket-path';
 import type { CheckpointManifest } from './types';
 import { assertValidCheckpointVersion, isSafeCheckpointEntrypoint } from './version';
+
+function toAbsolute(dir: string): string {
+  return isAbsolute(dir) ? dir : resolve(dir);
+}
 
 export interface SpawnedCheckpoint {
   version: string;
@@ -21,6 +26,9 @@ const DEFAULT_READY_TIMEOUT_MS = 10_000;
 const DEFAULT_IDLE_TIMEOUT_MS = 10 * 60 * 1000;
 const STOP_TIMEOUT_MS = 5_000;
 
+const STALE_RUN_SOCKET = /^run-(\d+)-[0-9a-f]{8}\.sock$/;
+const STALE_ROOT_SOCKET = /^vector-(?:[a-z0-9-]+-)?[0-9a-f]{16}-(\d+)-[0-9a-f]{8}\.sock$/;
+
 export interface CheckpointProcessManagerOptions {
   readyTimeoutMs?: number;
   idleTimeoutMs?: number;
@@ -29,10 +37,13 @@ export interface CheckpointProcessManagerOptions {
 export class CheckpointProcessManager {
   private running: Map<string, SpawnedCheckpoint> = new Map();
   private pending: Map<string, Promise<SpawnedCheckpoint>> = new Map();
+  private stopping: Map<string, Promise<void>> = new Map();
+  private closed = false;
   private readyTimeoutMs: number;
   private idleTimeoutMs: number;
   private idleTimers: Map<string, ReturnType<typeof setTimeout>> = new Map();
   private lastUsedAt: Map<string, number> = new Map();
+  private inFlight: Map<string, number> = new Map();
   private stoppedPids: Set<number> = new Set();
   private materializer: CheckpointArtifactMaterializer;
   private bundleIntegrityCache = new Map<string, { size: number; mtimeMs: number; hash: string }>();
@@ -47,9 +58,14 @@ export class CheckpointProcessManager {
     }
 
     this.materializer = new CheckpointArtifactMaterializer();
+    this.sweepStaleSocketRoots();
   }
 
   async spawn(manifest: CheckpointManifest, storageDir: string): Promise<SpawnedCheckpoint> {
+    if (this.closed) {
+      throw new Error(`CheckpointProcessManager is closed; cannot spawn version ${manifest.version}`);
+    }
+
     // Return already-running checkpoint
     if (this.running.has(manifest.version)) {
       return this.running.get(manifest.version)!;
@@ -67,7 +83,9 @@ export class CheckpointProcessManager {
       const result = await promise;
       return result;
     } finally {
-      this.pending.delete(manifest.version);
+      if (this.pending.get(manifest.version) === promise) {
+        this.pending.delete(manifest.version);
+      }
     }
   }
 
@@ -78,9 +96,16 @@ export class CheckpointProcessManager {
       throw new Error(`Invalid checkpoint entrypoint for ${manifest.version}: ${JSON.stringify(manifest.entrypoint)}`);
     }
 
+    // Serialize with an in-progress stop of the same version (CKPT-06/13a).
+    const stopping = this.stopping.get(manifest.version);
+    if (stopping) {
+      await stopping.catch(() => {});
+    }
+
     const versionDir = join(storageDir, manifest.version);
     const bundlePath = join(versionDir, manifest.entrypoint);
-    const socketPath = resolveCheckpointSocketPath(storageDir, manifest.version);
+    const spawnId = createCheckpointSpawnId();
+    const socketPath = resolveCheckpointSocketPath(storageDir, manifest.version, spawnId);
 
     if (!existsSync(bundlePath)) {
       throw new Error(`Checkpoint bundle not found: ${bundlePath}`);
@@ -94,17 +119,22 @@ export class CheckpointProcessManager {
     // Ensure socket parent exists when fallback roots are used.
     await fs.mkdir(dirname(socketPath), { recursive: true });
 
-    // Clean up stale socket file if it exists
-    this.tryUnlinkSocket(socketPath);
+    // Remove sockets left behind by dead processes in our own directories.
+    // Never touches live paths of other processes (unique spawnId per spawn).
+    this.sweepStaleSockets(versionDir);
+    this.sweepStaleSockets(dirname(socketPath));
 
     const readyNonce = randomUUID();
-    const proc = Bun.spawn(['bun', 'run', bundlePath], {
+    // `stdin: 'pipe'` lets the child detect parent death via stdin EOF (CKPT-13b);
+    // `process.execPath` avoids PATH lookups for the `bun` binary (CKPT-26).
+    const proc = Bun.spawn([process.execPath, 'run', bundlePath], {
       env: {
         ...process.env,
         VECTOR_CHECKPOINT_SOCKET: socketPath,
         VECTOR_CHECKPOINT_VERSION: manifest.version,
         VECTOR_CHECKPOINT_READY_NONCE: readyNonce,
       },
+      stdin: 'pipe',
       stdout: 'pipe',
       stderr: 'inherit',
     });
@@ -128,6 +158,11 @@ export class CheckpointProcessManager {
       throw err;
     }
 
+    if (this.closed) {
+      await this.terminate(proc, socketPath);
+      throw new Error(`CheckpointProcessManager is closed; aborted spawn of version ${manifest.version}`);
+    }
+
     const spawned: SpawnedCheckpoint = {
       version: manifest.version,
       socketPath,
@@ -147,6 +182,7 @@ export class CheckpointProcessManager {
         this.running.delete(manifest.version);
         this.clearIdleTimer(manifest.version);
         this.lastUsedAt.delete(manifest.version);
+        this.inFlight.delete(manifest.version);
         this.tryUnlinkSocket(socketPath);
         logger.error(`[CheckpointProcessManager] Checkpoint ${manifest.version} exited with code ${code}`);
       }
@@ -163,6 +199,7 @@ export class CheckpointProcessManager {
     this.running.delete(version);
     this.clearIdleTimer(version);
     this.lastUsedAt.delete(version);
+    this.inFlight.delete(version);
     this.tryUnlinkSocket(entry.socketPath);
   }
 
@@ -173,19 +210,61 @@ export class CheckpointProcessManager {
     this.lastUsedAt.set(version, Date.now());
   }
 
+  /**
+   * Count a request as in-flight so `handleIdleCheck` defers the idle stop
+   * until the response body fully drains (CKPT-18).
+   */
+  acquire(version: string): void {
+    if (!this.running.has(version)) {
+      return;
+    }
+    this.inFlight.set(version, (this.inFlight.get(version) ?? 0) + 1);
+    this.markUsed(version);
+  }
+
+  release(version: string): void {
+    const next = (this.inFlight.get(version) ?? 1) - 1;
+    if (next > 0) {
+      this.inFlight.set(version, next);
+    } else {
+      this.inFlight.delete(version);
+    }
+  }
+
   async stop(version: string): Promise<void> {
+    const inProgress = this.stopping.get(version);
+    if (inProgress) {
+      await inProgress.catch(() => {});
+      return;
+    }
+
     const snap = this.running.get(version);
     if (!snap) return;
 
     this.running.delete(version);
     this.clearIdleTimer(version);
     this.lastUsedAt.delete(version);
+    this.inFlight.delete(version);
     this.stoppedPids.add(snap.pid);
 
-    await this.terminate(snap.process, snap.socketPath);
+    const promise = this.terminate(snap.process, snap.socketPath);
+    this.stopping.set(version, promise);
+    try {
+      await promise;
+    } finally {
+      if (this.stopping.get(version) === promise) {
+        this.stopping.delete(version);
+      }
+    }
   }
 
   async stopAll(): Promise<void> {
+    this.closed = true;
+
+    // Never leave a child that appeared after stopAll started (CKPT-13a):
+    // await in-flight spawns (doSpawn self-terminates when closed) first.
+    await Promise.allSettled(this.pending.values());
+
     const versions = [...this.running.keys()];
     for (const version of versions) {
       await this.stop(version);
@@ -276,6 +355,12 @@ export class CheckpointProcessManager {
       return;
     }
 
+    // Drain in-flight streams/uploads before stopping (CKPT-18).
+    if ((this.inFlight.get(version) ?? 0) > 0) {
+      this.scheduleIdleCheck(version, this.idleTimeoutMs);
+      return;
+    }
+
     const lastUsedAt = this.lastUsedAt.get(version) ?? 0;
     const idleForMs = Date.now() - lastUsedAt;
     const remainingMs = this.idleTimeoutMs - idleForMs;
@@ -308,6 +393,70 @@ export class CheckpointProcessManager {
       }
     } catch {
       // Ignore cleanup failures
+    }
+  }
+
+  private sweepStaleSocketRoots(): void {
+    const override = process.env.VECTOR_CHECKPOINT_SOCKET_DIR?.trim();
+    const xdgRuntimeDir = process.env.XDG_RUNTIME_DIR?.trim();
+    const uid = typeof process.getuid === 'function' ? process.getuid() : undefined;
+    const roots = [
+      ...(override ? [toAbsolute(override)] : []),
+      ...(xdgRuntimeDir && isAbsolute(xdgRuntimeDir) ? [join(toAbsolute(xdgRuntimeDir), 'vector')] : []),
+      join(toAbsolute(tmpdir().replace(/\/+$/, '')), uid === undefined ? 'vector' : `vector-${uid}`),
+    ];
+    for (const root of roots) {
+      this.sweepStaleSockets(root);
+    }
+  }
+
+  /**
+   * Remove `run-<pid>-*.sock` / `vector-*-<pid>-*.sock` whose `<pid>` no longer
+   * exists, but only inside directories owned by the current user.
+   */
+  private sweepStaleSockets(dir: string): void {
+    let dirStat;
+    try {
+      dirStat = statSync(dir);
+    } catch {
+      return;
+    }
+
+    // On platforms without getuid (win32), a missing parent directory could
+    // mean EACCES on the real one; skip rather than sweep speculatively.
+    if (!existsSync(dir)) {
+      return;
+    }
+
+    if (typeof process.getuid === 'function' && dirStat.uid !== process.getuid()) {
+      return;
+    }
+
+    let entries: string[];
+    try {
+      entries = readdirSync(dir);
+    } catch {
+      return;
+    }
+
+    for (const entry of entries) {
+      const match = STALE_RUN_SOCKET.exec(entry) ?? STALE_ROOT_SOCKET.exec(entry);
+      if (!match) {
+        continue;
+      }
+
+      const pid = Number(match[1]);
+      if (!Number.isSafeInteger(pid) || pid <= 0) {
+        continue;
+      }
+
+      try {
+        process.kill(pid, 0);
+      } catch (err) {
+        if ((err as NodeJS.ErrnoException).code === 'ESRCH') {
+          this.tryUnlinkSocket(join(dir, entry));
+        }
+      }
     }
   }
 

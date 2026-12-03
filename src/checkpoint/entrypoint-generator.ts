@@ -155,6 +155,35 @@ if (readyNonce) {
 } else {
   process.stdout.write('READY\\n');
 }
+
+// Lifecycle (VEC-20): graceful SIGTERM stop, parent-death via stdin EOF
+// (parent's \`stdin: 'pipe'\` closes on kill -9), and a 1 s ppid poll fallback.
+// Legacy bundles that lack these handlers cannot be fixed post-publish.
+const shutdown = async () => {
+  try {
+    await server.stop();
+  } catch {}
+  process.exit(0);
+};
+process.on('SIGTERM', () => {
+  void shutdown();
+});
+void (async () => {
+  try {
+    const stdinReader = Bun.stdin.stream().getReader();
+    for (;;) {
+      const { done } = await stdinReader.read();
+      if (done) break;
+    }
+  } catch {}
+  await shutdown();
+})();
+const initialPpid = process.ppid;
+setInterval(() => {
+  if (process.ppid !== initialPpid) {
+    void shutdown();
+  }
+}, 1000).unref();
 `;
   }
 

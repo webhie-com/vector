@@ -62,15 +62,17 @@ export class CheckpointPackager {
 
     const tarArgs = this.codec === 'gzip' ? ['-czf', archivePath] : ['-cf', archivePath];
     const proc = Bun.spawn(['tar', ...tarArgs, '-C', versionDir, ...relFiles], {
-      stdout: 'pipe',
+      stdout: 'ignore',
       stderr: 'pipe',
     });
-    const exitCode = await proc.exited;
+
+    // Drain stderr concurrently with `exited` so a chatty tar never blocks on
+    // a full pipe buffer before exiting.
+    const [stderr, exitCode] = await Promise.all([new Response(proc.stderr).text(), proc.exited]);
     if (exitCode === 0) {
       return;
     }
 
-    const stderr = await new Response(proc.stderr).text();
     throw new Error(`Failed to package checkpoint archive with tar (exit ${exitCode}): ${stderr.trim()}`);
   }
 

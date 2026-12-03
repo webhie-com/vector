@@ -90,6 +90,9 @@ describe.skipIf(!existsSync(DIST_CLI))('checkpoint publish contract (extracted t
     const socketPath = join(storageDir, version, 'run.sock');
     const child = Bun.spawn(['bun', 'run', bundlePath], {
       env: { ...process.env, VECTOR_CHECKPOINT_SOCKET: socketPath },
+      // VEC-20 children treat stdin EOF as parent death; a direct-spawn test
+      // runner must hold the pipe open like CheckpointProcessManager does.
+      stdin: 'pipe',
       stdout: 'pipe',
       stderr: 'inherit',
     });

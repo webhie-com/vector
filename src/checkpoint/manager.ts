@@ -4,7 +4,7 @@ import { CheckpointPackager } from './artifacts/packager';
 import { AssetStore } from './asset-store';
 import { CheckpointBundler } from './bundler';
 import { CheckpointEntrypointGenerator } from './entrypoint-generator';
-import { resolveCheckpointSocketPath } from './socket-path';
+import { createCheckpointSpawnId, resolveCheckpointSocketPath } from './socket-path';
 import type { ActivePointer, CheckpointConfig, CheckpointManifest, CheckpointPublishOptions } from './types';
 import { CHECKPOINT_FORMAT_VERSION } from './types';
 import { assertValidCheckpointVersion, isSafeCheckpointEntrypoint } from './version';
@@ -44,8 +44,13 @@ export class CheckpointManager {
     return join(this.storageDir, version);
   }
 
+  /**
+   * Informational default socket path (fresh spawnId per call). The actual
+   * socket a child binds is the per-spawn `VECTOR_CHECKPOINT_SOCKET` env value
+   * set by `CheckpointProcessManager` — that is the source of truth.
+   */
   socketPath(version: string): string {
-    return resolveCheckpointSocketPath(this.storageDir, version);
+    return resolveCheckpointSocketPath(this.storageDir, version, createCheckpointSpawnId());
   }
 
   async ensureStorageDir(): Promise<void> {
