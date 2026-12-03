@@ -4,7 +4,9 @@ import { type NormalizedOpenAPIConfig, OpenAPIEndpoints, type OpenAPIRouteSource
 import type { BunRouteTable, DefaultVectorTypes, VectorConfig, VectorTypes } from '../types';
 import { cors } from '../utils/cors';
 import { logger } from '../utils/logger';
+import { parseUrl } from '../utils/url-parse';
 import { applyCors, buildStaticCorsEntries, type CorsRuntimeState, normalizeCorsOptions } from './cors-runtime';
+import type { RequestRoutingInfo } from './request-input';
 import type { VectorRouter } from './router';
 
 const DEFAULT_PORT = 3000;
@@ -102,8 +104,8 @@ export class VectorServer<TTypes extends VectorTypes = DefaultVectorTypes> {
     return applyCors(response, request, this.corsState);
   }
 
-  private tryHandleOpenAPIRequest(request: Request): Response | null {
-    return this.openapi.tryHandleOpenAPIRequest(request);
+  private tryHandleOpenAPIRequest(request: Request, pathname?: string): Response | null {
+    return this.openapi.tryHandleOpenAPIRequest(request, pathname);
   }
 
   private validateReservedOpenAPIPaths(): void {
@@ -123,14 +125,25 @@ export class VectorServer<TTypes extends VectorTypes = DefaultVectorTypes> {
           return this.corsHandler.preflight(request);
         }
 
+        // VEC-16: parse the URL once per fall-through request and share it with OpenAPI
+        // routing and the JS router (which passes it on to the wrapped handler and cache key).
+        let routing: RequestRoutingInfo | undefined;
+        try {
+          const url = parseUrl(request.url);
+          routing = { pathname: url.pathname, search: url.search };
+        } catch {
+          // Malformed URL: `router.handle()` still returns its 400 and OpenAPI re-parses.
+          routing = undefined;
+        }
+
         // Handle built-in docs endpoints for requests that fell through the Bun route table.
-        const openapiResponse = this.tryHandleOpenAPIRequest(request);
+        const openapiResponse = this.tryHandleOpenAPIRequest(request, routing?.pathname);
         if (openapiResponse) {
           return this.applyCors(openapiResponse, request);
         }
 
         // Route through Vector router (includes middleware/auth/validation + CORS).
-        return await this.router.handle(request);
+        return await this.router.handle(request, routing);
       } catch (error) {
         logger.error('Server error:', error);
         return this.applyCors(new Response('Internal Server Error', { status: 500 }), request);

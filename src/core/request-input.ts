@@ -9,6 +9,18 @@ export interface RequestInputs {
 }
 
 /**
+ * Internal per-request routing info (VEC-16): `appFetch` parses the URL once and hands
+ * `pathname`/`search` (and the matched regex `groups`) to `handle()` and the wrapped
+ * handler as an optional second argument, so no stage re-parses. Handlers stored in
+ * Bun's native table still receive `(request)` alone.
+ */
+export interface RequestRoutingInfo {
+  pathname: string;
+  search: string;
+  groups?: Record<string, string>;
+}
+
+/**
  * Extras Bun's native router attaches to a `Request` it routed (`request.params`,
  * `request.query`, `request.cookies`); read through this typed interface instead of
  * casting the request to `any`.
@@ -47,6 +59,23 @@ export function hasNativeParams(request: Request): boolean {
   return false;
 }
 
+/** Decodes named regex groups like Bun's native router does, so a param has the same value however it was routed. */
+export function decodeFallbackParams(groups: Record<string, string | undefined>): Record<string, string> {
+  // Decode like Bun's native router does, so a param has the same value however it was routed.
+  const params: Record<string, string> = {};
+  for (const [key, value] of Object.entries(groups)) {
+    if (value === undefined) {
+      continue;
+    }
+    try {
+      params[key] = decodeURIComponent(value);
+    } catch {
+      params[key] = value;
+    }
+  }
+  return params;
+}
+
 export function resolveFallbackParams(
   pathname: string,
   routeMatcher: RegExp | null
@@ -60,19 +89,7 @@ export function resolveFallbackParams(
     return undefined;
   }
 
-  // Decode like Bun's native router does, so a param has the same value however it was routed.
-  const params: Record<string, string> = {};
-  for (const [key, value] of Object.entries(matched.groups)) {
-    if (value === undefined) {
-      continue;
-    }
-    try {
-      params[key] = decodeURIComponent(value);
-    } catch {
-      params[key] = value;
-    }
-  }
-  return params;
+  return decodeFallbackParams(matched.groups);
 }
 
 export function getRequestParams(request: Request, fallbackParams?: Record<string, string>): Record<string, string> {
