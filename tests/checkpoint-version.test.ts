@@ -41,6 +41,8 @@ describe('assertValidCheckpointVersion', () => {
 describe('CLI version rejection', () => {
   const STORAGE_DIR = join(process.cwd(), '.vector/test-version-cli');
 
+  // Cold `bun run src/cli/index.ts` startup can exceed the default test
+  // timeout under parallel CI load.
   it('publish --version ../x exits 1 with a usage error and creates no directory', async () => {
     if (existsSync(STORAGE_DIR)) {
       await Bun.$`rm -rf ${STORAGE_DIR}`.quiet();
@@ -60,7 +62,7 @@ describe('CLI version rejection', () => {
     expect(stderr).toContain('Error: invalid --version');
     expect(stderr).toContain('Usage: vector checkpoint publish');
     expect(existsSync(STORAGE_DIR)).toBe(false);
-  });
+  }, 30_000);
 
   it('remove ../x exits 1 with a usage error', async () => {
     const proc = Bun.spawn(
@@ -76,7 +78,7 @@ describe('CLI version rejection', () => {
     expect(exitCode).toBe(1);
     expect(stderr).toContain('Error: invalid version');
     expect(stderr).toContain('Usage: vector checkpoint remove');
-  });
+  }, 30_000);
 
   it('rollback ../x exits 1 with a usage error', async () => {
     const proc = Bun.spawn(
@@ -92,5 +94,5 @@ describe('CLI version rejection', () => {
     expect(exitCode).toBe(1);
     expect(stderr).toContain('Error: invalid version');
     expect(stderr).toContain('Usage: vector checkpoint rollback');
-  });
+  }, 30_000);
 });

@@ -7,7 +7,9 @@ import { promisify } from 'node:util';
 
 const REPO_ROOT = join(import.meta.dir, '..');
 const RELOAD_DEADLINE_MS = 5000;
-const STARTUP_DEADLINE_MS = 15000;
+// Shared CI runners (and busy dev boxes) can starve the supervisor's first
+// boot past 15 s; the 120 s test-level budget already bounds the suite.
+const STARTUP_DEADLINE_MS = 45000;
 const RELOADS = 20;
 const RSS_GROWTH_BUDGET_KB = 30 * 1024;
 
@@ -178,7 +180,12 @@ describe('vector dev reloads (supervisor + child)', () => {
 
     const baseUrl = `http://localhost:${port}/index`;
     const supervisorOutput: string[] = [];
-    const drain = (stream: ReadableStream<Uint8Array>) => {
+    const drain = (stream: ReadableStream<Uint8Array> | null) => {
+      // `detached` spawns can occasionally hand back a null handle under load;
+      // startup is asserted via HTTP, so output draining stays best-effort.
+      if (!stream) {
+        return;
+      }
       const reader = stream.getReader();
       void (async () => {
         for (;;) {
