@@ -333,23 +333,25 @@ describe('VectorServer port binding', () => {
     Vector.resetInstance();
   });
 
+  // 'localhost' is dual-stack: on runners where it resolves to ::1 first, the two binds can land
+  // in different address families and never collide. Pin both servers to one IPv4 family.
   it('fails with "Port N is already in use" when a second server binds the same port', async () => {
-    const first = new VectorServer(createRouter(), { port: 0 });
+    const first = new VectorServer(createRouter(), { port: 0, hostname: '127.0.0.1' });
     const bunServer = await first.start();
     const port = bunServer.port;
 
-    const second = new VectorServer(createRouter(), { port });
+    const second = new VectorServer(createRouter(), { port, hostname: '127.0.0.1' });
     await expect(second.start()).rejects.toThrow(`Port ${port} is already in use`);
 
     first.stop();
   });
 
   it('starts two servers on the same port when both set reusePort: true', async () => {
-    const first = new VectorServer(createRouter(), { port: 0, reusePort: true });
+    const first = new VectorServer(createRouter(), { port: 0, hostname: '127.0.0.1', reusePort: true });
     const bunServer = await first.start();
     const port = bunServer.port;
 
-    const second = new VectorServer(createRouter(), { port, reusePort: true });
+    const second = new VectorServer(createRouter(), { port, hostname: '127.0.0.1', reusePort: true });
     await expect(second.start()).resolves.toBeDefined();
 
     second.stop();
