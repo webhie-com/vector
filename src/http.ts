@@ -1,9 +1,11 @@
 import { CONTENT_TYPES, HTTP_STATUS } from './constants';
+import { VectorRequestContext } from './core/context';
 import { getVectorInstance } from './core/vector';
 import type {
   CacheOptions,
   DefaultVectorTypes,
   GetAuthType,
+  GetMetadataType,
   InferRouteInputFromSchemaDefinition,
   RouteAuthOption,
   RouteSchemaDefinition,
@@ -454,13 +456,11 @@ export function api<TTypes extends VectorTypes = DefaultVectorTypes, TValidatedI
     } catch {
       query = {};
     }
-    const ctx = {
-      request: req,
-      metadata: {} as any,
-      params: {} as any,
-      query: query as any,
-      cookies: parseCookies(request.headers.get('cookie')) as any,
-    } as VectorContext<TTypes, TValidatedInput>;
+    const ctx = new VectorRequestContext<TTypes, TValidatedInput>(req, {
+      metadata: {} as GetMetadataType<TTypes>,
+      query,
+      cookies: parseCookies(request.headers.get('cookie')),
+    });
 
     if (!expose) {
       return APIError.forbidden('Forbidden');
@@ -472,11 +472,7 @@ export function api<TTypes extends VectorTypes = DefaultVectorTypes, TValidatedI
       }
 
       if (!rawRequest && req.method !== 'GET' && req.method !== 'HEAD') {
-        setContextField(
-          ctx as unknown as Record<string, unknown>,
-          'content',
-          await parseBody(req as unknown as Request, { mode: 'content', bodyLimit, responseContentType })
-        );
+        ctx.setContent(await parseBody(req as unknown as Request, { mode: 'content', bodyLimit, responseContentType }));
       }
 
       const result = await fn(ctx);
@@ -489,31 +485,6 @@ export function api<TTypes extends VectorTypes = DefaultVectorTypes, TValidatedI
       return APIError.internalServerError(String(err), responseContentType);
     }
   };
-}
-
-function setContextField(target: Record<string, unknown>, key: string, value: unknown): void {
-  const ownDescriptor = Object.getOwnPropertyDescriptor(target as object, key);
-  if (ownDescriptor && ownDescriptor.writable === false && typeof ownDescriptor.set !== 'function') {
-    return;
-  }
-
-  try {
-    target[key] = value;
-    return;
-  } catch {
-    // Fall back to defining an own property when inherited Request fields are readonly accessors.
-  }
-
-  try {
-    Object.defineProperty(target, key, {
-      value,
-      writable: true,
-      configurable: true,
-      enumerable: true,
-    });
-  } catch {
-    // Ignore when target is non-extensible.
-  }
 }
 
 export default ApiResponse;

@@ -1,7 +1,7 @@
 import type { CheckpointGateway } from '../checkpoint/gateway';
 import { isValidCheckpointVersion } from '../checkpoint/version';
-import { type DefaultVectorTypes, type VectorContext, type VectorTypes } from '../types';
-import { hasOwnContextField } from './request-input';
+import { type DefaultVectorTypes, type VectorTypes } from '../types';
+import type { VectorRequestContext } from './context';
 
 /**
  * Checkpoint glue between the router and the `CheckpointGateway`: the requested version,
@@ -10,22 +10,29 @@ import { hasOwnContextField } from './request-input';
  * so they are called directly.
  */
 
+/**
+ * VEC-64: reads the fixed-layout class fields directly (allow-list from VEC-44:
+ * `metadata`, `state`, `content`, `validatedInput`, `authUser`); `undefined`,
+ * function and symbol values stay off the wire.
+ */
 export function buildCheckpointContextPayload<TTypes extends VectorTypes = DefaultVectorTypes>(
-  context: VectorContext<TTypes>
+  context: VectorRequestContext<TTypes>
 ): Record<string, unknown> {
   const payload: Record<string, unknown> = {};
-  const allowedKeys = ['metadata', 'state', 'content', 'validatedInput', 'authUser'] as const;
-  for (const key of allowedKeys) {
-    if (!hasOwnContextField(context, key)) {
-      continue;
-    }
+  const { metadata, state, content, validatedInput, authUser } = context;
 
-    const value = (context as Record<string, unknown>)[key];
-    if (typeof value === 'function' || typeof value === 'symbol' || value === undefined) {
-      continue;
+  for (const [key, value] of [
+    ['metadata', metadata],
+    ['state', state],
+    ['content', content],
+    ['validatedInput', validatedInput],
+    ['authUser', authUser],
+  ] as const) {
+    if (value !== undefined && typeof value !== 'function' && typeof value !== 'symbol') {
+      payload[key] = value;
     }
-    payload[key] = value;
   }
+
   return payload;
 }
 

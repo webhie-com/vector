@@ -1,5 +1,6 @@
-import { type DefaultVectorTypes, type VectorContext, type VectorTypes } from '../types';
+import { type DefaultVectorTypes, type VectorTypes } from '../types';
 import { parseBody, parseCookies, parseQuery } from '../utils/request-input';
+import type { VectorRequestContext } from './context';
 
 export interface RequestInputs {
   params: Record<string, string>;
@@ -23,18 +24,6 @@ export interface BunRequestExtras {
  * accessors and body parsing for the context. Shared header/query parsers live in
  * `src/utils/request-input.ts` (B5); this module is the router-side glue only.
  */
-
-export function setContextField<TTypes extends VectorTypes>(
-  context: VectorContext<TTypes>,
-  key: string,
-  value: unknown
-): void {
-  (context as Record<string, unknown>)[key] = value;
-}
-
-export function hasOwnContextField<TTypes extends VectorTypes>(context: VectorContext<TTypes>, key: string): boolean {
-  return Object.prototype.hasOwnProperty.call(context, key);
-}
 
 export function readRequestObjectField(
   request: Request,
@@ -122,7 +111,7 @@ export function getRequestCookies(request: Request): Record<string, string> {
 }
 
 export async function parseRequestBodyForContext<TTypes extends VectorTypes = DefaultVectorTypes>(
-  context: VectorContext<TTypes>,
+  context: VectorRequestContext<TTypes>,
   request: Request,
   checkpointRequested: boolean,
   options: { bodyLimit?: number; responseContentType?: string } = {}
@@ -135,7 +124,7 @@ export async function parseRequestBodyForContext<TTypes extends VectorTypes = De
     responseContentType: options.responseContentType,
   });
 
-  setContextField(context, 'content', parsedContent);
+  context.setContent(parsedContent);
 }
 
 export function isLikelyStreamingBodyRequest(request: Request): boolean {

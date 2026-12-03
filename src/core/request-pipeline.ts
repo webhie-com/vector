@@ -15,13 +15,13 @@ import {
   type GetMetadataType,
   type RouteHandler,
   type RouteOptions,
-  type VectorContext,
   type VectorRequest,
   type VectorTypes,
 } from '../types';
 import { logger } from '../utils/logger';
 import { buildRouteRegex } from '../utils/path';
 import { buildCheckpointContextPayload, getRequestedCheckpointVersion } from './checkpoint-bridge';
+import { VectorRequestContext } from './context';
 import { applyCors, type CorsRuntimeState } from './cors-runtime';
 import { validateInputSchema } from './input-validation';
 import {
@@ -33,7 +33,6 @@ import {
   parseRequestBodyForContext,
   type RequestInputs,
   resolveFallbackParams,
-  setContextField,
 } from './request-input';
 import { buildRouteCacheKey, type RouteCacheDeps } from './route-cache';
 import { errorToResponse, resultToResponse } from './route-response';
@@ -53,18 +52,10 @@ export interface RequestHandlerDeps<TTypes extends VectorTypes = DefaultVectorTy
   routeCacheDeps: RouteCacheDeps<TTypes>;
 }
 
-function cloneMetadata<T>(value: T): T {
-  if (Array.isArray(value)) {
-    return [...value] as unknown as T;
-  }
-
-  if (value && typeof value === 'object') {
-    return { ...(value as Record<string, unknown>) } as unknown as T;
-  }
-
-  return value;
-}
-
+/**
+ * Constructs the fixed-layout `VectorRequestContext` (VEC-64): every framework field is
+ * initialized once in constructor order for GET, POST, auth and validated routes alike.
+ */
 export function createContext<TTypes extends VectorTypes = DefaultVectorTypes>(
   request: VectorRequest<TTypes>,
   options?: {
@@ -73,18 +64,8 @@ export function createContext<TTypes extends VectorTypes = DefaultVectorTypes>(
     query?: Record<string, string | string[]>;
     cookies?: Record<string, string>;
   }
-): VectorContext<TTypes> {
-  const context = {
-    request,
-  } as VectorContext<TTypes>;
-
-  setContextField(context, 'metadata', options?.metadata !== undefined ? cloneMetadata(options.metadata) : {});
-  setContextField(context, 'state', {});
-  setContextField(context, 'params', options?.params ?? {});
-  setContextField(context, 'query', options?.query ?? {});
-  setContextField(context, 'cookies', options?.cookies ?? {});
-
-  return context;
+): VectorRequestContext<TTypes> {
+  return new VectorRequestContext<TTypes>(request, options);
 }
 
 /**
