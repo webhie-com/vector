@@ -5,17 +5,51 @@
 ```bash
 bun vector dev
 bun vector start
+bun vector --help
 ```
 
 ## Command Behavior
 
 `dev` and `start` both run the server from source routes/config:
 
-- Both support `--config`, `--routes`, `--port`, `--host`, and `--cors`.
-- `--cors` only affects `dev`: when the config has no `cors` key, `dev` injects `origin: "*"` with `credentials: false`, while `start` never injects CORS (responses carry no `Access-Control-*` headers). A `cors` value in `vector.config.ts` (including `cors: false`) always wins.
 - `start` sets `NODE_ENV=production`.
-- `dev` enables file watching by default.
-- `start` does not watch files.
+- `dev` enables file watching by default (`-w`/`--watch` defaults to `true`; use `--no-watch` to disable reloads). `start` never watches files, even with `-w`.
+- `dev` without a `cors` entry in `vector.config.ts` injects dev CORS defaults (`origin: "*"` with `credentials: false`); `start` never injects CORS (responses carry no `Access-Control-*` headers).
+
+### Flags
+
+Every option accepted by `parseCliArgs` (`src/cli/option-resolution.ts`):
+
+| Flag            | Short | Type    | Default               | Applies to | Notes                                                        |
+| --------------- | ----- | ------- | --------------------- | ---------- | ------------------------------------------------------------ |
+| `--port <port>` | `-p`  | string  | `3000`                | dev/start  | TCP port for `Bun.serve`                                     |
+| `--host <host>` | `-H`  | string  | `localhost`           | dev/start  | Hostname/interface to bind                                   |
+| `--routes <dir>`| `-r`  | string  | `./routes`            | dev/start  | Route discovery directory                                    |
+| `--config <path>`| `-c` | string  | auto-discovered config | dev/start | Path to `vector.config.ts`                                   |
+| `--watch`       | `-w`  | boolean | `true`                | dev        | `--no-watch` disables the dev supervisor; `start` never watches |
+| `--cors`        | —     | boolean | (none; see below)     | dev/start  | Dev injects `origin: "*"` defaults only when config omits `cors` |
+| `--no-cors`     | —     | boolean | —                     | dev/start  | Disables CORS, overriding any `cors` entry in the config file |
+| `--help`        | `-h`  | boolean | `false`               | all        | Print usage and exit `0`                                     |
+| `--version`     | `-v`  | boolean | `false`               | all        | Print the installed version and exit                         |
+
+Note: `-h` means `--help` (breaking change from older releases where `-h` meant `--host`). Use `-H` for the host; passing `-h <value>` exits with `2` and a hint.
+
+### Option Precedence
+
+Resolution order is **CLI flag > config file > built-in default** (`src/cli/option-resolution.ts`). A flag counts as explicit when it appears on the command line in any form: `-p8080`, `-p 8080` and `--port=8080` all override a `port` set in `vector.config.ts`.
+
+### Disabling CORS
+
+Two methods work today:
+
+- `vector dev --no-cors` or `vector start --no-cors`: an explicit CLI decision that wins over any `cors` entry in the config file; responses carry no `Access-Control-*` headers.
+- `cors: false` in `vector.config.ts`: preserved by the config loader (`VectorConfig.cors` accepts `CorsOptions | false`). Note `--no-cors` still overrides a config `cors` object.
+
+`vector start` without any `cors` config never injects CORS; only `dev` applies the `origin: "*"` fallback.
+
+### Examples Import Note
+
+Bundled `examples/routes/*.ts` import `'../../src/index'` (for example `examples/routes/health.ts`) so they run in-repo without publishing. When copying an example into your own app, replace `'../../src/index'` with `'vector-framework'`.
 
 Graceful shutdown:
 

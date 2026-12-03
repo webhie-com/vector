@@ -1,0 +1,326 @@
+import {
+  type BunMethodMap,
+  type BunRouteTable,
+  type DefaultVectorTypes,
+  type RouteOptions,
+  type VectorTypes,
+} from '../types';
+import { buildRouteRegex } from '../utils/path';
+import { routeSpecificityScore, selectNativePaths } from './native-routes';
+import type { RequestRoutingInfo } from './request-input';
+
+export interface RegisteredRouteDefinition<TTypes extends VectorTypes = DefaultVectorTypes> {
+  method: string;
+  path: string;
+  options: RouteOptions<TTypes>;
+}
+
+interface RouteMatcher {
+  path: string;
+  regex: RegExp;
+  specificity: number;
+}
+
+/** Wrapped handlers accept the internal routing info as an optional second argument. */
+type RoutingAwareHandler = (request: Request, routing?: RequestRoutingInfo) => Response | Promise<Response>;
+
+/** Same comparator as the flat sort: specificity descending, then deterministic path order. */
+function compareRouteMatchers(a: RouteMatcher, b: RouteMatcher): number {
+  if (a.specificity !== b.specificity) {
+    return b.specificity - a.specificity;
+  }
+  // Deterministic code-point order (localeCompare depends on the ICU locale).
+  return a.path < b.path ? -1 : a.path > b.path ? 1 : 0;
+}
+
+/**
+ * Normalized segment count used by `buildRouteRegex` (`/a//b` and `/a/b/` are both 2, `/` is 0):
+ * counts non-empty `/`-separated segments without allocating (`charCodeAt(47)` is `/`).
+ */
+function normalizedSegmentCount(path: string): number {
+  let count = 0;
+  let inSegment = false;
+  for (let i = 0; i < path.length; i += 1) {
+    if (path.charCodeAt(i) === 47) {
+      inSegment = false;
+    } else if (!inSegment) {
+      inSegment = true;
+      count += 1;
+    }
+  }
+  return count;
+}
+
+/** True when the regex can match pathnames with a different segment count (`*` or `:x+`). */
+function isMultiSegmentMatcher(regex: RegExp): boolean {
+  const source = regex.source;
+  // `RegExp.prototype.source` escapes `/` as `\/`, so check both spellings.
+  return source.includes('(/.*)?') || source.includes('(\\/.*)?') || source.includes('[\\s\\S]+');
+}
+
+/**
+ * The route table: method maps per path, static `Response` entries and the flat,
+ * specificity-sorted matcher list. Owns registration mutations (add/remove/sort) and the
+ * path → handler lookup used by `VectorRouter.handle()` and `getNativeRoutes()`.
+ */
+export class RouteTable {
+  private entries: BunRouteTable = Object.create(null) as BunRouteTable;
+  private matchers: RouteMatcher[] = [];
+  // VEC-16 index (separate from the flat `matchers` list tests read): matchers whose regex
+  // matches exactly one segment count, bucketed by that count, plus one bucket for
+  // wildcard/greedy (`*`, `:x+`) matchers that can span segment counts.
+  private matchersBySegmentCount = new Map<number, RouteMatcher[]>();
+  private multiSegmentMatchers: RouteMatcher[] = [];
+  // Handlers built by wrapHandler always resolve to a Response, so Bun may call them directly.
+  // Legacy route entries can resolve to nothing to fall through, which only the JS router supports.
+  private nativeEligibleHandlers = new WeakSet<object>();
+
+  /** The flat, specificity-sorted matcher list (public: tests assert its order via the router). */
+  get routeMatchers(): RouteMatcher[] {
+    return this.matchers;
+  }
+
+  getTable(): BunRouteTable {
+    return this.entries;
+  }
+
+  getOrCreateMethodMap(path: string): BunMethodMap {
+    const existing = this.entries[path];
+    if (existing instanceof Response) {
+      throw new Error(`Cannot register method route for path "${path}" because a static route already exists.`);
+    }
+    if (existing) {
+      return existing as BunMethodMap;
+    }
+
+    const methodMap = Object.create(null) as BunMethodMap;
+    this.entries[path] = methodMap;
+    this.addRouteMatcher(path);
+    return methodMap;
+  }
+
+  addStatic(path: string, response: Response): void {
+    const existing = this.entries[path];
+    if (existing && !(existing instanceof Response)) {
+      throw new Error(`Cannot register static route for path "${path}" because method routes already exist.`);
+    }
+    this.entries[path] = response;
+    this.removeRouteMatcher(path);
+  }
+
+  markNativeEligible(handler: object): void {
+    this.nativeEligibleHandlers.add(handler);
+  }
+
+  clear(): void {
+    this.entries = Object.create(null) as BunRouteTable;
+    this.matchers = [];
+    this.matchersBySegmentCount = new Map();
+    this.multiSegmentMatchers = [];
+  }
+
+  /**
+   * Candidates for `(pathname, method)` in resolution order: the exact-path entry first
+   * (static `Response` clones per request), then specificity-sorted regex matchers.
+   * CORE-23: once the exact-path method map produced a handler, the matcher loop never
+   * re-tests the same path, so a falsy legacy return stays a single pass.
+   * VEC-16: instead of scanning every matcher, only the bucket for the pathname's
+   * normalized segment count and the wildcard/greedy bucket can match; both buckets
+   * preserve the flat sort order, so merging their heads by the same comparator yields
+   * the identical sequence a full linear scan would visit (a same-segment route and a
+   * greedy `:x+` route can tie on specificity, so cross-bucket order is preserved).
+   */
+  *candidates(
+    pathname: string,
+    method: string
+  ): Generator<{ handler: RoutingAwareHandler; groups?: Record<string, string> } | { staticResponse: Response }> {
+    // Fast path: exact route lookup avoids scanning regex matchers for common static/method routes.
+    let triedExactPath = false;
+    const exactPathRoute = this.entries[pathname];
+
+    if (exactPathRoute) {
+      if (exactPathRoute instanceof Response) {
+        // Route table stores a shared Response instance for static routes; clone per request.
+        yield { staticResponse: exactPathRoute.clone() as unknown as Response };
+        return;
+      }
+
+      const exactPathMethodMap = exactPathRoute as BunMethodMap;
+      const handler = exactPathMethodMap[method] ?? (method === 'HEAD' ? exactPathMethodMap['GET'] : undefined);
+
+      if (handler) {
+        triedExactPath = true;
+        yield { handler: handler as unknown as RoutingAwareHandler };
+      }
+    }
+
+    const sameSegmentBucket = this.matchersBySegmentCount.get(normalizedSegmentCount(pathname));
+    const multiSegment = this.multiSegmentMatchers;
+    let bucketIndex = 0;
+    let multiIndex = 0;
+
+    while (true) {
+      const inBucket = sameSegmentBucket !== undefined && bucketIndex < sameSegmentBucket.length;
+      const inMulti = multiIndex < multiSegment.length;
+      if (!inBucket && !inMulti) {
+        return;
+      }
+
+      let matcher: RouteMatcher;
+      if (!inBucket) {
+        matcher = multiSegment[multiIndex++] as RouteMatcher;
+      } else if (!inMulti) {
+        matcher = sameSegmentBucket[bucketIndex++] as RouteMatcher;
+      } else if (
+        compareRouteMatchers(
+          sameSegmentBucket[bucketIndex] as RouteMatcher,
+          multiSegment[multiIndex] as RouteMatcher
+        ) <= 0
+      ) {
+        matcher = sameSegmentBucket[bucketIndex++] as RouteMatcher;
+      } else {
+        matcher = multiSegment[multiIndex++] as RouteMatcher;
+      }
+
+      const path = matcher.path;
+      if (triedExactPath && path === pathname) {
+        continue;
+      }
+      const routeEntry = this.entries[path];
+      if (!routeEntry) continue;
+      // `addStatic` removes the matcher, so a matcher-list path never holds a static Response.
+      const methodMap = routeEntry as BunMethodMap;
+      const handler = methodMap[method] ?? (method === 'HEAD' ? methodMap['GET'] : undefined);
+      if (!handler) {
+        continue;
+      }
+
+      const match = pathname.match(matcher.regex);
+      if (!match) {
+        continue;
+      }
+
+      // VEC-16: hand the named groups to the handler so `resolveFallbackParams` never re-runs the regex.
+      yield {
+        handler: handler as unknown as RoutingAwareHandler,
+        groups: match.groups as Record<string, string> | undefined,
+      };
+    }
+  }
+
+  /**
+   * Methods registered for routes whose regex matches `pathname`, plus the implicit `HEAD`
+   * (when `GET` exists) and `OPTIONS`; `null` when no route matches the path at all (404) or
+   * when `requestMethod` itself was registered and merely returned a falsy value (legacy
+   * fall-through stays 404).
+   */
+  collectAllowedMethods(pathname: string, requestMethod: string): string[] | null {
+    const methods = new Set<string>();
+    for (const matcher of this.matchers) {
+      const routeEntry = this.entries[matcher.path];
+      if (!routeEntry || routeEntry instanceof Response) {
+        continue;
+      }
+      if (matcher.regex.test(pathname)) {
+        for (const method of Object.keys(routeEntry as BunMethodMap)) {
+          methods.add(method);
+        }
+      }
+    }
+
+    if (methods.size === 0) {
+      return null;
+    }
+    if (methods.has(requestMethod) || (requestMethod === 'HEAD' && methods.has('GET'))) {
+      return null;
+    }
+    if (methods.has('GET')) {
+      methods.add('HEAD');
+    }
+    methods.add('OPTIONS');
+
+    return [...methods].sort();
+  }
+
+  /**
+   * The routes to hand to Bun.serve's native router. Requests it does not match natively fall
+   * through to `fetch`, which must call `VectorRouter.handle`; see ./native-routes.ts for why
+   * the selected subset always resolves to the route the JS router would pick.
+   */
+  selectNativeRoutes(options: { corsEnabled: boolean }): BunRouteTable {
+    const nativeRoutes = Object.create(null) as BunRouteTable;
+    const selectedPaths = selectNativePaths(Object.keys(this.entries));
+
+    for (const path of selectedPaths) {
+      const entry = this.entries[path];
+      if (entry instanceof Response) {
+        // The JS router adds CORS headers to static responses; Bun would serve them untouched.
+        if (!options.corsEnabled) {
+          nativeRoutes[path] = entry;
+        }
+        continue;
+      }
+
+      const methods = Object.create(null) as BunMethodMap;
+      for (const [method, handler] of Object.entries(entry as BunMethodMap)) {
+        if (!this.nativeEligibleHandlers.has(handler)) {
+          continue;
+        }
+        // With CORS on, the server answers every OPTIONS request with a preflight first.
+        if (method === 'OPTIONS' && options.corsEnabled) {
+          continue;
+        }
+        methods[method] = handler;
+      }
+
+      if (Object.keys(methods).length > 0) {
+        nativeRoutes[path] = methods;
+      }
+    }
+
+    return nativeRoutes;
+  }
+
+  private addRouteMatcher(path: string): void {
+    if (this.matchers.some((matcher) => matcher.path === path)) {
+      return;
+    }
+
+    this.matchers.push({
+      path,
+      regex: buildRouteRegex(path),
+      specificity: routeSpecificityScore(path),
+    });
+
+    this.matchers.sort(compareRouteMatchers);
+    this.rebuildMatcherIndex();
+  }
+
+  private removeRouteMatcher(path: string): void {
+    this.matchers = this.matchers.filter((matcher) => matcher.path !== path);
+    this.rebuildMatcherIndex();
+  }
+
+  /** Buckets the freshly sorted flat list; each bucket keeps the flat order (it is a subsequence). */
+  private rebuildMatcherIndex(): void {
+    const buckets = new Map<number, RouteMatcher[]>();
+    const multiSegment: RouteMatcher[] = [];
+
+    for (const matcher of this.matchers) {
+      if (isMultiSegmentMatcher(matcher.regex)) {
+        multiSegment.push(matcher);
+        continue;
+      }
+      const count = normalizedSegmentCount(matcher.path);
+      const bucket = buckets.get(count);
+      if (bucket) {
+        bucket.push(matcher);
+      } else {
+        buckets.set(count, [matcher]);
+      }
+    }
+
+    this.matchersBySegmentCount = buckets;
+    this.multiSegmentMatchers = multiSegment;
+  }
+}

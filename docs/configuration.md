@@ -5,6 +5,8 @@ Vector apps are configured with `vector.config.ts` using `VectorConfigSchema`.
 ## Config Schema
 
 ```ts
+import type { VectorContext } from "vector-framework";
+
 interface VectorConfigSchema {
   // Server
   port?: number | string;
@@ -216,10 +218,44 @@ Example precedence:
 - `after` does NOT run for CORS preflight (`OPTIONS` when CORS is enabled): the preflight is a protocol response with no route context (documented decision).
 - Observability tip: `after` now sees denied/short-circuit and `404` requests, so security headers, request logging, and metrics can be centralized there (instrument `before`/`auth` only if you need per-stage detail).
 
+## Redis Cache Adapter
+
+For multi-instance deployments, the optional `vector-framework/cache/redis` subpath exports
+`createRedisCache()` — a `CacheHandler` built on Bun's native `Bun.redis` / `RedisClient` with
+zero npm dependencies. It stores the serializable `CachedResponseEnvelope` as JSON with an
+`EX`/`PX` TTL derived from the route's `ttl`, coalesces concurrent misses for the same key into
+one `factory()` call, and fails open: any Redis error invokes `factory()` and serves the fresh
+response (reported via `onError`) instead of crashing the request. Nothing is stored when the
+factory throws `UncacheableResult` (non-2xx, `Set-Cookie`, `no-store`/`private`).
+
+```ts
+import type { VectorConfigSchema } from 'vector-framework';
+import { createRedisCache } from 'vector-framework/cache/redis';
+
+const config: VectorConfigSchema = {
+  // Reuse an existing client (e.g. Bun.redis)...
+  cache: createRedisCache({ client: Bun.redis, keyPrefix: 'vector:', onError: (error) => console.warn(error) }),
+
+  // ...or let the adapter lazily create one from a URL/options (no connection at import time):
+  // cache: createRedisCache({ url: 'redis://127.0.0.1:6379' }),
+};
+```
+
+The module performs no Redis work at import time, so apps that never import the subpath never
+load it.
+
 ## Example Configuration
 
 ```ts
 import type { VectorConfigSchema } from "vector-framework";
+
+// App-provided placeholders (declare so the snippet type-checks in docs:check).
+declare const redis: {
+  get(key: string): Promise<string | null>;
+  setex(key: string, ttl: number, value: string): Promise<unknown>;
+};
+declare function loadOramaDatastore(): Promise<void>;
+declare function closeOramaDatastore(): Promise<void>;
 
 const config: VectorConfigSchema = {
   // number | string: TCP port for Bun.serve (string is coerced with Number() at runtime)

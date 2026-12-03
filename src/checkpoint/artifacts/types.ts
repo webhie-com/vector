@@ -1,4 +1,4 @@
-import type { CheckpointAssetRecord, CheckpointCompressionCodec } from '../types';
+import type { CheckpointCompressionCodec } from '../types';
 
 export interface CheckpointArtifactStoreOptions {
   assetCodec?: CheckpointCompressionCodec;
@@ -15,10 +15,4 @@ export interface CheckpointArtifactPackageRecord {
   archiveHash: string;
   archiveSize: number;
   codec: CheckpointCompressionCodec;
-}
-
-export interface CheckpointArtifactRepository {
-  writeBlob(record: CheckpointAssetRecord, bytes: Uint8Array): Promise<void>;
-  hasBlob(record: CheckpointAssetRecord): Promise<boolean>;
-  readBlob(record: CheckpointAssetRecord): Promise<Uint8Array>;
 }

@@ -1,17 +1,13 @@
 import { CONTENT_TYPES, HTTP_STATUS } from './constants';
-import { getVectorInstance } from './core/vector';
 import type {
   CacheOptions,
   DefaultVectorTypes,
-  GetAuthType,
   InferRouteInputFromSchemaDefinition,
   RouteAuthOption,
   RouteSchemaDefinition,
   VectorContext,
-  VectorRequest,
   VectorTypes,
 } from './types';
-import { parseBody, parseCookies, parseQuery } from './utils/request-input';
 
 interface ExtendedApiOptions<TSchemaDef extends RouteSchemaDefinition | undefined = RouteSchemaDefinition | undefined>
   extends ApiOptions<TSchemaDef> {
@@ -104,6 +100,34 @@ export interface CreateResponseOptions {
 function isJsonContentType(contentType: string): boolean {
   const mimeType = contentType.split(';', 1)[0] ?? contentType;
   return mimeType.trim().toLowerCase() === CONTENT_TYPES.JSON;
+}
+
+/** Object bodies that `new Response()` can serialize without a `"[object Object]"` coercion. */
+function isBodyInitObject(data: unknown): boolean {
+  return (
+    data instanceof Response ||
+    data instanceof Blob ||
+    data instanceof ArrayBuffer ||
+    ArrayBuffer.isView(data) ||
+    data instanceof FormData ||
+    data instanceof URLSearchParams ||
+    data instanceof ReadableStream
+  );
+}
+
+/**
+ * Guards non-JSON response bodies: a plain object under a content type like `text/plain`
+ * would be coerced to the string `"[object Object]"`, so throw a clear `TypeError` instead.
+ * JSON content types serialize objects normally and are never rejected.
+ */
+export function assertSerializableBody(data: unknown, reason: string, contentType?: string): void {
+  if (contentType !== undefined && isJsonContentType(contentType)) {
+    return;
+  }
+  if (data === null || data === undefined || typeof data !== 'object' || isBodyInitObject(data)) {
+    return;
+  }
+  throw new TypeError(`${reason} received a plain object; return a string, Response, or binary body instead`);
 }
 
 // RFC 6265 token grammar for cookie names.
@@ -205,8 +229,16 @@ function appendSetCookieHeaders(headers: Headers, cookies?: ResponseCookieInput[
 }
 
 const ApiResponse = {
-  success: <T>(data: T, contentType?: string) => createResponse(HTTP_STATUS.OK, data, contentType),
-  created: <T>(data: T, contentType?: string) => createResponse(HTTP_STATUS.CREATED, data, contentType),
+  success: <T>(data: T, contentType?: string) => {
+    const effective = contentType ?? CONTENT_TYPES.JSON;
+    assertSerializableBody(data, `A response with content type "${effective}"`, effective);
+    return createResponse(HTTP_STATUS.OK, data, contentType);
+  },
+  created: <T>(data: T, contentType?: string) => {
+    const effective = contentType ?? CONTENT_TYPES.JSON;
+    assertSerializableBody(data, `A response with content type "${effective}"`, effective);
+    return createResponse(HTTP_STATUS.CREATED, data, contentType);
+  },
 };
 
 function createErrorResponse(code: number, message: string, contentType?: string): Response {
@@ -217,7 +249,10 @@ function createErrorResponse(code: number, message: string, contentType?: string
     timestamp: new Date().toISOString(),
   };
 
-  return createResponse(code, errorBody, contentType);
+  // JSON-serialize only for non-JSON content types so the standard error body survives
+  // a header like `text/plain` without `[object Object]` (JSON path stringifies normally).
+  const effective = contentType ?? CONTENT_TYPES.JSON;
+  return createResponse(code, isJsonContentType(effective) ? errorBody : stringifyData(errorBody), contentType);
 }
 
 export const APIError = {
@@ -361,25 +396,6 @@ export function createResponse(
   });
 }
 
-export const protectedRoute = async <TTypes extends VectorTypes = DefaultVectorTypes>(
-  context: VectorContext<TTypes>,
-  responseContentType?: string
-) => {
-  const vector = getVectorInstance();
-
-  const protectedHandler = vector.getProtectedHandler();
-  if (!protectedHandler) {
-    throw APIError.unauthorized('Authentication not configured', responseContentType);
-  }
-
-  try {
-    const authUser = await protectedHandler(context as any);
-    context.authUser = authUser as GetAuthType<TTypes>;
-  } catch (error) {
-    throw APIError.unauthorized(error instanceof Error ? error.message : 'Authentication failed', responseContentType);
-  }
-};
-
 export interface ApiOptions<TSchemaDef extends RouteSchemaDefinition | undefined = RouteSchemaDefinition | undefined> {
   auth?: RouteAuthOption;
   expose?: boolean;
@@ -392,89 +408,6 @@ export interface ApiOptions<TSchemaDef extends RouteSchemaDefinition | undefined
   responseContentType?: string;
   bodyLimit?: number;
   schema?: TSchemaDef;
-}
-
-export function api<TTypes extends VectorTypes = DefaultVectorTypes, TValidatedInput = undefined>(
-  options: ApiOptions,
-  fn: (context: VectorContext<TTypes, TValidatedInput>) => Promise<unknown> | unknown
-) {
-  const {
-    auth = false,
-    expose = false,
-    rawRequest = false,
-    rawResponse = false,
-    responseContentType = CONTENT_TYPES.JSON,
-    bodyLimit,
-  } = options;
-
-  return async (request: Request) => {
-    const req = request as unknown as VectorRequest<TTypes, TValidatedInput>;
-    let query: Record<string, string | string[]> = {};
-    try {
-      query = parseQuery(new URL(request.url).search);
-    } catch {
-      query = {};
-    }
-    const ctx = {
-      request: req,
-      metadata: {} as any,
-      params: {} as any,
-      query: query as any,
-      cookies: parseCookies(request.headers.get('cookie')) as any,
-    } as VectorContext<TTypes, TValidatedInput>;
-
-    if (!expose) {
-      return APIError.forbidden('Forbidden');
-    }
-
-    try {
-      if (auth) {
-        await protectedRoute(ctx as unknown as VectorContext<TTypes>, responseContentType);
-      }
-
-      if (!rawRequest && req.method !== 'GET' && req.method !== 'HEAD') {
-        setContextField(
-          ctx as unknown as Record<string, unknown>,
-          'content',
-          await parseBody(req as unknown as Request, { mode: 'content', bodyLimit, responseContentType })
-        );
-      }
-
-      const result = await fn(ctx);
-
-      return rawResponse ? result : ApiResponse.success(result, responseContentType);
-    } catch (err: unknown) {
-      if (err instanceof Response) {
-        return err;
-      }
-      return APIError.internalServerError(String(err), responseContentType);
-    }
-  };
-}
-
-function setContextField(target: Record<string, unknown>, key: string, value: unknown): void {
-  const ownDescriptor = Object.getOwnPropertyDescriptor(target as object, key);
-  if (ownDescriptor && ownDescriptor.writable === false && typeof ownDescriptor.set !== 'function') {
-    return;
-  }
-
-  try {
-    target[key] = value;
-    return;
-  } catch {
-    // Fall back to defining an own property when inherited Request fields are readonly accessors.
-  }
-
-  try {
-    Object.defineProperty(target, key, {
-      value,
-      writable: true,
-      configurable: true,
-      enumerable: true,
-    });
-  } catch {
-    // Ignore when target is non-extensible.
-  }
 }
 
 export default ApiResponse;

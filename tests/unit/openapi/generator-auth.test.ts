@@ -1,0 +1,192 @@
+import { describe, expect, it } from 'bun:test';
+import type { RegisteredRouteDefinition } from '../../../src/core/router';
+import { generateOpenAPIDocument } from '../../../src/openapi/generator';
+import { AuthKind, OpenApiSecuritySchemeType } from '../../../src/types';
+import { assertOpenAPISemantics } from '../../helpers/openapi-assert';
+
+describe('OpenAPI generator', () => {
+  it('emits security schemes and operation security from route auth settings', () => {
+    const routes: RegisteredRouteDefinition[] = [
+      {
+        method: 'GET',
+        path: '/bearer-default',
+        options: {
+          method: 'GET',
+          path: '/bearer-default',
+          expose: true,
+          auth: true,
+        },
+      },
+      {
+        method: 'GET',
+        path: '/api-key-auth',
+        options: {
+          method: 'GET',
+          path: '/api-key-auth',
+          expose: true,
+          auth: AuthKind.ApiKey,
+        },
+      },
+      {
+        method: 'GET',
+        path: '/public',
+        options: {
+          method: 'GET',
+          path: '/public',
+          expose: true,
+          auth: false,
+        },
+      },
+    ];
+
+    const result = generateOpenAPIDocument(routes, {
+      target: 'openapi-3.0',
+    });
+
+    const paths = result.document.paths as Record<string, any>;
+    const components = result.document.components as Record<string, any>;
+
+    expect(paths['/bearer-default'].get.security).toEqual([{ bearerAuth: [] }]);
+    expect(paths['/api-key-auth'].get.security).toEqual([{ apiKeyAuth: [] }]);
+    expect(paths['/public'].get.security).toBeUndefined();
+
+    expect(components.securitySchemes.bearerAuth).toEqual(
+      expect.objectContaining({
+        type: OpenApiSecuritySchemeType.Http,
+        scheme: 'bearer',
+        bearerFormat: 'JWT',
+      })
+    );
+    expect(components.securitySchemes.apiKeyAuth).toEqual(
+      expect.objectContaining({
+        type: OpenApiSecuritySchemeType.ApiKey,
+        name: 'X-API-Key',
+        in: 'header',
+      })
+    );
+  });
+
+  it('supports custom security scheme names and overrides', () => {
+    const routes: RegisteredRouteDefinition[] = [
+      {
+        method: 'GET',
+        path: '/jwt-auth',
+        options: {
+          method: 'GET',
+          path: '/jwt-auth',
+          expose: true,
+          auth: AuthKind.HttpBearer,
+        },
+      },
+    ];
+
+    const result = generateOpenAPIDocument(routes, {
+      target: 'openapi-3.0',
+      auth: {
+        securitySchemeNames: {
+          [AuthKind.HttpBearer]: 'jwtAuth',
+        },
+        securitySchemes: {
+          [AuthKind.HttpBearer]: {
+            type: OpenApiSecuritySchemeType.Http,
+            scheme: 'bearer',
+            bearerFormat: 'AccessToken',
+            description: 'Custom bearer auth',
+          },
+        },
+      },
+    });
+
+    const paths = result.document.paths as Record<string, any>;
+    const components = result.document.components as Record<string, any>;
+
+    expect(paths['/jwt-auth'].get.security).toEqual([{ jwtAuth: [] }]);
+    expect(components.securitySchemes.jwtAuth).toEqual(
+      expect.objectContaining({
+        type: OpenApiSecuritySchemeType.Http,
+        scheme: 'bearer',
+        bearerFormat: 'AccessToken',
+        description: 'Custom bearer auth',
+      })
+    );
+  });
+
+  it('uses openapi.auth.defaultKind for auth: true routes', () => {
+    const routes: RegisteredRouteDefinition[] = [
+      { method: 'GET', path: '/guarded', options: { method: 'GET', path: '/guarded', expose: true, auth: true } },
+    ];
+
+    const result = generateOpenAPIDocument(routes, {
+      target: 'openapi-3.0',
+      auth: { defaultKind: AuthKind.ApiKey },
+    });
+    assertOpenAPISemantics(result.document);
+
+    const paths = result.document.paths as Record<string, any>;
+    expect(paths['/guarded'].get.security).toEqual([{ apiKeyAuth: [] }]);
+    expect((result.document.components as Record<string, any>).securitySchemes.apiKeyAuth).toBeDefined();
+  });
+
+  it('warns when OAuth2/OpenIdConnect schemes use placeholder URLs', () => {
+    const routes: RegisteredRouteDefinition[] = [
+      {
+        method: 'GET',
+        path: '/oauth',
+        options: { method: 'GET', path: '/oauth', expose: true, auth: AuthKind.OAuth2 },
+      },
+      {
+        method: 'GET',
+        path: '/oidc',
+        options: { method: 'GET', path: '/oidc', expose: true, auth: AuthKind.OpenIdConnect },
+      },
+    ];
+
+    const result = generateOpenAPIDocument(routes, { target: 'openapi-3.0' });
+    assertOpenAPISemantics(result.document);
+
+    expect(result.warnings.some((w) => w.includes('oauth2Auth') && w.includes('placeholder'))).toBe(true);
+    expect(result.warnings.some((w) => w.includes('openIdConnectAuth') && w.includes('placeholder'))).toBe(true);
+
+    const overridden = generateOpenAPIDocument(routes, {
+      target: 'openapi-3.0',
+      auth: {
+        securitySchemes: {
+          [AuthKind.OAuth2]: {
+            type: OpenApiSecuritySchemeType.OAuth2,
+            flows: {
+              authorizationCode: {
+                authorizationUrl: 'https://idp.example.com/authorize',
+                tokenUrl: 'https://idp.example.com/token',
+                scopes: {},
+              },
+            },
+          },
+          [AuthKind.OpenIdConnect]: {
+            type: OpenApiSecuritySchemeType.OpenIdConnect,
+            openIdConnectUrl: 'https://idp.example.com/.well-known/openid-configuration',
+          },
+        },
+      },
+    });
+
+    expect(overridden.warnings.some((w) => w.includes('placeholder'))).toBe(false);
+  });
+
+  it('warns when route auth is a truthy non-boolean/non-AuthKind value', () => {
+    const routes: RegisteredRouteDefinition[] = [
+      {
+        method: 'GET',
+        path: '/weird-auth',
+        options: { method: 'GET', path: '/weird-auth', expose: true, auth: 'yes' as any },
+      },
+    ];
+
+    const result = generateOpenAPIDocument(routes, { target: 'openapi-3.0' });
+    assertOpenAPISemantics(result.document);
+
+    expect(result.warnings.some((w) => w.includes('/weird-auth') && w.includes('unexpected route auth value'))).toBe(
+      true
+    );
+    expect((result.document.paths as Record<string, any>)['/weird-auth'].get.security).toEqual([{ bearerAuth: [] }]);
+  });
+});

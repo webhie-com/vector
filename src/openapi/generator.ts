@@ -8,6 +8,7 @@ import {
   OpenApiSecuritySchemeType,
   type RouteSchemaDefinition,
   type StandardJSONSchemaCapable,
+  type VectorTypes,
 } from '../types';
 import { type ComponentRegistry, createComponentRegistry, normalizeConvertedSchema } from './schema-normalize';
 
@@ -19,8 +20,35 @@ export interface OpenAPIGenerationOptions {
   auth?: OpenAPIAuthOptions;
 }
 
+/**
+ * The OpenAPI Operation Object emitted for one route/method. Typed at the generator
+ * boundary; the schema-introspection helpers below still mutate it structurally.
+ */
+export interface OpenAPIOperation {
+  operationId: string;
+  tags: string[];
+  summary?: string;
+  description?: string;
+  deprecated?: boolean;
+  security?: Array<Record<string, string[]>>;
+  parameters?: unknown[];
+  requestBody?: unknown;
+  responses?: Record<string, unknown>;
+  [key: string]: unknown;
+}
+
+/** The OpenAPI document returned by `generateOpenAPIDocument`. */
+export interface OpenAPIDocument {
+  openapi: string;
+  info: { title: string; version: string; description?: string };
+  paths: Record<string, Record<string, OpenAPIOperation>>;
+  components?: Record<string, unknown>;
+  jsonSchemaDialect?: string;
+  [key: string]: unknown;
+}
+
 export interface OpenAPIGenerationResult {
-  document: Record<string, unknown>;
+  document: OpenAPIDocument;
   warnings: string[];
 }
 
@@ -1095,12 +1123,12 @@ function addOutputSchemasToOperation(
   operation.responses = responses;
 }
 
-export function generateOpenAPIDocument(
-  routes: RegisteredRouteDefinition[],
+export function generateOpenAPIDocument<TTypes extends VectorTypes>(
+  routes: RegisteredRouteDefinition<TTypes>[],
   options: OpenAPIGenerationOptions
 ): OpenAPIGenerationResult {
   const warnings: string[] = [];
-  const paths: Record<string, Record<string, unknown>> = {};
+  const paths: Record<string, Record<string, OpenAPIOperation>> = {};
   const registry = createComponentRegistry();
   const configuredDefaultAuthKind = options.auth?.defaultKind;
   const defaultAuthKind = isAuthKind(configuredDefaultAuthKind) ? configuredDefaultAuthKind : AuthKind.HttpBearer;
@@ -1141,7 +1169,7 @@ export function generateOpenAPIDocument(
     }
     issuedOperationIds.set(operationId, routeLabel);
 
-    const operation: Record<string, any> = {
+    const operation: OpenAPIOperation = {
       operationId,
       tags: [route.options.schema?.tag || inferTagFromPath(route.path)],
     };
@@ -1241,7 +1269,7 @@ export function generateOpenAPIDocument(
     }
   }
 
-  const document: Record<string, unknown> = {
+  const document: OpenAPIDocument = {
     openapi: openapiVersion,
     info: {
       title: options.info?.title || 'Vector API',

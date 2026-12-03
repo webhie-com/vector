@@ -7,7 +7,7 @@ import { CheckpointArtifactMaterializer } from './artifacts/materializer';
 import { CHECKPOINT_CONTEXT_AUTH_PROTOCOL } from './forwarder';
 import { monitorCheckpointStdout } from './ipc';
 import { createCheckpointSpawnId, resolveCheckpointSocketPath } from './socket-path';
-import type { CheckpointManifest } from './types';
+import type { BunFetchInit, CheckpointManifest } from './types';
 import { assertValidCheckpointVersion, isSafeCheckpointEntrypoint } from './version';
 
 function toAbsolute(dir: string): string {
@@ -328,10 +328,11 @@ export class CheckpointProcessManager {
     if (!snap) return false;
 
     try {
-      const response = await fetch('http://localhost/_vector/health', {
+      const init: BunFetchInit = {
         unix: snap.socketPath,
         signal: AbortSignal.timeout(2000),
-      } as any);
+      };
+      const response = await fetch('http://localhost/_vector/health', init);
       return response.ok;
     } catch {
       return false;
@@ -355,8 +356,8 @@ export class CheckpointProcessManager {
       Math.max(1, delayMs)
     );
 
-    if (typeof (timer as any).unref === 'function') {
-      (timer as any).unref();
+    if (typeof timer.unref === 'function') {
+      timer.unref();
     }
 
     this.idleTimers.set(version, timer);

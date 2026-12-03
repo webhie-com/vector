@@ -51,7 +51,8 @@ import { route, APIError } from "vector-framework";
 export const createUser = route(
   { method: "POST", path: "/users", expose: true },
   async (ctx) => {
-    if (!ctx.content?.email) {
+    const content = ctx.content as { email?: string } | undefined;
+    if (!content?.email) {
       throw APIError.badRequest("Email is required");
     }
 

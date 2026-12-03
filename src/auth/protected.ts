@@ -31,12 +31,4 @@ export class AuthManager<TTypes extends VectorTypes = DefaultVectorTypes> {
       throw new Error(`Authentication failed: ${error instanceof Error ? error.message : String(error)}`);
     }
   }
-
-  isAuthenticated(context: VectorContext<TTypes>): boolean {
-    return !!context.authUser;
-  }
-
-  getUser(context: VectorContext<TTypes>): GetAuthType<TTypes> | null {
-    return context.authUser || null;
-  }
 }

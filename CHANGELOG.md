@@ -40,6 +40,15 @@ _Behavior change expected in next minor._
   - The in-memory store is now a bounded LRU: new `memoryCache: { maxEntries?: number; maxBytes?: number }` config (default `maxEntries: 1000`, evicting oldest on insert; hits refresh recency) caps cardinality when random query values (`?r=<n>`) or checkpoint version headers produce thousands of distinct keys, and cache handlers MUST let factory errors propagate (they are never stored).
   - Cached routes are fully buffered: SSE/streaming responses must not use `cache`.
 
+_Expected outcome changes for small core fixes (VEC-17)._
+
+- Standard Schema: a validator returning a **present but empty** `issues` array (`{ issues: [] }`) is now a validation **failure** (`{ success: false, issues: [] }`, so the route `422`s), per the Standard Schema spec's presence rule; previously the empty array was treated as success. Validators that omit `issues` entirely still succeed.
+- `finally` middleware returning `undefined` (or any non-`Response`) now keeps the current response and logs a single `console.warn` per handler (previously the response was replaced with the non-`Response` value, and the later CORS step threw).
+- A second `startServer()` without a `config` argument no longer clears `before`/`finally` middleware registered via an earlier `config` (the merged `this.config` is the source).
+- `defaults.route` boolean defaults (`auth`, `expose`, `rawRequest`, `validate`, `rawResponse`) are re-applied to routes registered **before** `startServer()` (previously only routes registered afterwards inherited them).
+- Returning a plain object from a handler with a non-JSON `responseContentType` (e.g. `text/plain`) or with `rawResponse: true` now throws a clear `TypeError` (mapped to `500` in production) instead of sending the body `"[object Object]"`; `APIError` bodies are JSON-serialized so they stay readable under a non-JSON `content-type` header.
+- Route specificity ties are ordered by deterministic code-point comparison (`a.path < b.path`) instead of `localeCompare`, which varied with the runtime's ICU locale.
+
 ### Security
 
 _BREAKING (security)._

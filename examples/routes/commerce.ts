@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { route } from '../../src/index';
+import { APIError, createResponse, route } from '../../src/index';
 
 const checkoutValidationError = z.object({
   error: z.literal(true),
@@ -63,17 +63,22 @@ const checkoutSchema = {
 export const createFestivalCheckoutSession = route(
   { method: 'POST', path: '/commerce/checkout/:tenantId', auth: false, schema: checkoutSchema },
   async (ctx) => {
-    if (!ctx.content) {
-      return { error: true, message: 'Missing checkout payload' };
-    }
+    const body = ctx.validatedInput.body;
+    const { tenantId } = ctx.validatedInput.params;
 
-    const body = ctx.content;
+    // Simulated inventory domain error: seat `SOLD-OUT` is always taken.
+    // Throwing `APIError.conflict` returns the documented 409 error shape,
+    // never a `{ error: true }` payload with status 200.
+    if (body.items.some((item) => item.seatId === 'SOLD-OUT')) {
+      throw APIError.conflict(`One or more seats are no longer available for tenant ${tenantId}`);
+    }
 
     const subtotalCents = body.items.reduce((sum, item) => sum + item.quantity * item.unitPriceCents, 0);
     const serviceFeeCents = Math.round(subtotalCents * 0.08);
     const totalCents = subtotalCents + serviceFeeCents;
 
-    return {
+    // `output` declares 201, so the success response is sent with that status.
+    return createResponse(201, {
       checkoutId: `chk_${crypto.randomUUID().slice(0, 12)}`,
       paymentIntentId: `pi_${crypto.randomUUID().slice(0, 12)}`,
       currency: 'usd',
@@ -82,6 +87,6 @@ export const createFestivalCheckoutSession = route(
       totalCents,
       customer: body.customer,
       createdAt: new Date().toISOString(),
-    };
+    });
   }
 );

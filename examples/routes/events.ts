@@ -9,18 +9,31 @@ const eventListSchema = {
       includeSoldOut: z.coerce.boolean().default(false),
     }),
   }),
-  output: z.object({ success: z.boolean() }),
+  output: z.object({
+    city: z.string(),
+    page: z.number().int(),
+    includeSoldOut: z.boolean(),
+    events: z.array(
+      z.object({
+        id: z.string(),
+        name: z.string(),
+        venue: z.string(),
+        priceCents: z.number().int(),
+        soldOut: z.boolean(),
+      })
+    ),
+  }),
 };
 
-export const listEvents = depRoute(
+export const listEvents = route(
   { method: 'GET', path: '/events', expose: true, schema: eventListSchema },
   async (ctx) => {
-    const query = ctx.validatedInput?.query;
+    const query = ctx.validatedInput.query;
 
     return {
-      city: query?.city,
-      page: query?.page,
-      includeSoldOut: query?.includeSoldOut,
+      city: query.city,
+      page: query.page,
+      includeSoldOut: query.includeSoldOut,
       events: [
         {
           id: 'evt_jazz_night',
@@ -41,6 +54,21 @@ export const listEvents = depRoute(
   }
 );
 
+// Demonstrates a deprecated operation: `depRoute` marks this endpoint `deprecated: true` in the OpenAPI spec and /docs.
+export const listLegacyEvents = depRoute(
+  { method: 'GET', path: '/events/legacy', expose: true, schema: eventListSchema },
+  async (ctx) => {
+    const query = ctx.validatedInput.query;
+
+    return {
+      city: query.city,
+      page: query.page,
+      includeSoldOut: query.includeSoldOut,
+      events: [],
+    };
+  }
+);
+
 const eventDetailsSchema = {
   input: z.object({
     params: z.object({ eventId: z.string().min(3) }),
@@ -51,8 +79,8 @@ const eventDetailsSchema = {
 export const getEventById = route(
   { method: 'GET', path: '/events/:eventId', expose: true, schema: eventDetailsSchema },
   async (ctx) => {
-    const eventId = ctx.validatedInput?.params.eventId;
-    const timezone = ctx.validatedInput?.query.timezone;
+    const eventId = ctx.validatedInput.params.eventId;
+    const timezone = ctx.validatedInput.query.timezone;
 
     return {
       id: eventId,
@@ -76,16 +104,27 @@ const reservationSchema = {
       notes: z.string().max(240).optional(),
     }),
   }),
+  output: z.object({
+    reservationId: z.string(),
+    status: z.literal('confirmed'),
+    eventId: z.string(),
+    attendeeName: z.string(),
+    attendeeEmail: z.email(),
+    ticketCount: z.number().int(),
+    vip: z.boolean(),
+    notes: z.string().optional(),
+    createdAt: z.string(),
+  }),
 };
 
 export const createReservation = route(
   { method: 'POST', path: '/reservations', expose: true, schema: reservationSchema },
   async (ctx) => {
-    const body = ctx.validatedInput;
+    const body = ctx.validatedInput.body;
 
     return {
       reservationId: `rsv_${crypto.randomUUID().slice(0, 8)}`,
-      status: 'confirmed',
+      status: 'confirmed' as const,
       ...body,
       createdAt: new Date().toISOString(),
     };

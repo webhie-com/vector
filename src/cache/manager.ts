@@ -1,9 +1,10 @@
 import { DEFAULT_CONFIG } from '../constants';
 import type { CacheHandler, DefaultVectorTypes, GetCacheType, MemoryCacheOptions, VectorTypes } from '../types';
 import { logger } from '../utils/logger';
+import { parseUrl } from '../utils/url-parse';
 import { isCachedResponseEnvelope } from './envelope';
 
-interface CacheEntry<T = any> {
+interface CacheEntry<T = unknown> {
   value: T;
   expires: number;
   /** Approximate body bytes for envelope values; 0 for everything else. */
@@ -37,7 +38,7 @@ export class CacheManager<TTypes extends VectorTypes = DefaultVectorTypes> {
   private cacheHandler: CacheHandler | null = null;
   private memoryCache: Map<string, CacheEntry> = new Map();
   private cleanupInterval: Timer | null = null;
-  private inflight: Map<string, Promise<any>> = new Map();
+  private inflight: Map<string, Promise<unknown>> = new Map();
   private maxEntries: number;
   private maxBytes: number | null;
   private totalBytes = 0;
@@ -134,7 +135,7 @@ export class CacheManager<TTypes extends VectorTypes = DefaultVectorTypes> {
     this.memoryCache.set(key, entry);
   }
 
-  private setInMemoryCache(key: string, value: any, ttl: number): void {
+  private setInMemoryCache(key: string, value: unknown, ttl: number): void {
     const previous = this.memoryCache.get(key);
     if (previous) {
       this.totalBytes -= previous.bytes;
@@ -212,8 +213,8 @@ export class CacheManager<TTypes extends VectorTypes = DefaultVectorTypes> {
     const timer = setInterval(() => {
       this.cleanupExpired();
     }, 60000); // Clean up every minute
-    if (typeof (timer as any).unref === 'function') {
-      (timer as any).unref();
+    if (typeof timer.unref === 'function') {
+      timer.unref();
     }
     this.cleanupInterval = timer;
   }
@@ -278,9 +279,22 @@ export class CacheManager<TTypes extends VectorTypes = DefaultVectorTypes> {
     return true;
   }
 
-  generateKey(request: Request & { _parsedUrl?: URL }, options?: { authUser?: any }): string {
-    const url = request._parsedUrl ?? new URL(request.url);
+  generateKey(
+    request: Request & { _parsedUrl?: URL },
+    options?: { authUser?: unknown; routing?: { pathname: string; search: string } }
+  ): string {
+    // VEC-16: honor `_parsedUrl` or pre-parsed routing info before reaching for `new URL`.
+    let pathname: string;
+    let search: string;
+    if (options?.routing) {
+      pathname = options.routing.pathname;
+      search = options.routing.search;
+    } else {
+      const url = request._parsedUrl ?? parseUrl(request.url);
+      pathname = url.pathname;
+      search = url.search;
+    }
     const userId = identifyCacheUser(options?.authUser) ?? 'anonymous';
-    return `${request.method}:${url.pathname}:${url.search}:${userId}`;
+    return `${request.method}:${pathname}:${search}:${userId}`;
   }
 }

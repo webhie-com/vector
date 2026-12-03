@@ -1,6 +1,9 @@
 import { createHash, timingSafeEqual } from 'node:crypto';
 import { join } from 'node:path';
+import { VectorRequestContext } from '../core/context';
 import { errorToResponse, resultToResponse } from '../core/route-response';
+import type { RouteDefinition } from '../http';
+import type { VectorRequest } from '../types';
 import { parseBody, parseCookies, parseQuery } from '../utils/request-input';
 import { normalizeLogicalPath } from './artifacts/manifest';
 import { CHECKPOINT_AUTH_HEADER, CHECKPOINT_CONTEXT_FRAME_HEADER, CHECKPOINT_CONTEXT_HEADER } from './forwarder';
@@ -16,10 +19,13 @@ export interface CheckpointRouteOptions {
   [key: string]: unknown;
 }
 
-export interface CheckpointRouteDefinition {
-  entry: { method: string; path: string };
+/**
+ * A route module export shaped like `route()`'s return value (`entry`/`handler` from the
+ * unified `RouteDefinition`), with the child runtime's structural options (extra keys
+ * allowed) instead of the full `RouteOptions`/`ApiOptions`.
+ */
+export interface CheckpointRouteDefinition extends Omit<RouteDefinition, 'options'> {
   options: CheckpointRouteOptions;
-  handler: (context: any) => unknown;
 }
 
 export interface CheckpointForwardedContext {
@@ -335,7 +341,7 @@ function buildLeftoverStream(reader: FrameStreamReader, parts: Uint8Array[]): Re
 async function createCheckpointContext(
   request: Request,
   options: CheckpointRouteOptions
-): Promise<Record<string, unknown>> {
+): Promise<VectorRequestContext> {
   const frameLength = parseFrameLength(request);
 
   let forwardedContext: CheckpointForwardedContext;
@@ -349,28 +355,29 @@ async function createCheckpointContext(
     bodyRequest = stripAuthHeader(request);
   }
 
-  // Fixed shape: every always-present VectorContext field is initialized upfront so all
-  // requests through this handler share one hidden class. `bodyRequest` carries the
-  // original bytes after the frame (the raw request's stream is already locked here) and
-  // never exposes the internal frame header to handlers.
-  const context: Record<string, unknown> = {
-    request: bodyRequest,
+  // Fixed layout (VEC-64): the shared `VectorRequestContext` constructor initializes every
+  // always-present VectorContext field in one order, so all requests through this handler
+  // share one hidden class. `bodyRequest` carries the original bytes after the frame (the
+  // raw request's stream is already locked here) and never exposes the internal frame
+  // header to handlers.
+  const context = new VectorRequestContext(bodyRequest as unknown as VectorRequest, {
     params: extractRouteParams(request),
     query: parseRequestQuery(request),
     cookies: parseCookies(request.headers.get('cookie')),
-    metadata: forwardedContext.metadata ?? options.metadata ?? {},
-    authUser: forwardedContext.authUser,
-    content: undefined,
-    validatedInput: forwardedContext.validatedInput,
-  };
+    metadata: (forwardedContext.metadata ?? options.metadata ?? {}) as Record<string, unknown>,
+  });
+  context.authUser = forwardedContext.authUser as typeof context.authUser;
+  context.validatedInput = forwardedContext.validatedInput;
 
   // Same gating as the live router: rawRequest and GET/HEAD requests never parse a body.
   if (!options.rawRequest && request.method !== 'GET' && request.method !== 'HEAD') {
-    context.content = await parseBody(bodyRequest, {
-      mode: 'content',
-      bodyLimit: options.bodyLimit,
-      responseContentType: options.responseContentType,
-    });
+    context.setContent(
+      await parseBody(bodyRequest, {
+        mode: 'content',
+        bodyLimit: options.bodyLimit,
+        responseContentType: options.responseContentType,
+      })
+    );
   }
 
   return context;

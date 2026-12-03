@@ -1,5 +1,5 @@
 import { mapErrorToResponse } from '../errors';
-import { createResponse } from '../http';
+import { assertSerializableBody, createResponse } from '../http';
 
 export interface RouteResponseOptions {
   rawResponse?: boolean;
@@ -22,8 +22,14 @@ export function resultToResponse(result: unknown, options: RouteResponseOptions 
     if (typeof result === 'string') {
       return new Response(result, { headers: { 'content-type': 'text/plain;charset=utf-8' } });
     }
-    return new Response(result as any);
+    assertSerializableBody(result, 'A route result with rawResponse: true');
+    return new Response(result as Bun.BodyInit | null);
   }
+  assertSerializableBody(
+    result,
+    `A route result with responseContentType "${options.responseContentType ?? 'application/json'}"`,
+    options.responseContentType ?? 'application/json'
+  );
   return createResponse(200, result, options.responseContentType);
 }
 

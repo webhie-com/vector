@@ -1,6 +1,5 @@
 # Dependencies
 node_modules/
-bun.lockb
 package-lock.json
 yarn.lock
 pnpm-lock.yaml
@@ -26,6 +25,7 @@ yarn-error.log*
 # IDE
 .vscode/
 .idea/
+.zed/
 *.swp
 *.swo
 *~
@@ -67,6 +67,7 @@ CLAUDE.md
 # Test results
 soak-test-results.json
 benchmark-results/
+benchmark-results*.json
 load-test-results.json
 
 # Docker

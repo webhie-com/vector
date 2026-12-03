@@ -33,6 +33,7 @@ export type { AppTypes };
 ## Typed Routes
 
 ```ts
+// @doc-skip: imports AppTypes from the user's own vector.config.ts (not in the published package)
 import { route, APIError, AuthKind } from "vector-framework";
 import type { AppTypes } from "../vector.config";
 
@@ -69,6 +70,7 @@ export function sendNewRelicEvent<TTypes extends VectorTypes>(
 Then use it from typed config middleware:
 
 ```ts
+// @doc-skip: imports sendNewRelicEvent from the user's own ./telemetry module (not in the published package)
 import type { VectorConfigSchema, VectorTypes } from "vector-framework";
 import { sendNewRelicEvent } from "./telemetry";
 
@@ -89,6 +91,7 @@ const config: VectorConfigSchema<AppTypes> = {
 If you want custom app fields to stay strongly typed (for example `authUser` shape), type the helper with your own `AppTypes`:
 
 ```ts
+// @doc-skip: imports AppTypes from the user's own vector.config.ts (not in the published package)
 import type { VectorRequest } from "vector-framework";
 import type { AppTypes } from "../vector.config";
 
@@ -105,7 +108,7 @@ Why this matters:
 
 ## Schema-Inferred Input Types
 
-When `schema.input` is provided, request fields are inferred from validator output:
+`ctx.validatedInput` is the **sole schema-typed boundary**: when `schema.input` is provided, the validator's reconstructed output (coercions, defaults, transforms) is exposed there:
 
 - `ctx.validatedInput.body`
 - `ctx.validatedInput.params`
@@ -113,4 +116,11 @@ When `schema.input` is provided, request fields are inferred from validator outp
 - `ctx.validatedInput.cookies`
 - `ctx.validatedInput` (full typed payload)
 
-This lets route handlers consume normalized values with strong typing.
+The four raw fields keep their exact runtime types and are **never** rewritten with validated values (VEC-64):
+
+- `ctx.params` — `Record<string, string>` (raw path params)
+- `ctx.query` — `Record<string, string | string[]>` (raw query strings; a `z.coerce.boolean()` param stays `'true'` here and is `true` only on `ctx.validatedInput.query`)
+- `ctx.cookies` — `Record<string, string>` (raw header values)
+- `ctx.content` — `unknown` (raw parsed body, e.g. `JSON.parse()` output)
+
+This lets route handlers consume normalized values with strong typing on `validatedInput`, while `ctx.params`/`query`/`cookies`/`content` stay honest about what the runtime actually stores.

@@ -1,0 +1,196 @@
+import { identifyCacheUser } from '../cache/manager';
+import type { CheckpointGateway } from '../checkpoint/gateway';
+import {
+  type CacheOptions,
+  type DefaultVectorTypes,
+  type GetAuthType,
+  type RouteOptions,
+  type VectorContext,
+  type VectorTypes,
+} from '../types';
+import { parseUrl } from '../utils/url-parse';
+import { getCheckpointRouteKeyOverrideVersion, getRequestedCheckpointVersion } from './checkpoint-bridge';
+import type { RequestRoutingInfo } from './request-input';
+
+/**
+ * Route cache key building (B2), cacheability warnings and the checkpoint version
+ * namespace. Keys are `JSON.stringify([...parts])` so parts are encoded unambiguously
+ * (never by joining raw values with ':').
+ */
+export interface RouteCacheDeps<TTypes extends VectorTypes = DefaultVectorTypes> {
+  /** Live gateway accessor: `setCheckpointGateway()` may run after route registration. */
+  getCheckpointGateway: () => CheckpointGateway | null;
+  /** Live identity resolver accessor: `setCacheIdentity()` may run after route registration. */
+  getCacheIdentityResolver: () => ((authUser: GetAuthType<TTypes>) => string | null | undefined) | null;
+  /** Warning-once bookkeeping, shared for the router's lifetime. */
+  identityWarningRoutes: Set<string>;
+}
+
+/**
+ * Appends the checkpoint version namespace `:checkpoint=<version>` (never replaces the
+ * key) when the request carries a valid checkpoint version.
+ */
+export function applyCheckpointCacheNamespace(
+  cacheKey: string,
+  gateway: CheckpointGateway | null,
+  request: Request
+): string {
+  const checkpointVersion = getRequestedCheckpointVersion(gateway, request);
+  if (!checkpointVersion) {
+    return cacheKey;
+  }
+
+  return `${cacheKey}:checkpoint=${checkpointVersion}`;
+}
+
+/**
+ * Builds the cache key for a route as `JSON.stringify([...parts])` so parts are encoded
+ * unambiguously (never by joining raw values with ':'). Returns `null` when the route must
+ * bypass the cache: a non-GET/HEAD method without a function `cache.key`, or an `auth`
+ * route without a derivable identity (which also logs a one-time warning per route).
+ */
+export function buildRouteCacheKey<TTypes extends VectorTypes = DefaultVectorTypes>(
+  options: RouteOptions<TTypes>,
+  context: VectorContext<TTypes>,
+  request: Request,
+  deps: RouteCacheDeps<TTypes>,
+  routing?: RequestRoutingInfo
+): string | null {
+  const cache = options.cache;
+  const cacheObject = typeof cache === 'object' && cache !== null ? cache : undefined;
+  const key = cacheObject?.key;
+  const method = request.method;
+  const routePath = options.path;
+
+  if (method !== 'GET' && method !== 'HEAD' && typeof key !== 'function') {
+    return null;
+  }
+
+  // Function keys are user-computed (e.g. from ctx.content); prefix method + routePath
+  // so they cannot collide across routes.
+  if (typeof key === 'function') {
+    const parts: unknown[] = [method, routePath, key(context)];
+    return applyCheckpointCacheNamespace(JSON.stringify(parts), deps.getCheckpointGateway(), request);
+  }
+
+  const shared = cacheObject?.shared === true;
+  const identity = shared ? null : resolveRouteCacheIdentity(options, context, deps.getCacheIdentityResolver());
+  if (!shared && identity === null) {
+    warnMissingCacheIdentityOnce(deps.identityWarningRoutes, method, routePath);
+    return null;
+  }
+
+  const stringKey = typeof key === 'string' && key.length > 0 ? key : null;
+  if (stringKey !== null) {
+    // A string key is a namespace: routePath and sorted resolved params keep routes and
+    // parameterized paths from colliding; only identity is omitted when shared is true.
+    const parts: unknown[] = [method, routePath, stringKey, getSortedRouteCacheParams(context)];
+    if (!shared) {
+      parts.push(identity);
+    }
+
+    const overrideVersion = getCheckpointRouteKeyOverrideVersion(deps.getCheckpointGateway(), request);
+    if (overrideVersion !== null) {
+      parts.push(`checkpoint=${overrideVersion}`);
+    }
+    return JSON.stringify(parts);
+  }
+
+  let pathname: string;
+  let search: string;
+  if (routing) {
+    // VEC-16: `appFetch`/`handle()` already parsed the URL once; reuse pathname/search.
+    pathname = routing.pathname;
+    search = normalizeSearch(routing.search);
+  } else {
+    pathname = '';
+    search = '';
+    try {
+      const url = parseUrl(request.url);
+      pathname = url.pathname;
+      search = normalizeSearch(url.search);
+    } catch {
+      // Ignore malformed URLs; route matching already guards them.
+    }
+  }
+
+  const parts: unknown[] = [method, routePath, pathname, search];
+  if (!shared) {
+    parts.push(identity);
+  }
+  return applyCheckpointCacheNamespace(JSON.stringify(parts), deps.getCheckpointGateway(), request);
+}
+
+export function resolveRouteCacheIdentity<TTypes extends VectorTypes>(
+  options: RouteOptions<TTypes>,
+  context: VectorContext<TTypes>,
+  cacheIdentityResolver: ((authUser: GetAuthType<TTypes>) => string | null | undefined) | null
+): string | null {
+  const authUser = context.authUser;
+  if (cacheIdentityResolver) {
+    // Public `cacheIdentity` signature is `(authUser: GetAuthType<TTypes>)`; unauthenticated
+    // routes may reach it with `undefined` (same as before this type pass).
+    const customIdentity = cacheIdentityResolver(authUser as GetAuthType<TTypes>);
+    if (customIdentity !== null && customIdentity !== undefined) {
+      return String(customIdentity);
+    }
+  } else {
+    const derivedIdentity = identifyCacheUser(authUser);
+    if (derivedIdentity !== null) {
+      return derivedIdentity;
+    }
+  }
+
+  if (options.auth) {
+    return null;
+  }
+  return 'anonymous';
+}
+
+export function getSortedRouteCacheParams<TTypes extends VectorTypes>(
+  context: VectorContext<TTypes>
+): [string, string][] {
+  const params = context.params as Record<string, string> | undefined;
+  if (!params) {
+    return [];
+  }
+  return Object.entries(params).sort(([a], [b]) => a.localeCompare(b));
+}
+
+export function normalizeSearch(search: string): string {
+  if (!search) {
+    return '';
+  }
+  const params = new URLSearchParams(search);
+  params.sort();
+  return params.toString();
+}
+
+export function warnIfCacheIgnored<TTypes extends VectorTypes>(
+  method: string,
+  path: string,
+  cache: CacheOptions<TTypes> | number | null | undefined
+): void {
+  if (!cache) {
+    return;
+  }
+  if (method === 'GET' || method === 'HEAD') {
+    return;
+  }
+  if (typeof cache === 'object' && typeof cache.key === 'function') {
+    return;
+  }
+  console.warn(`[vector] cache ignored for ${method} ${path}: non-GET routes need cache.key as a function`);
+}
+
+export function warnMissingCacheIdentityOnce(warnedRoutes: Set<string>, method: string, routePath: string): void {
+  const routeKey = `${method} ${routePath}`;
+  if (warnedRoutes.has(routeKey)) {
+    return;
+  }
+  warnedRoutes.add(routeKey);
+  console.warn(
+    `[vector] cache bypassed for ${routeKey}: auth route provided no identity (id, sub, or userId); ` +
+      'return one from the auth handler, configure cacheIdentity, or set cache.shared: true'
+  );
+}

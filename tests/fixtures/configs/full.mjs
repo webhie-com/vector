@@ -1,0 +1,60 @@
+export default {
+  port: 4321,
+  hostname: '127.0.0.1',
+  reusePort: false,
+  development: true,
+  routesDir: './src/controllers',
+  routeExcludePatterns: ['*.spec.ts', '*.spec.pause.ts', '**/__tests__/**'],
+  idleTimeout: 15,
+  defaults: {
+    route: {
+      expose: false,
+      auth: 'HttpBearer',
+      rawRequest: true,
+      validate: false,
+      rawResponse: true,
+    },
+  },
+  cors: {
+    origin: ['https://example.com'],
+    credentials: true,
+    allowHeaders: ['Content-Type', 'Authorization'],
+    allowMethods: ['GET', 'POST'],
+    exposeHeaders: ['Authorization'],
+    maxAge: 120,
+  },
+  openapi: {
+    enabled: true,
+    path: '/openapi.json',
+    target: 'openapi-3.0',
+    auth: {
+      securitySchemeNames: {
+        HttpBearer: 'jwtAuth',
+      },
+    },
+    docs: {
+      enabled: true,
+      path: '/docs',
+      exposePaths: ['/health', '/users*'],
+    },
+    info: {
+      title: 'Test API',
+      version: '1.0.0',
+      description: 'Config loader coverage test',
+    },
+  },
+  startup: async () => {},
+  shutdown: async () => {},
+  checkpoint: {
+    enabled: true,
+    storageDir: './.vector/checkpoints',
+    maxCheckpoints: 25,
+    versionHeader: 'x-vector-checkpoint-version',
+    idleTimeoutMs: 300000,
+    cacheKeyOverride: true,
+  },
+  auth: async () => ({ userId: 'u_1' }),
+  cache: async (key, factory) => factory(),
+  before: [async (request) => request],
+  after: [async (response) => response],
+};

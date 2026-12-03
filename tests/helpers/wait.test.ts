@@ -3,6 +3,7 @@ import { waitFor } from './wait';
 
 describe('waitFor', () => {
   it('resolves when the condition flips within the timeout', async () => {
+    expect.hasAssertions();
     let ready = false;
     const timer = setTimeout(() => {
       ready = true;
