@@ -10,6 +10,7 @@
   "module": "./dist/index.mjs",
   "dependencies": {},
   "devDependencies": {
+    "@arethetypeswrong/cli": "^0.18.5",
     "@biomejs/biome": "2.4.6",
     "@seriousme/openapi-schema-validator": "^2.12.0",
     "@types/bun": "~1.4.5",
@@ -17,6 +18,7 @@
     "arktype": "^2.2.0",
     "dts-bundle-generator": "^10.0.0",
     "oxlint": "1.15.0",
+    "publint": "^0.3.25",
     "typescript": "~5.9.2",
     "valibot": "^1.2.0",
     "zod": "^4.3.6"
@@ -114,9 +116,9 @@
     "test:unit": "bun test ./tests/*.test.ts",
     "test:watch": "bun test --watch ./tests/*.test.ts",
     "test:coverage": "bun test --coverage ./tests/*.test.ts",
-    "test:e2e": "bun test --max-concurrency 1 tests/e2e/e2e.test.ts tests/e2e/zod-io.e2e.test.ts tests/e2e/package-exports.test.ts",
-    "test:contract": "bun test --max-concurrency 1 tests/contract/",
-    "test:all": "bun run test && bun run build && bun run test:e2e",
+    "test:e2e": "bun test --max-concurrency 1 tests/e2e/e2e.test.ts tests/e2e/zod-io.e2e.test.ts",
+    "test:contract": "bun test --timeout 60000 --max-concurrency 1 ./tests/contract",
+    "test:all": "bun run test && bun run build && bun run test:contract && bun run test:e2e",
     "bench:load": "bun run bench/load.ts",
     "bench:soak": "bun run bench/soak.ts",
     "bench": "bun run bench/benchmark.ts",
