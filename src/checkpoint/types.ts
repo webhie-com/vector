@@ -15,7 +15,7 @@ export interface CheckpointManifest {
   checkpointArchiveHash?: string;
   checkpointArchiveSize?: number;
   checkpointArchiveCodec?: CheckpointCompressionCodec;
-  /** Handshake protocol version; 2 = nonce-based JSON READY on stdout. */
+  /** Handshake protocol version; 2 = nonce READY, 3 = frame context, 4 = context auth secret. */
   readyProtocol?: number;
 }
 

@@ -1,10 +1,11 @@
-import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, it, spyOn } from 'bun:test';
 import { existsSync, promises as fs } from 'node:fs';
 import { join } from 'node:path';
 import { sha256Hex } from '../src/checkpoint/artifacts/hasher';
 import { AssetStore } from '../src/checkpoint/asset-store';
 import { CheckpointProcessManager } from '../src/checkpoint/process-manager';
 import type { CheckpointManifest } from '../src/checkpoint/types';
+import { logger } from '../src/utils/logger';
 
 const TEST_STORAGE_DIR = join(process.cwd(), '.vector/test-process-mgr');
 const EMPTY_BUNDLE_HASH = sha256Hex(new TextEncoder().encode(''));
@@ -24,6 +25,7 @@ export async function createTestCheckpoint(
   await fs.mkdir(versionDir, { recursive: true });
 
   // Create a minimal working checkpoint that listens on a Unix socket
+  const nonceReady = (options.readyProtocol ?? 1) >= 2;
   const checkpointCode = `
 const socketPath = process.env.VECTOR_CHECKPOINT_SOCKET;
 
@@ -42,7 +44,12 @@ const server = Bun.serve({
   },
 });
 
-process.stdout.write('READY\\n');
+${
+  nonceReady
+    ? `const readyNonce = process.env.VECTOR_CHECKPOINT_READY_NONCE;
+process.stdout.write(JSON.stringify({ type: 'ready', nonce: readyNonce }) + '\\n');`
+    : "process.stdout.write('READY\\n');"
+}
 
 process.on('SIGTERM', () => {
   server.stop();
@@ -100,6 +107,24 @@ describe('CheckpointProcessManager', () => {
       expect(spawned.version).toBe('1.0.0');
       expect(spawned.pid).toBeGreaterThan(0);
       expect(spawned.socketPath).toMatch(/1\.0\.0[/\\]run-\d+-[0-9a-f]{8}\.sock$/);
+      expect(spawned.secret).toMatch(/^[0-9a-f]{64}$/);
+    });
+
+    it('logs a one-time warning when spawning a pre-context-auth manifest (readyProtocol 3)', async () => {
+      const warnSpy = spyOn(logger, 'warn').mockImplementation(() => {});
+      try {
+        const manifest = await createTestCheckpoint('1.0.0', { readyProtocol: 3 });
+        await processManager.spawn(manifest, TEST_STORAGE_DIR);
+        await processManager.stop('1.0.0');
+        await processManager.spawn(manifest, TEST_STORAGE_DIR);
+
+        expect(warnSpy).toHaveBeenCalledTimes(1);
+        const message = String(warnSpy.mock.calls[0]![0]);
+        expect(message).toContain('readyProtocol 3');
+        expect(message.toLowerCase()).toContain('re-publish');
+      } finally {
+        warnSpy.mockRestore();
+      }
     });
 
     it('returns existing checkpoint if already running', async () => {

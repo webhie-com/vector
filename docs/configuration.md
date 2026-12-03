@@ -346,6 +346,15 @@ const config: VectorConfigSchema = {
     forwardTimeoutMs: 30000,
   },
 
+  // Checkpoint children published with `readyProtocol: 4` (current `vector checkpoint
+  // publish`) verify a per-spawn secret on EVERY request — `/_vector/health` included —
+  // via the parent-set `x-vector-checkpoint-auth` header (403 otherwise; client-supplied
+  // `x-vector-checkpoint-context`, `-context-frame`, and `-auth` headers are always
+  // stripped by the parent, and a child socket is `0600`). Versions published BEFORE
+  // this change (`readyProtocol < 4`) cannot check the secret and are still trusted on
+  // the local socket: re-publish them after upgrading. The parent logs a one-time
+  // warning when spawning such a version.
+
   // () => Promise<void> | void
   // Runs once before route discovery and before the server starts listening.
   startup: async () => {

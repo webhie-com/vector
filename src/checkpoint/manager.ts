@@ -98,9 +98,9 @@ export class CheckpointManager {
       checkpointArchiveHash: undefined,
       checkpointArchiveSize: undefined,
       checkpointArchiveCodec: undefined,
-      // readyProtocol 3: nonce READY handshake (readyProtocol 2) plus frame-based
-      // context transport (metadata/authUser/validatedInput at the start of the body).
-      readyProtocol: 3,
+      // readyProtocol 4: nonce READY handshake (2), frame-based context transport (3),
+      // and per-spawn `x-vector-checkpoint-auth` context authentication (CKPT-10).
+      readyProtocol: 4,
     };
 
     await this.writeManifest(options.version, manifest);

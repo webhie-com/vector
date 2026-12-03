@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'bun:test';
 import { existsSync, promises as fs } from 'node:fs';
 import { join } from 'node:path';
 import { sha256Hex } from '../src/checkpoint/artifacts/hasher';
@@ -98,7 +98,7 @@ describe('CheckpointGateway Integration', () => {
 
   it('passes context payload through to forwarder', async () => {
     const fakeResolver = {
-      resolve: async () => '/tmp/fake.sock',
+      resolve: async () => ({ socketPath: '/tmp/fake.sock', secret: 'test-secret' }),
       getRequestedVersion: () => '1.0.0',
       getCacheKeyOverrideValue: () => null,
     };
@@ -239,5 +239,89 @@ describe('CheckpointGateway Integration', () => {
     const body = await response!.json();
     expect(body.message).toBe('Invalid checkpoint version');
     expect(processManager.getRunningVersions()).toHaveLength(0);
+  });
+});
+
+describe('CheckpointGateway context auth (CKPT-10)', () => {
+  const STORAGE_DIR = join(process.cwd(), '.vector/test-gateway-auth');
+  const ROUTES_DIR = join(process.cwd(), 'tests/fixtures/checkpoint-context-auth');
+  const VERSION = '1.0.0';
+
+  let manager: CheckpointManager;
+  let processManager: CheckpointProcessManager;
+  let gateway: CheckpointGateway;
+  let socketPath: string;
+  let secret: string;
+
+  beforeAll(async () => {
+    await fs.rm(STORAGE_DIR, { recursive: true, force: true });
+    manager = new CheckpointManager({ storageDir: STORAGE_DIR });
+    const manifest = await manager.publish({ version: VERSION, routesDir: ROUTES_DIR });
+    expect(manifest.readyProtocol).toBe(4);
+    processManager = new CheckpointProcessManager({ readyTimeoutMs: 15000, idleTimeoutMs: 600_000 });
+    const resolver = new CheckpointResolver(manager, processManager);
+    gateway = new CheckpointGateway(resolver, new CheckpointForwarder());
+    const spawned = await processManager.spawn(manifest, manager.getStorageDir());
+    socketPath = spawned.socketPath;
+    secret = spawned.secret;
+  });
+
+  afterAll(async () => {
+    await processManager.stopAll();
+    await fs.rm(STORAGE_DIR, { recursive: true, force: true });
+  });
+
+  it('rejects direct socket requests without the secret with 403 (health check included)', async () => {
+    const routeResponse = await fetch('http://localhost/me', { unix: socketPath } as any);
+    expect(routeResponse.status).toBe(403);
+    expect(routeResponse.headers.get('content-type')).toContain('application/json');
+
+    const healthResponse = await fetch('http://localhost/_vector/health', { unix: socketPath } as any);
+    expect(healthResponse.status).toBe(403);
+  });
+
+  it('rejects direct socket requests with a wrong secret with 403', async () => {
+    for (const candidate of ['a'.repeat(64), secret.slice(0, -1), `${secret}x`, 'short']) {
+      const response = await fetch('http://localhost/_vector/health', {
+        unix: socketPath,
+        headers: { 'x-vector-checkpoint-auth': candidate },
+      } as any);
+      expect(response.status).toBe(403);
+    }
+
+    const routeResponse = await fetch('http://localhost/me', {
+      unix: socketPath,
+      headers: { 'x-vector-checkpoint-auth': 'a'.repeat(64) },
+    } as any);
+    expect(routeResponse.status).toBe(403);
+  });
+
+  it('serves the real authUser via the forwarder and never exposes the secret to handlers', async () => {
+    const response = await gateway.handle(
+      new Request('http://localhost/me', {
+        headers: { 'x-vector-checkpoint-version': VERSION },
+      }),
+      { authUser: { id: 'user-1', role: 'admin' }, metadata: { traceId: 't-1' } }
+    );
+
+    expect(response).not.toBeNull();
+    expect(response!.status).toBe(200);
+    const body = (await response!.json()) as Record<string, unknown>;
+    expect(body.authUser).toEqual({ id: 'user-1', role: 'admin' });
+    expect(body.envSecret).toBeNull();
+    expect(body.authHeader).toBeNull();
+  });
+
+  it('answers health with 200 for the parent secret and chmods the socket to 0600', async () => {
+    const healthResponse = await fetch('http://localhost/_vector/health', {
+      unix: socketPath,
+      headers: { 'x-vector-checkpoint-auth': secret },
+    } as any);
+    expect(healthResponse.status).toBe(200);
+    const health = (await healthResponse.json()) as Record<string, unknown>;
+    expect(health.status).toBe('ok');
+
+    const mode = (await fs.stat(socketPath)).mode & 0o777;
+    expect(mode).toBe(0o600);
   });
 });
