@@ -27,13 +27,15 @@ export const getUser = route(
 ## Route Options
 
 ```ts
+import type { AuthKind, StandardSchemaV1, VectorContext } from "vector-framework";
+
 interface RouteOptions {
   method: string;
   path: string;
   expose?: boolean;
   openapi?: boolean;
   auth?: boolean | AuthKind;
-  cache?: number | { ttl: number; key?: string | ((ctx) => string); shared?: boolean };
+  cache?: number | { ttl: number; key?: string | ((ctx: VectorContext) => string); shared?: boolean };
   rawRequest?: boolean;
   validate?: boolean;
   rawResponse?: boolean;

@@ -55,6 +55,11 @@ jobs:
       - name: Type check
         run: bun run typecheck
 
+      - name: Check doc snippets compile
+        # Snippets break when src/ renames an export; ci.yml ignores **.md
+        # but not src/, so this guards code-side drift.
+        run: bun run docs:check
+
   engines-floor:
     name: Test (Bun engines floor)
     runs-on: ubuntu-latest

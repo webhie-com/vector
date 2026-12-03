@@ -58,6 +58,8 @@ Three independent mechanisms, pick by intent:
 - `docs.exposePaths` filters only the `/docs` UI view; `GET /openapi.json` still lists every exposed route.
 
 ```ts
+import { route } from "vector-framework";
+
 export const internal = route(
   { method: 'GET', path: '/internal', openapi: false },
   async () => ({ ok: true }),
@@ -88,6 +90,8 @@ export const admin = route(
 
 ```ts
 // vector.config.ts
+import { AuthKind } from "vector-framework";
+
 export default {
   defaults: { route: { auth: AuthKind.ApiKey } }, // promotes auth: true -> ApiKey
   openapi: {
@@ -129,6 +133,7 @@ Examples:
 - `["*"]` -> all paths
 
 ```ts
+// @doc-skip: config property fragment, not a standalone module
 openapi: {
   enabled: true,
   path: "/openapi.json",
