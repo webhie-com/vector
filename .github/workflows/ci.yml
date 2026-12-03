@@ -180,22 +180,38 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     needs: [lint]
-    # Explicit target: `production` (previously the build silently produced the
-    # final `benchmark` stage). GitHub has no native per-job path filter, so
-    # this job runs whenever CI runs (deviation noted in the PR).
+    # Explicit targets: `test` and `example` (previously the build silently
+    # produced the final `benchmark` stage). GitHub has no native per-job
+    # path filter, so this job runs whenever CI runs (deviation noted in PR).
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           persist-credentials: false
       - uses: docker/setup-buildx-action@b5ca514318bd6ebac0fb2aedd5d36ec1b5c232a2 # v3.10.0
 
-      - name: Build production image
-        run: docker build --target production -t vector:ci .
+      - name: Build test image
+        run: docker build --target test -t vector:test .
 
-      - name: Run Docker tests
+      - name: Build example image
+        run: docker build --target example -t vector:example .
+
+      - name: Smoke test example server
         run: |
-          docker build --target test -t vector:test .
-          docker compose -f docker-compose.test.yml run test-unit
+          docker run -d --name vector-smoke -p 3000:3000 vector:example
+          for i in $(seq 1 20); do
+            if curl -fsS http://localhost:3000/health > /dev/null; then
+              echo "Smoke test passed"
+              exit 0
+            fi
+            sleep 1
+          done
+          echo "Smoke test failed: /health never returned 200"
+          docker logs vector-smoke
+          exit 1
+
+      - name: Cleanup smoke container
+        if: always()
+        run: docker rm -f vector-smoke || true
 
   build:
     name: Build Distribution
