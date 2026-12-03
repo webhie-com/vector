@@ -17,12 +17,12 @@ export class CheckpointArtifactStore {
     this.codec = options.assetCodec ?? DEFAULT_ASSET_CODEC;
   }
 
-  async addEmbedded(logicalPath: string, sourcePath: string): Promise<CheckpointAssetRecord> {
-    return this.addAsset('embedded', logicalPath, sourcePath);
+  async addEmbedded(logicalPath: string, sourcePath: string, content?: Uint8Array): Promise<CheckpointAssetRecord> {
+    return this.addAsset('embedded', logicalPath, sourcePath, content);
   }
 
-  async addSidecar(logicalPath: string, sourcePath: string): Promise<CheckpointAssetRecord> {
-    return this.addAsset('sidecar', logicalPath, sourcePath);
+  async addSidecar(logicalPath: string, sourcePath: string, content?: Uint8Array): Promise<CheckpointAssetRecord> {
+    return this.addAsset('sidecar', logicalPath, sourcePath, content);
   }
 
   async collect(embeddedPaths: string[], sidecarPaths: string[]): Promise<CheckpointAssetRecord[]> {
@@ -42,10 +42,10 @@ export class CheckpointArtifactStore {
   private async addAsset(
     type: CheckpointAssetRecord['type'],
     logicalPath: string,
-    sourcePath: string
+    sourcePath: string,
+    content?: Uint8Array
   ): Promise<CheckpointAssetRecord> {
-    const content = await fs.readFile(sourcePath);
-    const contentBytes = new Uint8Array(content.buffer, content.byteOffset, content.byteLength);
+    const contentBytes = content ?? (await this.readBytes(sourcePath));
     const contentHash = sha256Hex(contentBytes);
     const compressed = compressBytes(contentBytes, this.codec);
     const blobHash = sha256Hex(compressed);
@@ -53,14 +53,10 @@ export class CheckpointArtifactStore {
     const storedPath = join(this.storageDir, blobPath);
 
     await fs.mkdir(join(this.storageDir, BLOB_DIR), { recursive: true });
+    // Content-addressed name: an existing blob with this hash is the same bytes,
+    // so skip the re-read/re-hash (CKPT-24).
     if (!existsSync(storedPath)) {
       await this.writeAtomically(storedPath, compressed);
-    } else {
-      const existing = await fs.readFile(storedPath);
-      const existingBytes = new Uint8Array(existing.buffer, existing.byteOffset, existing.byteLength);
-      if (sha256Hex(existingBytes) !== blobHash) {
-        await this.writeAtomically(storedPath, compressed);
-      }
     }
 
     return {
@@ -68,14 +64,19 @@ export class CheckpointArtifactStore {
       logicalPath: normalizeLogicalPath(logicalPath),
       storedPath,
       hash: contentHash,
-      size: content.byteLength,
+      size: contentBytes.byteLength,
       contentHash,
-      contentSize: content.byteLength,
+      contentSize: contentBytes.byteLength,
       blobHash,
       blobSize: compressed.byteLength,
       blobPath,
       codec: this.codec,
     };
+  }
+
+  private async readBytes(path: string): Promise<Uint8Array> {
+    const content = await fs.readFile(path);
+    return new Uint8Array(content.buffer, content.byteOffset, content.byteLength);
   }
 
   private async writeAtomically(path: string, bytes: Uint8Array): Promise<void> {

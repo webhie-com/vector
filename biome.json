@@ -6,7 +6,13 @@
     "useIgnoreFile": true
   },
   "files": {
-    "includes": ["**", "!!**/dist", "!!**/node_modules", "!!src/openapi/assets/tailwindcdn.js"]
+    "includes": [
+      "**",
+      "!!**/dist",
+      "!!**/node_modules",
+      "!!src/openapi/assets/tailwindcdn.js",
+      "!!tests/fixtures/routes-syntax-error"
+    ]
   },
   "formatter": {
     "enabled": true,

@@ -14,13 +14,15 @@ export class AssetStore {
 
   async addEmbedded(logicalPath: string, sourcePath: string): Promise<CheckpointAssetRecord> {
     const content = await fs.readFile(sourcePath);
-    if (content.byteLength > EMBEDDED_PER_FILE_BUDGET) {
+    const contentBytes = new Uint8Array(content.buffer, content.byteOffset, content.byteLength);
+    if (contentBytes.byteLength > EMBEDDED_PER_FILE_BUDGET) {
       throw new Error(
-        `Embedded asset "${logicalPath}" is ${formatBytes(content.byteLength)} — exceeds ${formatBytes(EMBEDDED_PER_FILE_BUDGET)} per-file budget. Use sidecar instead.`
+        `Embedded asset "${logicalPath}" is ${formatBytes(contentBytes.byteLength)} — exceeds ${formatBytes(EMBEDDED_PER_FILE_BUDGET)} per-file budget. Use sidecar instead.`
       );
     }
 
-    return await this.artifactStore.addEmbedded(logicalPath, sourcePath);
+    // Pass the already-read buffer through (CKPT-24): no second read below.
+    return await this.artifactStore.addEmbedded(logicalPath, sourcePath, contentBytes);
   }
 
   async addSidecar(logicalPath: string, sourcePath: string): Promise<CheckpointAssetRecord> {

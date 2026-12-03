@@ -1,8 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
 import { existsSync, promises as fs } from 'node:fs';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { sha256Hex } from '../src/checkpoint/artifacts/hasher';
 import { CheckpointManager } from '../src/checkpoint/manager';
+import { CheckpointProcessManager } from '../src/checkpoint/process-manager';
 
 const TEST_STORAGE_DIR = join(process.cwd(), '.vector/test-cli-checkpoints');
 const FAKE_BUNDLE_HASH = sha256Hex(new TextEncoder().encode('// bundle'));
@@ -65,7 +66,21 @@ describe('Checkpoint CLI (via CheckpointManager)', () => {
       expect(existsSync(bundlePath)).toBe(true);
     });
 
-    it('overwrites existing version on re-publish', async () => {
+    it('rejects re-publishing an existing version without --force', async () => {
+      await manager.publish({
+        version: '1.0.0',
+        routesDir: './tests/fixtures/routes',
+      });
+
+      await expect(
+        manager.publish({
+          version: '1.0.0',
+          routesDir: './tests/fixtures/routes',
+        })
+      ).rejects.toThrow('Checkpoint version 1.0.0 already exists');
+    });
+
+    it('overwrites existing version on force re-publish', async () => {
       await manager.publish({
         version: '1.0.0',
         routesDir: './tests/fixtures/routes',
@@ -74,12 +89,54 @@ describe('Checkpoint CLI (via CheckpointManager)', () => {
       const manifest2 = await manager.publish({
         version: '1.0.0',
         routesDir: './tests/fixtures/routes',
+        force: true,
       });
 
       expect(manifest2.version).toBe('1.0.0');
       const versions = await manager.listVersions();
       const v100Count = versions.filter((v) => v.version === '1.0.0').length;
       expect(v100Count).toBe(1);
+    });
+  });
+
+  describe('asset flags (publish --embed/--sidecar end-to-end)', () => {
+    it('spawned checkpoint routes read assets via resolveCheckpointAsset', async () => {
+      // `--sidecar ./data.json` yields logicalPath `data.json` only for paths
+      // relative to cwd, so publish runs from a scratch cwd holding the files.
+      const originalCwd = process.cwd();
+      const scratchCwd = join(TEST_STORAGE_DIR, 'publish-cwd');
+      const routesDir = resolve(originalCwd, './tests/fixtures/routes-assets');
+      await fs.mkdir(scratchCwd, { recursive: true });
+      await fs.writeFile(join(scratchCwd, 'data.json'), JSON.stringify({ from: 'sidecar' }), 'utf-8');
+      await fs.writeFile(join(scratchCwd, 'meta.json'), JSON.stringify({ from: 'embed' }), 'utf-8');
+
+      const processManager = new CheckpointProcessManager();
+      process.chdir(scratchCwd);
+      try {
+        const manifest = await manager.publish({
+          version: '1.0.0',
+          routesDir,
+          embeddedAssetPaths: ['meta.json'],
+          sidecarAssetPaths: ['data.json'],
+        });
+
+        expect(manifest.assets.map((a) => a.logicalPath).sort()).toEqual(['data.json', 'meta.json']);
+        expect(manifest.assets.map((a) => a.type).sort()).toEqual(['embedded', 'sidecar']);
+
+        const spawned = await processManager.spawn(manifest, TEST_STORAGE_DIR);
+        const response = await fetch('http://localhost/asset', {
+          unix: spawned.socketPath,
+          headers: { 'x-vector-checkpoint-auth': spawned.secret },
+        } as RequestInit & { unix: string });
+
+        expect(response.status).toBe(200);
+        const body = (await response.json()) as { data: { from: string }; meta: { from: string } };
+        expect(body.data).toEqual({ from: 'sidecar' });
+        expect(body.meta).toEqual({ from: 'embed' });
+      } finally {
+        await processManager.stopAll().catch(() => {});
+        process.chdir(originalCwd);
+      }
     });
   });
 
