@@ -90,7 +90,7 @@ export interface CacheOptions<TTypes extends VectorTypes = DefaultVectorTypes> {
 }
 
 export type StandardRouteSchema = StandardSchemaV1<any, any>;
-export type RouteSchemaStatusCode = number | `${number}` | 'default';
+export type RouteSchemaStatusCode = number | `${number}` | '1XX' | '2XX' | '3XX' | '4XX' | '5XX' | 'default';
 export type RouteSchemaOutputMap = Partial<Record<RouteSchemaStatusCode, StandardRouteSchema>>;
 
 export interface RouteSchemaDefinition<
@@ -106,6 +106,8 @@ export interface RouteSchemaDefinition<
   summary?: string;
   description?: string;
   descrition?: string;
+  /** Explicit OpenAPI `operationId`; must be unique across generated routes (duplicates throw at generation). */
+  operationId?: string;
 }
 
 export enum OpenApiSecuritySchemeType {
@@ -149,6 +151,8 @@ export interface OpenAPISecurityScheme {
 export interface OpenAPIAuthOptions {
   securitySchemeNames?: Partial<Record<AuthKind, string>>;
   securitySchemes?: Partial<Record<AuthKind, OpenAPISecurityScheme>>;
+  /** Scheme used for `auth: true` routes when neither route nor `defaults.route.auth` specify a kind (`HttpBearer` by default). */
+  defaultKind?: AuthKind;
 }
 
 export type InferStandardSchemaInput<TSchema extends StandardRouteSchema> = StandardSchemaV1.InferInput<TSchema>;
@@ -311,7 +315,7 @@ export interface OpenAPIInfoOptions {
 export interface OpenAPIOptions {
   enabled?: boolean;
   path?: string;
-  target?: 'openapi-3.0' | 'draft-2020-12' | 'draft-07' | ({} & string);
+  target?: 'openapi-3.0' | 'draft-2020-12' | 'draft-07';
   docs?: boolean | OpenAPIDocsOptions;
   info?: OpenAPIInfoOptions;
   auth?: OpenAPIAuthOptions;

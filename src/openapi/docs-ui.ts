@@ -656,9 +656,10 @@ export function renderOpenAPIDocsHtml(
           continue;
         }
         const placeholder = "{" + param.name + "}";
+        const encoded = encodeURIComponent(String(rawValue));
         resolved = resolved
           .split(placeholder)
-          .join(encodeURIComponent(String(rawValue)));
+          .join(param["x-vector-greedy"] === true ? encoded.split("%2F").join("/") : encoded);
       }
       return resolved;
     }

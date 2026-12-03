@@ -39,7 +39,12 @@ function isAuthKind(value: unknown): value is AuthKind {
   return typeof value === 'string' && AUTH_KIND_VALUES.has(value);
 }
 
-function resolveRouteAuthKind(routeAuth: unknown, defaultAuthKind: AuthKind): AuthKind | null {
+function resolveRouteAuthKind(
+  routeAuth: unknown,
+  defaultAuthKind: AuthKind,
+  routePath: string,
+  warnings: string[]
+): AuthKind | null {
   if (routeAuth === undefined || routeAuth === false || routeAuth === null) {
     return null;
   }
@@ -52,7 +57,10 @@ function resolveRouteAuthKind(routeAuth: unknown, defaultAuthKind: AuthKind): Au
     return routeAuth;
   }
 
-  // Preserve runtime behavior for unexpected truthy auth values.
+  // Preserve runtime behavior (the default kind) but surface the misconfiguration.
+  warnings.push(
+    `[OpenAPI] ${routePath}: unexpected route auth value "${String(routeAuth)}" (expected true, false or an AuthKind); falling back to the default scheme "${defaultAuthKind}".`
+  );
   return defaultAuthKind;
 }
 
@@ -150,36 +158,43 @@ function isJSONSchemaCapable(schema: unknown): schema is StandardJSONSchemaCapab
   );
 }
 
-function normalizeRoutePathForOpenAPI(path: string): { openapiPath: string; pathParamNames: string[] } {
+interface RoutePathShape {
+  openapiPath: string;
+  pathParamNames: string[];
+  greedyParamNames: Set<string>;
+  wildcardParamNames: Set<string>;
+}
+
+function normalizeRoutePathForOpenAPI(path: string): RoutePathShape {
   let wildcardCount = 0;
   const pathParamNames: string[] = [];
+  const greedyParamNames = new Set<string>();
+  const wildcardParamNames = new Set<string>();
 
-  const segments = path.split('/').map((segment) => {
-    const greedyParamMatch = /^:([A-Za-z0-9_]+)\+$/.exec(segment);
-    if (greedyParamMatch?.[1]) {
-      pathParamNames.push(greedyParamMatch[1]);
-      return `{${greedyParamMatch[1]}}`;
-    }
+  // Mirrors `buildRouteRegex`: `:name` / `.:ext` / `:name+` at any segment position, `*` at a segment start.
+  const openapiPath = path.replace(
+    /:(\w+)(\+?)|(^|\/)\*/g,
+    (_match: string, name?: string, plus?: string, separator?: string) => {
+      if (name !== undefined) {
+        if (plus) greedyParamNames.add(name);
+        pathParamNames.push(name);
+        return `{${name}}`;
+      }
 
-    const paramMatch = /^:([A-Za-z0-9_]+)$/.exec(segment);
-    if (paramMatch?.[1]) {
-      pathParamNames.push(paramMatch[1]);
-      return `{${paramMatch[1]}}`;
-    }
-
-    if (segment === '*') {
       wildcardCount += 1;
       const wildcardParamName = wildcardCount === 1 ? 'wildcard' : `wildcard${wildcardCount}`;
       pathParamNames.push(wildcardParamName);
-      return `{${wildcardParamName}}`;
+      greedyParamNames.add(wildcardParamName);
+      wildcardParamNames.add(wildcardParamName);
+      return `${separator ?? ''}{${wildcardParamName}}`;
     }
-
-    return segment;
-  });
+  );
 
   return {
-    openapiPath: segments.join('/'),
+    openapiPath,
     pathParamNames,
+    greedyParamNames,
+    wildcardParamNames,
   };
 }
 
@@ -205,24 +220,72 @@ function inferTagFromPath(path: string): string {
   return 'default';
 }
 
-function extractPathParamNames(path: string): string[] {
-  return normalizeRoutePathForOpenAPI(path).pathParamNames;
+function createPathParameter(name: string, shape: RoutePathShape): Record<string, unknown> {
+  const parameter: Record<string, unknown> = {
+    name,
+    in: 'path',
+    required: true,
+    schema: { type: 'string' },
+  };
+
+  if (shape.wildcardParamNames.has(name)) {
+    parameter['x-vector-greedy'] = true;
+    parameter.description = 'Wildcard path segment; may be empty and may contain "/".';
+  } else if (shape.greedyParamNames.has(name)) {
+    parameter['x-vector-greedy'] = true;
+    parameter.description = 'Greedy path parameter; may contain "/".';
+  }
+
+  return parameter;
 }
 
 function addMissingPathParameters(operation: Record<string, any>, routePath: string): void {
+  const shape = normalizeRoutePathForOpenAPI(routePath);
   const existingPathNames = new Set(
     (operation.parameters || []).filter((p: any) => p.in === 'path').map((p: any) => String(p.name))
   );
 
-  for (const pathName of extractPathParamNames(routePath)) {
+  for (const pathName of shape.pathParamNames) {
     if (existingPathNames.has(pathName)) continue;
 
-    (operation.parameters ||= []).push({
-      name: pathName,
-      in: 'path',
-      required: true,
-      schema: { type: 'string' },
-    });
+    (operation.parameters ||= []).push(createPathParameter(pathName, shape));
+  }
+}
+
+function reconcilePathParameters(operation: Record<string, any>, routePath: string, warnings: string[]): void {
+  const shape = normalizeRoutePathForOpenAPI(routePath);
+  const templateNames = new Set(shape.pathParamNames);
+  const parameters: any[] = Array.isArray(operation.parameters) ? operation.parameters : [];
+  const kept: any[] = [];
+
+  for (const parameter of parameters) {
+    if (isRecord(parameter) && parameter.in === 'path' && !templateNames.has(String(parameter.name))) {
+      warnings.push(
+        `[OpenAPI] ${routePath}: dropping path parameter "${parameter.name}" because it is not declared in the path template "${shape.openapiPath}".`
+      );
+      continue;
+    }
+    kept.push(parameter);
+  }
+
+  if (kept.length > 0) {
+    operation.parameters = kept;
+  } else {
+    delete operation.parameters;
+  }
+
+  addMissingPathParameters(operation, routePath);
+
+  for (const parameter of Array.isArray(operation.parameters) ? operation.parameters : []) {
+    if (!isRecord(parameter) || parameter.in !== 'path') continue;
+    const name = String(parameter.name);
+    if (!shape.greedyParamNames.has(name)) continue;
+    parameter['x-vector-greedy'] = true;
+    if (typeof parameter.description !== 'string' || parameter.description.trim() === '') {
+      parameter.description = shape.wildcardParamNames.has(name)
+        ? 'Wildcard path segment; may be empty and may contain "/".'
+        : 'Greedy path parameter; may contain "/".';
+    }
   }
 }
 
@@ -239,6 +302,7 @@ function isNoBodyResponseStatus(status: string): boolean {
 
 function getResponseDescription(status: string): string {
   const knownDescriptions: Record<string, string> = {
+    default: 'Default response',
     '100': 'Continue',
     '101': 'Switching Protocols',
     '102': 'Processing',
@@ -304,6 +368,18 @@ function getResponseDescription(status: string): string {
   };
   if (knownDescriptions[status]) {
     return knownDescriptions[status];
+  }
+
+  const rangeMatch = /^([1-5])XX$/.exec(status);
+  if (rangeMatch) {
+    const rangeDescriptions: Record<string, string> = {
+      '1': 'Informational Response',
+      '2': 'Successful Response',
+      '3': 'Redirection',
+      '4': 'Client Error',
+      '5': 'Server Error',
+    };
+    return rangeDescriptions[rangeMatch[1] ?? ''] ?? 'OK';
   }
 
   const numericStatus = Number(status);
@@ -737,24 +813,127 @@ function buildFallbackJSONSchema(schema: unknown): JsonSchema {
   return buildIntrospectedFallbackJSONSchema(schema);
 }
 
-function addStructuredInputToOperation(operation: Record<string, any>, inputJSONSchema: JsonSchema): void {
-  if (!isRecord(inputJSONSchema)) return;
-  if (inputJSONSchema.type !== 'object' || !isRecord(inputJSONSchema.properties)) {
-    operation.requestBody = {
-      required: true,
-      content: {
-        'application/json': {
-          schema: inputJSONSchema,
+const COMPONENT_REF_PREFIX = '#/components/schemas/';
+const NO_BODY_INPUT_METHODS = new Set(['get', 'head', 'delete']);
+
+// Follows local `#/components/schemas/<name>` refs through VEC-27's component registry
+// (root `$ref` produced by `.meta({ id })` / arktype `#/$defs` conversions).
+function resolveRootRefSchema(schema: JsonSchema, registry: ComponentRegistry): JsonSchema {
+  let current: unknown = schema;
+  const seen = new Set<string>();
+
+  while (isRecord(current) && typeof current.$ref === 'string') {
+    const ref = current.$ref;
+    if (!ref.startsWith(COMPONENT_REF_PREFIX)) {
+      return isRecord(current) ? current : schema;
+    }
+
+    const name = ref.slice(COMPONENT_REF_PREFIX.length);
+    if (seen.has(name)) return schema;
+    seen.add(name);
+
+    const stored = registry.getSchemas()[name];
+    if (!isRecord(stored)) return schema;
+    current = structuredClone(stored);
+  }
+
+  return isRecord(current) ? current : schema;
+}
+
+interface InputObjectBranch {
+  properties: Record<string, unknown>;
+  required: Set<string>;
+}
+
+function asObjectBranch(schema: unknown): InputObjectBranch | null {
+  if (!isRecord(schema) || schema.type !== 'object' || !isRecord(schema.properties)) {
+    return null;
+  }
+  return {
+    properties: schema.properties,
+    required: new Set<string>(Array.isArray(schema.required) ? (schema.required as string[]) : []),
+  };
+}
+
+interface NormalizedInputRoot {
+  branches: InputObjectBranch[];
+  opaqueSchema: JsonSchema | null;
+}
+
+function normalizeInputRoot(inputJSONSchema: JsonSchema, registry: ComponentRegistry): NormalizedInputRoot {
+  if (!isRecord(inputJSONSchema)) {
+    return { branches: [], opaqueSchema: {} };
+  }
+
+  const root = resolveRootRefSchema(inputJSONSchema, registry);
+
+  const single = asObjectBranch(root);
+  if (single) {
+    return { branches: [single], opaqueSchema: null };
+  }
+
+  for (const keyword of ['allOf', 'anyOf', 'oneOf'] as const) {
+    const entries = root[keyword];
+    if (!Array.isArray(entries)) continue;
+
+    const branches: InputObjectBranch[] = [];
+    let allObjects = true;
+    for (const entry of entries) {
+      const resolved = resolveRootRefSchema(isRecord(entry) ? entry : {}, registry);
+      const branch = asObjectBranch(resolved);
+      if (!branch) {
+        allObjects = false;
+        break;
+      }
+      branches.push(branch);
+    }
+
+    if (!allObjects || branches.length === 0) continue;
+
+    if (keyword === 'allOf') {
+      const properties: Record<string, unknown> = {};
+      const required = new Set<string>();
+      for (const branch of branches) {
+        Object.assign(properties, branch.properties);
+        for (const key of branch.required) required.add(key);
+      }
+      return { branches: [{ properties, required }], opaqueSchema: null };
+    }
+
+    return { branches, opaqueSchema: null };
+  }
+
+  return { branches: [], opaqueSchema: root };
+}
+
+function addStructuredInputToOperation(
+  operation: Record<string, any>,
+  inputJSONSchema: JsonSchema,
+  context: { routePath: string; method: string; registry: ComponentRegistry; warnings: string[] }
+): void {
+  const { routePath, method, registry, warnings } = context;
+  const { branches, opaqueSchema } = normalizeInputRoot(inputJSONSchema, registry);
+
+  if (branches.length === 0 && opaqueSchema) {
+    const skipsBody = NO_BODY_INPUT_METHODS.has(method);
+    warnings.push(
+      `[OpenAPI] ${routePath}: input schema root is not an object schema (resolved $ref/allOf/anyOf produced no object properties); ${
+        skipsBody ? 'omitting requestBody' : 'attaching it as requestBody'
+      }.`
+    );
+    if (!skipsBody) {
+      operation.requestBody = {
+        required: true,
+        content: {
+          'application/json': {
+            schema: opaqueSchema,
+          },
         },
-      },
-    };
+      };
+    }
     return;
   }
 
-  const rootRequired = new Set<string>(
-    Array.isArray(inputJSONSchema.required) ? (inputJSONSchema.required as string[]) : []
-  );
-  const properties = inputJSONSchema.properties as Record<string, unknown>;
   const parameters: any[] = Array.isArray(operation.parameters) ? operation.parameters : [];
 
   const parameterSections: Array<{
@@ -768,19 +947,33 @@ function addStructuredInputToOperation(operation: Record<string, any>, inputJSON
   ];
 
   for (const section of parameterSections) {
-    const sectionSchema = properties[section.key];
-    if (!isRecord(sectionSchema)) continue;
-    if (sectionSchema.type !== 'object' || !isRecord(sectionSchema.properties)) continue;
+    const mergedProperties: Record<string, unknown> = {};
+    let sectionRequired: Set<string> | null = null;
 
-    const sectionRequired = new Set<string>(
-      Array.isArray(sectionSchema.required) ? (sectionSchema.required as string[]) : []
-    );
+    for (const branch of branches) {
+      const sectionSchema = branch.properties[section.key];
+      if (!isRecord(sectionSchema) || sectionSchema.type !== 'object' || !isRecord(sectionSchema.properties)) {
+        // A branch without this section can omit it entirely: nothing in it is required.
+        sectionRequired = new Set();
+        continue;
+      }
 
-    for (const [name, schema] of Object.entries(sectionSchema.properties)) {
+      Object.assign(mergedProperties, sectionSchema.properties);
+      const branchRequired = new Set<string>(
+        Array.isArray(sectionSchema.required) ? (sectionSchema.required as string[]) : []
+      );
+      const previous: Set<string> | null = sectionRequired;
+      sectionRequired =
+        previous === null ? branchRequired : new Set([...branchRequired].filter((k) => previous.has(k)));
+    }
+
+    const required = sectionRequired ?? new Set<string>();
+
+    for (const [name, schema] of Object.entries(mergedProperties)) {
       parameters.push({
         name,
         in: section.in,
-        required: section.in === 'path' ? true : sectionRequired.has(name),
+        required: section.in === 'path' ? true : required.has(name),
         schema: isRecord(schema) ? schema : {},
       });
     }
@@ -794,13 +987,26 @@ function addStructuredInputToOperation(operation: Record<string, any>, inputJSON
     operation.parameters = [...deduped.values()];
   }
 
-  const bodySchema = properties.body;
-  if (bodySchema) {
+  const bodySchemas: JsonSchema[] = [];
+  let bodyRequired = branches.length > 0;
+  for (const branch of branches) {
+    const bodySchema = branch.properties.body;
+    if (bodySchema === undefined) {
+      bodyRequired = false;
+      continue;
+    }
+    bodySchemas.push(isRecord(bodySchema) ? bodySchema : {});
+    if (!branch.required.has('body')) {
+      bodyRequired = false;
+    }
+  }
+
+  if (bodySchemas.length > 0) {
     operation.requestBody = {
-      required: rootRequired.has('body'),
+      required: bodyRequired,
       content: {
         'application/json': {
-          schema: isRecord(bodySchema) ? bodySchema : {},
+          schema: bodySchemas.length === 1 ? bodySchemas[0] : { anyOf: bodySchemas },
         },
       },
     };
@@ -896,8 +1102,10 @@ export function generateOpenAPIDocument(
   const warnings: string[] = [];
   const paths: Record<string, Record<string, unknown>> = {};
   const registry = createComponentRegistry();
-  const defaultAuthKind = AuthKind.HttpBearer;
+  const configuredDefaultAuthKind = options.auth?.defaultKind;
+  const defaultAuthKind = isAuthKind(configuredDefaultAuthKind) ? configuredDefaultAuthKind : AuthKind.HttpBearer;
   const usedAuthKinds = new Set<AuthKind>();
+  const issuedOperationIds = new Map<string, string>();
 
   for (const route of routes) {
     // `expose: false` hides the route AND 403s it at runtime; `openapi: false` only hides it
@@ -910,7 +1118,29 @@ export function generateOpenAPIDocument(
     if (method === 'options') continue;
 
     const openapiPath = toOpenAPIPath(route.path);
-    const operationId = createOperationId(method, openapiPath);
+    const routeLabel = `${method.toUpperCase()} ${route.path}`;
+    const operationIdOverride = route.options.schema?.operationId;
+    let operationId: string;
+
+    if (typeof operationIdOverride === 'string' && operationIdOverride.trim().length > 0) {
+      operationId = operationIdOverride.trim();
+      const previous = issuedOperationIds.get(operationId);
+      if (previous) {
+        throw new Error(
+          `[OpenAPI] Duplicate schema.operationId "${operationId}" declared by routes ${previous} and ${routeLabel}.`
+        );
+      }
+    } else {
+      const baseId = createOperationId(method, openapiPath);
+      operationId = baseId;
+      let suffix = 2;
+      while (issuedOperationIds.has(operationId)) {
+        operationId = `${baseId}_${suffix}`;
+        suffix += 1;
+      }
+    }
+    issuedOperationIds.set(operationId, routeLabel);
+
     const operation: Record<string, any> = {
       operationId,
       tags: [route.options.schema?.tag || inferTagFromPath(route.path)],
@@ -930,7 +1160,7 @@ export function generateOpenAPIDocument(
     if (route.options.deprecated === true) {
       operation.deprecated = true;
     }
-    const routeAuthKind = resolveRouteAuthKind(route.options.auth, defaultAuthKind);
+    const routeAuthKind = resolveRouteAuthKind(route.options.auth, defaultAuthKind, route.path, warnings);
     if (routeAuthKind) {
       usedAuthKinds.add(routeAuthKind);
       const securitySchemeName = resolveSecuritySchemeName(routeAuthKind, options.auth);
@@ -957,9 +1187,14 @@ export function generateOpenAPIDocument(
       ) {
         operation.description = inputJSONSchema.description.trim();
       }
-      addStructuredInputToOperation(operation, inputJSONSchema);
+      addStructuredInputToOperation(operation, inputJSONSchema, {
+        routePath: route.path,
+        method,
+        registry,
+        warnings,
+      });
     }
-    addMissingPathParameters(operation, route.path);
+    reconcilePathParameters(operation, route.path, warnings);
 
     addOutputSchemasToOperation(
       operation,
@@ -995,6 +1230,17 @@ export function generateOpenAPIDocument(
 
   const openapiVersion = options.target === 'openapi-3.0' ? '3.0.3' : '3.1.0';
 
+  for (const authKind of usedAuthKinds) {
+    if (
+      (authKind === AuthKind.OAuth2 || authKind === AuthKind.OpenIdConnect) &&
+      !options.auth?.securitySchemes?.[authKind]
+    ) {
+      warnings.push(
+        `[OpenAPI] ${DEFAULT_SECURITY_SCHEME_NAMES[authKind]} uses placeholder ${authKind} URLs (https://example.com/...); override openapi.auth.securitySchemes["${authKind}"] to publish real endpoints.`
+      );
+    }
+  }
+
   const document: Record<string, unknown> = {
     openapi: openapiVersion,
     info: {
@@ -1004,6 +1250,10 @@ export function generateOpenAPIDocument(
     },
     paths,
   };
+
+  if (options.target === 'draft-07') {
+    document.jsonSchemaDialect = 'http://json-schema.org/draft-07/schema#';
+  }
   const schemas = registry.getSchemas();
   const hasSchemas = Object.keys(schemas).length > 0;
   if (usedAuthKinds.size > 0 || hasSchemas) {

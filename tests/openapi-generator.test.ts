@@ -3,6 +3,8 @@ import { z } from 'zod';
 import type { RegisteredRouteDefinition } from '../src/core/router';
 import { generateOpenAPIDocument } from '../src/openapi/generator';
 import { AuthKind, OpenApiSecuritySchemeType } from '../src/types';
+import { buildRouteRegex } from '../src/utils/path';
+import { assertOpenAPISemantics, assertValidOpenAPIDocument } from './helpers/openapi-assert';
 
 function schemaWithJson(input: Record<string, unknown>, output?: Record<string, unknown>) {
   return {
@@ -914,21 +916,12 @@ describe('OpenAPI generator', () => {
       {
         method: 'GET',
         path: '/hidden',
-        options: {
-          method: 'GET',
-          path: '/hidden',
-          expose: false,
-        },
+        options: { method: 'GET', path: '/hidden', expose: false },
       },
       {
         method: 'GET',
         path: '/hidden-explicit-openapi',
-        options: {
-          method: 'GET',
-          path: '/hidden-explicit-openapi',
-          expose: false,
-          openapi: true,
-        },
+        options: { method: 'GET', path: '/hidden-explicit-openapi', expose: false, openapi: true },
       },
     ];
 
@@ -939,5 +932,457 @@ describe('OpenAPI generator', () => {
     const paths = result.document.paths as Record<string, any>;
     expect(paths['/hidden']).toBeUndefined();
     expect(paths['/hidden-explicit-openapi']).toBeUndefined();
+  });
+
+  it('splits union roots into parameters without requestBody on GET', async () => {
+    const input = z.union([
+      z.object({ query: z.object({ q: z.string() }) }),
+      z.object({ headers: z.object({ 'x-trace': z.string() }) }),
+    ]);
+
+    const routes: RegisteredRouteDefinition[] = [
+      {
+        method: 'GET',
+        path: '/union-input',
+        options: { method: 'GET', path: '/union-input', expose: true, schema: { input: input as any } },
+      },
+    ];
+
+    const result = generateOpenAPIDocument(routes, { target: 'openapi-3.0' });
+    await assertValidOpenAPIDocument(result.document);
+    assertOpenAPISemantics(result.document);
+
+    const operation = (result.document.paths as Record<string, any>)['/union-input'].get;
+    expect(operation.requestBody).toBeUndefined();
+    expect(operation.parameters).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ name: 'q', in: 'query' }),
+        expect.objectContaining({ name: 'x-trace', in: 'header' }),
+      ])
+    );
+  });
+
+  it('merges allOf (.and()) roots into a single parameter split without requestBody on GET', async () => {
+    const input = z
+      .object({ query: z.object({ q: z.string() }) })
+      .and(z.object({ headers: z.object({ 'x-a': z.string() }) }));
+
+    const routes: RegisteredRouteDefinition[] = [
+      {
+        method: 'GET',
+        path: '/and-input',
+        options: { method: 'GET', path: '/and-input', expose: true, schema: { input: input as any } },
+      },
+    ];
+
+    const result = generateOpenAPIDocument(routes, { target: 'openapi-3.0' });
+    await assertValidOpenAPIDocument(result.document);
+    assertOpenAPISemantics(result.document);
+    expect(result.warnings.length).toBe(0);
+
+    const operation = (result.document.paths as Record<string, any>)['/and-input'].get;
+    expect(operation.requestBody).toBeUndefined();
+    expect(operation.parameters).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ name: 'q', in: 'query', required: true }),
+        expect.objectContaining({ name: 'x-a', in: 'header', required: true }),
+      ])
+    );
+  });
+
+  it('resolves root $ref through the component registry and splits it on GET', async () => {
+    const input = schemaWithJson({
+      $schema: 'https://json-schema.org/draft/2020-12/schema',
+      $ref: '#/$defs/Input',
+      $defs: {
+        Input: {
+          type: 'object',
+          required: ['query'],
+          properties: {
+            query: { type: 'object', required: ['q'], properties: { q: { type: 'string' } } },
+          },
+        },
+      },
+    });
+
+    const routes: RegisteredRouteDefinition[] = [
+      {
+        method: 'GET',
+        path: '/ref-input',
+        options: { method: 'GET', path: '/ref-input', expose: true, schema: { input: input as any } },
+      },
+    ];
+
+    const result = generateOpenAPIDocument(routes, { target: 'draft-2020-12' });
+    await assertValidOpenAPIDocument(result.document);
+    assertOpenAPISemantics(result.document);
+    expect(result.warnings.length).toBe(0);
+
+    const operation = (result.document.paths as Record<string, any>)['/ref-input'].get;
+    expect(operation.requestBody).toBeUndefined();
+    expect(operation.parameters).toEqual([expect.objectContaining({ name: 'q', in: 'query', required: true })]);
+  });
+
+  it('converts dotted path params to distinct template placeholders', () => {
+    const input = schemaWithJson({
+      type: 'object',
+      required: ['params'],
+      properties: {
+        params: {
+          type: 'object',
+          required: ['name', 'ext'],
+          properties: { name: { type: 'string' }, ext: { type: 'string' } },
+        },
+      },
+    });
+
+    const routes: RegisteredRouteDefinition[] = [
+      {
+        method: 'GET',
+        path: '/files/:name.:ext',
+        options: { method: 'GET', path: '/files/:name.:ext', expose: true, schema: { input: input as any } },
+      },
+    ];
+
+    const result = generateOpenAPIDocument(routes, { target: 'openapi-3.0' });
+    assertOpenAPISemantics(result.document);
+
+    const paths = result.document.paths as Record<string, any>;
+    expect(paths['/files/{name}.{ext}']).toBeDefined();
+
+    const pathParams = paths['/files/{name}.{ext}'].get.parameters.filter((p: any) => p.in === 'path');
+    expect(pathParams).toHaveLength(2);
+    expect(pathParams.map((p: any) => p.name)).toEqual(['name', 'ext']);
+  });
+
+  it('converts mid-segment colon params (:a-:b) to two placeholders', () => {
+    const routes: RegisteredRouteDefinition[] = [
+      {
+        method: 'GET',
+        path: '/:a-:b',
+        options: { method: 'GET', path: '/:a-:b', expose: true },
+      },
+    ];
+
+    const result = generateOpenAPIDocument(routes, { target: 'openapi-3.0' });
+    assertOpenAPISemantics(result.document);
+
+    const paths = result.document.paths as Record<string, any>;
+    expect(paths['/{a}-{b}']).toBeDefined();
+    expect(paths['/{a}-{b}'].get.parameters).toEqual([
+      expect.objectContaining({ name: 'a', in: 'path', required: true }),
+      expect.objectContaining({ name: 'b', in: 'path', required: true }),
+    ]);
+  });
+
+  it('flags greedy :path+ params with x-vector-greedy and a may-contain-slash description', () => {
+    const routes: RegisteredRouteDefinition[] = [
+      {
+        method: 'GET',
+        path: '/assets/:path+',
+        options: { method: 'GET', path: '/assets/:path+', expose: true },
+      },
+    ];
+
+    const result = generateOpenAPIDocument(routes, { target: 'openapi-3.0' });
+    assertOpenAPISemantics(result.document);
+
+    const operation = (result.document.paths as Record<string, any>)['/assets/{path}'].get;
+    expect(operation.parameters).toEqual([
+      expect.objectContaining({
+        name: 'path',
+        in: 'path',
+        required: true,
+        'x-vector-greedy': true,
+        description: 'Greedy path parameter; may contain "/".',
+      }),
+    ]);
+  });
+
+  it('flags wildcard * params as greedy and notes they may be empty', () => {
+    const routes: RegisteredRouteDefinition[] = [
+      {
+        method: 'GET',
+        path: '/x/*',
+        options: { method: 'GET', path: '/x/*', expose: true },
+      },
+    ];
+
+    const result = generateOpenAPIDocument(routes, { target: 'openapi-3.0' });
+    assertOpenAPISemantics(result.document);
+
+    const operation = (result.document.paths as Record<string, any>)['/x/{wildcard}'].get;
+    expect(operation.parameters).toEqual([
+      expect.objectContaining({
+        name: 'wildcard',
+        in: 'path',
+        required: true,
+        'x-vector-greedy': true,
+        description: 'Wildcard path segment; may be empty and may contain "/".',
+      }),
+    ]);
+  });
+
+  it('drops params not declared in the template with a warning naming route and param', () => {
+    const input = schemaWithJson({
+      type: 'object',
+      required: ['params'],
+      properties: {
+        params: { type: 'object', required: ['userId'], properties: { userId: { type: 'string' } } },
+      },
+    });
+
+    const routes: RegisteredRouteDefinition[] = [
+      {
+        method: 'GET',
+        path: '/mismatch/:id',
+        options: { method: 'GET', path: '/mismatch/:id', expose: true, schema: { input: input as any } },
+      },
+    ];
+
+    const result = generateOpenAPIDocument(routes, { target: 'openapi-3.0' });
+    assertOpenAPISemantics(result.document);
+
+    expect(result.warnings.some((w) => w.includes('/mismatch/:id') && w.includes('userId'))).toBe(true);
+
+    const operation = (result.document.paths as Record<string, any>)['/mismatch/{id}'].get;
+    const pathParams = operation.parameters.filter((p: any) => p.in === 'path');
+    expect(pathParams).toEqual([expect.objectContaining({ name: 'id', required: true })]);
+  });
+
+  it('suffixes colliding operationIds deterministically in registration order', () => {
+    const routes: RegisteredRouteDefinition[] = [
+      { method: 'GET', path: '/a-b', options: { method: 'GET', path: '/a-b', expose: true } },
+      { method: 'GET', path: '/a_b', options: { method: 'GET', path: '/a_b', expose: true } },
+    ];
+
+    const result = generateOpenAPIDocument(routes, { target: 'openapi-3.0' });
+    assertOpenAPISemantics(result.document);
+
+    const paths = result.document.paths as Record<string, any>;
+    expect(paths['/a-b'].get.operationId).toBe('get__a_b');
+    expect(paths['/a_b'].get.operationId).toBe('get__a_b_2');
+  });
+
+  it('honors schema.operationId overrides', () => {
+    const routes: RegisteredRouteDefinition[] = [
+      {
+        method: 'GET',
+        path: '/users',
+        options: { method: 'GET', path: '/users', expose: true, schema: { operationId: 'listUsers' } },
+      },
+    ];
+
+    const result = generateOpenAPIDocument(routes, { target: 'openapi-3.0' });
+    assertOpenAPISemantics(result.document);
+
+    expect((result.document.paths as Record<string, any>)['/users'].get.operationId).toBe('listUsers');
+  });
+
+  it('throws naming both routes when schema.operationId is duplicated', () => {
+    const routes: RegisteredRouteDefinition[] = [
+      {
+        method: 'GET',
+        path: '/users',
+        options: { method: 'GET', path: '/users', expose: true, schema: { operationId: 'listUsers' } },
+      },
+      {
+        method: 'GET',
+        path: '/admins',
+        options: { method: 'GET', path: '/admins', expose: true, schema: { operationId: 'listUsers' } },
+      },
+    ];
+
+    expect(() => generateOpenAPIDocument(routes, { target: 'openapi-3.0' })).toThrow(
+      /Duplicate schema\.operationId "listUsers".*GET \/users.*GET \/admins/s
+    );
+  });
+
+  it('describes default responses as "Default response" and range keys via range branches', () => {
+    const outputSchema = schemaWithJson(
+      { type: 'object' },
+      { type: 'object', properties: { ok: { type: 'boolean' } } }
+    );
+
+    const routes: RegisteredRouteDefinition[] = [
+      {
+        method: 'POST',
+        path: '/status-labels',
+        options: {
+          method: 'POST',
+          path: '/status-labels',
+          expose: true,
+          schema: { output: { '2XX': outputSchema as any, '4XX': outputSchema as any, default: outputSchema as any } },
+        },
+      },
+    ];
+
+    const result = generateOpenAPIDocument(routes, { target: 'openapi-3.0' });
+    assertOpenAPISemantics(result.document);
+
+    const responses = (result.document.paths as Record<string, any>)['/status-labels'].post.responses;
+    expect(responses['default'].description).toBe('Default response');
+    expect(responses['2XX'].description).toBe('Successful Response');
+    expect(responses['4XX'].description).toBe('Client Error');
+  });
+
+  it('emits jsonSchemaDialect for the draft-07 target', () => {
+    const routes: RegisteredRouteDefinition[] = [
+      { method: 'GET', path: '/ping', options: { method: 'GET', path: '/ping', expose: true } },
+    ];
+
+    const result = generateOpenAPIDocument(routes, { target: 'draft-07' });
+    assertOpenAPISemantics(result.document);
+
+    expect(result.document.openapi).toBe('3.1.0');
+    expect(result.document.jsonSchemaDialect).toBe('http://json-schema.org/draft-07/schema#');
+
+    const other = generateOpenAPIDocument(routes, { target: 'draft-2020-12' });
+    expect(other.document.jsonSchemaDialect).toBeUndefined();
+  });
+
+  it('uses openapi.auth.defaultKind for auth: true routes', () => {
+    const routes: RegisteredRouteDefinition[] = [
+      { method: 'GET', path: '/guarded', options: { method: 'GET', path: '/guarded', expose: true, auth: true } },
+    ];
+
+    const result = generateOpenAPIDocument(routes, {
+      target: 'openapi-3.0',
+      auth: { defaultKind: AuthKind.ApiKey },
+    });
+    assertOpenAPISemantics(result.document);
+
+    const paths = result.document.paths as Record<string, any>;
+    expect(paths['/guarded'].get.security).toEqual([{ apiKeyAuth: [] }]);
+    expect((result.document.components as Record<string, any>).securitySchemes.apiKeyAuth).toBeDefined();
+  });
+
+  it('warns when OAuth2/OpenIdConnect schemes use placeholder URLs', () => {
+    const routes: RegisteredRouteDefinition[] = [
+      {
+        method: 'GET',
+        path: '/oauth',
+        options: { method: 'GET', path: '/oauth', expose: true, auth: AuthKind.OAuth2 },
+      },
+      {
+        method: 'GET',
+        path: '/oidc',
+        options: { method: 'GET', path: '/oidc', expose: true, auth: AuthKind.OpenIdConnect },
+      },
+    ];
+
+    const result = generateOpenAPIDocument(routes, { target: 'openapi-3.0' });
+    assertOpenAPISemantics(result.document);
+
+    expect(result.warnings.some((w) => w.includes('oauth2Auth') && w.includes('placeholder'))).toBe(true);
+    expect(result.warnings.some((w) => w.includes('openIdConnectAuth') && w.includes('placeholder'))).toBe(true);
+
+    const overridden = generateOpenAPIDocument(routes, {
+      target: 'openapi-3.0',
+      auth: {
+        securitySchemes: {
+          [AuthKind.OAuth2]: {
+            type: OpenApiSecuritySchemeType.OAuth2,
+            flows: {
+              authorizationCode: {
+                authorizationUrl: 'https://idp.example.com/authorize',
+                tokenUrl: 'https://idp.example.com/token',
+                scopes: {},
+              },
+            },
+          },
+          [AuthKind.OpenIdConnect]: {
+            type: OpenApiSecuritySchemeType.OpenIdConnect,
+            openIdConnectUrl: 'https://idp.example.com/.well-known/openid-configuration',
+          },
+        },
+      },
+    });
+
+    expect(overridden.warnings.some((w) => w.includes('placeholder'))).toBe(false);
+  });
+
+  it('warns when route auth is a truthy non-boolean/non-AuthKind value', () => {
+    const routes: RegisteredRouteDefinition[] = [
+      {
+        method: 'GET',
+        path: '/weird-auth',
+        options: { method: 'GET', path: '/weird-auth', expose: true, auth: 'yes' as any },
+      },
+    ];
+
+    const result = generateOpenAPIDocument(routes, { target: 'openapi-3.0' });
+    assertOpenAPISemantics(result.document);
+
+    expect(result.warnings.some((w) => w.includes('/weird-auth') && w.includes('unexpected route auth value'))).toBe(
+      true
+    );
+    expect((result.document.paths as Record<string, any>)['/weird-auth'].get.security).toEqual([{ bearerAuth: [] }]);
+  });
+
+  it('template placeholders match buildRouteRegex named groups for every router fixture path', () => {
+    // Every distinct path used by route fixtures in tests/router.test.ts.
+    const fixturePaths = [
+      '/api/*/users',
+      '/api/v1/users',
+      '/api/:version/users',
+      '/cors-array',
+      '/cors-auth-fail',
+      '/cors-before-block',
+      '/cors-explicit',
+      '/cors-explicit-cred',
+      '/cors-hidden',
+      '/cors-mutated-origin',
+      '/cors-options',
+      '/cors-parity',
+      '/cors-true',
+      '/data',
+      '/default-kind-explicit-true',
+      '/default-protected',
+      '/default-protected-kind',
+      '/explicit',
+      '/files/*',
+      '/files/specific',
+      '/h',
+      '/head-fallback',
+      '/hidden-default',
+      '/internal',
+      '/known',
+      '/mixed',
+      '/mixed-2',
+      '/native/:id',
+      '/options-check',
+      '/orgs/:orgId/users/:userId',
+      '/public',
+      '/raw-default',
+      '/raw-override',
+      '/raw-response-default',
+      '/raw-response-override',
+      '/stable/:id',
+      '/test',
+      '/users',
+      '/users/:id',
+      '/users/profile',
+      '/validate-raw-default-override',
+      '/validate-raw-default-skip',
+      '/visible-override',
+    ];
+
+    for (const path of fixturePaths) {
+      const routes: RegisteredRouteDefinition[] = [
+        { method: 'GET', path, options: { method: 'GET', path, expose: true } },
+      ];
+
+      const result = generateOpenAPIDocument(routes, { target: 'openapi-3.0' });
+      assertOpenAPISemantics(result.document);
+
+      const templatePath = Object.keys(result.document.paths as Record<string, unknown>)[0];
+      const placeholders = [...templatePath.matchAll(/\{(\w+)\}/g)].map((m) => m[1]);
+      const namedGroups = [...buildRouteRegex(path).source.matchAll(/\(\?<(\w+)>/g)].map((m) => m[1]);
+      const wildcardCount = (path.match(/(^|\/)\*/g) || []).length;
+
+      expect(placeholders.filter((name) => !/^wildcard\d*$/.test(name))).toEqual(namedGroups);
+      expect(placeholders.filter((name) => /^wildcard\d*$/.test(name))).toHaveLength(wildcardCount);
+    }
   });
 });

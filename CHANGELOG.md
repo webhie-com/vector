@@ -7,9 +7,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/);
 
 ### Added
 
-<!-- No new features recorded in this cycle yet. Add your bullet here. -->
+- OpenAPI: new `schema.operationId` route option (explicit `operationId`; duplicate overrides throw at generation naming both routes), `openapi.auth.defaultKind` (document-level default `AuthKind` for `auth: true` routes when `defaults.route.auth` did not promote them), `1XX`–`5XX` wildcard response range keys in `RouteSchemaStatusCode`, and `x-vector-greedy: true` + "may contain `/`" descriptions on greedy `:name+` / `*` path parameters (the docs UI no longer percent-encodes `/` in those values).
 
 ### Changed
+
+- **Breaking (types only):** `openapi.target` is narrowed to `'openapi-3.0' | 'draft-2020-12' | 'draft-07'` (previously any string); an unknown value now throws at server startup instead of silently emitting a `3.1.0` document.
 
 _Behavior change: middleware sees more responses._
 
@@ -18,6 +20,8 @@ _Behavior change: middleware sees more responses._
 - `addRoute`, `bulkAddRoutes`, `getRoutes`, and `LegacyRouteEntry` are deprecated (kept for backward compatibility); `discoverRoutes` logs a one-time warning when a route file exports a legacy tuple.
 
 ### Fixed
+
+- OpenAPI operation shape (`src/openapi/generator.ts`): non-object input roots (`z.union` `anyOf`, `.and()` `allOf`, root `$ref` from `.meta({ id })` / arktype `#/$defs`) are now resolved and merged before splitting into `params`/`query`/`headers`/`cookies`, so `GET` routes get query/header parameters instead of a required `application/json` `requestBody` (an unsplit root warns and only attaches a body for non-`GET`/`HEAD`/`DELETE`); path templates convert with a whole-path scan mirroring `buildRouteRegex` (`/files/:name.:ext` → `/files/{name}.{ext}`, `:name+`/`*` indexed as `wildcard`/`wildcard2`) and every operation's declared `in: 'path'` parameters now exactly equal the template placeholders (mismatched `input.params` properties are dropped with a warning naming route and param); `GET /a-b` and `GET /a_b` no longer collide on `operationId` (later registrations get `_2`, `_3` suffixes in stable registration order); `default` responses describe as `Default response` (not `OK`) and `1XX`–`5XX` ranges use the standard range labels; `draft-07` target documents emit `jsonSchemaDialect: "http://json-schema.org/draft-07/schema#"`; truthy non-`true`/`AuthKind` route `auth` values warn instead of silently becoming Bearer, and `OAuth2`/`OpenIdConnect` schemes warn when emitted with `https://example.com/...` placeholder URLs.
 
 _Behavior change expected in next minor._
 
