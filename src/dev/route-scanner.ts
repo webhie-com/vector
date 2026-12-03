@@ -1,6 +1,7 @@
-import { existsSync, promises as fs } from 'node:fs';
+import { existsSync, promises as fs, realpathSync } from 'node:fs';
 import { join, relative, resolve, sep } from 'node:path';
 import type { GeneratedRoute } from '../types';
+import { DEFAULT_EXCLUDE_PATTERNS, toRegExp } from '../utils/glob-matcher';
 import { logger } from '../utils/logger';
 
 /** A route file that failed to import during `scan()`, kept for fail-fast startup (VEC-15). */
@@ -11,29 +12,14 @@ export interface RouteScanError {
 
 export class RouteScanner {
   private routesDir: string;
-  private excludePatterns: string[];
+  private excludeRegexps: RegExp[];
   private scanErrors: RouteScanError[] = [];
-  private static readonly DEFAULT_EXCLUDE_PATTERNS = [
-    '*.test.ts',
-    '*.test.js',
-    '*.test.tsx',
-    '*.test.jsx',
-    '*.spec.ts',
-    '*.spec.js',
-    '*.spec.tsx',
-    '*.spec.jsx',
-    '*.tests.ts',
-    '*.tests.js',
-    '**/__tests__/**',
-    '*.interface.ts',
-    '*.type.ts',
-    '*.d.ts',
-  ];
 
-  constructor(routesDir = './routes', excludePatterns?: string[]) {
+  constructor(routesDir = './routes', scanExclude?: string[]) {
     // Always resolve from the current working directory (user's project)
     this.routesDir = resolve(process.cwd(), routesDir);
-    this.excludePatterns = excludePatterns || RouteScanner.DEFAULT_EXCLUDE_PATTERNS;
+    // User patterns are additive: built-ins always stay in front (VEC-33).
+    this.excludeRegexps = [...DEFAULT_EXCLUDE_PATTERNS, ...(scanExclude ?? [])].map(toRegExp);
   }
 
   /**
@@ -55,7 +41,9 @@ export class RouteScanner {
     }
 
     try {
-      await this.scanDirectory(this.routesDir, routes);
+      // Seed the visited set with the scan root so a symlink back into the
+      // tree (root/link -> root) terminates instead of recursing forever.
+      await this.scanDirectory(this.routesDir, routes, '', new Set([realpathSync(this.routesDir)]));
     } catch (error) {
       if ((error as any).code === 'ENOENT') {
         logger.warn(`  ✗ Routes directory not accessible: ${this.routesDir}`);
@@ -68,22 +56,21 @@ export class RouteScanner {
   }
 
   private isExcluded(filePath: string): boolean {
-    const relativePath = relative(this.routesDir, filePath);
+    const relativePath = relative(this.routesDir, filePath).split(sep).join('/');
+    const filename = relativePath.split('/').pop() || '';
 
-    for (const pattern of this.excludePatterns) {
-      // Convert glob pattern to regex
-      const regexPattern = pattern
-        .replace(/\./g, '\\.') // Escape dots
-        .replace(/\*\*/g, '__GLOBSTAR__') // protect ** before * replacement
-        .replace(/\*/g, '[^/]*') // * matches anything except /
-        .replace(/__GLOBSTAR__/g, '.*') // ** matches anything including /
-        .replace(/\?/g, '.'); // ? matches single character
+    // Every ancestor directory (`__tests__`, `a/__tests__`, ...) is also tested,
+    // so `**/__tests__` excludes a top-level `__tests__` directory and its contents.
+    const segments = relativePath.split('/');
+    const candidates: string[] = [relativePath, filename];
+    let prefix = '';
+    for (const segment of segments) {
+      prefix = prefix ? `${prefix}/${segment}` : segment;
+      candidates.push(prefix);
+    }
 
-      const regex = new RegExp(`^${regexPattern}$`);
-
-      // Check both the full relative path and just the filename
-      const filename = relativePath.split(sep).pop() || '';
-      if (regex.test(relativePath) || regex.test(filename)) {
+    for (const regex of this.excludeRegexps) {
+      if (candidates.some((candidate) => regex.test(candidate))) {
         return true;
       }
     }
@@ -91,7 +78,12 @@ export class RouteScanner {
     return false;
   }
 
-  private async scanDirectory(dir: string, routes: GeneratedRoute[], basePath = ''): Promise<void> {
+  private async scanDirectory(
+    dir: string,
+    routes: GeneratedRoute[],
+    basePath: string,
+    seen: Set<string>
+  ): Promise<void> {
     const entries = await fs.readdir(dir);
 
     for (const entry of entries) {
@@ -99,8 +91,15 @@ export class RouteScanner {
       const stats = await fs.stat(fullPath);
 
       if (stats.isDirectory()) {
+        // Track realpaths of visited directories: a symlinked directory that
+        // resolves to something already walked is skipped, bounding the walk.
+        const real = realpathSync(fullPath);
+        if (seen.has(real)) {
+          continue;
+        }
+        seen.add(real);
         const newBasePath = basePath ? `${basePath}/${entry}` : entry;
-        await this.scanDirectory(fullPath, routes, newBasePath);
+        await this.scanDirectory(fullPath, routes, newBasePath, seen);
       } else if (entry.endsWith('.ts') || entry.endsWith('.js')) {
         // Skip excluded files (test files, etc.)
         if (this.isExcluded(fullPath)) {
