@@ -74,7 +74,13 @@ export class CheckpointArtifactMaterializer {
           if (!asset) {
             continue;
           }
-          await this.materializeAsset(asset, storageDir, versionDir, materializedRoot, decompressor);
+          asset.materializedPath = await this.materializeAsset(
+            asset,
+            storageDir,
+            versionDir,
+            materializedRoot,
+            decompressor
+          );
         }
       };
 
@@ -221,7 +227,7 @@ export class CheckpointArtifactMaterializer {
           throw error;
         }
         if (await this.shouldReclaimLock(lockPath)) {
-          await fs.rm(lockPath, { recursive: true, force: true });
+          await this.removeStaleLock(lockPath);
           continue;
         }
         if (Date.now() >= deadline) {
@@ -231,9 +237,36 @@ export class CheckpointArtifactMaterializer {
         continue;
       }
 
-      await this.writeLockOwner(lockPath);
+      try {
+        await this.writeLockOwner(lockPath);
+      } catch (error) {
+        // Lost a reclaim race: another reclaimer removed this dir between our
+        // `mkdir` and `writeLockOwner`. Retry the loop from `mkdir`.
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+          continue;
+        }
+        throw error;
+      }
       return;
     }
+  }
+
+  /**
+   * Re-verify staleness and directory generation (mtime changes when a rival
+   * `mkdir`s a fresh lock or the delayed holder finally publishes `owner.json`)
+   * immediately before `rm`, so two concurrent reclaimers never delete the
+   * winner's brand-new lock directory.
+   */
+  private async removeStaleLock(lockPath: string): Promise<void> {
+    const before = await fs.stat(lockPath).catch(() => null);
+    if (!before || !(await this.shouldReclaimLock(lockPath))) {
+      return;
+    }
+    const latest = await fs.stat(lockPath).catch(() => null);
+    if (!latest || latest.mtimeMs !== before.mtimeMs) {
+      return;
+    }
+    await fs.rm(lockPath, { recursive: true, force: true }).catch(() => {});
   }
 
   private async writeLockOwner(lockPath: string): Promise<void> {
