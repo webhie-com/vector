@@ -99,7 +99,7 @@ describe('CheckpointProcessManager', () => {
 
       expect(spawned.version).toBe('1.0.0');
       expect(spawned.pid).toBeGreaterThan(0);
-      expect(spawned.socketPath).toContain('1.0.0/run.sock');
+      expect(spawned.socketPath).toMatch(/1\.0\.0[/\\]run-\d+-[0-9a-f]{8}\.sock$/);
     });
 
     it('returns existing checkpoint if already running', async () => {
@@ -252,16 +252,17 @@ describe('CheckpointProcessManager', () => {
   describe('edge cases', () => {
     it('cleans up stale socket file before spawn', async () => {
       const manifest = await createTestCheckpoint('1.0.0');
-      const socketPath = join(TEST_STORAGE_DIR, '1.0.0', 'run.sock');
+      const staleSocketPath = join(TEST_STORAGE_DIR, '1.0.0', 'run-999999-deadbeef.sock');
 
-      // Create a stale socket file
-      await fs.writeFile(socketPath, 'stale');
-      expect(existsSync(socketPath)).toBe(true);
+      // Create a stale socket file attributed to a dead pid
+      await fs.writeFile(staleSocketPath, 'stale');
+      expect(existsSync(staleSocketPath)).toBe(true);
 
-      // Spawn should succeed despite stale socket
+      // Spawn should succeed and sweep the stale file
       const spawned = await processManager.spawn(manifest, TEST_STORAGE_DIR);
       expect(spawned.version).toBe('1.0.0');
       expect(processManager.isRunning('1.0.0')).toBe(true);
+      expect(existsSync(staleSocketPath)).toBe(false);
     });
 
     it('concurrent spawns for same version return same process', async () => {

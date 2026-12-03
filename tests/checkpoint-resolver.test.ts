@@ -98,7 +98,7 @@ describe('CheckpointResolver', () => {
     );
 
     expect(result).not.toBeNull();
-    expect(result).toContain('1.0.0/run.sock');
+    expect(result).toContain('1.0.0/run-');
     expect(processManager.isRunning('1.0.0')).toBe(true);
   });
 
@@ -183,8 +183,8 @@ describe('CheckpointResolver', () => {
       })
     );
 
-    expect(first).toContain('1.0.0/run.sock');
-    expect(second).toContain('2.0.0/run.sock');
+    expect(first).toContain('1.0.0/run-');
+    expect(second).toContain('2.0.0/run-');
     expect(processManager.getRunningVersions()).toHaveLength(2);
   });
 });
