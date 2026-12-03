@@ -4,18 +4,12 @@ import type { Server } from 'bun';
 import type { CheckpointGateway } from '../checkpoint/gateway';
 import { type OpenAPIDocsAssetUrls, renderOpenAPIDocsHtml } from '../openapi/docs-ui';
 import { generateOpenAPIDocument } from '../openapi/generator';
-import type {
-  CorsOptions,
-  DefaultVectorTypes,
-  OpenAPIAuthOptions,
-  OpenAPIOptions,
-  VectorConfig,
-  VectorTypes,
-} from '../types';
-import { type CorsConfig, cors } from '../utils/cors';
+import type { DefaultVectorTypes, OpenAPIAuthOptions, OpenAPIOptions, VectorConfig, VectorTypes } from '../types';
+import { cors } from '../utils/cors';
 import { resolveDevelopmentMode } from '../utils/environment';
 import { logger } from '../utils/logger';
 import { escapeRegex } from '../utils/path';
+import { applyCors, buildStaticCorsEntries, normalizeCorsOptions, type CorsRuntimeState } from './cors-runtime';
 import type { VectorRouter } from './router';
 
 const OPENAPI_TARGETS: readonly string[] = ['openapi-3.0', 'draft-2020-12', 'draft-07'];
@@ -391,26 +385,12 @@ export class VectorServer<TTypes extends VectorTypes = DefaultVectorTypes> {
     }
 
     if (config.cors) {
-      const opts = this.normalizeCorsOptions(config.cors);
+      const opts = normalizeCorsOptions(config.cors);
       const { preflight, corsify } = cors(opts);
       this.corsHandler = { preflight, corsify };
 
       // Pre-build static CORS headers when origin does not require per-request reflection.
-      // `origin: "*"` + `credentials: true` throws in normalizeCorsOptions, so any
-      // string origin (including "*") is safe to emit as a static header.
-      if (typeof opts.origin === 'string') {
-        const corsHeaders: Record<string, string> = {
-          'access-control-allow-origin': opts.origin,
-          'access-control-allow-methods': opts.allowMethods,
-          'access-control-allow-headers': opts.allowHeaders,
-          'access-control-expose-headers': opts.exposeHeaders,
-          'access-control-max-age': String(opts.maxAge),
-        };
-        if (opts.credentials) {
-          corsHeaders['access-control-allow-credentials'] = 'true';
-        }
-        this.corsHeadersEntries = Object.entries(corsHeaders);
-      }
+      this.corsHeadersEntries = buildStaticCorsEntries(opts);
 
       // Pass CORS behavior to router so matched routes also receive CORS headers.
       this.router.setCorsHeaders(this.corsHeadersEntries);
@@ -859,32 +839,6 @@ export class VectorServer<TTypes extends VectorTypes = DefaultVectorTypes> {
     return null;
   }
 
-  private normalizeCorsOptions(options: CorsOptions): CorsConfig {
-    const origin = options.origin || '*';
-    const credentials = options.credentials === true;
-
-    if (origin === '*' && credentials) {
-      throw new Error(
-        '[vector] cors: origin "*" cannot be combined with credentials: true. Use an explicit origin list or an origin predicate function.'
-      );
-    }
-
-    return {
-      origin,
-      credentials,
-      allowHeaders: Array.isArray(options.allowHeaders)
-        ? options.allowHeaders.join(', ')
-        : options.allowHeaders || 'Content-Type, Authorization',
-      allowMethods: Array.isArray(options.allowMethods)
-        ? options.allowMethods.join(', ')
-        : options.allowMethods || 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
-      exposeHeaders: Array.isArray(options.exposeHeaders)
-        ? options.exposeHeaders.join(', ')
-        : options.exposeHeaders || 'Authorization',
-      maxAge: options.maxAge || 86400,
-    };
-  }
-
   /**
    * A CORS preflight is an `OPTIONS` request carrying BOTH `Origin` and
    * `Access-Control-Request-Method`. Any other `OPTIONS` is a normal request the
@@ -898,19 +852,12 @@ export class VectorServer<TTypes extends VectorTypes = DefaultVectorTypes> {
     );
   }
 
+  private get corsState(): CorsRuntimeState {
+    return { entries: this.corsHeadersEntries, handler: this.corsHandler?.corsify ?? null };
+  }
+
   private applyCors(response: Response, request?: Request): Response {
-    if (this.corsHeadersEntries) {
-      for (const [k, v] of this.corsHeadersEntries) {
-        response.headers.set(k, v);
-      }
-      return response;
-    }
-
-    if (this.corsHandler && request) {
-      return this.corsHandler.corsify(response, request);
-    }
-
-    return response;
+    return applyCors(response, request, this.corsState);
   }
 
   async start(): Promise<Server<any>> {

@@ -39,6 +39,7 @@ import {
   normalizeValidationIssues,
   runStandardValidation,
 } from '../utils/schema-validation';
+import { applyCors, type CorsRuntimeState } from './cors-runtime';
 import { routeSpecificityScore, selectNativePaths } from './native-routes';
 import { errorToResponse, resultToResponse } from './route-response';
 
@@ -1217,20 +1218,11 @@ export class VectorRouter<TTypes extends VectorTypes = DefaultVectorTypes> {
     this.routeMatchers = this.routeMatchers.filter((matcher) => matcher.path !== path);
   }
 
+  private get corsState(): CorsRuntimeState {
+    return { entries: this.corsHeadersEntries, handler: this.corsHandler };
+  }
+
   private applyCorsResponse(response: Response, request: Request): Response {
-    const entries = this.corsHeadersEntries;
-    if (entries) {
-      for (const [k, v] of entries) {
-        response.headers.set(k, v);
-      }
-      return response;
-    }
-
-    const dynamicCors = this.corsHandler;
-    if (dynamicCors) {
-      return dynamicCors(response, request);
-    }
-
-    return response;
+    return applyCors(response, request, this.corsState);
   }
 }
