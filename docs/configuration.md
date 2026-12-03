@@ -140,6 +140,12 @@ interface VectorConfigSchema {
     authUser: unknown,
   ) => string | null | undefined; // default: id ?? sub ?? userId
 
+  // Built-in in-memory cache bounds (used when no custom `cache` handler is set)
+  memoryCache?: {
+    maxEntries?: number; // default: 1000; oldest entries evicted on insert (LRU)
+    maxBytes?: number; // optional; evicts oldest when cached body bytes exceed this
+  };
+
   // Middleware
   before?: Array<
     (context: VectorContext) => Promise<void | Response> | void | Response
@@ -369,6 +375,10 @@ const config: VectorConfigSchema = {
 
   // (key, factory, ttlSeconds) => Promise<unknown>
   // Global cache adapter used by route-level caching; call factory() on cache miss.
+  // The factory resolves to an opaque JSON-serializable envelope (CachedResponseEnvelope),
+  // never a Response, so JSON.stringify/JSON.parse round-trips are safe. Factory errors
+  // (validation, thrown handler errors, non-cacheable `UncacheableResult`) MUST propagate —
+  // never catch them and store their value.
   cache: async (key, factory, ttl) => {
     const cached = await redis.get(key);
     if (cached) return JSON.parse(cached);

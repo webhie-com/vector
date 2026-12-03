@@ -209,6 +209,7 @@ export interface VectorConfig<TTypes extends VectorTypes = DefaultVectorTypes> {
   maxRequestBodySize?: number; // bytes; framework default 10 MB, 0/Infinity → Bun's default
   defaults?: VectorDefaults;
   cacheIdentity?: (authUser: GetAuthType<TTypes>) => string | null | undefined;
+  memoryCache?: MemoryCacheOptions;
   openapi?: OpenAPIOptions | boolean;
   startup?: StartupHandler;
   shutdown?: ShutdownHandler;
@@ -217,6 +218,12 @@ export interface VectorConfig<TTypes extends VectorTypes = DefaultVectorTypes> {
 
 export interface StartVectorContext {
   configSource: 'user' | 'default';
+}
+
+/** Bounds for the built-in in-memory cache (`maxEntries` default 1000; `maxBytes` counts envelope bodies). */
+export interface MemoryCacheOptions {
+  maxEntries?: number;
+  maxBytes?: number;
 }
 
 export interface StartVectorOptions<TTypes extends VectorTypes = DefaultVectorTypes> {
@@ -253,6 +260,7 @@ export interface VectorConfigSchema<TTypes extends VectorTypes = DefaultVectorTy
   maxRequestBodySize?: number; // bytes; framework default 10 MB, 0/Infinity → Bun's default
   defaults?: VectorDefaults;
   cacheIdentity?: (authUser: GetAuthType<TTypes>) => string | null | undefined;
+  memoryCache?: MemoryCacheOptions;
 
   // Middleware functions
   before?: BeforeMiddlewareHandler<TTypes>[];

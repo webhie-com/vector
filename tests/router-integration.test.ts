@@ -9,7 +9,7 @@ import {
   ServerError,
   ValidationError,
 } from '../src/errors';
-import { createResponse } from '../src/http';
+import { APIError, createResponse } from '../src/http';
 import { MiddlewareManager } from '../src/middleware/manager';
 import { AuthKind, type StandardSchemaV1 } from '../src/types';
 
@@ -2074,6 +2074,244 @@ describe('Router — caching integration', () => {
     expect(seenKeys[0]).toContain('checkpoint=1.0.0');
     expect(seenKeys[1]).toContain('checkpoint=1.0.0');
     expect(seenKeys[0]).not.toBe(seenKeys[1]);
+  });
+
+  it('never caches validation failures even when an explicit string key ignores the query', async () => {
+    const { router } = makeRouter();
+    let callCount = 0;
+
+    const input = standardSchema((value: any) => {
+      const page = Number(value?.query?.page);
+      return Number.isInteger(page)
+        ? { value: { query: { page } } }
+        : { issues: [{ message: 'page must be an integer', path: ['query', 'page'] }] };
+    });
+
+    router.route(
+      {
+        method: 'GET',
+        path: '/products',
+        expose: true,
+        cache: { ttl: 60, key: 'products' },
+        schema: { input },
+      },
+      async () => {
+        callCount += 1;
+        return { items: ['a'] };
+      }
+    );
+
+    const invalid = await router.handle(new Request('http://localhost/products?page=abc'));
+    expect(invalid.status).toBe(422);
+
+    const valid = await router.handle(new Request('http://localhost/products?page=2'));
+    expect(valid.status).toBe(200);
+    expect(await valid.json()).toEqual({ items: ['a'] });
+    expect(callCount).toBe(1);
+  });
+
+  it('runs the handler on every request and per-client cookies when the response sets cookies', async () => {
+    const { router } = makeRouter();
+    let callCount = 0;
+
+    router.route({ method: 'GET', path: '/session', expose: true, cache: 60 }, async () => {
+      callCount += 1;
+      return createResponse(200, { ok: true }, { cookies: [{ name: 'sid', value: `session-${callCount}` }] });
+    });
+
+    const first = await router.handle(new Request('http://localhost/session'));
+    const second = await router.handle(new Request('http://localhost/session'));
+
+    expect(callCount).toBe(2);
+    expect(first.headers.get('set-cookie')).toContain('sid=session-1');
+    expect(second.headers.get('set-cookie')).toContain('sid=session-2');
+  });
+
+  it('does not cache non-2xx responses', async () => {
+    const { router } = makeRouter();
+    let callCount = 0;
+
+    router.route({ method: 'GET', path: '/fail', expose: true, cache: 60 }, async () => {
+      callCount += 1;
+      return createResponse(500, { error: true, message: 'boom' });
+    });
+
+    const first = await router.handle(new Request('http://localhost/fail'));
+    const second = await router.handle(new Request('http://localhost/fail'));
+
+    expect(first.status).toBe(500);
+    expect(second.status).toBe(500);
+    expect(callCount).toBe(2);
+  });
+
+  it('does not cache thrown APIErrors', async () => {
+    const { router } = makeRouter();
+    let callCount = 0;
+
+    router.route({ method: 'GET', path: '/throw', expose: true, cache: 60 }, async () => {
+      callCount += 1;
+      throw APIError.notFound('Missing');
+    });
+
+    const first = await router.handle(new Request('http://localhost/throw'));
+    const second = await router.handle(new Request('http://localhost/throw'));
+
+    expect(first.status).toBe(404);
+    expect(second.status).toBe(404);
+    expect(callCount).toBe(2);
+  });
+
+  it('does not cache responses with cache-control no-store or private', async () => {
+    const { router } = makeRouter();
+    let callCount = 0;
+
+    router.route({ method: 'GET', path: '/no-store', expose: true, cache: 60 }, async () => {
+      callCount += 1;
+      return new Response('x', { status: 200, headers: { 'cache-control': 'no-store' } });
+    });
+    router.route({ method: 'GET', path: '/private', expose: true, cache: 60 }, async () => {
+      callCount += 1;
+      return new Response('x', { status: 200, headers: { 'cache-control': 'private, max-age=60' } });
+    });
+
+    await router.handle(new Request('http://localhost/no-store'));
+    await router.handle(new Request('http://localhost/no-store'));
+    await router.handle(new Request('http://localhost/private'));
+    await router.handle(new Request('http://localhost/private'));
+
+    expect(callCount).toBe(4);
+  });
+
+  it('round-trips responses through JSON-serializing custom cache handlers', async () => {
+    const { router, cache } = makeRouter();
+    const store = new Map<string, string>();
+    let callCount = 0;
+
+    cache.setCacheHandler(async (key, factory) => {
+      const cached = store.get(key);
+      if (cached !== undefined) {
+        return JSON.parse(cached);
+      }
+      const value = await factory();
+      store.set(key, JSON.stringify(value));
+      return value;
+    });
+
+    router.route({ method: 'GET', path: '/created', expose: true, cache: 60 }, async () => {
+      callCount += 1;
+      return createResponse(201, { created: true }, { headers: { 'x-a': '1' } });
+    });
+
+    const first = await router.handle(new Request('http://localhost/created'));
+    expect(first.status).toBe(201);
+    expect(first.headers.get('x-a')).toBe('1');
+    expect(await first.json()).toEqual({ created: true });
+
+    const second = await router.handle(new Request('http://localhost/created'));
+    expect(second.status).toBe(201);
+    expect(second.headers.get('x-a')).toBe('1');
+    expect(await second.json()).toEqual({ created: true });
+    expect(callCount).toBe(1);
+  });
+
+  it('preserves binary response bodies through JSON-serializing custom cache handlers', async () => {
+    const { router, cache } = makeRouter();
+    const store = new Map<string, string>();
+    let callCount = 0;
+
+    cache.setCacheHandler(async (key, factory) => {
+      const cached = store.get(key);
+      if (cached !== undefined) {
+        return JSON.parse(cached);
+      }
+      const value = await factory();
+      store.set(key, JSON.stringify(value));
+      return value;
+    });
+
+    router.route({ method: 'GET', path: '/cached-binary-json', expose: true, cache: { ttl: 60 } }, async () => {
+      callCount += 1;
+      return new Response(new Uint8Array([0, 255, 1, 2]), {
+        headers: { 'content-type': 'application/octet-stream' },
+      });
+    });
+
+    const first = await router.handle(new Request('http://localhost/cached-binary-json'));
+    const second = await router.handle(new Request('http://localhost/cached-binary-json'));
+
+    expect(callCount).toBe(1);
+    expect(Array.from(new Uint8Array(await first.arrayBuffer()))).toEqual([0, 255, 1, 2]);
+    expect(Array.from(new Uint8Array(await second.arrayBuffer()))).toEqual([0, 255, 1, 2]);
+  });
+
+  it('bounds the in-memory cache with maxEntries under high query cardinality', async () => {
+    const cache = new CacheManager({ maxEntries: 100 });
+    const router = new VectorRouter(new MiddlewareManager(), new AuthManager(), cache);
+    let callCount = 0;
+
+    router.route({ method: 'GET', path: '/r', expose: true, cache: 60 }, async () => {
+      callCount += 1;
+      return { call: callCount };
+    });
+
+    for (let i = 0; i < 5000; i++) {
+      await router.handle(new Request(`http://localhost/r?r=${i}`));
+    }
+
+    expect(cache.size).toBeLessThanOrEqual(100);
+
+    const before = callCount;
+    const recent = await router.handle(new Request('http://localhost/r?r=4999'));
+    expect(recent.status).toBe(200);
+    expect(callCount).toBe(before);
+  });
+
+  it('does not cache checkpoint gateway 503 responses and serves the later 200 within TTL', async () => {
+    const { router, cache } = makeRouter();
+    let versionAvailable = false;
+    let gatewayCalls = 0;
+
+    router.setCheckpointGateway({
+      handle: async () => {
+        gatewayCalls += 1;
+        if (!versionAvailable) {
+          return new Response('version unavailable', { status: 503 });
+        }
+        return new Response(JSON.stringify({ ok: true }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      },
+      getRequestedVersion: (request: Request) => request.headers.get('x-vector-checkpoint-version'),
+      getCacheKeyOverrideValue: (request: Request) => {
+        const version = request.headers.get('x-vector-checkpoint-version');
+        return version ? `x-vector-checkpoint-version:${version}` : null;
+      },
+    } as any);
+
+    router.route({ method: 'GET', path: '/cached-checkpoint-503', expose: true, cache: 60 }, async () => ({
+      source: 'live',
+    }));
+
+    const request = () =>
+      new Request('http://localhost/cached-checkpoint-503', {
+        headers: { 'x-vector-checkpoint-version': '1.0.0' },
+      });
+
+    const unavailable = await router.handle(request());
+    expect(unavailable.status).toBe(503);
+    expect(cache.size).toBe(0);
+
+    versionAvailable = true;
+    const available = await router.handle(request());
+    expect(available.status).toBe(200);
+    expect(await available.json()).toEqual({ ok: true });
+
+    const before = gatewayCalls;
+    const cached = await router.handle(request());
+    expect(cached.status).toBe(200);
+    expect(await cached.json()).toEqual({ ok: true });
+    expect(gatewayCalls).toBe(before);
   });
 });
 

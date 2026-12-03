@@ -71,6 +71,7 @@ export const DEFAULT_CONFIG = {
   HOSTNAME: 'localhost',
   ROUTES_DIR: './routes',
   CACHE_TTL: 0,
+  CACHE_MAX_ENTRIES: 1000,
   CORS_MAX_AGE: 86400,
   MAX_REQUEST_BODY_SIZE: 10 * 1024 * 1024,
 } as const;

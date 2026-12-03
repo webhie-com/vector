@@ -1,4 +1,11 @@
 import type { AuthManager } from '../auth/protected';
+import {
+  type CachedResponseEnvelope,
+  envelopeToResponse,
+  isCacheableResponse,
+  responseToEnvelope,
+  UncacheableResult,
+} from '../cache/envelope';
 import { type CacheManager, identifyCacheUser } from '../cache/manager';
 import type { CheckpointGateway } from '../checkpoint/gateway';
 import { isValidCheckpointVersion } from '../checkpoint/version';
@@ -761,31 +768,47 @@ export class VectorRouter<TTypes extends VectorTypes = DefaultVectorTypes> {
           return await handler(context as any);
         };
 
-        let result: any;
+        const toResponse = (value: unknown): Response => {
+          if (options.rawResponse || value instanceof Response) {
+            return value instanceof Response ? value : new Response(value as any);
+          }
+          return createResponse(200, value, options.responseContentType);
+        };
+
+        let response: Response;
         const cacheOptions = options.cache;
         const cacheTtl = typeof cacheOptions === 'number' ? cacheOptions : cacheOptions?.ttl;
 
         if (cacheOptions && cacheTtl) {
           const cacheKey = this.buildRouteCacheKey(options, context, requestForRoute);
           if (cacheKey === null) {
-            result = await executeRoute();
+            response = toResponse(await executeRoute());
           } else {
-            result = await this.cacheManager.get(cacheKey, async () => await executeRoute(), cacheTtl);
+            // The factory stores a serializable envelope (never a Response or raw value);
+            // hits rebuild a NEW Response, and non-cacheable results signal via UncacheableResult.
+            let envelope: CachedResponseEnvelope;
+            try {
+              envelope = await this.cacheManager.get<CachedResponseEnvelope>(
+                cacheKey,
+                async () => {
+                  const routeResponse = toResponse(await executeRoute());
+                  if (!isCacheableResponse(routeResponse)) {
+                    throw new UncacheableResult(await responseToEnvelope(routeResponse));
+                  }
+                  return await responseToEnvelope(routeResponse);
+                },
+                cacheTtl
+              );
+            } catch (error) {
+              if (!(error instanceof UncacheableResult)) {
+                throw error;
+              }
+              envelope = error.envelope;
+            }
+            response = envelopeToResponse(envelope);
           }
         } else {
-          result = await executeRoute();
-        }
-
-        if (result instanceof Response && !!cacheOptions) {
-          // Cache layers can return shared Response instances; clone before per-request mutations.
-          result = result.clone();
-        }
-
-        let response: Response;
-        if (options.rawResponse || result instanceof Response) {
-          response = result instanceof Response ? result : new Response(result);
-        } else {
-          response = createResponse(200, result, options.responseContentType);
+          response = toResponse(await executeRoute());
         }
 
         return await finalizeResponse(response);
