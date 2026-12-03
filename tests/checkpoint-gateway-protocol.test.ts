@@ -7,10 +7,16 @@ interface ForwardCall {
   socketPath: string;
   contextPayload?: CheckpointContextPayload;
   contextProtocol?: number;
+  secret?: string;
+}
+
+interface ResolvedTarget {
+  socketPath: string;
+  secret: string;
 }
 
 function stubGateway(options: {
-  resolve: (request: Request) => Promise<string | null>;
+  resolve: (request: Request) => Promise<ResolvedTarget | null>;
   protocols?: Record<string, number>;
   forward?: (request: Request, call: ForwardCall) => Promise<Response>;
 }) {
@@ -34,16 +40,21 @@ function stubGateway(options: {
       return new Response('ok');
     },
   };
-  // The gateway calls forward(request, socketPath, contextPayload, { contextProtocol });
+  // The gateway calls forward(request, socketPath, contextPayload, { contextProtocol, secret });
   // capture the 4th argument too.
   const forwarderWithProtocol = {
     forward: async (
       request: Request,
       socketPath: string,
       contextPayload?: CheckpointContextPayload,
-      opts?: { contextProtocol?: number }
+      opts?: { contextProtocol?: number; secret?: string }
     ) => {
-      const call: ForwardCall = { socketPath, contextPayload, contextProtocol: opts?.contextProtocol };
+      const call: ForwardCall = {
+        socketPath,
+        contextPayload,
+        contextProtocol: opts?.contextProtocol,
+        secret: opts?.secret,
+      };
       calls.push(call);
       if (options.forward) {
         return await options.forward(request, call);
@@ -65,20 +76,26 @@ function tagged(version: string | null, method = 'GET'): Request {
 
 describe('CheckpointGateway context protocol wiring', () => {
   it('delegates getRequestedVersion and getCacheKeyOverrideValue to the resolver', () => {
-    const { gateway } = stubGateway({ resolve: async () => '/s.sock' });
+    const { gateway } = stubGateway({ resolve: async () => ({ socketPath: '/s.sock', secret: 'test-secret' }) });
     expect(gateway.getRequestedVersion(tagged('2.0.0'))).toBe('2.0.0');
     expect(gateway.getCacheKeyOverrideValue(tagged('2.0.0'))).toBe('override:2.0.0');
   });
 
   it('passes the manifest contextProtocol to the forwarder for version-tagged requests', async () => {
-    const { gateway, calls } = stubGateway({ resolve: async () => '/s.sock', protocols: { '1.0.0': 3 } });
+    const { gateway, calls } = stubGateway({
+      resolve: async () => ({ socketPath: '/s.sock', secret: 'test-secret' }),
+      protocols: { '1.0.0': 3 },
+    });
     const response = await gateway.handle(tagged('1.0.0'));
     expect(response!.status).toBe(200);
     expect(calls[0]!.contextProtocol).toBe(3);
   });
 
   it('omits contextProtocol for untagged requests', async () => {
-    const { gateway, calls } = stubGateway({ resolve: async () => '/s.sock', protocols: { '1.0.0': 3 } });
+    const { gateway, calls } = stubGateway({
+      resolve: async () => ({ socketPath: '/s.sock', secret: 'test-secret' }),
+      protocols: { '1.0.0': 3 },
+    });
     await gateway.handle(tagged(null));
     expect(calls[0]!.contextProtocol).toBeUndefined();
   });
@@ -86,7 +103,10 @@ describe('CheckpointGateway context protocol wiring', () => {
   it('retries GET with fresh contextProtocol after a connection error and invalidates', async () => {
     let attempts = 0;
     const { gateway, calls, invalidated } = stubGateway({
-      resolve: async () => (attempts++ === 0 ? '/stale.sock' : '/fresh.sock'),
+      resolve: async () =>
+        attempts++ === 0
+          ? { socketPath: '/stale.sock', secret: 'stale-secret' }
+          : { socketPath: '/fresh.sock', secret: 'fresh-secret' },
       protocols: { '1.0.0': 3 },
       forward: async (_request, call) => {
         if (call.socketPath === '/stale.sock') {
@@ -100,13 +120,15 @@ describe('CheckpointGateway context protocol wiring', () => {
     expect(await response!.text()).toBe('recovered');
     expect(invalidated).toEqual(['1.0.0']);
     expect(calls).toHaveLength(2);
+    expect(calls[0]!.secret).toBe('stale-secret');
     expect(calls[1]!.socketPath).toBe('/fresh.sock');
     expect(calls[1]!.contextProtocol).toBe(3);
+    expect(calls[1]!.secret).toBe('fresh-secret');
   });
 
   it('returns 503 with retry-after when the retry also fails', async () => {
     const { gateway } = stubGateway({
-      resolve: async () => '/stale.sock',
+      resolve: async () => ({ socketPath: '/stale.sock', secret: 'stale-secret' }),
       protocols: { '1.0.0': 2 },
       forward: async () => {
         throw new CheckpointConnectionError('ENOENT');
@@ -126,7 +148,10 @@ describe('CheckpointGateway context protocol wiring', () => {
   it('passes contextPayload through on the retry path', async () => {
     let attempts = 0;
     const { gateway, calls } = stubGateway({
-      resolve: async () => (attempts++ === 0 ? '/stale.sock' : '/fresh.sock'),
+      resolve: async () =>
+        attempts++ === 0
+          ? { socketPath: '/stale.sock', secret: 'stale-secret' }
+          : { socketPath: '/fresh.sock', secret: 'fresh-secret' },
       protocols: { '1.0.0': 3 },
       forward: async (_request, call) => {
         if (call.socketPath === '/stale.sock') {

@@ -1,9 +1,10 @@
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { existsSync, promises as fs, readdirSync, statSync, unlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { logger } from '../utils/logger';
 import { CheckpointArtifactMaterializer } from './artifacts/materializer';
+import { CHECKPOINT_CONTEXT_AUTH_PROTOCOL } from './forwarder';
 import { monitorCheckpointStdout } from './ipc';
 import { createCheckpointSpawnId, resolveCheckpointSocketPath } from './socket-path';
 import type { CheckpointManifest } from './types';
@@ -20,6 +21,8 @@ export interface SpawnedCheckpoint {
   pid: number;
   /** Manifest `readyProtocol` (missing = 1); `>= 3` enables frame context transport. */
   contextProtocol: number;
+  /** Per-spawn secret (`VECTOR_CHECKPOINT_SECRET`); `readyProtocol >= 4` children enforce it (CKPT-10). */
+  secret: string;
 }
 
 const DEFAULT_READY_TIMEOUT_MS = 10_000;
@@ -47,6 +50,7 @@ export class CheckpointProcessManager {
   private stoppedPids: Set<number> = new Set();
   private materializer: CheckpointArtifactMaterializer;
   private bundleIntegrityCache = new Map<string, { size: number; mtimeMs: number; hash: string }>();
+  private legacyContextAuthWarned = false;
 
   constructor(options: number | CheckpointProcessManagerOptions = DEFAULT_READY_TIMEOUT_MS) {
     if (typeof options === 'number') {
@@ -125,6 +129,19 @@ export class CheckpointProcessManager {
     this.sweepStaleSockets(dirname(socketPath));
 
     const readyNonce = randomUUID();
+    // Per-spawn shared secret (CKPT-10): `readyProtocol >= 4` children reject any request
+    // (health check included) whose `x-vector-checkpoint-auth` header does not match.
+    const secret = randomBytes(32).toString('hex');
+
+    if ((manifest.readyProtocol ?? 1) < CHECKPOINT_CONTEXT_AUTH_PROTOCOL && !this.legacyContextAuthWarned) {
+      this.legacyContextAuthWarned = true;
+      logger.warn(
+        `[CheckpointProcessManager] Version ${manifest.version} was published before context auth ` +
+          `(readyProtocol ${manifest.readyProtocol ?? 1} < ${CHECKPOINT_CONTEXT_AUTH_PROTOCOL}): ` +
+          'the child does not verify the parent context secret. Re-publish to enable authentication.'
+      );
+    }
+
     // `stdin: 'pipe'` lets the child detect parent death via stdin EOF (CKPT-13b);
     // `process.execPath` avoids PATH lookups for the `bun` binary (CKPT-26).
     const proc = Bun.spawn([process.execPath, 'run', bundlePath], {
@@ -133,6 +150,7 @@ export class CheckpointProcessManager {
         VECTOR_CHECKPOINT_SOCKET: socketPath,
         VECTOR_CHECKPOINT_VERSION: manifest.version,
         VECTOR_CHECKPOINT_READY_NONCE: readyNonce,
+        VECTOR_CHECKPOINT_SECRET: secret,
       },
       stdin: 'pipe',
       stdout: 'pipe',
@@ -169,6 +187,7 @@ export class CheckpointProcessManager {
       process: proc,
       pid: proc.pid,
       contextProtocol: manifest.readyProtocol ?? 1,
+      secret,
     };
 
     this.running.set(manifest.version, spawned);

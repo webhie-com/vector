@@ -1,6 +1,7 @@
+import { createHash, timingSafeEqual } from 'node:crypto';
 import { errorToResponse, resultToResponse } from '../core/route-response';
 import { parseBody, parseCookies, parseQuery } from '../utils/request-input';
-import { CHECKPOINT_CONTEXT_FRAME_HEADER, CHECKPOINT_CONTEXT_HEADER } from './forwarder';
+import { CHECKPOINT_AUTH_HEADER, CHECKPOINT_CONTEXT_FRAME_HEADER, CHECKPOINT_CONTEXT_HEADER } from './forwarder';
 
 export interface CheckpointRouteOptions {
   method: string;
@@ -40,6 +41,46 @@ export function isRouteDefinition(value: unknown): value is CheckpointRouteDefin
   );
 }
 
+let cachedCheckpointSecret: string | null | undefined;
+
+/**
+ * Reads `VECTOR_CHECKPOINT_SECRET` ONCE at startup and deletes it from `process.env`
+ * so route handlers can never observe the per-spawn secret (CKPT-10).
+ */
+export function readCheckpointSecret(): string | null {
+  if (cachedCheckpointSecret === undefined) {
+    const raw = process.env.VECTOR_CHECKPOINT_SECRET;
+    cachedCheckpointSecret = typeof raw === 'string' && raw.length > 0 ? raw : null;
+    delete process.env.VECTOR_CHECKPOINT_SECRET;
+  }
+  return cachedCheckpointSecret;
+}
+
+/**
+ * Length-safe constant-time compare: both sides are hashed to a fixed 32-byte digest
+ * first, so a wrong-length guess cannot be distinguished by an early `timingSafeEqual`
+ * throw/return.
+ */
+export function isCheckpointRequestAuthorized(request: Request, secret: string | null): boolean {
+  if (!secret) {
+    return true;
+  }
+  const provided = request.headers.get(CHECKPOINT_AUTH_HEADER);
+  if (provided === null) {
+    return false;
+  }
+  const left = createHash('sha256').update(provided).digest();
+  const right = createHash('sha256').update(secret).digest();
+  return timingSafeEqual(left, right);
+}
+
+export function checkpointForbiddenResponse(): Response {
+  return new Response(JSON.stringify({ error: true, message: 'Forbidden', statusCode: 403 }), {
+    status: 403,
+    headers: { 'content-type': 'application/json' },
+  });
+}
+
 /**
  * Wraps a route handler in the checkpoint child runtime: a fixed-shape context object
  * (every `VectorContext` field initialized upfront, so the JIT sees one hidden class per
@@ -54,6 +95,9 @@ export function createCheckpointRouteHandler(
 ): (request: Request) => Promise<Response> {
   return async (request: Request): Promise<Response> => {
     try {
+      if (!isCheckpointRequestAuthorized(request, readCheckpointSecret())) {
+        return checkpointForbiddenResponse();
+      }
       const context = await createCheckpointContext(request, options);
       const result = await handler(context);
       return resultToResponse(result, options);
@@ -209,6 +253,7 @@ async function splitContextFrame(
 
   const headers = new Headers(request.headers);
   headers.delete(CHECKPOINT_CONTEXT_FRAME_HEADER);
+  headers.delete(CHECKPOINT_AUTH_HEADER);
   const declaredLengthRaw = headers.get('content-length');
   const declaredLength = declaredLengthRaw === null ? Number.NaN : Number(declaredLengthRaw);
   if (Number.isFinite(declaredLength) && declaredLength >= frameLength) {
@@ -233,6 +278,21 @@ async function splitContextFrame(
 interface FrameStreamReader {
   read(): Promise<{ done?: boolean; value?: Uint8Array | undefined }>;
   cancel(reason?: any): Promise<void>;
+}
+
+function stripAuthHeader(request: Request): Request {
+  if (!request.headers.has(CHECKPOINT_AUTH_HEADER)) {
+    return request;
+  }
+  const headers = new Headers(request.headers);
+  headers.delete(CHECKPOINT_AUTH_HEADER);
+  return new Request(request.url, {
+    method: request.method,
+    headers,
+    body: request.body,
+    signal: request.signal,
+    duplex: 'half',
+  } as any);
 }
 
 function buildLeftoverStream(reader: FrameStreamReader, parts: Uint8Array[]): ReadableStream<Uint8Array> {
@@ -269,6 +329,7 @@ async function createCheckpointContext(
     bodyRequest = split.request;
   } else {
     forwardedContext = parseHeaderContext(request);
+    bodyRequest = stripAuthHeader(request);
   }
 
   // Fixed shape: every always-present VectorContext field is initialized upfront so all

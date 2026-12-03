@@ -27,9 +27,9 @@ export class CheckpointGateway {
 
   async handle(request: Request, contextPayload?: CheckpointContextPayload): Promise<Response | null> {
     const requestedVersion = this.getRequestedVersion(request);
-    let socketPath: string | null;
+    let target: { socketPath: string; secret: string } | null;
     try {
-      socketPath = await this.resolver.resolve(request);
+      target = await this.resolver.resolve(request);
     } catch (err) {
       if (err instanceof CheckpointInvalidVersionError) {
         return jsonError(400, 'Invalid checkpoint version');
@@ -39,7 +39,7 @@ export class CheckpointGateway {
       }
       throw err;
     }
-    if (!socketPath) {
+    if (!target) {
       if (requestedVersion) {
         return jsonError(503, `Requested checkpoint version "${requestedVersion}" is unavailable`, {
           'retry-after': '1',
@@ -47,6 +47,7 @@ export class CheckpointGateway {
       }
       return null;
     }
+    const { socketPath, secret } = target;
 
     const version = requestedVersion!;
     this.lifecycle?.acquire(version);
@@ -60,18 +61,19 @@ export class CheckpointGateway {
     try {
       try {
         const contextProtocol = requestedVersion ? this.resolver.getContextProtocol?.(requestedVersion) : undefined;
-        const response = await this.forwarder.forward(request, socketPath, contextPayload, { contextProtocol });
+        const response = await this.forwarder.forward(request, socketPath, contextPayload, { contextProtocol, secret });
         return this.trackResponseBody(response, release);
       } catch (err) {
         if (err instanceof CheckpointConnectionError && requestedVersion) {
           this.resolver.invalidate(requestedVersion);
           const method = request.method.toUpperCase();
           if (method === 'GET' || method === 'HEAD') {
-            const retrySocketPath = await this.resolver.resolve(request).catch(() => null);
-            if (retrySocketPath) {
+            const retryTarget = await this.resolver.resolve(request).catch(() => null);
+            if (retryTarget) {
               try {
-                const retryResponse = await this.forwarder.forward(request, retrySocketPath, contextPayload, {
+                const retryResponse = await this.forwarder.forward(request, retryTarget.socketPath, contextPayload, {
                   contextProtocol: this.resolver.getContextProtocol?.(requestedVersion),
+                  secret: retryTarget.secret,
                 });
                 return this.trackResponseBody(retryResponse, release);
               } catch {

@@ -98,7 +98,8 @@ describe('CheckpointResolver', () => {
     );
 
     expect(result).not.toBeNull();
-    expect(result).toContain('1.0.0/run-');
+    expect(result!.socketPath).toContain('1.0.0/run-');
+    expect(result!.secret).toHaveLength(64);
     expect(processManager.isRunning('1.0.0')).toBe(true);
   });
 
@@ -183,8 +184,8 @@ describe('CheckpointResolver', () => {
       })
     );
 
-    expect(first).toContain('1.0.0/run-');
-    expect(second).toContain('2.0.0/run-');
+    expect(first!.socketPath).toContain('1.0.0/run-');
+    expect(second!.socketPath).toContain('2.0.0/run-');
     expect(processManager.getRunningVersions()).toHaveLength(2);
   });
 });

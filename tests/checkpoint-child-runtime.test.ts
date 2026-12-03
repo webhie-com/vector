@@ -1,11 +1,17 @@
 import { describe, expect, it } from 'bun:test';
 import {
+  checkpointForbiddenResponse,
   collectDeclaredRoutes,
   createCheckpointRouteHandler,
+  isCheckpointRequestAuthorized,
   isRouteDefinition,
   registerCheckpointModule,
 } from '../src/checkpoint/child-runtime';
-import { CHECKPOINT_CONTEXT_FRAME_HEADER, CHECKPOINT_CONTEXT_HEADER } from '../src/checkpoint/forwarder';
+import {
+  CHECKPOINT_AUTH_HEADER,
+  CHECKPOINT_CONTEXT_FRAME_HEADER,
+  CHECKPOINT_CONTEXT_HEADER,
+} from '../src/checkpoint/forwarder';
 
 const echoHandler = createCheckpointRouteHandler({ method: 'POST', path: '/echo' }, async (ctx: any) =>
   Response.json({
@@ -211,5 +217,83 @@ describe('checkpoint child runtime module registration', () => {
 
     const json = (await handler(request).then((r) => r.json())) as any;
     expect(json).toEqual({ content: { a: 1 }, metadata: {} });
+  });
+});
+
+describe('checkpoint child runtime context auth (CKPT-10)', () => {
+  const secret = 'a'.repeat(64);
+
+  it('isCheckpointRequestAuthorized requires the exact secret regardless of length', () => {
+    expect(isCheckpointRequestAuthorized(new Request('http://localhost/x'), secret)).toBe(false);
+    expect(
+      isCheckpointRequestAuthorized(
+        new Request('http://localhost/x', { headers: { [CHECKPOINT_AUTH_HEADER]: 'x' } }),
+        secret
+      )
+    ).toBe(false);
+    expect(
+      isCheckpointRequestAuthorized(
+        new Request('http://localhost/x', { headers: { [CHECKPOINT_AUTH_HEADER]: secret.slice(0, 63) } }),
+        secret
+      )
+    ).toBe(false);
+    expect(
+      isCheckpointRequestAuthorized(
+        new Request('http://localhost/x', { headers: { [CHECKPOINT_AUTH_HEADER]: `${secret}b` } }),
+        secret
+      )
+    ).toBe(false);
+    expect(
+      isCheckpointRequestAuthorized(
+        new Request('http://localhost/x', { headers: { [CHECKPOINT_AUTH_HEADER]: secret } }),
+        secret
+      )
+    ).toBe(true);
+  });
+
+  it('an unset secret authorizes every request (legacy bundles spawned without env)', () => {
+    expect(isCheckpointRequestAuthorized(new Request('http://localhost/x'), null)).toBe(true);
+  });
+
+  it('checkpointForbiddenResponse is a JSON 403 without secret details', async () => {
+    const response = checkpointForbiddenResponse();
+    expect(response.status).toBe(403);
+    expect(response.headers.get('content-type')).toContain('application/json');
+    const body = (await response.json()) as Record<string, unknown>;
+    expect(body).toEqual({ error: true, message: 'Forbidden', statusCode: 403 });
+  });
+
+  it('ctx.request never exposes x-vector-checkpoint-auth on the header transport', async () => {
+    const handler = createCheckpointRouteHandler({ method: 'GET', path: '/h' }, async (ctx: any) =>
+      Response.json({ authHeader: ctx.request.headers.get('x-vector-checkpoint-auth') })
+    );
+    const request = new Request('http://localhost/h', {
+      headers: { [CHECKPOINT_AUTH_HEADER]: 'client-value' },
+    });
+
+    const json = (await handler(request).then((r) => r.json())) as any;
+    expect(json.authHeader).toBeNull();
+  });
+
+  it('ctx.request never exposes x-vector-checkpoint-auth on the frame transport', async () => {
+    const frame = new TextEncoder().encode('{}');
+    const handler = createCheckpointRouteHandler({ method: 'POST', path: '/f', rawRequest: true }, async (ctx: any) => {
+      await ctx.request.text();
+      return Response.json({ authHeader: ctx.request.headers.get('x-vector-checkpoint-auth') });
+    });
+    const request = new Request('http://localhost/f', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'content-length': String(frame.byteLength + 2),
+        [CHECKPOINT_CONTEXT_FRAME_HEADER]: String(frame.byteLength),
+        [CHECKPOINT_AUTH_HEADER]: 'client-value',
+      },
+      body: frameStream(frame, new TextEncoder().encode('{}'), 1) as any,
+      duplex: 'half',
+    } as any);
+
+    const json = (await handler(request).then((r) => r.json())) as any;
+    expect(json.authHeader).toBeNull();
   });
 });

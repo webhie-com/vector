@@ -36,13 +36,19 @@ export interface CheckpointResolverOptions {
   cacheKeyOverride?: boolean;
 }
 
+/** Where a request should be forwarded: the per-spawn socket and its context-auth secret (CKPT-10). */
+export interface CheckpointResolvedTarget {
+  socketPath: string;
+  secret: string;
+}
+
 export class CheckpointResolver {
   private manager: CheckpointManager;
   private processManager: CheckpointProcessManager;
   private versionHeader: string;
   private cacheKeyOverride: boolean;
   private allowFallbackVersionHeader: boolean;
-  private pendingVersionResolves: Map<string, Promise<string | null>> = new Map();
+  private pendingVersionResolves: Map<string, Promise<CheckpointResolvedTarget | null>> = new Map();
   private startFailures: Map<string, StartFailureState> = new Map();
 
   constructor(
@@ -57,7 +63,7 @@ export class CheckpointResolver {
     this.allowFallbackVersionHeader = options.versionHeader === undefined;
   }
 
-  async resolve(request: Request): Promise<string | null> {
+  async resolve(request: Request): Promise<CheckpointResolvedTarget | null> {
     const requestedVersion = this.getRequestedVersion(request);
     if (!requestedVersion) {
       return null;
@@ -111,25 +117,25 @@ export class CheckpointResolver {
     return null;
   }
 
-  private async resolveVersion(version: string): Promise<string | null> {
+  private async resolveVersion(version: string): Promise<CheckpointResolvedTarget | null> {
     let running = this.processManager.getRunning(version);
     if (!running) {
       const pending = this.pendingVersionResolves.get(version);
       if (pending) {
-        const socketPath = await pending;
-        if (!socketPath) {
+        const target = await pending;
+        if (!target) {
           return null;
         }
 
         this.processManager.markUsed(version);
-        return socketPath;
+        return target;
       }
 
       if (this.isBackingOff(version)) {
         return null;
       }
 
-      const pendingResolve = (async (): Promise<string | null> => {
+      const pendingResolve = (async (): Promise<CheckpointResolvedTarget | null> => {
         try {
           const manifest = await this.manager.readManifest(version);
           if (manifest.version !== version) {
@@ -137,7 +143,7 @@ export class CheckpointResolver {
           }
           const spawned = await this.processManager.spawn(manifest, this.manager.getStorageDir());
           this.startFailures.delete(version);
-          return spawned.socketPath;
+          return { socketPath: spawned.socketPath, secret: spawned.secret };
         } catch (err) {
           if (err instanceof CheckpointUnknownVersionError) {
             throw err;
@@ -151,23 +157,23 @@ export class CheckpointResolver {
       })();
 
       this.pendingVersionResolves.set(version, pendingResolve);
-      let socketPath: string | null;
+      let target: CheckpointResolvedTarget | null;
       try {
-        socketPath = await pendingResolve;
+        target = await pendingResolve;
       } finally {
         this.pendingVersionResolves.delete(version);
       }
 
-      if (!socketPath) {
+      if (!target) {
         return null;
       }
 
       this.processManager.markUsed(version);
-      return socketPath;
+      return target;
     }
 
     this.processManager.markUsed(version);
-    return running.socketPath;
+    return { socketPath: running.socketPath, secret: running.secret };
   }
 
   /**

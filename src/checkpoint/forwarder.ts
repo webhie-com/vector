@@ -2,9 +2,13 @@ import { logger } from '../utils/logger';
 
 export const CHECKPOINT_CONTEXT_HEADER = 'x-vector-checkpoint-context';
 export const CHECKPOINT_CONTEXT_FRAME_HEADER = 'x-vector-checkpoint-context-frame';
+export const CHECKPOINT_AUTH_HEADER = 'x-vector-checkpoint-auth';
 
 /** Bundles published with `readyProtocol >= 3` receive context as a body frame, never as a header. */
 export const CHECKPOINT_FRAME_CONTEXT_PROTOCOL = 3;
+
+/** Bundles published with `readyProtocol >= 4` enforce the per-spawn `x-vector-checkpoint-auth` secret. */
+export const CHECKPOINT_CONTEXT_AUTH_PROTOCOL = 4;
 
 /**
  * Bun's HTTP parser rejects request headers above ~16 KiB with a bare `431`. Legacy bundles
@@ -39,6 +43,8 @@ export interface CheckpointForwarderOptions {
 export interface CheckpointForwardOptions {
   /** Manifest `readyProtocol` of the target bundle; `>= 3` selects the body-frame transport. */
   contextProtocol?: number;
+  /** Per-spawn secret sent as `x-vector-checkpoint-auth` (`readyProtocol >= 4` children enforce it). */
+  secret?: string;
 }
 
 export class CheckpointForwarder {
@@ -62,18 +68,28 @@ export class CheckpointForwarder {
     // `content` never travels in a header: frame-capable bundles re-parse the forwarded
     // body; legacy bundles keep the old header payload (guarded by the 12 KiB 413 below).
     const headerPayload = useFrameContext ? undefined : contextPayload;
-    const encodedContext = encodeCheckpointContext(headerPayload);
+    let encodedContext: string | null;
+    let frame: Uint8Array | null = null;
+
+    try {
+      encodedContext = encodeCheckpointContext(headerPayload);
+      if (useFrameContext) {
+        frame = encodeContextFrame(contextPayload);
+      }
+    } catch {
+      // BigInt/cycles: never forward a half-serialized (or client-forged) context.
+      return jsonError(500, 'Failed to serialize checkpoint context');
+    }
 
     if (!useFrameContext && encodedContext && encodedContext.length > LEGACY_CONTEXT_HEADER_LIMIT_BYTES) {
       return jsonError(413, 'Checkpoint context too large');
     }
 
-    const headers = buildForwardHeaders(request.headers, encodedContext);
+    const headers = buildForwardHeaders(request.headers, encodedContext, forwardOptions.secret);
     let body: ReadableStream<Uint8Array> | null | undefined = request.body;
     let duplex: 'half' | undefined = request.body ? 'half' : undefined;
 
-    if (useFrameContext) {
-      const frame = encodeContextFrame(contextPayload);
+    if (useFrameContext && frame) {
       headers.set(CHECKPOINT_CONTEXT_FRAME_HEADER, String(frame.byteLength));
       setForwardedContentLength(headers, request.headers.get('content-length'), frame.byteLength);
       body = prependFrame(frame, request.body);
@@ -137,9 +153,19 @@ function extractErrorCode(error: unknown): string | null {
   return null;
 }
 
-function buildForwardHeaders(source: Headers, encodedContext: string | null): Headers {
+function buildForwardHeaders(source: Headers, encodedContext: string | null, secret?: string): Headers {
   const headers = new Headers(source);
   stripHopByHopHeaders(headers);
+
+  // Client-supplied control headers never survive into the child (CKPT-10): delete first,
+  // then set only what the parent actually produced.
+  headers.delete(CHECKPOINT_CONTEXT_HEADER);
+  headers.delete(CHECKPOINT_CONTEXT_FRAME_HEADER);
+  headers.delete(CHECKPOINT_AUTH_HEADER);
+
+  if (secret) {
+    headers.set(CHECKPOINT_AUTH_HEADER, secret);
+  }
 
   if (encodedContext) {
     headers.set(CHECKPOINT_CONTEXT_HEADER, encodedContext);
@@ -183,11 +209,8 @@ function encodeCheckpointContext(contextPayload?: CheckpointContextPayload): str
     return null;
   }
 
-  try {
-    return Buffer.from(JSON.stringify(contextPayload), 'utf-8').toString('base64url');
-  } catch {
-    return null;
-  }
+  // Throws on BigInt/cycles: `forward()` maps this to a 500 and never forwards (CKPT-10).
+  return Buffer.from(JSON.stringify(contextPayload), 'utf-8').toString('base64url');
 }
 
 /**
@@ -207,11 +230,8 @@ function encodeContextFrame(contextPayload?: CheckpointContextPayload): Uint8Arr
     }
   }
 
-  try {
-    return new TextEncoder().encode(JSON.stringify(framePayload));
-  } catch {
-    return new TextEncoder().encode('{}');
-  }
+  // Throws on BigInt/cycles: `forward()` maps this to a 500 and never forwards (CKPT-10).
+  return new TextEncoder().encode(JSON.stringify(framePayload));
 }
 
 function setForwardedContentLength(headers: Headers, originalLength: string | null, frameLength: number): void {
