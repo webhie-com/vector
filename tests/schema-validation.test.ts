@@ -126,7 +126,8 @@ describe('schema-validation utils', () => {
     expect((noRaw[0] as any).raw).toBeUndefined();
 
     const withRaw = normalizeValidationIssues(issues, true);
-    expect(withRaw[0].raw).toEqual(issues[0]);
+    expect(withRaw[0]).toBeDefined();
+    expect((withRaw[0] as { raw?: unknown }).raw).toEqual(issues[0]);
   });
 
   it('builds standardized validation error payload', () => {

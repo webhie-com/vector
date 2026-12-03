@@ -11,7 +11,11 @@ import {
 } from '../src/errors';
 import { APIError, createResponse } from '../src/http';
 import { MiddlewareManager } from '../src/middleware/manager';
-import { AuthKind, type StandardSchemaV1 } from '../src/types';
+import { AuthKind, type DefaultAuthUser, type StandardSchemaV1 } from '../src/types';
+
+async function json<T>(res: Response): Promise<T> {
+  return (await res.json()) as T;
+}
 
 function makeRouter() {
   const middleware = new MiddlewareManager();
@@ -434,7 +438,9 @@ describe('Router — schema validation', () => {
     );
 
     const res = await router.handle(jsonRequest('http://localhost/validate', 'POST', { email: '' }));
-    const body = await res.json();
+    const body = await json<{ message: string; target: string; issues: Array<{ message: string; path: string[] }> }>(
+      res
+    );
 
     expect(res.status).toBe(422);
     expect(called).toBe(false);
@@ -503,7 +509,7 @@ describe('Router — schema validation', () => {
     );
 
     const res = await router.handle(jsonRequest('http://localhost/invalid-schema', 'POST', {}));
-    const body = await res.json();
+    const body = await json<{ message: string }>(res);
 
     expect(res.status).toBe(500);
     expect(body.message).toBe('Invalid route schema configuration');
@@ -740,7 +746,7 @@ describe('Router — schema validation', () => {
       },
       async (req) => {
         seenContent = req.content;
-        seenValidated = req.validatedInput?.body;
+        seenValidated = (req.validatedInput as { body?: unknown } | undefined)?.body;
         return { ok: true };
       }
     );
@@ -877,11 +883,12 @@ describe('Router — schema validation', () => {
     );
 
     const res = await router.handle(jsonRequest('http://localhost/throw-issues', 'POST', { a: 1 }));
-    const body = await res.json();
+    const body = await json<{ message: string; issues: Array<{ message: string }> }>(res);
 
     expect(res.status).toBe(422);
     expect(body.message).toBe('Validation failed');
-    expect(body.issues[0].message).toBe('Broken payload');
+    expect(body.issues[0]).toBeDefined();
+    expect(body.issues[0]!.message).toBe('Broken payload');
   });
 
   it('maps thrown cause.issues to 422', async () => {
@@ -906,11 +913,12 @@ describe('Router — schema validation', () => {
     );
 
     const res = await router.handle(jsonRequest('http://localhost/throw-cause-issues', 'POST', { q: 1 }));
-    const body = await res.json();
+    const body = await json<{ issues: Array<{ message: string; path: string[] }> }>(res);
 
     expect(res.status).toBe(422);
-    expect(body.issues[0].message).toBe('Nested issue');
-    expect(body.issues[0].path).toEqual(['query', 'q']);
+    expect(body.issues[0]).toBeDefined();
+    expect(body.issues[0]!.message).toBe('Nested issue');
+    expect(body.issues[0]!.path).toEqual(['query', 'q']);
   });
 
   it('passes headers and cookies into schema input payload', async () => {
@@ -994,7 +1002,7 @@ describe('Router — schema validation', () => {
         body: JSON.stringify({}),
       })
     );
-    const body = await res.json();
+    const body = await json<{ issues: Array<{ path: string[]; code: string }> }>(res);
 
     expect(res.status).toBe(422);
     expect(body.issues).toEqual(
@@ -1194,7 +1202,7 @@ describe('Router — schema validation', () => {
         body: 'not-json',
       })
     );
-    const body = await res.json();
+    const body = await json<{ target: string; issues: unknown[] }>(res);
 
     expect(res.status).toBe(422);
     expect(body.target).toBe('input');
@@ -1750,9 +1758,12 @@ describe('Router — caching integration', () => {
       return value;
     });
 
-    auth.setProtectedHandler(async (ctx: any) => ({
-      sub: ctx.request.headers.get('authorization') === 'token-b' ? 'user-b' : 'user-a',
-    }));
+    auth.setProtectedHandler(
+      async (ctx: any) =>
+        ({
+          sub: ctx.request.headers.get('authorization') === 'token-b' ? 'user-b' : 'user-a',
+        }) as unknown as DefaultAuthUser
+    );
 
     router.route({ method: 'GET', path: '/me', expose: true, auth: true, cache: 60 }, async (ctx: any) => {
       callCount += 1;
@@ -1780,7 +1791,7 @@ describe('Router — caching integration', () => {
 
     try {
       let callCount = 0;
-      auth.setProtectedHandler(async () => ({}));
+      auth.setProtectedHandler(async () => ({}) as DefaultAuthUser);
 
       router.route({ method: 'GET', path: '/no-identity', expose: true, auth: true, cache: 60 }, async () => {
         callCount += 1;
@@ -1794,7 +1805,7 @@ describe('Router — caching integration', () => {
       expect(await second.json()).toEqual({ call: 2 });
       expect(callCount).toBe(2);
       expect(warnings).toHaveLength(1);
-      expect(String(warnings[0][0])).toContain('/no-identity');
+      expect(String(warnings[0]![0])).toContain('/no-identity');
     } finally {
       console.warn = originalWarn;
     }
@@ -1816,7 +1827,7 @@ describe('Router — caching integration', () => {
       });
 
       expect(warnings).toHaveLength(1);
-      expect(String(warnings[0][0])).toBe(
+      expect(String(warnings[0]![0])).toBe(
         '[vector] cache ignored for POST /echo: non-GET routes need cache.key as a function'
       );
 
@@ -1955,9 +1966,12 @@ describe('Router — caching integration', () => {
       return value;
     });
 
-    auth.setProtectedHandler(async (ctx: any) => ({
-      sub: ctx.request.headers.get('authorization') === 'token-b' ? 'user-b' : 'user-a',
-    }));
+    auth.setProtectedHandler(
+      async (ctx: any) =>
+        ({
+          sub: ctx.request.headers.get('authorization') === 'token-b' ? 'user-b' : 'user-a',
+        }) as unknown as DefaultAuthUser
+    );
 
     router.route(
       { method: 'GET', path: '/shared', expose: true, auth: true, cache: { ttl: 60, shared: true } },
@@ -1995,9 +2009,12 @@ describe('Router — caching integration', () => {
       return value;
     });
 
-    auth.setProtectedHandler(async (ctx: any) => ({
-      sub: ctx.request.headers.get('authorization') === 'token-b' ? 'user-b' : 'user-a',
-    }));
+    auth.setProtectedHandler(
+      async (ctx: any) =>
+        ({
+          sub: ctx.request.headers.get('authorization') === 'token-b' ? 'user-b' : 'user-a',
+        }) as unknown as DefaultAuthUser
+    );
 
     router.route(
       { method: 'GET', path: '/shared/:id', expose: true, auth: true, cache: { ttl: 60, key: 'k', shared: true } },
@@ -2556,7 +2573,7 @@ describe('Router — error handling', () => {
     const res = await router.handle(new Request('http://localhost/boom'));
     expect(res.status).toBe(500);
 
-    const body = await res.json();
+    const body = await json<{ message: string }>(res);
     expect(body.message).toContain('something broke');
   });
 
@@ -2581,7 +2598,7 @@ describe('Router — error handling', () => {
       const res = await router.handle(new Request('http://localhost/boom-prod'));
       expect(res.status).toBe(500);
 
-      const body = await res.json();
+      const body = await json<{ error: boolean; message: string; statusCode: number; timestamp: string }>(res);
       expect(body.error).toBe(true);
       expect(body.message).toBe('Internal Server Error');
       expect(body.statusCode).toBe(500);
@@ -2611,12 +2628,12 @@ describe('Router — error handling', () => {
     router.setDevelopmentMode(false);
     const productionRes = await router.handle(new Request('http://localhost/protected-prod'));
     expect(productionRes.status).toBe(401);
-    expect((await productionRes.json()).message).toBe('Unauthorized');
+    expect((await json<{ message: string }>(productionRes)).message).toBe('Unauthorized');
 
     router.setDevelopmentMode(true);
     const developmentRes = await router.handle(new Request('http://localhost/protected-prod'));
     expect(developmentRes.status).toBe(401);
-    expect((await developmentRes.json()).message).toContain('bad sig');
+    expect((await json<{ message: string }>(developmentRes)).message).toContain('bad sig');
   });
 
   it('omits raw validation issues outside development and includes them in development', async () => {
@@ -2631,17 +2648,19 @@ describe('Router — error handling', () => {
     }));
 
     router.setDevelopmentMode(false);
-    const productionBody = await (
+    const productionBody = await json<{ status?: unknown; issues: Array<{ raw?: unknown }> }>(
       await router.handle(jsonRequest('http://localhost/validate-raw', 'POST', { email: '' }))
-    ).json();
+    );
     expect(productionBody.status).toBeUndefined();
-    expect(productionBody.issues[0].raw).toBeUndefined();
+    expect(productionBody.issues[0]).toBeDefined();
+    expect(productionBody.issues[0]!.raw).toBeUndefined();
 
     router.setDevelopmentMode(true);
-    const developmentBody = await (
+    const developmentBody = await json<{ issues: Array<{ raw?: unknown }> }>(
       await router.handle(jsonRequest('http://localhost/validate-raw', 'POST', { email: '' }))
-    ).json();
-    expect(developmentBody.issues[0].raw).toEqual({
+    );
+    expect(developmentBody.issues[0]).toBeDefined();
+    expect(developmentBody.issues[0]!.raw).toEqual({
       message: 'Email is required',
       path: ['body', 'email'],
       code: 'required',
@@ -2667,7 +2686,7 @@ describe('Router — error handling', () => {
       const res = await router.handle(new Request(`http://localhost/vector-error-${index}`));
       expect(res.status).toBe(status);
 
-      const body = await res.json();
+      const body = await json<{ error: boolean; message: string; statusCode: number }>(res);
       expect(body.error).toBe(true);
       expect(body.message).toBe(message);
       expect(body.statusCode).toBe(status);
@@ -2687,20 +2706,20 @@ describe('Router — error handling', () => {
     router.setDevelopmentMode(false);
     const serverRes = await router.handle(new Request('http://localhost/server-error'));
     expect(serverRes.status).toBe(500);
-    expect((await serverRes.json()).message).toBe('Internal Server Error');
+    expect((await json<{ message: string }>(serverRes)).message).toBe('Internal Server Error');
 
     const configRes = await router.handle(new Request('http://localhost/config-error'));
     expect(configRes.status).toBe(500);
-    expect((await configRes.json()).message).toBe('Internal Server Error');
+    expect((await json<{ message: string }>(configRes)).message).toBe('Internal Server Error');
 
     router.setDevelopmentMode(true);
     const devServerRes = await router.handle(new Request('http://localhost/server-error'));
     expect(devServerRes.status).toBe(500);
-    expect((await devServerRes.json()).message).toBe('secret internals');
+    expect((await json<{ message: string }>(devServerRes)).message).toBe('secret internals');
 
     const devConfigRes = await router.handle(new Request('http://localhost/config-error'));
     expect(devConfigRes.status).toBe(500);
-    expect((await devConfigRes.json()).message).toBe('missing DATABASE_URL');
+    expect((await json<{ message: string }>(devConfigRes)).message).toBe('missing DATABASE_URL');
   });
 
   it('applies finally middleware and CORS when handler throws an Error', async () => {

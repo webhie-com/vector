@@ -57,7 +57,7 @@ describe('Vector Context Contract', () => {
 
     const response = await router.handle(request);
     expect(response.status).toBe(200);
-    expect(capturedRequest).toBe(request);
+    expect(capturedRequest as Request | null).toBe(request);
     expect((capturedRequest as any).params).toBeUndefined();
     expect((capturedRequest as any).query).toBeUndefined();
     expect((capturedRequest as any).cookies).toBeUndefined();
@@ -291,7 +291,7 @@ describe('Vector server request limits (real server)', () => {
       },
       async (ctx) => ({
         content: ctx.content ?? null,
-        body: ctx.validatedInput?.body ?? null,
+        body: (ctx.validatedInput as { body?: unknown } | undefined)?.body ?? null,
       })
     );
 

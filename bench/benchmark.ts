@@ -138,7 +138,7 @@ async function runBenchmark() {
 
     for (let i = 0; i < CONFIG.warmupRequests; i++) {
       const endpoints = ['/health', '/api/products', '/api/products/1'];
-      const endpoint = endpoints[i % endpoints.length];
+      const endpoint = endpoints[i % endpoints.length]!;
 
       try {
         const response = await client.get(endpoint);
@@ -188,7 +188,7 @@ async function runBenchmark() {
           random -= endpoint.weight;
           if (random <= 0) return endpoint.path;
         }
-        return endpoints[0].path;
+        return endpoints[0]!.path;
       };
 
       // Request sender
@@ -340,12 +340,11 @@ async function runBenchmark() {
       // Aggregate across all workers
       const allTimes = workerResults.flatMap((r) => r.responseTimes).sort((a, b) => a - b);
       const total = workerResults.reduce((s, r) => s + r.total, 0);
-      const _ = workerResults.reduce((s, r) => s + r.success, 0);
       const failed = workerResults.reduce((s, r) => s + r.failed, 0);
       const throughput = total / (sweepDuration / 1000);
       const errorRate = total > 0 ? (failed / total) * 100 : 0;
-      const p95 = allTimes.length ? allTimes[Math.floor(allTimes.length * 0.95)] : 0;
-      const p99 = allTimes.length ? allTimes[Math.floor(allTimes.length * 0.99)] : 0;
+      const p95 = allTimes.length ? allTimes[Math.floor(allTimes.length * 0.95)]! : 0;
+      const p99 = allTimes.length ? allTimes[Math.floor(allTimes.length * 0.99)]! : 0;
 
       sweepResults.push({
         concurrency: totalConcurrency,
@@ -363,7 +362,7 @@ async function runBenchmark() {
       }
     }
 
-    const peakSweep = sweepResults.reduce((best, r) => (r.throughput > best.throughput ? r : best), sweepResults[0]);
+    const peakSweep = sweepResults.reduce((best, r) => (r.throughput > best.throughput ? r : best), sweepResults[0]!);
     console.log(
       `\nPeak: ${peakSweep.throughput.toFixed(0)} req/s at ${peakSweep.concurrency} connections (P95 ${peakSweep.p95}ms, ${peakSweep.errorRate.toFixed(1)}% errors)`
     );
@@ -401,7 +400,7 @@ async function runBenchmark() {
         }
       }
       return best;
-    }, results[0]);
+    }, results[0]!);
 
     console.log('\nOptimal Operating Point');
     console.log(`  Target RPS:  ${optimalResult.rps}`);
@@ -440,7 +439,7 @@ async function runBenchmark() {
 
     // Check if performance scales linearly
     const scalingFactors = results.slice(1).map((r, i) => {
-      const prev = results[i];
+      const prev = results[i]!;
       return r.metrics.throughput / prev.metrics.throughput;
     });
 

@@ -182,7 +182,7 @@ describe('CacheManager', () => {
         return customValue;
       });
 
-      const result = await cacheManager.get('test', async () => ({ default: true }), 60);
+      const result = await cacheManager.get<unknown>('test', async () => ({ default: true }), 60);
 
       expect(customHandlerCalled).toBe(true);
       expect(result).toEqual(customValue);
@@ -318,7 +318,11 @@ describe('CacheManager', () => {
       let unrefCalled = false;
 
       try {
-        (globalThis as any).setInterval = ((_handler: TimerHandler, _timeout?: number, ..._args: any[]) => ({
+        (globalThis as any).setInterval = ((
+          _handler: Parameters<typeof setInterval>[0],
+          _timeout?: number,
+          ..._args: any[]
+        ) => ({
           unref: () => {
             unrefCalled = true;
           },
@@ -473,7 +477,7 @@ describe('CacheManager', () => {
       try {
         const fn = { run() {} };
         await cacheManager.set('fn-key', fn, 60);
-        const retrieved = await cacheManager.get<typeof fn>('fn-key', async () => ({}), 60);
+        const retrieved = await cacheManager.get<typeof fn>('fn-key', async () => ({ run() {} }), 60);
 
         expect(retrieved).toBe(fn);
         expect(warnings.filter((w) => w.includes('not structured-cloneable')).length).toBe(1);

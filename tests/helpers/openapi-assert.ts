@@ -98,7 +98,7 @@ export function assertOpenAPISemantics(document: Json): void {
 
     const templateParams = new Set<string>();
     for (const match of pathKey.matchAll(PATH_TEMPLATE_PLACEHOLDER)) {
-      templateParams.add(match[1]);
+      if (match[1]) templateParams.add(match[1]);
     }
 
     if (!isPlainObject(pathItem)) continue;

@@ -116,9 +116,9 @@ describe('CheckpointManager', () => {
 
       const versions = await manager.listVersions();
       expect(versions).toHaveLength(3);
-      expect(versions[0].version).toBe('1.1.0');
-      expect(versions[1].version).toBe('1.0.1');
-      expect(versions[2].version).toBe('1.0.0');
+      expect(versions[0]!.version).toBe('1.1.0');
+      expect(versions[1]!.version).toBe('1.0.1');
+      expect(versions[2]!.version).toBe('1.0.0');
     });
 
     it('skips directories without manifest.json', async () => {
@@ -130,7 +130,7 @@ describe('CheckpointManager', () => {
 
       const versions = await manager.listVersions();
       expect(versions).toHaveLength(1);
-      expect(versions[0].version).toBe('1.0.0');
+      expect(versions[0]!.version).toBe('1.0.0');
     });
   });
 
@@ -210,7 +210,7 @@ describe('CheckpointManager', () => {
 
       const read = await manager.readManifest('legacy-codec-gzip');
       expect(read.assets).toHaveLength(1);
-      expect(read.assets[0].codec).toBe('gzip');
+      expect(read.assets[0]!.codec).toBe('gzip');
     });
 
     it('defaults codec to none for legacy assets without .gz blob paths', async () => {
@@ -246,7 +246,7 @@ describe('CheckpointManager', () => {
 
       const read = await manager.readManifest('legacy-codec-none');
       expect(read.assets).toHaveLength(1);
-      expect(read.assets[0].codec).toBe('none');
+      expect(read.assets[0]!.codec).toBe('none');
     });
   });
 
@@ -334,8 +334,8 @@ describe('CheckpointManager', () => {
 
       const versions = await manager.listVersions();
       expect(versions).toHaveLength(2);
-      expect(versions[0].version).toBe('1.2.0');
-      expect(versions[1].version).toBe('1.1.0');
+      expect(versions[0]!.version).toBe('1.2.0');
+      expect(versions[1]!.version).toBe('1.1.0');
     });
 
     it('never removes the active version', async () => {
@@ -392,7 +392,7 @@ describe('CheckpointManager', () => {
 
       const versions = await manager.listVersions();
       expect(versions).toHaveLength(1);
-      expect(versions[0].version).toBe('1.0.0');
+      expect(versions[0]!.version).toBe('1.0.0');
     });
 
     it('ignores active.json file in storage dir', async () => {
@@ -466,12 +466,12 @@ describe('CheckpointManager', () => {
       });
 
       expect(manifest.assets).toHaveLength(1);
-      expect(manifest.assets[0].type).toBe('embedded');
-      expect(manifest.assets[0].size).toBe(15);
-      expect(manifest.assets[0].contentHash).toBe(manifest.assets[0].hash);
-      expect(manifest.assets[0].blobHash).toMatch(/^[a-f0-9]{64}$/);
-      expect(manifest.assets[0].blobPath).toContain('_assets/blobs/');
-      expect(manifest.assets[0].codec).toBe('gzip');
+      expect(manifest.assets[0]!.type).toBe('embedded');
+      expect(manifest.assets[0]!.size).toBe(15);
+      expect(manifest.assets[0]!.contentHash).toBe(manifest.assets[0]!.hash);
+      expect(manifest.assets[0]!.blobHash).toMatch(/^[a-f0-9]{64}$/);
+      expect(manifest.assets[0]!.blobPath).toContain('_assets/blobs/');
+      expect(manifest.assets[0]!.codec).toBe('gzip');
     });
 
     it('packages archive without manifest.json to avoid self-referential hash drift', async () => {
@@ -519,7 +519,7 @@ describe('CheckpointManager', () => {
 
       const versions = await manager.listVersions();
       expect(versions).toHaveLength(1);
-      expect(versions[0].version).toBe('2.0.0');
+      expect(versions[0]!.version).toBe('2.0.0');
     });
 
     it('throws when publishing a version that already exists (immutable versions)', async () => {

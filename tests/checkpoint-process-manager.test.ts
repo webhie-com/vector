@@ -156,7 +156,8 @@ describe('CheckpointProcessManager', () => {
       const manifest = await createTestCheckpoint('1.2.0', { includeAsset: true });
       await processManager.spawn(manifest, TEST_STORAGE_DIR);
 
-      const logicalPath = manifest.assets[0].logicalPath;
+      expect(manifest.assets[0]).toBeDefined();
+      const logicalPath = manifest.assets[0]!.logicalPath;
       const materializedPath = join(TEST_STORAGE_DIR, '1.2.0', '_materialized', logicalPath);
       expect(existsSync(materializedPath)).toBe(true);
       const materialized = await fs.readFile(materializedPath, 'utf-8');

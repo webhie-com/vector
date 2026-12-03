@@ -1,6 +1,10 @@
 import { describe, expect, it } from 'bun:test';
 import { APIError, createResponse, depRoute, route } from '../src/http';
 
+async function json<T>(res: Response): Promise<T> {
+  return (await res.json()) as T;
+}
+
 describe('APIError', () => {
   describe('Error Response Creation', () => {
     it('should create 400 Bad Request', () => {
@@ -52,7 +56,7 @@ describe('APIError', () => {
   describe('Error Response Format', () => {
     it('should include error details in response body', async () => {
       const response = APIError.badRequest('Test error message');
-      const body = await response.json();
+      const body = await json<{ error: boolean; message: string; statusCode: number; timestamp: string }>(response);
 
       expect(body.error).toBe(true);
       expect(body.message).toBe('Test error message');
@@ -62,7 +66,7 @@ describe('APIError', () => {
 
     it('should use default messages when not provided', async () => {
       const response = APIError.unauthorized();
-      const body = await response.json();
+      const body = await json<{ message: string }>(response);
 
       expect(body.message).toBe('Unauthorized');
     });
@@ -98,7 +102,7 @@ describe('createResponse', () => {
     expect(response.status).toBe(200);
     expect(response.headers.get('content-type')).toBe('application/json');
 
-    const body = await response.json();
+    const body = await json<{ success: boolean }>(response);
     expect(body.success).toBe(true);
   });
 
@@ -118,7 +122,7 @@ describe('createResponse', () => {
   it('should handle BigInt serialization', async () => {
     const data = { id: BigInt(123456789012345678901234567890n) };
     const response = createResponse(200, data);
-    const body = await response.json();
+    const body = await json<{ id: string }>(response);
 
     expect(body.id).toBe('123456789012345678901234567890');
   });

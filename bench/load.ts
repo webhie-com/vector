@@ -37,7 +37,7 @@ async function waitForServer(url: string, timeoutMs = 15000): Promise<void> {
 async function runLoadTest() {
   Reporter.printTestHeader('Load Testing Suite', 'Testing server performance under various load conditions');
 
-  let server: Server | null = null;
+  let server: Server<any> | null = null;
   const client = createClient(CONFIG.baseUrl);
 
   try {
@@ -81,7 +81,7 @@ async function runLoadTest() {
           // Weighted random selection
           const totalWeight = endpoints.reduce((sum, e) => sum + e.weight, 0);
           let random = Math.random() * totalWeight;
-          let selected = endpoints[0];
+          let selected = endpoints[0]!;
 
           for (const endpoint of endpoints) {
             random -= endpoint.weight;

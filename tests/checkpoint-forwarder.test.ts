@@ -87,7 +87,7 @@ describe('CheckpointForwarder', () => {
     const response = await forwarder.forward(request, SOCKET_PATH);
 
     expect(response.status).toBe(200);
-    const body = await response.json();
+    const body = (await response.json()) as { message: string };
     expect(body.message).toBe('hello from checkpoint');
   });
 
@@ -162,7 +162,7 @@ describe('CheckpointForwarder', () => {
     });
 
     const response = await forwarder.forward(request, SOCKET_PATH);
-    const body = await response.json();
+    const body = (await response.json()) as { method: string; received: unknown };
     expect(body.method).toBe('POST');
     expect(body.received).toEqual({ data: 'test' });
   });
@@ -189,9 +189,11 @@ describe('CheckpointForwarder', () => {
     const previousLevel = process.env.VECTOR_LOG_LEVEL;
     process.env.VECTOR_LOG_LEVEL = 'error';
     const errorSpy = spyOn(console, 'error').mockImplementation(() => {});
-    const fetchSpy = spyOn(globalThis, 'fetch').mockImplementation(() => {
+    const fetchSpy = spyOn(globalThis, 'fetch').mockImplementation(((
+      ..._args: Parameters<typeof fetch>
+    ): Promise<Response> => {
       throw Object.assign(new Error('permission denied'), { code: 'EACCES' });
-    });
+    }) as typeof fetch);
 
     try {
       const request = new Request('http://localhost/test');
@@ -253,7 +255,7 @@ describe('CheckpointForwarder', () => {
     });
     const response = await forwarder.forward(request, SOCKET_PATH);
     expect(response.status).toBe(201);
-    const body = await response.json();
+    const body = (await response.json()) as { id: number };
     expect(body.id).toBe(1);
   });
 
@@ -388,9 +390,11 @@ describe('CheckpointForwarder', () => {
   });
 
   it('returns 500 without forwarding when legacy context encoding fails (BigInt)', async () => {
-    const fetchSpy = spyOn(globalThis, 'fetch').mockImplementation(() => {
+    const fetchSpy = spyOn(globalThis, 'fetch').mockImplementation(((
+      ..._args: Parameters<typeof fetch>
+    ): Promise<Response> => {
       throw new Error('must not be called');
-    });
+    }) as typeof fetch);
 
     try {
       const response = await forwarder.forward(new Request('http://localhost/test'), SOCKET_PATH, {
@@ -411,9 +415,11 @@ describe('CheckpointForwarder', () => {
   });
 
   it('returns 500 without forwarding when frame context encoding fails (BigInt, readyProtocol 3)', async () => {
-    const fetchSpy = spyOn(globalThis, 'fetch').mockImplementation(() => {
+    const fetchSpy = spyOn(globalThis, 'fetch').mockImplementation(((
+      ..._args: Parameters<typeof fetch>
+    ): Promise<Response> => {
       throw new Error('must not be called');
-    });
+    }) as typeof fetch);
 
     try {
       const response = await forwarder.forward(

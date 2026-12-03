@@ -141,7 +141,7 @@ describe('CheckpointGateway Integration', () => {
     expect(response).not.toBeNull();
     expect(response!.status).toBe(503);
     expect(response!.headers.get('retry-after')).toBe('1');
-    const body = await response!.json();
+    const body = (await response!.json()) as { message: string };
     expect(body.message).toContain('unavailable');
   });
 
@@ -155,7 +155,7 @@ describe('CheckpointGateway Integration', () => {
     expect(response).not.toBeNull();
     expect(response!.status).toBe(200);
 
-    const body = await response!.json();
+    const body = (await response!.json()) as { source: string; version: string };
     expect(body.source).toBe('checkpoint');
     expect(body.version).toBe('1.0.0');
   });
@@ -175,7 +175,7 @@ describe('CheckpointGateway Integration', () => {
     );
 
     expect(response).not.toBeNull();
-    const body = await response!.json();
+    const body = (await response!.json()) as { echo: unknown; version: string };
     expect(body.echo).toEqual({ hello: 'world' });
     expect(body.version).toBe('2.0.0');
   });
@@ -189,7 +189,7 @@ describe('CheckpointGateway Integration', () => {
         headers: { 'x-vector-checkpoint-version': '1.0.0' },
       })
     );
-    const body1 = await response1!.json();
+    const body1 = (await response1!.json()) as { version: string };
     expect(body1.version).toBe('1.0.0');
 
     const response2 = await gateway.handle(
@@ -197,7 +197,7 @@ describe('CheckpointGateway Integration', () => {
         headers: { 'x-vector-checkpoint-version': '2.0.0' },
       })
     );
-    const body2 = await response2!.json();
+    const body2 = (await response2!.json()) as { version: string };
     expect(body2.version).toBe('2.0.0');
 
     expect(processManager.getRunningVersions()).toContain('1.0.0');
@@ -227,7 +227,7 @@ describe('CheckpointGateway Integration', () => {
       headers: { 'content-type': 'application/json' },
     });
     expect(liveResponse.status).toBe(200);
-    expect((await liveResponse.json()).source).toBe('live');
+    expect(((await liveResponse.json()) as { source: string }).source).toBe('live');
   });
 
   it('returns 404 when requested header version does not exist', async () => {
@@ -241,7 +241,7 @@ describe('CheckpointGateway Integration', () => {
 
     expect(response).not.toBeNull();
     expect(response!.status).toBe(404);
-    const body = await response!.json();
+    const body = (await response!.json()) as { error: boolean };
     expect(body.error).toBe(true);
   });
 
@@ -254,7 +254,7 @@ describe('CheckpointGateway Integration', () => {
 
     expect(response).not.toBeNull();
     expect(response!.status).toBe(400);
-    const body = await response!.json();
+    const body = (await response!.json()) as { message: string };
     expect(body.message).toBe('Invalid checkpoint version');
     expect(processManager.getRunningVersions()).toHaveLength(0);
   });

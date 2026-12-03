@@ -27,7 +27,11 @@ describe.each(['openapi-3.0', 'draft-2020-12'] as const)('OpenAPI schema matrix 
   const is30 = target === 'openapi-3.0';
 
   it('zod: recursive lazy schema lifts root self-ref into components', async () => {
-    const Node = z.object({
+    interface NodeShape {
+      name: string;
+      children: NodeShape[];
+    }
+    const Node: z.ZodType<NodeShape> = z.object({
       name: z.string(),
       children: z.lazy(() => Node).array(),
     });
@@ -226,6 +230,9 @@ describe.each(['openapi-3.0', 'draft-2020-12'] as const)('OpenAPI schema matrix 
       id: z.string().describe('Zod id field'),
     });
     const valibotSchema = v.object({
+      // @ts-expect-error -- test deliberately passes (description, schema): valibot v1 types declare a
+      // 1-arg pipe action, but the runtime ignores the extra schema arg and the generator reads
+      // the entry's `description` string. Kept to preserve exact runtime behavior.
       id: v.description('Valibot id field', v.string()),
     });
     const arktypeSchema = arktype({

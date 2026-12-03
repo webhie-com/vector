@@ -45,8 +45,10 @@ describe('VectorRouter', () => {
       const routes = router.getRoutes();
 
       // Specific route should come before wildcard
-      expect(routes[0][3]).toBe('/files/specific');
-      expect(routes[1][3]).toBe('/files/*');
+      expect(routes[0]).toBeDefined();
+      expect(routes[1]).toBeDefined();
+      expect(routes[0]![3]).toBe('/files/specific');
+      expect(routes[1]![3]).toBe('/files/*');
     });
   });
 
@@ -59,9 +61,12 @@ describe('VectorRouter', () => {
       const routes = router.getRoutes();
 
       // Exact path should have highest priority
-      expect(routes[0][3]).toBe('/api/v1/users');
-      expect(routes[1][3]).toBe('/api/:version/users');
-      expect(routes[2][3]).toBe('/api/*/users');
+      expect(routes[0]).toBeDefined();
+      expect(routes[1]).toBeDefined();
+      expect(routes[2]).toBeDefined();
+      expect(routes[0]![3]).toBe('/api/v1/users');
+      expect(routes[1]![3]).toBe('/api/:version/users');
+      expect(routes[2]![3]).toBe('/api/*/users');
     });
 
     it('should handle complex path patterns', () => {
@@ -80,8 +85,10 @@ describe('VectorRouter', () => {
       const routes = router.getRoutes();
 
       // Most specific (static segments) should come first
-      expect(routes[0][3]).toBe('/api/users/admin/posts');
-      expect(routes[1][3]).toBe('/api/users');
+      expect(routes[0]).toBeDefined();
+      expect(routes[1]).toBeDefined();
+      expect(routes[0]![3]).toBe('/api/users/admin/posts');
+      expect(routes[1]![3]).toBe('/api/users');
     });
   });
 
@@ -432,7 +439,8 @@ describe('VectorRouter', () => {
 
       const routeTable = router.getRouteTable();
       const methodMap = routeTable['/native/:id'] as Record<string, (request: Request) => Promise<Response>>;
-      const response = await methodMap.GET(new Request('http://localhost/native/123'));
+      expect(methodMap.GET).toBeDefined();
+      const response = await methodMap.GET!(new Request('http://localhost/native/123'));
 
       expect(response.status).toBe(200);
       expect(capturedParams).toBeUndefined();
@@ -452,7 +460,8 @@ describe('VectorRouter', () => {
         string,
         (request: Request) => Promise<Response>
       >;
-      const response = await methodMap.GET(new Request('http://localhost/orgs/acme/users/42'));
+      expect(methodMap.GET).toBeDefined();
+      const response = await methodMap.GET!(new Request('http://localhost/orgs/acme/users/42'));
 
       expect(response.status).toBe(200);
       expect(capturedParams).toBeUndefined();
@@ -585,7 +594,7 @@ describe('VectorRouter', () => {
     it('should return 404 for unmatched routes', async () => {
       const response = await router.handle(new Request('http://localhost/no-such-route'));
       expect(response.status).toBe(404);
-      const body = await response.json();
+      const body = (await response.json()) as { error: boolean };
       expect(body.error).toBe(true);
     });
 
@@ -1138,7 +1147,7 @@ describe('RouteScanner — Bug B1 glob pattern order', () => {
       }
     }
 
-    const _ = new TestableScanner('./routes', ['**/*.test.ts']);
+    void new TestableScanner('./routes', ['**/*.test.ts']);
 
     const pattern = '**/*.test.ts';
 

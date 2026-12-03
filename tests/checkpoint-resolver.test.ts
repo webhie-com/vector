@@ -153,7 +153,7 @@ describe('CheckpointResolver', () => {
     fake.spawnError = null;
     const mismatchedManager = {
       async readManifest(): Promise<CheckpointManifest> {
-        return { version: 'v1', entrypoint: 'checkpoint.js', assets: [] } as CheckpointManifest;
+        return { version: 'v1', entrypoint: 'checkpoint.js', assets: [] } as unknown as CheckpointManifest;
       },
       getStorageDir: () => TEST_STORAGE_DIR,
     } as any;
@@ -260,7 +260,7 @@ describe('CheckpointResolver start failures', () => {
       console.error = originalError;
     }
     expect(errors).toHaveLength(1);
-    expect(String(errors[0][0])).toContain('[Checkpoint] Failed to start version 1.0.0: bundle boom');
+    expect(String(errors[0]![0])).toContain('[Checkpoint] Failed to start version 1.0.0: bundle boom');
   });
 
   it('negative cache: 100 requests within 1 s trigger at most 1 spawn', async () => {

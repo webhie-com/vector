@@ -229,6 +229,7 @@ describe('Checkpoint config hooks', () => {
       if (shouldBlock) {
         return Response.json({ source: 'before-short-circuit' }, { status: 429 });
       }
+      return undefined;
     });
 
     middleware.addFinally(async (response) => {
@@ -284,6 +285,7 @@ describe('Checkpoint config hooks', () => {
       if (ctx.request.headers.get('x-vector-checkpoint-version')) {
         return Response.json({ source: 'before-short-circuit' }, { status: 409 });
       }
+      return undefined;
     });
 
     router.route({ method: 'GET', path: '/header-fallback', expose: true }, async () => {
@@ -653,7 +655,7 @@ describe('Checkpoint config hooks', () => {
     } as any);
 
     const response = await router.handle(request);
-    const body = await response.json();
+    const body = (await response.json()) as { message: string; issues: unknown[] };
 
     expect(response.status).toBe(422);
     expect(body.message).toBe('Validation failed');
