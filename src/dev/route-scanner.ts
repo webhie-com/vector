@@ -95,11 +95,13 @@ export class RouteScanner {
           .join('/');
 
         try {
-          // Convert Windows paths to URLs for import
-          // Append cache-busting query to force re-import on dev reload
+          // Convert Windows paths to URLs for import.
+          // Each route file is imported exactly once per scan and the module
+          // namespace is kept on every GeneratedRoute so consumers (Vector)
+          // never re-import it (dev reloads restart a fresh child process).
           const importPath = process.platform === 'win32' ? `file:///${fullPath.replace(/\\/g, '/')}` : fullPath;
 
-          const module = await import(`${importPath}?t=${Date.now()}`);
+          const module = await import(importPath);
 
           if (module.default && typeof module.default === 'function') {
             routes.push({
@@ -111,6 +113,7 @@ export class RouteScanner {
                 path: `/${routePath}`,
                 expose: true,
               },
+              module,
             });
           }
 
@@ -125,6 +128,7 @@ export class RouteScanner {
                 path: fullPath,
                 method: routeDef.options.method as string,
                 options: routeDef.options,
+                module,
               });
             }
             // Legacy RouteEntry format support
@@ -139,6 +143,7 @@ export class RouteScanner {
                   path: path as string,
                   expose: true,
                 },
+                module,
               });
             }
           }
