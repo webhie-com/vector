@@ -1002,4 +1002,198 @@ describe('OpenAPI server endpoints', () => {
       }
     }
   });
+
+  it('serves openapi: false routes at runtime while omitting them from spec and docs HTML', async () => {
+    const router = makeRouter();
+    router.route({ method: 'GET', path: '/secret-internal', expose: true, openapi: false }, async () => ({ ok: true }));
+    router.route({ method: 'GET', path: '/public', expose: true }, async () => ({ ok: true }));
+
+    const server = new VectorServer(router, {
+      port: 0,
+      hostname: '127.0.0.1',
+      development: true,
+      openapi: {
+        enabled: true,
+        path: '/openapi.json',
+        docs: { enabled: true, path: '/docs' },
+      },
+    });
+
+    let bunServer: Awaited<ReturnType<VectorServer['start']>> | undefined;
+    try {
+      bunServer = await server.start();
+      const base = `http://127.0.0.1:${bunServer.port}`;
+
+      const runtimeRes = await fetch(`${base}/secret-internal`);
+      expect(runtimeRes.status).toBe(200);
+
+      const spec = await (await fetch(`${base}/openapi.json`)).json();
+      expect(spec.paths['/secret-internal']).toBeUndefined();
+      expect(spec.paths['/public']).toBeDefined();
+
+      const docsHtml = await (await fetch(`${base}/docs`)).text();
+      expect(docsHtml).not.toContain('/secret-internal');
+      expect(docsHtml).toContain('/public');
+    } finally {
+      bunServer?.stop();
+    }
+  });
+
+  it('invalidates cached spec and docs HTML when routes are added after start', async () => {
+    const router = makeRouter();
+    router.route({ method: 'GET', path: '/health', expose: true }, async () => ({ ok: true }));
+
+    const server = new VectorServer(router, {
+      port: 0,
+      hostname: '127.0.0.1',
+      development: true,
+      openapi: {
+        enabled: true,
+        path: '/openapi.json',
+        docs: { enabled: true, path: '/docs' },
+      },
+    });
+
+    let bunServer: Awaited<ReturnType<VectorServer['start']>> | undefined;
+    try {
+      bunServer = await server.start();
+      const base = `http://127.0.0.1:${bunServer.port}`;
+
+      const firstSpec = await (await fetch(`${base}/openapi.json`)).json();
+      expect(firstSpec.paths['/late-route']).toBeUndefined();
+      const firstDocs = await (await fetch(`${base}/docs`)).text();
+      expect(firstDocs).not.toContain('/late-route');
+
+      router.route({ method: 'GET', path: '/late-route', expose: true }, async () => ({ late: true }));
+
+      const secondSpec = await (await fetch(`${base}/openapi.json`)).json();
+      expect(secondSpec.paths['/late-route']).toBeDefined();
+      const secondDocs = await (await fetch(`${base}/docs`)).text();
+      expect(secondDocs).toContain('/late-route');
+    } finally {
+      bunServer?.stop();
+    }
+  });
+
+  it('serves /openapi.json with an etag and answers 304 on If-None-Match', async () => {
+    const router = makeRouter();
+    router.route({ method: 'GET', path: '/health', expose: true }, async () => ({ ok: true }));
+
+    const server = new VectorServer(router, {
+      port: 0,
+      hostname: '127.0.0.1',
+      development: true,
+      openapi: {
+        enabled: true,
+        path: '/openapi.json',
+      },
+    });
+
+    let bunServer: Awaited<ReturnType<VectorServer['start']>> | undefined;
+    try {
+      bunServer = await server.start();
+      const base = `http://127.0.0.1:${bunServer.port}`;
+
+      const firstRes = await fetch(`${base}/openapi.json`);
+      const etag = firstRes.headers.get('etag');
+      expect(etag).toBeTruthy();
+      expect(firstRes.headers.get('content-type')).toBe('application/json; charset=utf-8');
+      expect(firstRes.headers.get('cache-control')).toBe('public, max-age=0, must-revalidate');
+
+      const secondRes = await fetch(`${base}/openapi.json`, { headers: { 'if-none-match': etag! } });
+      expect(secondRes.status).toBe(304);
+      expect(secondRes.headers.get('etag')).toBe(etag);
+      expect(await secondRes.text()).toBe('');
+    } finally {
+      bunServer?.stop();
+    }
+  });
+
+  it('answers HEAD for /openapi.json and /docs with GET headers and empty body', async () => {
+    const router = makeRouter();
+    router.route({ method: 'GET', path: '/health', expose: true }, async () => ({ ok: true }));
+
+    const server = new VectorServer(router, {
+      port: 0,
+      hostname: '127.0.0.1',
+      development: true,
+      openapi: {
+        enabled: true,
+        path: '/openapi.json',
+        docs: { enabled: true, path: '/docs' },
+      },
+    });
+
+    let bunServer: Awaited<ReturnType<VectorServer['start']>> | undefined;
+    try {
+      bunServer = await server.start();
+      const base = `http://127.0.0.1:${bunServer.port}`;
+
+      const getSpec = await fetch(`${base}/openapi.json`);
+      const headSpec = await fetch(`${base}/openapi.json`, { method: 'HEAD' });
+      expect(headSpec.status).toBe(200);
+      expect(headSpec.headers.get('content-type')).toBe(getSpec.headers.get('content-type'));
+      expect(headSpec.headers.get('etag')).toBe(getSpec.headers.get('etag'));
+      expect(await headSpec.text()).toBe('');
+
+      const getDocs = await fetch(`${base}/docs`);
+      const headDocs = await fetch(`${base}/docs`, { method: 'HEAD' });
+      expect(headDocs.status).toBe(200);
+      expect(headDocs.headers.get('content-type')).toBe(getDocs.headers.get('content-type'));
+      expect(headDocs.headers.get('etag')).toBe(getDocs.headers.get('etag'));
+      expect(await headDocs.text()).toBe('');
+    } finally {
+      bunServer?.stop();
+    }
+  });
+
+  it('logs reserved path conflicts for routes added after start while built-ins keep answering', async () => {
+    const router = makeRouter();
+    router.route({ method: 'GET', path: '/health', expose: true }, async () => ({ ok: true }));
+
+    const server = new VectorServer(router, {
+      port: 0,
+      hostname: '127.0.0.1',
+      development: true,
+      openapi: {
+        enabled: true,
+        path: '/openapi.json',
+        docs: { enabled: true, path: '/docs' },
+      },
+    });
+
+    const originalError = console.error;
+    const previousVectorLogLevel = process.env.VECTOR_LOG_LEVEL;
+    // Explicit level mirrors tests/logger.test.ts: an unset VECTOR_LOG_LEVEL combined with
+    // bun test's console interception swallows the sink call.
+    process.env.VECTOR_LOG_LEVEL = 'error';
+    const errorCalls: string[] = [];
+    console.error = (...args: any[]) => {
+      errorCalls.push(args.map((arg) => String(arg)).join(' '));
+    };
+
+    let bunServer: Awaited<ReturnType<VectorServer['start']>> | undefined;
+    try {
+      bunServer = await server.start();
+      const base = `http://127.0.0.1:${bunServer.port}`;
+
+      router.route({ method: 'GET', path: '/openapi.json', expose: true }, async () => ({ hijacked: true }));
+
+      expect(errorCalls.some((message) => /reserved path conflict/i.test(message))).toBe(true);
+
+      const specRes = await fetch(`${base}/openapi.json`);
+      expect(specRes.status).toBe(200);
+      const spec = await specRes.json();
+      expect(spec.openapi).toBeDefined();
+      expect(spec.paths['/openapi.json']).toBeUndefined();
+    } finally {
+      console.error = originalError;
+      if (previousVectorLogLevel === undefined) {
+        delete process.env.VECTOR_LOG_LEVEL;
+      } else {
+        process.env.VECTOR_LOG_LEVEL = previousVectorLogLevel;
+      }
+      bunServer?.stop();
+    }
+  });
 });
