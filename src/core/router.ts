@@ -9,7 +9,7 @@ import {
 import { type CacheManager, identifyCacheUser } from '../cache/manager';
 import type { CheckpointGateway } from '../checkpoint/gateway';
 import { STATIC_RESPONSES } from '../constants';
-import { APIError, createResponse } from '../http';
+import { APIError } from '../http';
 import {
   buildCheckpointContextPayload,
   getCheckpointRouteKeyOverrideVersion,
@@ -34,21 +34,13 @@ import {
 import { resolveDevelopmentMode } from '../utils/environment';
 import { logger } from '../utils/logger';
 import { buildRouteRegex } from '../utils/path';
-import { parseBody } from '../utils/request-input';
-import {
-  createValidationErrorPayload,
-  extractThrownIssues,
-  isStandardRouteSchema,
-  normalizeValidationIssues,
-  runStandardValidation,
-} from '../utils/schema-validation';
+import { validateInputSchema } from './input-validation';
 import { applyCors, type CorsRuntimeState } from './cors-runtime';
 import {
   getRequestCookies,
   getRequestParams,
   getRequestQuery,
   hasNativeParams,
-  hasOwnContextField,
   isLikelyStreamingBodyRequest,
   parseRequestBodyForContext,
   type RequestInputs,
@@ -65,11 +57,6 @@ function isAuthKindValue(value: unknown): value is AuthKind {
 }
 
 export type { RegisteredRouteDefinition } from './route-table';
-
-interface InputValidationResult {
-  response: Response | null;
-  requiresBody: boolean;
-}
 
 export class VectorRouter<TTypes extends VectorTypes = DefaultVectorTypes> {
   private middlewareManager: MiddlewareManager<TTypes>;
@@ -450,10 +437,16 @@ export class VectorRouter<TTypes extends VectorTypes = DefaultVectorTypes> {
         }
 
         if (shouldDeferStreamingValidation) {
-          const validationWithoutBody = await this.validateInputSchema(context, options, requestInputs, {
-            includeBody: false,
-            allowBodyDeferral: true,
-          });
+          const validationWithoutBody = await validateInputSchema(
+            context,
+            options,
+            requestInputs,
+            this.isDevelopmentMode(),
+            {
+              includeBody: false,
+              allowBodyDeferral: true,
+            }
+          );
           if (validationWithoutBody.response) {
             return await finalizeResponse(validationWithoutBody.response);
           }
@@ -463,13 +456,13 @@ export class VectorRouter<TTypes extends VectorTypes = DefaultVectorTypes> {
               await parseRequestBodyForContext(context, requestForRoute, checkpointRequested, bodyParseOptions);
             }
 
-            const fullValidation = await this.validateInputSchema(context, options, requestInputs);
+            const fullValidation = await validateInputSchema(context, options, requestInputs, this.isDevelopmentMode());
             if (fullValidation.response) {
               return await finalizeResponse(fullValidation.response);
             }
           }
         } else {
-          const inputValidation = await this.validateInputSchema(context, options, requestInputs);
+          const inputValidation = await validateInputSchema(context, options, requestInputs, this.isDevelopmentMode());
           if (inputValidation.response) {
             return await finalizeResponse(inputValidation.response);
           }
@@ -677,170 +670,6 @@ export class VectorRouter<TTypes extends VectorTypes = DefaultVectorTypes> {
 
   private isDevelopmentMode(): boolean {
     return resolveDevelopmentMode(this.developmentMode);
-  }
-
-  private async buildInputValidationPayload(
-    context: VectorContext<TTypes>,
-    options: RouteOptions<TTypes>,
-    requestInputs: RequestInputs,
-    validationOptions?: { includeBody?: boolean }
-  ): Promise<Record<string, unknown>> {
-    const request = context.request;
-    const includeBody = validationOptions?.includeBody !== false;
-    let body = includeBody && hasOwnContextField(context, 'content') ? context.content : undefined;
-
-    if (includeBody && options.rawRequest && request.method !== 'GET' && request.method !== 'HEAD') {
-      try {
-        // Read raw body from a clone so handlers/checkpoint forwarding can still consume the original stream.
-        body = await parseBody((request as unknown as Request).clone() as unknown as Request, {
-          mode: 'raw',
-          bodyLimit: options.bodyLimit,
-        });
-      } catch (error) {
-        if (error instanceof Response) {
-          throw error;
-        }
-        body = null;
-      }
-    }
-
-    return {
-      params: requestInputs.params,
-      query: requestInputs.query,
-      headers: Object.fromEntries(request.headers.entries()),
-      cookies: requestInputs.cookies,
-      body,
-    };
-  }
-
-  private applyValidatedInput(context: VectorContext<TTypes>, validatedValue: unknown): void {
-    setContextField(context, 'validatedInput', validatedValue as any);
-  }
-
-  /**
-   * Extracts an issue's root path segment (its `key` for object segments) as a string, or
-   * `null` when the issue carries no explicit path. Used to decide whether a body-less
-   * early validation failed ONLY on non-body fields (definitive 422) or might involve the
-   * body (parse the body and validate again).
-   */
-  private getIssueRootPath(issue: unknown): string | null {
-    if (!issue || typeof issue !== 'object' || !('path' in (issue as Record<string, unknown>))) {
-      return null;
-    }
-
-    const path = (issue as { path?: unknown }).path;
-    if (!Array.isArray(path) || path.length === 0) {
-      return null;
-    }
-
-    const segment = path[0];
-    if (segment && typeof segment === 'object' && 'key' in (segment as Record<string, unknown>)) {
-      const key = (segment as { key?: unknown }).key;
-      return typeof key === 'string' || typeof key === 'number' ? String(key) : null;
-    }
-    return typeof segment === 'string' || typeof segment === 'number' ? String(segment) : null;
-  }
-
-  private shouldDeferBodyValidation(
-    issues: readonly unknown[],
-    context: VectorContext<TTypes>,
-    validationOptions?: { includeBody?: boolean; allowBodyDeferral?: boolean }
-  ): boolean {
-    if (!(validationOptions?.allowBodyDeferral === true && validationOptions?.includeBody === false)) {
-      return false;
-    }
-
-    const request = context.request as unknown as Request;
-    const mayHaveRequestBody = request.method !== 'GET' && request.method !== 'HEAD' && request.body !== null;
-    if (!mayHaveRequestBody) {
-      return false;
-    }
-
-    // Success without body is not final: an optional `body` schema must not skip body reading.
-    // A failure is an early reject only when EVERY issue names an explicit non-body root path.
-    if (issues.length === 0) {
-      return true;
-    }
-
-    return issues.some((issue) => {
-      const rootPath = this.getIssueRootPath(issue);
-      return rootPath === null || rootPath === 'body';
-    });
-  }
-
-  private async validateInputSchema(
-    context: VectorContext<TTypes>,
-    options: RouteOptions<TTypes>,
-    requestInputs: RequestInputs,
-    validationOptions?: { includeBody?: boolean; allowBodyDeferral?: boolean }
-  ): Promise<InputValidationResult> {
-    const inputSchema = options.schema?.input;
-
-    if (!inputSchema) {
-      return { response: null, requiresBody: false };
-    }
-
-    if (options.validate === false) {
-      return { response: null, requiresBody: false };
-    }
-
-    if (!isStandardRouteSchema(inputSchema)) {
-      return {
-        response: APIError.internalServerError('Invalid route schema configuration', options.responseContentType),
-        requiresBody: false,
-      };
-    }
-
-    const includeRawIssues = this.isDevelopmentMode();
-    const payload = await this.buildInputValidationPayload(context, options, requestInputs, {
-      includeBody: validationOptions?.includeBody,
-    });
-
-    try {
-      const validation = await runStandardValidation(inputSchema, payload);
-      if (validation.success === false) {
-        if (this.shouldDeferBodyValidation(validation.issues, context, validationOptions)) {
-          return { response: null, requiresBody: true };
-        }
-
-        const issues = normalizeValidationIssues(validation.issues, includeRawIssues);
-        return {
-          response: createResponse(422, createValidationErrorPayload('input', issues), options.responseContentType),
-          requiresBody: false,
-        };
-      }
-
-      this.applyValidatedInput(context, validation.value);
-      // Success without body is not final for streaming requests: an optional `body`
-      // schema must not skip body reading and full validation.
-      return { response: null, requiresBody: this.shouldDeferBodyValidation([], context, validationOptions) };
-    } catch (error) {
-      const thrownIssues = extractThrownIssues(error);
-      if (thrownIssues) {
-        if (this.shouldDeferBodyValidation(thrownIssues, context, validationOptions)) {
-          return { response: null, requiresBody: true };
-        }
-
-        const issues = normalizeValidationIssues(thrownIssues, includeRawIssues);
-        return {
-          response: createResponse(422, createValidationErrorPayload('input', issues), options.responseContentType),
-          requiresBody: false,
-        };
-      }
-
-      console.error('Route validation error:', error);
-      return {
-        response: APIError.internalServerError(
-          this.isDevelopmentMode()
-            ? error instanceof Error
-              ? error.message
-              : 'Validation failed'
-            : 'Internal Server Error',
-          options.responseContentType
-        ),
-        requiresBody: false,
-      };
-    }
   }
 
   private get corsState(): CorsRuntimeState {
