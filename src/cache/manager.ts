@@ -21,13 +21,13 @@ export function identifyCacheUser(authUser: unknown): string | null {
   }
 
   const user = authUser as { id?: unknown; sub?: unknown; userId?: unknown };
-  if (user.id != null) {
+  if (user.id !== null && user.id !== undefined) {
     return String(user.id);
   }
-  if (user.sub != null) {
+  if (user.sub !== null && user.sub !== undefined) {
     return String(user.sub);
   }
-  if (user.userId != null) {
+  if (user.userId !== null && user.userId !== undefined) {
     return String(user.userId);
   }
   return null;

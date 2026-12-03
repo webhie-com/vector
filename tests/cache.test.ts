@@ -318,13 +318,11 @@ describe('CacheManager', () => {
       let unrefCalled = false;
 
       try {
-        (globalThis as any).setInterval = (_handler: TimerHandler, _timeout?: number, ..._args: any[]) => {
-          return {
-            unref: () => {
-              unrefCalled = true;
-            },
-          } as any;
-        };
+        (globalThis as any).setInterval = ((_handler: TimerHandler, _timeout?: number, ..._args: any[]) => ({
+          unref: () => {
+            unrefCalled = true;
+          },
+        })) as any;
 
         const manager = new CacheManager();
         await manager.set('unref-key', 'value', 60);

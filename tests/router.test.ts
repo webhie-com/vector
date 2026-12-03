@@ -1144,25 +1144,21 @@ describe('RouteScanner — Bug B1 glob pattern order', () => {
 
     // Fixed conversion: use a placeholder so ** is not re-processed by the * replacement
     const fixedRegex = new RegExp(
-      '^' +
-        pattern
-          .replace(/\./g, '\\.')
-          .replace(/\*\*/g, '__GLOBSTAR__') // protect ** before * replacement
-          .replace(/\*/g, '[^/]*')
-          .replace(/__GLOBSTAR__/g, '.*') // restore ** as .*
-          .replace(/\?/g, '.') +
-        '$'
+      `^${pattern
+        .replace(/\./g, '\\.')
+        .replace(/\*\*/g, '__GLOBSTAR__') // protect ** before * replacement
+        .replace(/\*/g, '[^/]*')
+        .replace(/__GLOBSTAR__/g, '.*') // restore ** as .*
+        .replace(/\?/g, '.')}$`
     );
 
     // Buggy conversion: * first (both * and ** consumed at once by the * replacement)
     const buggyRegex = new RegExp(
-      '^' +
-        pattern
-          .replace(/\./g, '\\.')
-          .replace(/\*/g, '[^/]*') // consumes ** -> [^/]*[^/]*
-          .replace(/\*\*/g, '.*') // ** already gone, never matches here
-          .replace(/\?/g, '.') +
-        '$'
+      `^${pattern
+        .replace(/\./g, '\\.')
+        .replace(/\*/g, '[^/]*') // consumes ** -> [^/]*[^/]*
+        .replace(/\*\*/g, '.*') // ** already gone, never matches here
+        .replace(/\?/g, '.')}$`
     );
 
     const targetPath = 'routes/api/__tests__/foo.test.ts';

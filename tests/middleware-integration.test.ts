@@ -42,10 +42,9 @@ describe('Middleware Integration with Auto-Discovery', () => {
   });
 
   it('should stop execution when before middleware returns Response', async () => {
-    const beforeMiddleware: BeforeMiddlewareHandler = async (_request) => {
-      // Return early response
-      return new Response('Blocked by middleware', { status: 403 });
-    };
+    // Return early response
+    const beforeMiddleware: BeforeMiddlewareHandler = async (_request) =>
+      new Response('Blocked by middleware', { status: 403 });
 
     const config: VectorConfig = {
       port: 0,

@@ -7,12 +7,10 @@ export const hello = route(
     path: '/hello',
     expose: true,
   },
-  async () => {
-    return {
-      message: 'Hello from the new config-driven Vector framework!',
-      timestamp: new Date().toISOString(),
-    };
-  }
+  async () => ({
+    message: 'Hello from the new config-driven Vector framework!',
+    timestamp: new Date().toISOString(),
+  })
 );
 
 // Protected route that requires authentication
@@ -23,13 +21,11 @@ export const protectedHello = route(
     expose: true,
     auth: true,
   },
-  async (req) => {
-    return {
-      message: `Hello ${req.authUser?.email}!`,
-      user: req.authUser,
-      timestamp: new Date().toISOString(),
-    };
-  }
+  async (req) => ({
+    message: `Hello ${req.authUser?.email}!`,
+    user: req.authUser,
+    timestamp: new Date().toISOString(),
+  })
 );
 
 // Cached route

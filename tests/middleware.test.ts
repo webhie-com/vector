@@ -53,9 +53,7 @@ describe('MiddlewareManager', () => {
     it('should stop execution when middleware returns Response', async () => {
       let secondCalled = false;
 
-      manager.addBefore(async () => {
-        return new Response('Early return', { status: 401 });
-      });
+      manager.addBefore(async () => new Response('Early return', { status: 401 }));
 
       manager.addBefore(async () => {
         secondCalled = true;
@@ -83,9 +81,7 @@ describe('MiddlewareManager', () => {
     });
 
     it('should throw on invalid non-void return values', async () => {
-      manager.addBefore(async () => {
-        return {} as any;
-      });
+      manager.addBefore(async () => ({}) as any);
 
       await expect(manager.executeBefore(makeContext())).rejects.toThrow(
         'Before middleware must return void or Response'

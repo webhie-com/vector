@@ -2,7 +2,7 @@ import type { MemoryMetrics, Metrics } from './metrics';
 
 export class Reporter {
   static printMetrics(metrics: Metrics, title = 'Performance Metrics'): void {
-    console.log('\n' + '─'.repeat(60));
+    console.log(`\n${'─'.repeat(60)}`);
     console.log(` ${title}`);
     console.log('─'.repeat(60));
 
@@ -34,7 +34,7 @@ export class Reporter {
     metrics: { average: MemoryMetrics; max: MemoryMetrics; growth: number },
     title = 'Memory Usage'
   ): void {
-    console.log('\n' + '─'.repeat(60));
+    console.log(`\n${'─'.repeat(60)}`);
     console.log(` ${title}`);
     console.log('─'.repeat(60));
 
@@ -84,7 +84,7 @@ export class Reporter {
   }
 
   static printBenchmarkComparison(current: Metrics, baseline?: Metrics, title = 'Benchmark Comparison'): void {
-    console.log('\n' + '═'.repeat(60));
+    console.log(`\n${'═'.repeat(60)}`);
     console.log(`🏁 ${title}`);
     console.log('═'.repeat(60));
 
@@ -140,7 +140,7 @@ export class Reporter {
   }
 
   static printTestHeader(name: string, description?: string): void {
-    console.log('\n' + '═'.repeat(60));
+    console.log(`\n${'═'.repeat(60)}`);
     console.log(` ${name}`);
     if (description) {
       console.log(` ${description}`);

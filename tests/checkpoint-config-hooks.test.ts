@@ -678,6 +678,8 @@ describe('Checkpoint config hooks', () => {
           const payload = value as any;
           validationCalls += 1;
           if (!payload.body) {
+            // Standard-schema validate() rejects with an issues object, not an Error.
+            // oxlint-disable-next-line no-throw-literal -- spec-compliant validation rejection
             throw {
               issues: [{ message: 'body required', path: ['body'] }],
             };

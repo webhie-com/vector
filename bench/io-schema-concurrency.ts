@@ -38,7 +38,9 @@ async function waitForServer(url: string, timeoutMs = 10000): Promise<void> {
     try {
       const res = await fetch(`${url}/health`);
       if (res.ok) return;
-    } catch {}
+    } catch {
+      // Server not up yet; keep polling until the deadline.
+    }
     await new Promise((resolve) => setTimeout(resolve, 100));
   }
   throw new Error(`Server at ${url} did not become ready within ${timeoutMs}ms`);

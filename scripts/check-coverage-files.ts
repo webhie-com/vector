@@ -33,7 +33,7 @@ const covered = new Set<string>();
 for (const line of readFileSync(LCOV_FILE, 'utf8').split('\n')) {
   if (line.startsWith('SF:')) {
     const raw = line.slice(3).trim();
-    const normalized = raw.startsWith(ROOT + '/') ? relative(ROOT, raw) : raw.replace(/\\/g, '/');
+    const normalized = raw.startsWith(`${ROOT}/`) ? relative(ROOT, raw) : raw.replace(/\\/g, '/');
     covered.add(normalized);
   }
 }
