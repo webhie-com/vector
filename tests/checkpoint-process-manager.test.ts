@@ -355,4 +355,65 @@ describe('CheckpointProcessManager', () => {
       }
     });
   });
+
+  describe('pin (VEC-24)', () => {
+    it('pinned version survives idleTimeoutMs', async () => {
+      const idleManager = new CheckpointProcessManager({
+        readyTimeoutMs: 5000,
+        idleTimeoutMs: 100,
+      });
+
+      try {
+        const manifest = await createTestCheckpoint('5.0.0');
+        await idleManager.spawn(manifest, TEST_STORAGE_DIR);
+        idleManager.pin('5.0.0');
+        expect(idleManager.isRunning('5.0.0')).toBe(true);
+
+        await Bun.sleep(500);
+        expect(idleManager.isRunning('5.0.0')).toBe(true);
+      } finally {
+        await idleManager.stopAll();
+      }
+    });
+
+    it('unpinned non-active version still idle-stops', async () => {
+      const idleManager = new CheckpointProcessManager({
+        readyTimeoutMs: 5000,
+        idleTimeoutMs: 100,
+      });
+
+      try {
+        const manifest = await createTestCheckpoint('6.0.0');
+        await idleManager.spawn(manifest, TEST_STORAGE_DIR);
+        expect(idleManager.isRunning('6.0.0')).toBe(true);
+
+        await Bun.sleep(500);
+        expect(idleManager.isRunning('6.0.0')).toBe(false);
+      } finally {
+        await idleManager.stopAll();
+      }
+    });
+
+    it('unpin re-arms the idle timer and the version stops', async () => {
+      const idleManager = new CheckpointProcessManager({
+        readyTimeoutMs: 5000,
+        idleTimeoutMs: 100,
+      });
+
+      try {
+        const manifest = await createTestCheckpoint('7.0.0');
+        await idleManager.spawn(manifest, TEST_STORAGE_DIR);
+        idleManager.pin('7.0.0');
+
+        await Bun.sleep(300);
+        expect(idleManager.isRunning('7.0.0')).toBe(true);
+
+        idleManager.unpin('7.0.0');
+        await Bun.sleep(500);
+        expect(idleManager.isRunning('7.0.0')).toBe(false);
+      } finally {
+        await idleManager.stopAll();
+      }
+    });
+  });
 });

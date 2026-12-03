@@ -1,3 +1,27 @@
+/**
+ * Checkpoint gateway semantics (VEC-24) — the contract VEC-59 will document:
+ *
+ * Header contract: a request selects a checkpoint version via
+ * `x-vector-checkpoint-version` (or the configured `versionHeader`); when no
+ * custom header is configured, `x-vector-checkpoint` is accepted as a
+ * fallback (see CheckpointResolver). An invalid value is rejected with 400;
+ * an unknown version with 404; a known-but-unavailable version with 503 +
+ * `retry-after: 1`.
+ *
+ * "Active" means: `vector checkpoint activate <v>` writes the active pointer,
+ * `Vector.enableCheckpointGateway` pre-spawns that version on server start
+ * and pins it so `handleIdleCheck` keeps it warm. The active version does NOT
+ * receive default traffic: `handle` returns `null` for any request without a
+ * version header and the live (current-code) handler runs instead. There is
+ * no zero-downtime rollback-by-default; rollbacks take effect for
+ * header-tagged traffic immediately and for the pre-warmed child on the next
+ * server start.
+ *
+ * Live-route gating: the gateway is only consulted from inside a matched live
+ * route, so routes that exist only in an old checkpoint (not in the current
+ * live route table) return 404 from the live router and never reach the
+ * checkpoint child, even when the header names that version.
+ */
 import { CheckpointConnectionError, type CheckpointContextPayload, type CheckpointForwarder } from './forwarder';
 import { CheckpointInvalidVersionError, type CheckpointResolver, CheckpointUnknownVersionError } from './resolver';
 

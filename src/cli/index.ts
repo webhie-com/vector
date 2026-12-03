@@ -174,7 +174,7 @@ Usage: vector [command] [options]
 Commands:
   dev       Start development server (default)
   start     Start production server
-  checkpoint  Manage versioned checkpoints (publish, list, rollback, remove)
+  checkpoint  Manage versioned checkpoints (publish, list, activate, rollback, remove)
 
 Options:
   -p, --port <port>      Port to listen on (default: 3000)
