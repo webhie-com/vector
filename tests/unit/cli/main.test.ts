@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, spyOn } from 'bun:test';
-import { fileURLToPath } from 'node:url';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { CHILD_ENV_FLAG } from '../../../src/cli/dev-supervisor';
 import { type CliDeps, main } from '../../../src/cli/main';
 import type { StartedVectorApp, StartVectorOptions } from '../../../src/types';
@@ -169,7 +169,9 @@ describe('cli main(): dispatch and argument resolution (injected deps)', () => {
 
   it('--version prints the package version and exits 0', async () => {
     const { deps, lines } = makeDeps();
-    const manifest = (await Bun.file(join(fileURLToPath(import.meta.url), '../../../../package.json')).json()) as { version: string };
+    const manifest = (await Bun.file(join(fileURLToPath(import.meta.url), '../../../../package.json')).json()) as {
+      version: string;
+    };
 
     expect(await main(['--version'], deps)).toBe(0);
     expect(lines).toEqual([{ message: manifest.version, level: 'info' }]);
