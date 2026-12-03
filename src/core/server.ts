@@ -14,6 +14,7 @@ import type {
 import { type CorsConfig, cors } from '../utils/cors';
 import { resolveDevelopmentMode } from '../utils/environment';
 import { logger } from '../utils/logger';
+import { escapeRegex } from '../utils/path';
 import type { VectorRouter } from './router';
 
 interface NormalizedOpenAPIConfig {
@@ -177,10 +178,6 @@ function normalizePort(port: number | string | undefined): number {
   }
 
   return normalized;
-}
-
-function escapeRegex(value: string): string {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
 function wildcardPatternToRegex(pattern: string): RegExp {
