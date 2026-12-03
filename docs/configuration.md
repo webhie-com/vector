@@ -9,6 +9,9 @@ interface VectorConfigSchema {
   // Server
   port?: number | string;
   hostname?: string;
+  // boolean: enable SO_REUSEPORT so multiple processes may bind the same
+  // port. Default: false (opt in with `true`; without it a second server on
+  // the same port fails with "Port N is already in use").
   reusePort?: boolean;
   // boolean: security-sensitive defaults switch (500/401 message redaction,
   // raw validation details, OpenAPI default). Default: true only when
@@ -16,6 +19,9 @@ interface VectorConfigSchema {
   development?: boolean;
   routesDir?: string;
   routeExcludePatterns?: string[];
+  // boolean: fail startup when a route file throws at import, listing every
+  // failing file. Default: !development (true outside development).
+  strictRouteLoading?: boolean;
   idleTimeout?: number;
   // number (bytes): max request body size enforced by Bun.serve.
   // Default: 10485760 (10 MB). 0 or Infinity restores Bun's own default (128 MB).
@@ -225,8 +231,13 @@ const config: VectorConfigSchema = {
   // number (bytes): request body cap enforced by Bun.serve
   // (default: 10485760 = 10 MB; 0 or Infinity → Bun's 128 MB default)
   maxRequestBodySize: 10 * 1024 * 1024,
-  // boolean: enables SO_REUSEPORT when supported
+  // boolean: enables SO_REUSEPORT when supported (default: false;
+  // without it a second server on the same port throws
+  // "Port N is already in use")
   reusePort: true,
+  // boolean: fail startup when a route file throws at import
+  // (default: true outside development; false logs and continues)
+  strictRouteLoading: true,
 
   defaults: {
     route: {

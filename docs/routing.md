@@ -130,6 +130,28 @@ Cookie objects are validated so user-controlled data cannot inject attributes in
   same name win. Like query, names such as `__proto__` or `constructor` become plain own
   properties and never touch the prototype chain.
 
+### Path matching
+
+- Static segments are matched **literally**: regex metacharacters (`.`, `+`, `(`, `)`, `?`,
+  `$`, `[`, `]`, `|`, `{`, `}`) carry no special meaning, so `/a+b` serves `/a+b` (not `/aab`)
+  and `/v1/(legacy)` never serves `/v1/legacy`.
+- `:name` captures a single segment; `.:ext` keeps its literal dot (`/files/:name.:ext`
+  matches `/files/report.pdf` with `name=report`, `ext=pdf`); `:name+` captures greedily
+  across segments; `*` matches zero or more trailing segments; a trailing slash is always
+  accepted.
+
+## Method Mismatch and OPTIONS
+
+- A path that matches a route but not its method returns `405` (`notFound`-style error body)
+  with a sorted `Allow` header listing the registered methods plus the implicit `HEAD`
+  (when `GET` exists) and `OPTIONS` — e.g. `Allow: GET, HEAD, OPTIONS` on a GET-only route.
+  Unknown paths still return `404`.
+- `OPTIONS` to a known path without an explicit `OPTIONS` handler returns `204` with the same
+  `Allow` header (the `GET` handler is never invoked); unknown paths return `404`.
+- With CORS enabled, a request is treated as a preflight (answered `204` with CORS headers,
+  bypassing routes) only when it is `OPTIONS` and carries **both** `Origin` and
+  `Access-Control-Request-Method`; other `OPTIONS` requests follow the router rules above.
+
 ## Request Body Parsing
 
 `ctx.content` (non-`rawRequest`, non-GET/HEAD routes) is parsed by media type. The type is

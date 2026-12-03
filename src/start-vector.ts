@@ -37,7 +37,7 @@ export async function startVector<TTypes extends VectorTypes = DefaultVectorType
     ...config,
     port: server.port ?? config.port ?? DEFAULT_CONFIG.PORT,
     hostname: server.hostname || config.hostname || DEFAULT_CONFIG.HOSTNAME,
-    reusePort: config.reusePort !== false,
+    reusePort: config.reusePort === true,
     idleTimeout: config.idleTimeout ?? 60,
   };
 

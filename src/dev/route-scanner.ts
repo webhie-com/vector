@@ -3,9 +3,16 @@ import { join, relative, resolve, sep } from 'node:path';
 import type { GeneratedRoute } from '../types';
 import { logger } from '../utils/logger';
 
+/** A route file that failed to import during `scan()`, kept for fail-fast startup (VEC-15). */
+export interface RouteScanError {
+  path: string;
+  error: unknown;
+}
+
 export class RouteScanner {
   private routesDir: string;
   private excludePatterns: string[];
+  private scanErrors: RouteScanError[] = [];
   private static readonly DEFAULT_EXCLUDE_PATTERNS = [
     '*.test.ts',
     '*.test.js',
@@ -29,8 +36,18 @@ export class RouteScanner {
     this.excludePatterns = excludePatterns || RouteScanner.DEFAULT_EXCLUDE_PATTERNS;
   }
 
+  /**
+   * Import failures collected by the most recent `scan()` (reset at the start of each scan).
+   * `scan()` still resolves with the routes that loaded; consumers decide whether to warn or
+   * fail fast (`Vector.discoverRoutes` → `strictRouteLoading`).
+   */
+  get errors(): RouteScanError[] {
+    return this.scanErrors;
+  }
+
   async scan(): Promise<GeneratedRoute[]> {
     const routes: GeneratedRoute[] = [];
+    this.scanErrors = [];
 
     // Check if routes directory exists before attempting to scan
     if (!existsSync(this.routesDir)) {
@@ -148,7 +165,8 @@ export class RouteScanner {
             }
           }
         } catch (error) {
-          logger.error(`Failed to load route from ${fullPath}:`, error);
+          // Collected (not swallowed): Vector logs in development and throws at startup otherwise.
+          this.scanErrors.push({ path: fullPath, error });
         }
       }
     }

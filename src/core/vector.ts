@@ -3,7 +3,7 @@ import { AuthManager } from '../auth/protected';
 import { CacheManager } from '../cache/manager';
 import type { CheckpointConfig } from '../checkpoint/types';
 import { RouteGenerator } from '../dev/route-generator';
-import { RouteScanner } from '../dev/route-scanner';
+import { type RouteScanError, RouteScanner } from '../dev/route-scanner';
 import { MiddlewareManager } from '../middleware/manager';
 import type {
   CacheHandler,
@@ -17,6 +17,7 @@ import type {
   VectorConfig,
   VectorTypes,
 } from '../types';
+import { resolveDevelopmentMode } from '../utils/environment';
 import { logger } from '../utils/logger';
 import { toFileUrl } from '../utils/path';
 import { VectorRouter } from './router';
@@ -169,8 +170,11 @@ export class Vector<TTypes extends VectorTypes = DefaultVectorTypes> {
       this.routeGenerator = new RouteGenerator();
     }
 
+    const loadErrors: RouteScanError[] = [];
+
     try {
       const routes = await this.routeScanner.scan();
+      loadErrors.push(...this.routeScanner.errors);
 
       if (routes.length > 0) {
         if (this.config.development) {
@@ -210,7 +214,7 @@ export class Vector<TTypes extends VectorTypes = DefaultVectorTypes> {
               }
             }
           } catch (error) {
-            logger.error(`Failed to load route ${route.name} from ${route.path}:`, error);
+            loadErrors.push({ path: route.path, error });
           }
         }
       }
@@ -219,6 +223,34 @@ export class Vector<TTypes extends VectorTypes = DefaultVectorTypes> {
         logger.error('Failed to discover routes:', error);
       }
     }
+
+    this.reportRouteLoadFailures(loadErrors);
+  }
+
+  /**
+   * VEC-15: broken route files must not deploy silently. Outside development (the default for
+   * `strictRouteLoading`) startup fails with one error listing every failing file; in
+   * development each failure is logged and the server starts with the routes that loaded.
+   */
+  private reportRouteLoadFailures(loadErrors: RouteScanError[]): void {
+    if (loadErrors.length === 0) {
+      return;
+    }
+
+    const strictRouteLoading = this.config.strictRouteLoading ?? !resolveDevelopmentMode(this.config.development);
+    if (!strictRouteLoading) {
+      for (const { path, error } of loadErrors) {
+        logger.error(`Failed to load route from ${path}:`, error);
+      }
+      return;
+    }
+
+    const details = loadErrors
+      .map(({ path, error }) => `  - ${path}: ${error instanceof Error ? error.message : String(error)}`)
+      .join('\n');
+    throw new Error(
+      `[vector] Failed to load ${loadErrors.length} route file(s) at startup; fix them or set strictRouteLoading: false (default outside development):\n${details}`
+    );
   }
 
   async loadRoute(routeModule: any) {

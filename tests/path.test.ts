@@ -72,6 +72,44 @@ describe('buildRouteRegex', () => {
     });
   });
 
+  describe('literal escaping (CORE-17)', () => {
+    const metacharacters = ['(', ')', '+', '?', '$', '[', ']', '|', '{', '}', '.'];
+
+    it('matches regex metacharacters in static segments literally', () => {
+      for (const char of metacharacters) {
+        expect(matches(`/a${char}b`, `/a${char}b`)).toBe(true);
+        expect(matches(`/a${char}b`, '/ab')).toBe(false);
+      }
+    });
+
+    it('does not treat + as a quantifier', () => {
+      expect(matches('/a+b', '/aab')).toBe(false);
+      expect(matches('/a+b', '/a+b')).toBe(true);
+    });
+
+    it('does not treat parentheses as groups', () => {
+      expect(matches('/v1/(legacy)', '/v1/legacy')).toBe(false);
+      expect(matches('/v1/(legacy)', '/v1/(legacy)')).toBe(true);
+    });
+
+    it('does not treat . as "any character"', () => {
+      expect(matches('/a.b', '/axb')).toBe(false);
+      expect(matches('/a.b', '/a.b')).toBe(true);
+    });
+  });
+
+  describe('.:ext params', () => {
+    it('captures name and ext around a literal dot', () => {
+      const match = '/files/report.pdf'.match(buildRouteRegex('/files/:name.:ext'));
+      expect(match?.groups?.name).toBe('report');
+      expect(match?.groups?.ext).toBe('pdf');
+    });
+
+    it('requires the dot separator', () => {
+      expect(matches('/files/:name.:ext', '/files/report')).toBe(false);
+    });
+  });
+
   describe('specificity — static beats param beats wildcard', () => {
     it('static route does not match param path', () => {
       // /users/profile should not be treated as :id

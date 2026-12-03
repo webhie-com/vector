@@ -1,9 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
 import { rmSync } from 'node:fs';
 import { join } from 'node:path';
+import { AuthManager } from '../src/auth/protected';
+import { CacheManager } from '../src/cache/manager';
+import { VectorRouter } from '../src/core/router';
 import { VectorServer } from '../src/core/server';
 import { getVectorInstance, Vector } from '../src/core/vector';
+import { MiddlewareManager } from '../src/middleware/manager';
 import { startVector } from '../src/start-vector';
+import { setLogSink } from '../src/utils/logger';
 
 const tempFiles: string[] = [];
 
@@ -51,7 +56,7 @@ describe('startVector', () => {
     expect(app.server.port).toBe(3000);
     expect(app.config.port).toBe(3000);
     expect(app.config.hostname).toBe('localhost');
-    expect(app.config.reusePort).toBe(true);
+    expect(app.config.reusePort).toBe(false);
     expect(app.config.idleTimeout).toBe(60);
     expect(typeof app.stop).toBe('function');
     expect(typeof app.shutdown).toBe('function');
@@ -88,7 +93,7 @@ describe('startVector', () => {
 
     expect(app.config.port).toBe(3333);
     expect(app.config.hostname).toBe('localhost');
-    expect(app.config.reusePort).toBe(true);
+    expect(app.config.reusePort).toBe(false);
     expect(app.config.idleTimeout).toBe(60);
     app.stop();
   });
@@ -256,5 +261,100 @@ describe('startVector', () => {
     } finally {
       (Vector.prototype as any).enableCheckpointGateway = originalEnableCheckpointGateway;
     }
+  });
+
+  it('rejects startup when a route file throws at import (strict default outside development)', async () => {
+    const tempPath = join(process.cwd(), `.tmp.vector.start.broken-strict.${Date.now()}.mjs`);
+    tempFiles.push(tempPath);
+
+    await Bun.write(
+      tempPath,
+      `
+      export default {
+        port: 3000,
+        development: false,
+        routesDir: './tests/fixtures/routes-broken',
+      };
+    `
+    );
+
+    await expect(startVector({ configPath: tempPath })).rejects.toThrow(
+      /tests[/\\]+fixtures[/\\]+routes-broken[/\\]+broken\.ts/
+    );
+  });
+
+  it('logs and continues when a route file throws at import in development', async () => {
+    const tempPath = join(process.cwd(), `.tmp.vector.start.broken-dev.${Date.now()}.mjs`);
+    tempFiles.push(tempPath);
+
+    await Bun.write(
+      tempPath,
+      `
+      export default {
+        port: 3000,
+        development: true,
+        routesDir: './tests/fixtures/routes-broken',
+      };
+    `
+    );
+
+    const errors: string[] = [];
+    const previousLevel = process.env.VECTOR_LOG_LEVEL;
+    process.env.VECTOR_LOG_LEVEL = 'error';
+    setLogSink({
+      debug: () => {},
+      info: () => {},
+      warn: () => {},
+      error: (message) => {
+        errors.push(message);
+      },
+    });
+
+    try {
+      const app = await startVector({ configPath: tempPath });
+      expect(app.server.port).toBe(3000);
+      expect(errors.some((message) => message.includes('broken.ts'))).toBe(true);
+      app.stop();
+    } finally {
+      setLogSink(null);
+      if (previousLevel === undefined) {
+        delete process.env.VECTOR_LOG_LEVEL;
+      } else {
+        process.env.VECTOR_LOG_LEVEL = previousLevel;
+      }
+    }
+  });
+});
+
+describe('VectorServer port binding', () => {
+  const createRouter = () => new VectorRouter(new MiddlewareManager(), new AuthManager(), new CacheManager());
+
+  afterEach(() => {
+    Vector.resetInstance();
+  });
+
+  // 'localhost' is dual-stack: on runners where it resolves to ::1 first, the two binds can land
+  // in different address families and never collide. Pin both servers to one IPv4 family.
+  it('fails with "Port N is already in use" when a second server binds the same port', async () => {
+    const first = new VectorServer(createRouter(), { port: 0, hostname: '127.0.0.1' });
+    const bunServer = await first.start();
+    const port = bunServer.port;
+
+    const second = new VectorServer(createRouter(), { port, hostname: '127.0.0.1' });
+    await expect(second.start()).rejects.toThrow(`Port ${port} is already in use`);
+
+    first.stop();
+  });
+
+  it('starts two servers on the same port when both set reusePort: true', async () => {
+    const first = new VectorServer(createRouter(), { port: 0, hostname: '127.0.0.1', reusePort: true });
+    const bunServer = await first.start();
+    const port = bunServer.port;
+
+    const second = new VectorServer(createRouter(), { port, hostname: '127.0.0.1', reusePort: true });
+    await expect(second.start()).resolves.toBeDefined();
+
+    second.stop();
+    first.stop();
   });
 });

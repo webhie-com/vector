@@ -14,6 +14,7 @@ import type {
 import { type CorsConfig, cors } from '../utils/cors';
 import { resolveDevelopmentMode } from '../utils/environment';
 import { logger } from '../utils/logger';
+import { escapeRegex } from '../utils/path';
 import type { VectorRouter } from './router';
 
 interface NormalizedOpenAPIConfig {
@@ -177,10 +178,6 @@ function normalizePort(port: number | string | undefined): number {
   }
 
   return normalized;
-}
-
-function escapeRegex(value: string): string {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
 function wildcardPatternToRegex(pattern: string): RegExp {
@@ -626,6 +623,19 @@ export class VectorServer<TTypes extends VectorTypes = DefaultVectorTypes> {
     };
   }
 
+  /**
+   * A CORS preflight is an `OPTIONS` request carrying BOTH `Origin` and
+   * `Access-Control-Request-Method`. Any other `OPTIONS` is a normal request the
+   * router answers with `204 + Allow` (known path) or `404` (unknown path).
+   */
+  private isCorsPreflightRequest(request: Request): boolean {
+    return (
+      request.method === 'OPTIONS' &&
+      request.headers.has('origin') &&
+      request.headers.has('access-control-request-method')
+    );
+  }
+
   private applyCors(response: Response, request?: Request): Response {
     if (this.corsHeadersEntries) {
       for (const [k, v] of this.corsHeadersEntries) {
@@ -649,8 +659,8 @@ export class VectorServer<TTypes extends VectorTypes = DefaultVectorTypes> {
 
     const appFetch = async (request: Request): Promise<Response> => {
       try {
-        // Handle CORS preflight for any path
-        if (this.corsHandler && request.method === 'OPTIONS') {
+        // Handle CORS preflight for any path (only true preflights; bare OPTIONS goes to the router)
+        if (this.corsHandler && this.isCorsPreflightRequest(request)) {
           return this.corsHandler.preflight(request);
         }
 
@@ -677,7 +687,7 @@ export class VectorServer<TTypes extends VectorTypes = DefaultVectorTypes> {
       this.server = Bun.serve({
         port,
         hostname,
-        reusePort: this.config.reusePort !== false,
+        reusePort: this.config.reusePort === true,
         // Bun matches these natively; everything else falls through to appFetch and the JS router.
         routes: this.buildNativeRoutes(appFetch) as any,
         fetch: appFetch,
