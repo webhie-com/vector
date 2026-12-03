@@ -92,6 +92,15 @@ describe('Checkpoint live-router parity', () => {
     { name: 'responseContentType', request: () => new Request('http://localhost/ct') },
     { name: 'undefined', request: () => new Request('http://localhost/nul') },
     { name: 'thrown generic Error', request: () => new Request('http://localhost/err') },
+    {
+      name: 'multipart FormData body',
+      request: () => {
+        const data = new FormData();
+        data.append('name', 'ada');
+        data.append('file', new Blob(['contents'], { type: 'text/plain' }), 'upload.txt');
+        return new Request('http://localhost/form', { method: 'POST', body: data });
+      },
+    },
   ];
 
   for (const testCase of cases) {
