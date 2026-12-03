@@ -419,17 +419,20 @@ describe('CheckpointForwarder integration (published child)', () => {
     } as any);
     expect(await decoded.text()).toBe('hello gzip');
 
-    // curl --compressed negotiates and decodes the same bytes.
-    const curl = Bun.spawnSync([
-      'curl',
-      '--silent',
-      '--compressed',
-      '--unix-socket',
-      socketPath,
-      'http://localhost/gzip',
-    ]);
-    expect(curl.exitCode).toBe(0);
-    expect(curl.stdout.toString()).toBe('hello gzip');
+    // curl --compressed negotiates and decodes the same bytes (skipped where the image
+    // has no curl binary; the ubuntu CI job exercises the real assertion).
+    if (Bun.which('curl')) {
+      const curl = Bun.spawnSync([
+        'curl',
+        '--silent',
+        '--compressed',
+        '--unix-socket',
+        socketPath,
+        'http://localhost/gzip',
+      ]);
+      expect(curl.exitCode).toBe(0);
+      expect(curl.stdout.toString()).toBe('hello gzip');
+    }
   });
 
   it('returns 504 JSON when the child does not send response headers within forwardTimeoutMs', async () => {

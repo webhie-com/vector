@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'bun:test';
-import { createCheckpointRouteHandler } from '../src/checkpoint/child-runtime';
-import { CHECKPOINT_CONTEXT_FRAME_HEADER } from '../src/checkpoint/forwarder';
+import {
+  collectDeclaredRoutes,
+  createCheckpointRouteHandler,
+  isRouteDefinition,
+  registerCheckpointModule,
+} from '../src/checkpoint/child-runtime';
+import { CHECKPOINT_CONTEXT_FRAME_HEADER, CHECKPOINT_CONTEXT_HEADER } from '../src/checkpoint/forwarder';
 
 const echoHandler = createCheckpointRouteHandler({ method: 'POST', path: '/echo' }, async (ctx: any) =>
   Response.json({
@@ -98,5 +103,113 @@ describe('checkpoint child runtime frame split', () => {
     const json = (await handler(request).then((r) => r.json())) as any;
     expect(json.hex).toBe('00,ff,1f,8b,0d,0a,2d,2d');
     expect(json.declaredLength).toBe('8');
+  });
+});
+
+describe('checkpoint child runtime module registration', () => {
+  it('isRouteDefinition rejects non-definition values', () => {
+    expect(isRouteDefinition(null)).toBe(false);
+    expect(isRouteDefinition({})).toBe(false);
+    expect(isRouteDefinition('route')).toBe(false);
+    expect(isRouteDefinition({ entry: {}, options: {}, handler: 'not-a-function' })).toBe(false);
+    expect(isRouteDefinition({ entry: { method: 'GET', path: '/x' }, options: {}, handler: () => {} })).toBe(true);
+  });
+
+  it('registerCheckpointModule registers definitions and skips default functions', () => {
+    const table: Record<string, Record<string, (req: Request) => Response>> = {};
+    registerCheckpointModule(table, {
+      get: {
+        entry: { method: 'GET', path: '/thing' },
+        options: { method: 'GET', path: '/thing' },
+        handler: async () => ({ ok: true }),
+      },
+      post: {
+        entry: { method: 'post', path: '/thing' },
+        options: { method: 'post', path: '/thing' },
+        handler: async () => ({ created: true }),
+      },
+      default: () => undefined,
+      notARoute: { entry: {}, options: {} },
+    });
+
+    expect(Object.keys(table['/thing'])!.sort()).toEqual(['GET', 'POST']);
+    expect(typeof table['/thing']!.GET).toBe('function');
+    expect(typeof table['/thing']!.POST).toBe('function');
+  });
+
+  it('collectDeclaredRoutes lists the declared { method, path } of every definition export', () => {
+    const routes = collectDeclaredRoutes({
+      first: {
+        entry: { method: 'GET', path: '/one' },
+        options: { method: 'GET', path: '/one' },
+        handler: () => undefined,
+      },
+      second: {
+        entry: { method: 'post', path: '/two' },
+        options: { method: 'post', path: '/two' },
+        handler: () => undefined,
+      },
+      notARoute: 42,
+    });
+    expect(routes).toEqual([
+      { method: 'GET', path: '/one' },
+      { method: 'post', path: '/two' },
+    ]);
+  });
+
+  it('frame request without content-length leaves the header absent on ctx.request', async () => {
+    const frame = new TextEncoder().encode('{}');
+    let declared: string | null = 'unset';
+    const handler = createCheckpointRouteHandler({ method: 'POST', path: '/p' }, async (ctx: any) => {
+      declared = ctx.request.headers.get('content-length');
+      await ctx.request.text();
+      return { ok: true };
+    });
+    const request = new Request('http://localhost/p', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/octet-stream',
+        [CHECKPOINT_CONTEXT_FRAME_HEADER]: String(frame.byteLength),
+      },
+      body: frameStream(frame, new TextEncoder().encode('body'), 1) as any,
+      duplex: 'half',
+    } as any);
+
+    expect((await handler(request)).status).toBe(200);
+    expect(declared).toBeNull();
+  });
+
+  it('frame header with an empty value and no body yields an empty context (no crash)', async () => {
+    const encoded = Buffer.from(JSON.stringify({ metadata: { legacy: true } })).toString('base64url');
+    const handler = createCheckpointRouteHandler({ method: 'GET', path: '/g' }, async (ctx: any) =>
+      Response.json({ metadata: ctx.metadata })
+    );
+    const request = new Request('http://localhost/g', {
+      method: 'GET',
+      headers: { [CHECKPOINT_CONTEXT_FRAME_HEADER]: '', [CHECKPOINT_CONTEXT_HEADER]: encoded },
+    } as any);
+
+    const json = (await handler(request).then((r) => r.json())) as any;
+    expect(json.metadata).toEqual({});
+  });
+
+  it('malformed frame JSON degrades to an empty context without touching the body', async () => {
+    const frame = new TextEncoder().encode('not-json');
+    const handler = createCheckpointRouteHandler({ method: 'POST', path: '/m' }, async (ctx: any) =>
+      Response.json({ content: ctx.content, metadata: ctx.metadata })
+    );
+    const request = new Request('http://localhost/m', {
+      method: 'POST',
+      headers: {
+        'content-type': 'application/json',
+        'content-length': String(frame.byteLength + 9),
+        [CHECKPOINT_CONTEXT_FRAME_HEADER]: String(frame.byteLength),
+      },
+      body: frameStream(frame, new TextEncoder().encode('{"a":1}'), 2) as any,
+      duplex: 'half',
+    } as any);
+
+    const json = (await handler(request).then((r) => r.json())) as any;
+    expect(json).toEqual({ content: { a: 1 }, metadata: {} });
   });
 });
