@@ -10,6 +10,7 @@ import { logger } from '../utils/logger';
 export class MiddlewareManager<TTypes extends VectorTypes = DefaultVectorTypes> {
   private beforeHandlers: BeforeMiddlewareHandler<TTypes>[] = [];
   private finallyHandlers: AfterMiddlewareHandler<TTypes>[] = [];
+  private warnedNonResponseHandlers = new WeakSet<AfterMiddlewareHandler<TTypes>>();
 
   addBefore(...handlers: BeforeMiddlewareHandler<TTypes>[]): void {
     this.beforeHandlers.push(...handlers);
@@ -44,7 +45,15 @@ export class MiddlewareManager<TTypes extends VectorTypes = DefaultVectorTypes> 
 
     for (const handler of this.finallyHandlers) {
       try {
-        currentResponse = await handler(currentResponse, context);
+        const result = await handler(currentResponse, context);
+        if (result instanceof Response) {
+          currentResponse = result;
+        } else if (!this.warnedNonResponseHandlers.has(handler)) {
+          this.warnedNonResponseHandlers.add(handler);
+          console.warn(
+            `[vector] finally middleware must return a Response; received ${typeof result}. Keeping the current response (warned once per handler).`
+          );
+        }
       } catch (error) {
         // Log but don't throw - we don't want to break the response chain
         logger.error('After middleware error:', error);

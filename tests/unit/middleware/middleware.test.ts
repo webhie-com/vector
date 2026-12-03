@@ -158,6 +158,25 @@ describe('MiddlewareManager', () => {
       expect(result.headers.get('X-Custom')).toBe('value');
     });
 
+    it('should keep the current response and warn once per handler on a non-Response result', async () => {
+      expect.hasAssertions();
+      const warnSpy = spyOn(console, 'warn').mockImplementation(() => {});
+
+      try {
+        manager.addFinally(async () => undefined as any);
+
+        const response = new Response('original');
+        const first = await manager.executeFinally(response, makeContext());
+        const second = await manager.executeFinally(response, makeContext());
+
+        expect(first).toBe(response);
+        expect(second).toBe(response);
+        expect(warnSpy).toHaveBeenCalledTimes(1);
+      } finally {
+        warnSpy.mockRestore();
+      }
+    });
+
     it('should have access to context metadata', async () => {
       expect.hasAssertions();
       let contextValue: any;

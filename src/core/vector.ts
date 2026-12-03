@@ -122,12 +122,14 @@ export class Vector<TTypes extends VectorTypes = DefaultVectorTypes> {
       this.router.clearRoutes();
     }
 
-    if (config?.before) {
-      this.middlewareManager.addBefore(...config.before);
+    // Use the merged config so a second startServer() without a config argument
+    // keeps the before/finally middleware registered by an earlier call.
+    if (this.config.before) {
+      this.middlewareManager.addBefore(...this.config.before);
     }
 
-    if (config?.finally) {
-      this.middlewareManager.addFinally(...config.finally);
+    if (this.config.finally) {
+      this.middlewareManager.addFinally(...this.config.finally);
     }
 
     if (typeof this.config.startup === 'function') {

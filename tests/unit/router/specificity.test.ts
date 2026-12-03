@@ -54,4 +54,14 @@ describe('Route Specificity Scoring', () => {
     expect(routes[0]![3]).toBe('/api/users/admin/posts');
     expect(routes[1]![3]).toBe('/api/users');
   });
+
+  it('breaks specificity ties with deterministic code-point order', () => {
+    router.route({ method: 'GET', path: '/a', expose: true }, async () => 'a');
+    router.route({ method: 'GET', path: '/Z', expose: true }, async () => 'Z');
+    router.route({ method: 'GET', path: '/b', expose: true }, async () => 'b');
+
+    const routes = router.getRoutes();
+
+    expect(routes.map((route) => route[3])).toEqual(['/Z', '/a', '/b']);
+  });
 });

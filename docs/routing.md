@@ -57,7 +57,11 @@ interface RouteOptions {
 Each handler receives a `VectorContext` object:
 
 - `ctx.request`: native `Request`
-- `ctx.params`: route params object (default `{}`)
+- `ctx.params`: route params object (default `{}`). Values are **fully percent-decoded**,
+  including encoded separators: `/users/..%2F..%2Fetc` yields `ctx.params.id === "../../etc"`.
+  Never join a raw `ctx.params` value into a filesystem path — validate the decoded value
+  (reject `..`, absolute paths, or `NUL`) or canonicalize and verify it stays inside the
+  intended directory first.
 - `ctx.query`: parsed query object from URL (default `{}`)
 - `ctx.cookies`: parsed cookies object from `cookie` header (default `{}`)
 - `ctx.content`: parsed request body (non-raw, non-GET/HEAD)

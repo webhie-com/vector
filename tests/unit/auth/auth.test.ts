@@ -20,6 +20,15 @@ describe('AuthManager', () => {
       await expect(auth.authenticate(makeContext())).rejects.toThrow('Protected handler not configured');
     });
 
+    it('points the missing-handler message at the auth config option, not vector.protected()', async () => {
+      expect.hasAssertions();
+      const error = await auth.authenticate(makeContext()).catch((thrown: unknown) => thrown as Error);
+
+      expect((error as Error).message).toContain('Protected handler not configured');
+      expect((error as Error).message).toContain('auth');
+      expect((error as Error).message).not.toContain('vector.protected()');
+    });
+
     it('throws when context.request is missing', async () => {
       auth.setProtectedHandler(async () => ({ id: 'u-1' }) as any);
       await expect(auth.authenticate({} as any)).rejects.toThrow('Authentication context is invalid: missing request');

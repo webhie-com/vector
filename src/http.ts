@@ -106,6 +106,34 @@ function isJsonContentType(contentType: string): boolean {
   return mimeType.trim().toLowerCase() === CONTENT_TYPES.JSON;
 }
 
+/** Object bodies that `new Response()` can serialize without a `"[object Object]"` coercion. */
+function isBodyInitObject(data: unknown): boolean {
+  return (
+    data instanceof Response ||
+    data instanceof Blob ||
+    data instanceof ArrayBuffer ||
+    ArrayBuffer.isView(data) ||
+    data instanceof FormData ||
+    data instanceof URLSearchParams ||
+    data instanceof ReadableStream
+  );
+}
+
+/**
+ * Guards non-JSON response bodies: a plain object under a content type like `text/plain`
+ * would be coerced to the string `"[object Object]"`, so throw a clear `TypeError` instead.
+ * JSON content types serialize objects normally and are never rejected.
+ */
+export function assertSerializableBody(data: unknown, reason: string, contentType?: string): void {
+  if (contentType !== undefined && isJsonContentType(contentType)) {
+    return;
+  }
+  if (data === null || data === undefined || typeof data !== 'object' || isBodyInitObject(data)) {
+    return;
+  }
+  throw new TypeError(`${reason} received a plain object; return a string, Response, or binary body instead`);
+}
+
 // RFC 6265 token grammar for cookie names.
 const COOKIE_NAME_TOKEN_RE = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
 // RFC 6265 cookie-octet excludes CTLs, whitespace, '"', ',', ';', and '\'.
@@ -205,8 +233,16 @@ function appendSetCookieHeaders(headers: Headers, cookies?: ResponseCookieInput[
 }
 
 const ApiResponse = {
-  success: <T>(data: T, contentType?: string) => createResponse(HTTP_STATUS.OK, data, contentType),
-  created: <T>(data: T, contentType?: string) => createResponse(HTTP_STATUS.CREATED, data, contentType),
+  success: <T>(data: T, contentType?: string) => {
+    const effective = contentType ?? CONTENT_TYPES.JSON;
+    assertSerializableBody(data, `A response with content type "${effective}"`, effective);
+    return createResponse(HTTP_STATUS.OK, data, contentType);
+  },
+  created: <T>(data: T, contentType?: string) => {
+    const effective = contentType ?? CONTENT_TYPES.JSON;
+    assertSerializableBody(data, `A response with content type "${effective}"`, effective);
+    return createResponse(HTTP_STATUS.CREATED, data, contentType);
+  },
 };
 
 function createErrorResponse(code: number, message: string, contentType?: string): Response {
@@ -217,7 +253,10 @@ function createErrorResponse(code: number, message: string, contentType?: string
     timestamp: new Date().toISOString(),
   };
 
-  return createResponse(code, errorBody, contentType);
+  // JSON-serialize only for non-JSON content types so the standard error body survives
+  // a header like `text/plain` without `[object Object]` (JSON path stringifies normally).
+  const effective = contentType ?? CONTENT_TYPES.JSON;
+  return createResponse(code, isJsonContentType(effective) ? errorBody : stringifyData(errorBody), contentType);
 }
 
 export const APIError = {

@@ -33,7 +33,8 @@ export async function runStandardValidation(
   const result = await schema['~standard'].validate(value);
   const issues = (result as any)?.issues;
 
-  if (Array.isArray(issues) && issues.length > 0) {
+  // Standard Schema presence rule: any `issues` array (even `[]`) means validation failed.
+  if (issues) {
     return { success: false, issues };
   }
 
