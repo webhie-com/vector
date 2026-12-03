@@ -1,4 +1,4 @@
-import { createClient } from '../tests/e2e/utils/http-client';
+import { createClient } from '../tests/e2e/support/http-client';
 import type { WorkerResult } from './benchmark-worker';
 import { CPUMonitor, MemoryMonitor, type Metrics, MetricsCollector } from './utils/metrics';
 import { Reporter } from './utils/reporter';

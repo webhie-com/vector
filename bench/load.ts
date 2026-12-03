@@ -1,6 +1,6 @@
 import type { Server } from 'bun';
-import testServer from '../tests/e2e/test-server';
-import { concurrentRequests, createClient } from '../tests/e2e/utils/http-client';
+import { concurrentRequests, createClient } from '../tests/e2e/support/http-client';
+import testServer from '../tests/e2e/support/test-server';
 import { MemoryMonitor, MetricsCollector } from './utils/metrics';
 import { Reporter } from './utils/reporter';
 
