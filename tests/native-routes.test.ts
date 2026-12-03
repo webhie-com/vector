@@ -73,7 +73,10 @@ describe('native routing through Bun.serve', () => {
       vector.addRoute({ method: 'POST', path: '/:resource/:id', auth: false }, async (ctx: any) => ({
         resource: ctx.params.resource,
       }));
-      vector.addRoute({ method: 'GET', path: '*', auth: false, rawResponse: true }, async () => new Response('custom 404', { status: 404 }));
+      vector.addRoute(
+        { method: 'GET', path: '*', auth: false, rawResponse: true },
+        async () => new Response('custom 404', { status: 404 })
+      );
     });
 
     expect(await (await fetch(`${baseUrl}/users/a%20b`)).json()).toEqual({ id: 'a b' });

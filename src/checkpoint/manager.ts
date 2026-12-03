@@ -7,10 +7,10 @@ import { CheckpointEntrypointGenerator } from './entrypoint-generator';
 import { createCheckpointSpawnId, resolveCheckpointSocketPath } from './socket-path';
 import {
   type ActivePointer,
+  CHECKPOINT_FORMAT_VERSION,
   type CheckpointConfig,
   type CheckpointManifest,
   type CheckpointPublishOptions,
-  CHECKPOINT_FORMAT_VERSION,
 } from './types';
 import { assertValidCheckpointVersion, isSafeCheckpointEntrypoint } from './version';
 

@@ -13,6 +13,7 @@ import { STATIC_RESPONSES } from '../constants';
 import { APIError, createResponse } from '../http';
 import type { MiddlewareManager } from '../middleware/manager';
 import {
+  AuthKind,
   type BunMethodMap,
   type BunRouteTable,
   type CacheOptions,
@@ -26,7 +27,6 @@ import {
   type VectorContext,
   type VectorRequest,
   type VectorTypes,
-  AuthKind,
 } from '../types';
 import { resolveDevelopmentMode } from '../utils/environment';
 import { logger } from '../utils/logger';
