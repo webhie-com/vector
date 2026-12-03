@@ -1,17 +1,31 @@
+import { randomBytes } from 'node:crypto';
 import { existsSync, promises as fs } from 'node:fs';
+import { hostname } from 'node:os';
 import { dirname, extname, join, relative } from 'node:path';
 import type { CheckpointAssetRecord, CheckpointManifest } from '../types';
+import { writeJsonAtomic } from './atomic-json';
 import { decompressBytes } from './compressor';
 import { sha256Hex } from './hasher';
 import { computeAssetFingerprint, isAbsolutePathPortable, normalizeLogicalPath } from './manifest';
 import type { CheckpointArtifactMaterializerOptions } from './types';
+import { CheckpointWorkerDecompressor } from './worker-decompressor';
 
 const DEFAULT_MATERIALIZED_DIR = '_materialized';
 const DEFAULT_LOCK_TIMEOUT_MS = 15_000;
 const DEFAULT_LOCK_POLL_MS = 50;
+const MIN_STALE_LOCK_MS = 60_000;
+// Grace for the non-atomic `mkdir` → `owner.json` bootstrap window.
+const MISSING_OWNER_GRACE_MS = 1_000;
+const CACHE_FILE_MODE = 0o444;
 
 interface MaterializedMarker {
   fingerprint: string;
+  createdAt: string;
+}
+
+interface LockOwner {
+  pid: number;
+  hostname: string;
   createdAt: string;
 }
 
@@ -30,32 +44,48 @@ export class CheckpointArtifactMaterializer {
     const versionDir = join(storageDir, manifest.version);
     const markerPath = join(versionDir, '.assets.ready.json');
     const lockPath = join(versionDir, '.assets.lock');
+    const materializedRoot = join(versionDir, this.materializedDirName);
     const fingerprint = computeAssetFingerprint(manifest.assets);
 
-    if (await this.isReady(markerPath, fingerprint, manifest.assets, join(versionDir, this.materializedDirName))) {
+    if (await this.isReady(markerPath, fingerprint, manifest.assets, materializedRoot)) {
       return;
     }
 
     await this.acquireLock(lockPath);
     try {
-      if (await this.isReady(markerPath, fingerprint, manifest.assets, join(versionDir, this.materializedDirName))) {
+      if (await this.isReady(markerPath, fingerprint, manifest.assets, materializedRoot)) {
         return;
       }
 
-      const materializedRoot = join(versionDir, this.materializedDirName);
       await fs.rm(materializedRoot, { recursive: true, force: true });
       await fs.mkdir(materializedRoot, { recursive: true });
 
-      for (const asset of manifest.assets) {
-        const result = await this.materializeAsset(asset, storageDir, versionDir, materializedRoot);
-        asset.materializedPath = result;
-      }
+      // Bounded parallel materialization (CKPT-24): concurrency equals the worker
+      // count, and the decompressor pool is only created for gzip manifests.
+      const hasGzipAssets = manifest.assets.some((asset) => this.resolveCodec(asset) === 'gzip');
+      const decompressor = hasGzipAssets ? new CheckpointWorkerDecompressor() : null;
+      const concurrency = decompressor?.concurrency ?? 1;
+
+      let cursor = 0;
+      const runWorker = async (): Promise<void> => {
+        while (cursor < manifest.assets.length) {
+          const index = cursor++;
+          const asset = manifest.assets[index];
+          if (!asset) {
+            continue;
+          }
+          await this.materializeAsset(asset, storageDir, versionDir, materializedRoot, decompressor);
+        }
+      };
+
+      const workerCount = Math.min(concurrency, manifest.assets.length);
+      await Promise.all(Array.from({ length: workerCount }, () => runWorker()));
 
       const marker: MaterializedMarker = {
         fingerprint,
         createdAt: new Date().toISOString(),
       };
-      await fs.writeFile(markerPath, JSON.stringify(marker, null, 2), 'utf-8');
+      await writeJsonAtomic(markerPath, marker);
     } finally {
       await fs.rm(lockPath, { recursive: true, force: true });
     }
@@ -65,7 +95,8 @@ export class CheckpointArtifactMaterializer {
     asset: CheckpointAssetRecord,
     storageDir: string,
     versionDir: string,
-    root: string
+    root: string,
+    decompressor: CheckpointWorkerDecompressor | null
   ): Promise<string> {
     const sourcePath = this.resolveSourcePath(asset, storageDir);
     if (!existsSync(sourcePath)) {
@@ -79,8 +110,8 @@ export class CheckpointArtifactMaterializer {
       throw new Error(`Checkpoint asset blob checksum mismatch for ${asset.logicalPath}`);
     }
 
-    const codec = asset.codec ?? (asset.blobHash ? 'gzip' : 'none');
-    const contentBytes = decompressBytes(blobBytes, codec);
+    const codec = this.resolveCodec(asset);
+    const contentBytes = decompressor ? decompressor.decompress(blobBytes, codec) : decompressBytes(blobBytes, codec);
     const expectedContentHash = asset.contentHash ?? asset.hash;
     if (this.verifyChecksums && expectedContentHash && sha256Hex(contentBytes) !== expectedContentHash) {
       throw new Error(`Checkpoint asset content checksum mismatch for ${asset.logicalPath}`);
@@ -96,27 +127,62 @@ export class CheckpointArtifactMaterializer {
     return normalizePath(relative(versionDir, destinationPath));
   }
 
+  private resolveCodec(asset: CheckpointAssetRecord): 'none' | 'gzip' {
+    return asset.codec ?? (asset.blobHash ? 'gzip' : 'none');
+  }
+
   private async writeDecompressedCache(
     asset: CheckpointAssetRecord,
     storageDir: string,
     bytes: Uint8Array
   ): Promise<string> {
     const hash = asset.contentHash ?? asset.hash;
+    const expectedSize = asset.contentSize ?? asset.size;
     const extension = extname(asset.logicalPath) || '.bin';
     const cacheFile = join(storageDir, '_assets/cache', `${hash}${extension}`);
     await fs.mkdir(dirname(cacheFile), { recursive: true });
+
     if (existsSync(cacheFile)) {
       if (!this.verifyChecksums) {
         return cacheFile;
       }
-      const existing = await fs.readFile(cacheFile);
-      const existingBytes = new Uint8Array(existing.buffer, existing.byteOffset, existing.byteLength);
-      if (sha256Hex(existingBytes) === hash) {
-        return cacheFile;
+      try {
+        const stats = await fs.stat(cacheFile);
+        // Size check (CKPT-23): cheap corruption signal without re-hashing;
+        // same-size silent corruption is caught by content verification above.
+        if (stats.size === expectedSize) {
+          return cacheFile;
+        }
+      } catch {
+        // Fall through and rewrite.
       }
     }
-    await fs.writeFile(cacheFile, bytes);
+
+    // Temp + rename (CKPT-23): readers/hard links keep the OLD inode while a
+    // concurrent writer publishes the new one — never a truncated shared inode.
+    await this.writeAtomically(cacheFile, bytes);
+    try {
+      await fs.chmod(cacheFile, CACHE_FILE_MODE);
+    } catch {
+      // Best effort: read-only mode is defence in depth, not a security barrier.
+    }
     return cacheFile;
+  }
+
+  private async writeAtomically(path: string, bytes: Uint8Array): Promise<void> {
+    // Random nonce (not Date.now()): concurrent materializations of different
+    // versions in the SAME process can share a millisecond timestamp.
+    const tempPath = `${path}.tmp.${process.pid}.${randomBytes(6).toString('hex')}`;
+    await fs.writeFile(tempPath, bytes);
+    try {
+      await fs.rename(tempPath, path);
+    } catch (error) {
+      if (!isAlreadyExists(error)) {
+        throw error;
+      }
+      await fs.rm(path, { force: true });
+      await fs.rename(tempPath, path);
+    }
   }
 
   private resolveSourcePath(asset: CheckpointAssetRecord, storageDir: string): string {
@@ -147,19 +213,72 @@ export class CheckpointArtifactMaterializer {
 
   private async acquireLock(lockPath: string): Promise<void> {
     const deadline = Date.now() + this.lockTimeoutMs;
-    while (Date.now() < deadline) {
+    for (;;) {
       try {
         await fs.mkdir(lockPath);
-        return;
       } catch (error) {
         if (!isAlreadyExists(error)) {
           throw error;
         }
+        if (await this.shouldReclaimLock(lockPath)) {
+          await fs.rm(lockPath, { recursive: true, force: true });
+          continue;
+        }
+        if (Date.now() >= deadline) {
+          throw new Error(`Timed out waiting for checkpoint asset lock: ${lockPath}`);
+        }
+        await sleep(DEFAULT_LOCK_POLL_MS);
+        continue;
       }
-      await sleep(DEFAULT_LOCK_POLL_MS);
+
+      await this.writeLockOwner(lockPath);
+      return;
+    }
+  }
+
+  private async writeLockOwner(lockPath: string): Promise<void> {
+    const owner: LockOwner = {
+      pid: process.pid,
+      hostname: hostname(),
+      createdAt: new Date().toISOString(),
+    };
+    await fs.writeFile(join(lockPath, 'owner.json'), JSON.stringify(owner), 'utf-8');
+  }
+
+  /**
+   * Stale-lock detection (CKPT-14): reclaim when the owning PID is dead on the
+   * SAME host, or when `owner.json` is missing/corrupt/older than
+   * `max(lockTimeoutMs * 2, 60_000)` (clock-skew/cross-host safety net).
+   */
+  private async shouldReclaimLock(lockPath: string): Promise<boolean> {
+    let owner: LockOwner;
+    try {
+      owner = JSON.parse(await fs.readFile(join(lockPath, 'owner.json'), 'utf-8')) as LockOwner;
+    } catch {
+      // `mkdir` + `owner.json` are not atomic: a lock dir younger than the
+      // grace window may simply not have published its owner yet (the holder
+      // can be delayed under heavy event-loop load). Older locks with a
+      // missing/corrupt owner are reclaimed.
+      const stats = await fs.stat(lockPath).catch(() => null);
+      return !stats || Date.now() - stats.mtimeMs >= MISSING_OWNER_GRACE_MS;
     }
 
-    throw new Error(`Timed out waiting for checkpoint asset lock: ${lockPath}`);
+    const createdAt = Date.parse(owner?.createdAt ?? '');
+    if (!Number.isFinite(createdAt) || Date.now() - createdAt > Math.max(this.lockTimeoutMs * 2, MIN_STALE_LOCK_MS)) {
+      return true;
+    }
+
+    if (owner.hostname === hostname() && Number.isSafeInteger(owner.pid) && owner.pid > 0) {
+      try {
+        process.kill(owner.pid, 0);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ESRCH') {
+          return true;
+        }
+      }
+    }
+
+    return false;
   }
 
   private async isReady(
@@ -179,7 +298,10 @@ export class CheckpointArtifactMaterializer {
       }
       for (const asset of assets) {
         const expectedPath = join(materializedRoot, normalizeLogicalPath(asset.logicalPath));
-        if (!existsSync(expectedPath)) {
+        const stats = await fs.stat(expectedPath);
+        // Size vs contentSize (CKPT-23): a marker alone (or an empty/truncated
+        // file) no longer counts as ready.
+        if (stats.size !== (asset.contentSize ?? asset.size)) {
           return false;
         }
       }
