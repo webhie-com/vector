@@ -180,16 +180,21 @@ async function splitContextFrame(
   let remainingFrame = frameLength;
   let offset = 0;
   for (const chunk of chunks) {
-    if (remainingFrame >= chunk.byteLength) {
-      remainingFrame -= chunk.byteLength;
+    if (remainingFrame > 0) {
+      const take = Math.min(remainingFrame, chunk.byteLength);
+      frameBytes.set(chunk.subarray(0, take), offset);
+      offset += take;
+      remainingFrame -= take;
+      if (remainingFrame > 0) {
+        // Chunk fully consumed into the frame; no leftover bytes from it yet.
+        continue;
+      }
+      if (take < chunk.byteLength) {
+        leftoverParts.push(chunk.subarray(take));
+      }
       continue;
     }
-    if (remainingFrame > 0) {
-      frameBytes.set(chunk.subarray(0, remainingFrame), offset);
-      offset += remainingFrame;
-    }
-    leftoverParts.push(chunk.subarray(remainingFrame));
-    remainingFrame = 0;
+    leftoverParts.push(chunk);
   }
 
   let context: CheckpointForwardedContext = {};
@@ -204,7 +209,8 @@ async function splitContextFrame(
 
   const headers = new Headers(request.headers);
   headers.delete(CHECKPOINT_CONTEXT_FRAME_HEADER);
-  const declaredLength = Number(headers.get('content-length'));
+  const declaredLengthRaw = headers.get('content-length');
+  const declaredLength = declaredLengthRaw === null ? Number.NaN : Number(declaredLengthRaw);
   if (Number.isFinite(declaredLength) && declaredLength >= frameLength) {
     headers.set('content-length', String(declaredLength - frameLength));
   } else {
@@ -215,6 +221,9 @@ async function splitContextFrame(
     method: request.method,
     headers,
     body: buildLeftoverStream(reader, leftoverParts),
+    // Preserve client-disconnect propagation: `ctx.request.signal` aborts like the live
+    // router's `req.signal` (a fresh `new Request` would otherwise carry a dead signal).
+    signal: request.signal,
     duplex: 'half',
   } as any);
 
@@ -263,9 +272,11 @@ async function createCheckpointContext(
   }
 
   // Fixed shape: every always-present VectorContext field is initialized upfront so all
-  // requests through this handler share one hidden class.
+  // requests through this handler share one hidden class. `bodyRequest` carries the
+  // original bytes after the frame (the raw request's stream is already locked here) and
+  // never exposes the internal frame header to handlers.
   const context: Record<string, unknown> = {
-    request,
+    request: bodyRequest,
     params: extractRouteParams(request),
     query: parseRequestQuery(request),
     cookies: parseCookies(request.headers.get('cookie')),
