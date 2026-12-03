@@ -134,6 +134,7 @@ describe('Request Handling', () => {
   });
 
   it('should apply rawRequest default and allow explicit override', async () => {
+    expect.hasAssertions();
     router.setRouteBooleanDefaults({ rawRequest: true });
     let defaultCaptured: unknown = 'unset';
     let overrideCaptured: unknown = 'unset';
@@ -213,6 +214,7 @@ describe('Request Handling', () => {
   });
 
   it('should apply validate default and allow explicit override', async () => {
+    expect.hasAssertions();
     router.setRouteBooleanDefaults({ rawRequest: true, validate: false });
     let skippedCalled = false;
     let validatedCalled = false;
@@ -284,6 +286,7 @@ describe('Request Handling', () => {
   });
 
   it('should not fall through OPTIONS to GET handlers', async () => {
+    expect.hasAssertions();
     let getCalled = false;
 
     router.route({ method: 'GET', path: '/options-check', expose: true }, async () => {
@@ -299,6 +302,7 @@ describe('Request Handling', () => {
   });
 
   it('returns 405 with Allow when the path matches but the method does not', async () => {
+    expect.hasAssertions();
     let getCalled = false;
     router.route({ method: 'GET', path: '/h', expose: true }, async () => {
       getCalled = true;
@@ -340,6 +344,7 @@ describe('Request Handling', () => {
   });
 
   it('should allow HEAD to use GET handlers when HEAD is not defined', async () => {
+    expect.hasAssertions();
     let getCalled = false;
 
     router.route({ method: 'GET', path: '/head-fallback', expose: true }, async () => {
@@ -354,6 +359,7 @@ describe('Request Handling', () => {
   });
 
   it('does not mutate request with derived route params when native request does not provide params', async () => {
+    expect.hasAssertions();
     let capturedParams: any;
 
     router.route({ method: 'GET', path: '/native/:id', expose: true }, async (ctx) => {
@@ -372,6 +378,7 @@ describe('Request Handling', () => {
   });
 
   it('does not mutate request with multiple derived params when native request does not provide params', async () => {
+    expect.hasAssertions();
     let capturedParams: any;
 
     router.route({ method: 'GET', path: '/orgs/:orgId/users/:userId', expose: true }, async (ctx) => {

@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'bun:test';
 import { existsSync } from 'node:fs';
 import { assertValidCheckpointVersion, isValidCheckpointVersion } from '../../../src/checkpoint/version';
-import { withTempDir } from '../.././helpers/tmp';
+import { withTempDir } from '../../helpers/tmp';
 
 describe('isValidCheckpointVersion', () => {
   const cases: Array<[string, boolean]> = [

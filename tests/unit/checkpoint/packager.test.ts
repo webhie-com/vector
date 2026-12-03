@@ -2,15 +2,10 @@ import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
 import { existsSync, promises as fs, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { CheckpointPackager } from '../../../src/checkpoint/artifacts/packager';
-import { withTempDir } from '../.././helpers/tmp';
+import { cleanupDir } from '../../helpers/checkpoint';
+import { withTempDir } from '../../helpers/tmp';
 
 const TEST_STORAGE_DIR = await withTempDir('vec-test-packager-');
-
-async function cleanup() {
-  if (existsSync(TEST_STORAGE_DIR)) {
-    await fs.rm(TEST_STORAGE_DIR, { recursive: true, force: true });
-  }
-}
 
 async function writeVersionFixture(version: string): Promise<void> {
   const versionDir = join(TEST_STORAGE_DIR, version);
@@ -20,11 +15,11 @@ async function writeVersionFixture(version: string): Promise<void> {
 
 describe('CheckpointPackager', () => {
   beforeEach(async () => {
-    await cleanup();
+    await cleanupDir(TEST_STORAGE_DIR);
     await fs.mkdir(TEST_STORAGE_DIR, { recursive: true });
   });
 
-  afterEach(cleanup);
+  afterEach(() => cleanupDir(TEST_STORAGE_DIR));
 
   it('writes .tar.gz archives when codec is gzip', async () => {
     await writeVersionFixture('1.0.0');

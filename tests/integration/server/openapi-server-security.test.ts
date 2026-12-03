@@ -1,9 +1,6 @@
 import { describe, expect, it } from 'bun:test';
-import { AuthManager } from '../../../src/auth/protected';
-import { CacheManager } from '../../../src/cache/manager';
-import { VectorRouter } from '../../../src/core/router';
 import { VectorServer } from '../../../src/core/server';
-import { MiddlewareManager } from '../../../src/middleware/manager';
+import { makeRouter } from '../../helpers/router';
 
 interface SpecResponse {
   content: Record<string, { schema: { properties: Record<string, { description?: string }> } }>;
@@ -19,13 +16,6 @@ interface SpecDocument {
   components: { securitySchemes: Record<string, unknown> };
 }
 
-function makeRouter() {
-  const middleware = new MiddlewareManager();
-  const auth = new AuthManager();
-  const cache = new CacheManager();
-  return new VectorRouter(middleware, auth, cache);
-}
-
 function requestDocs(server: any, url = 'http://localhost/docs'): Response | null {
   return (server as any).tryHandleOpenAPIRequest(new Request(url)) as Response | null;
 }
@@ -38,7 +28,7 @@ function requestAsset(server: any, path: string): Response {
 
 describe('OpenAPI server endpoints', () => {
   it('serves openapi: false routes at runtime while omitting them from spec and docs HTML', async () => {
-    const router = makeRouter();
+    const router = makeRouter().router;
     router.route({ method: 'GET', path: '/secret-internal', expose: true, openapi: false }, async () => ({ ok: true }));
     router.route({ method: 'GET', path: '/public', expose: true }, async () => ({ ok: true }));
 
@@ -74,7 +64,7 @@ describe('OpenAPI server endpoints', () => {
   });
 
   it('never emits inline <script> tags even when the spec contains script markup (OAPI-09)', async () => {
-    const router = makeRouter();
+    const router = makeRouter().router;
     router.route({ method: 'GET', path: '/health', expose: true }, async () => ({ ok: true }));
 
     const server = new VectorServer(router, {
@@ -100,14 +90,14 @@ describe('OpenAPI server endpoints', () => {
   });
 
   it('keeps docs HTML size independent of route count (OAPI-09/OAPI-11)', async () => {
-    const smallRouter = makeRouter();
+    const smallRouter = makeRouter().router;
     smallRouter.route({ method: 'GET', path: '/health', expose: true }, async () => ({ ok: true }));
     const smallServer = new VectorServer(smallRouter, {
       development: true,
       openapi: { enabled: true, path: '/openapi.json', docs: { enabled: true, path: '/docs' } },
     });
 
-    const bigRouter = makeRouter();
+    const bigRouter = makeRouter().router;
     for (let i = 0; i < 200; i += 1) {
       bigRouter.route({ method: 'GET', path: `/route-${String(i)}`, expose: true }, async () => ({ ok: true }));
     }
@@ -122,7 +112,7 @@ describe('OpenAPI server endpoints', () => {
   });
 
   it('renders the <title> from the spec info.title (OAPI-11)', async () => {
-    const router = makeRouter();
+    const router = makeRouter().router;
     router.route({ method: 'GET', path: '/health', expose: true }, async () => ({ ok: true }));
 
     const server = new VectorServer(router, {
@@ -141,7 +131,7 @@ describe('OpenAPI server endpoints', () => {
   });
 
   it('serves the docs spec endpoint with etag and security headers', async () => {
-    const router = makeRouter();
+    const router = makeRouter().router;
     router.route({ method: 'GET', path: '/health', expose: true }, async () => ({ ok: true }));
 
     const server = new VectorServer(router, {

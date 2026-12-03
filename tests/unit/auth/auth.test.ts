@@ -45,6 +45,7 @@ describe('AuthManager', () => {
     });
 
     it('wraps handler errors with "Authentication failed:" prefix', async () => {
+      expect.hasAssertions();
       auth.setProtectedHandler(async () => {
         throw new Error('invalid token');
       });
@@ -53,6 +54,7 @@ describe('AuthManager', () => {
     });
 
     it('wraps non-Error throws', async () => {
+      expect.hasAssertions();
       auth.setProtectedHandler(async () => {
         // Intentionally throws a non-Error to verify the wrapper stringifies it.
         // oxlint-disable-next-line no-throw-literal -- asserting non-Error throw wrapping
@@ -63,6 +65,7 @@ describe('AuthManager', () => {
     });
 
     it('passes the context to the handler', async () => {
+      expect.hasAssertions();
       let receivedContext: VectorContext | null = null;
       auth.setProtectedHandler(async (ctx) => {
         receivedContext = ctx;

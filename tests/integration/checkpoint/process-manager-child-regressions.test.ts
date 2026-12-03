@@ -9,36 +9,12 @@ import { CheckpointManager } from '../../../src/checkpoint/manager';
 import { CheckpointProcessManager } from '../../../src/checkpoint/process-manager';
 import { CheckpointResolver } from '../../../src/checkpoint/resolver';
 import type { CheckpointManifest } from '../../../src/checkpoint/types';
-import { withTempDir } from '../.././helpers/tmp';
-import { createTestCheckpoint } from './process-manager.test';
+import { cleanupDir, createManifest, createTestCheckpoint } from '../../helpers/checkpoint';
+import { withTempDir } from '../../helpers/tmp';
 
 const TEST_STORAGE_DIR = await withTempDir('vec-test-process-mgr-regression-');
 const REAL_SPAWN = Bun.spawn;
 const encoder = new TextEncoder();
-
-async function cleanup(): Promise<void> {
-  if (existsSync(TEST_STORAGE_DIR)) {
-    await fs.rm(TEST_STORAGE_DIR, { recursive: true, force: true });
-  }
-}
-
-async function createManifest(version: string, storageDir = TEST_STORAGE_DIR): Promise<CheckpointManifest> {
-  const versionDir = join(storageDir, version);
-  await fs.mkdir(versionDir, { recursive: true });
-  const code = '// mocked spawn target';
-  await fs.writeFile(join(versionDir, 'checkpoint.js'), code, 'utf-8');
-
-  return {
-    formatVersion: 1,
-    version,
-    createdAt: new Date().toISOString(),
-    entrypoint: 'checkpoint.js',
-    routes: [],
-    assets: [],
-    bundleHash: sha256Hex(new TextEncoder().encode(code)),
-    bundleSize: Buffer.byteLength(code),
-  };
-}
 
 function createChunkedReadyStdout(chunks: string[], delayMs = 5): ReadableStream<Uint8Array> {
   return new ReadableStream<Uint8Array>({
@@ -130,7 +106,7 @@ describe('CheckpointProcessManager child-process regressions', () => {
   const childPids: number[] = [];
 
   beforeEach(async () => {
-    await cleanup();
+    await cleanupDir(TEST_STORAGE_DIR);
     (Bun as any).spawn = REAL_SPAWN;
     liveManager = new CheckpointProcessManager({ readyTimeoutMs: 5000, idleTimeoutMs: 600_000 });
   });
@@ -150,10 +126,11 @@ describe('CheckpointProcessManager child-process regressions', () => {
     }
     childPids.length = 0;
     await liveManager.stopAll();
-    await cleanup();
+    await cleanupDir(TEST_STORAGE_DIR);
   });
 
   it('drains stdout continuously: 1000 requests to a 1 KB-logging route complete < 1 s each', async () => {
+    expect.hasAssertions();
     const manifest = await createProtocol2Checkpoint(
       'flood',
       `const server = Bun.serve({
@@ -305,7 +282,7 @@ const server = Bun.serve({
   });
 
   it('legacy bare-READY bundles (no readyProtocol) still start', async () => {
-    const manifest = await createTestCheckpoint('legacy-ready', { storageDir: TEST_STORAGE_DIR });
+    const manifest = await createTestCheckpoint(TEST_STORAGE_DIR, 'legacy-ready');
     const spawned = await liveManager.spawn(manifest, TEST_STORAGE_DIR);
     childPids.push(spawned.pid);
     expect(liveManager.isRunning('legacy-ready')).toBe(true);
@@ -314,6 +291,7 @@ const server = Bun.serve({
   });
 
   it('concurrent stop + spawn with a slow-exit child leaves the new socket healthy', async () => {
+    expect.hasAssertions();
     const manifest = await createRawCheckpoint(
       'race',
       `${socketPathNonce}const server = Bun.serve({
@@ -371,6 +349,7 @@ process.on('SIGTERM', () => {
   });
 
   it('stopAll during a slow READY terminates the child and closes the manager', async () => {
+    expect.hasAssertions();
     const pidFile = join(TEST_STORAGE_DIR, 'slow-ready.pid');
     const manifest = await createRawCheckpoint(
       'slow-ready',

@@ -2,7 +2,7 @@ import { describe, expect, it } from 'bun:test';
 import type { RegisteredRouteDefinition } from '../../../src/core/router';
 import { generateOpenAPIDocument } from '../../../src/openapi/generator';
 import { buildRouteRegex } from '../../../src/utils/path';
-import { assertOpenAPISemantics } from '../.././helpers/openapi-assert';
+import { assertOpenAPISemantics } from '../../helpers/openapi-assert';
 
 describe('OpenAPI generator', () => {
   it('template placeholders match buildRouteRegex named groups for every router fixture path', () => {

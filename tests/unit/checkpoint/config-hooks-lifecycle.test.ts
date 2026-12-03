@@ -1,23 +1,9 @@
 import { describe, expect, it } from 'bun:test';
-import { AuthManager } from '../../../src/auth/protected';
-import { CacheManager } from '../../../src/cache/manager';
-import { VectorRouter } from '../../../src/core/router';
-import { MiddlewareManager } from '../../../src/middleware/manager';
-
-function makeRouter() {
-  const middleware = new MiddlewareManager();
-  const auth = new AuthManager();
-  const cache = new CacheManager();
-  return {
-    router: new VectorRouter(middleware, auth, cache),
-    auth,
-    middleware,
-    cache,
-  };
-}
+import { makeRouter } from '../../helpers/router';
 
 describe('Checkpoint config hooks', () => {
   it('executes before/auth/after for both live and tagged checkpoint requests', async () => {
+    expect.hasAssertions();
     const { router, auth, middleware } = makeRouter();
     const callLog: string[] = [];
     let liveHandlerCalls = 0;
@@ -135,6 +121,7 @@ describe('Checkpoint config hooks', () => {
   });
 
   it('forwards only supported checkpoint context fields (metadata/content/validatedInput/authUser)', async () => {
+    expect.hasAssertions();
     const { router, middleware } = makeRouter();
     type CapturedCheckpointPayload = {
       request?: unknown;
@@ -218,6 +205,7 @@ describe('Checkpoint config hooks', () => {
   });
 
   it('short-circuits in before hook for both live and checkpoint requests', async () => {
+    expect.hasAssertions();
     const { router, middleware } = makeRouter();
     let liveHandlerCalls = 0;
     let checkpointGatewayCalls = 0;
@@ -277,6 +265,7 @@ describe('Checkpoint config hooks', () => {
   });
 
   it('can short-circuit checkpoint-tagged requests in before hook without mutating request', async () => {
+    expect.hasAssertions();
     const { router, middleware } = makeRouter();
     let liveHandlerCalls = 0;
     let checkpointGatewayCalls = 0;
@@ -316,6 +305,7 @@ describe('Checkpoint config hooks', () => {
   });
 
   it('applies after hook to checkpoint responses, including non-200 statuses', async () => {
+    expect.hasAssertions();
     const { router, middleware } = makeRouter();
     let liveHandlerCalls = 0;
     let checkpointGatewayCalls = 0;

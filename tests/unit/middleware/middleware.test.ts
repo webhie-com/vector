@@ -18,6 +18,7 @@ describe('MiddlewareManager', () => {
 
   describe('Before Middleware', () => {
     it('should execute middleware in order', async () => {
+      expect.hasAssertions();
       const order: number[] = [];
 
       manager.addBefore(async () => {
@@ -33,6 +34,7 @@ describe('MiddlewareManager', () => {
     });
 
     it('should allow middleware to modify context', async () => {
+      expect.hasAssertions();
       const context = makeContext();
 
       manager.addBefore(async (ctx) => {
@@ -51,6 +53,7 @@ describe('MiddlewareManager', () => {
     });
 
     it('should stop execution when middleware returns Response', async () => {
+      expect.hasAssertions();
       let secondCalled = false;
 
       manager.addBefore(async () => new Response('Early return', { status: 401 }));
@@ -67,6 +70,7 @@ describe('MiddlewareManager', () => {
     });
 
     it('should handle async middleware', async () => {
+      expect.hasAssertions();
       const context = makeContext();
 
       manager.addBefore(async (ctx) => {
@@ -91,6 +95,7 @@ describe('MiddlewareManager', () => {
 
   describe('After Middleware', () => {
     it('should execute finally middleware in order', async () => {
+      expect.hasAssertions();
       const order: number[] = [];
 
       manager.addFinally(async (res) => {
@@ -110,6 +115,7 @@ describe('MiddlewareManager', () => {
     });
 
     it('should log and continue when finally middleware throws', async () => {
+      expect.hasAssertions();
       const previousLevel = process.env.VECTOR_LOG_LEVEL;
       process.env.VECTOR_LOG_LEVEL = 'error';
       const errorSpy = spyOn(console, 'error').mockImplementation(() => {});
@@ -136,6 +142,7 @@ describe('MiddlewareManager', () => {
     });
 
     it('should allow middleware to modify response', async () => {
+      expect.hasAssertions();
       manager.addFinally(async (res) => {
         const headers = new Headers(res.headers);
         headers.set('X-Custom', 'value');
@@ -152,6 +159,7 @@ describe('MiddlewareManager', () => {
     });
 
     it('should have access to context metadata', async () => {
+      expect.hasAssertions();
       let contextValue: any;
 
       manager.addFinally(async (res, ctx) => {
@@ -169,6 +177,7 @@ describe('MiddlewareManager', () => {
 
   describe('Middleware Cloning', () => {
     it('should create independent copy', () => {
+      expect.hasAssertions();
       manager.addBefore(async () => {});
       manager.addFinally(async (res) => res);
 
@@ -180,6 +189,7 @@ describe('MiddlewareManager', () => {
     });
 
     it('should preserve middleware functions in clone', async () => {
+      expect.hasAssertions();
       let originalCalled = false;
 
       manager.addBefore(async () => {
@@ -195,6 +205,7 @@ describe('MiddlewareManager', () => {
 
   describe('Multiple Middleware Additions', () => {
     it('should support adding multiple before middleware at once', async () => {
+      expect.hasAssertions();
       const order: string[] = [];
 
       manager.addBefore(
@@ -215,6 +226,7 @@ describe('MiddlewareManager', () => {
     });
 
     it('should support adding multiple finally middleware at once', async () => {
+      expect.hasAssertions();
       const headers: string[] = [];
 
       manager.addFinally(

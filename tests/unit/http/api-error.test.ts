@@ -1,9 +1,6 @@
 import { describe, expect, it } from 'bun:test';
 import { APIError, createResponse, depRoute, route } from '../../../src/http';
-
-async function json<T>(res: Response): Promise<T> {
-  return (await res.json()) as T;
-}
+import { json } from '../../helpers/http';
 
 describe('APIError', () => {
   describe('Error Response Creation', () => {

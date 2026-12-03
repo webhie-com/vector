@@ -1,24 +1,10 @@
 import { describe, expect, it } from 'bun:test';
-import { AuthManager } from '../../../src/auth/protected';
-import { CacheManager } from '../../../src/cache/manager';
-import { VectorRouter } from '../../../src/core/router';
-import { MiddlewareManager } from '../../../src/middleware/manager';
 import { type DefaultAuthUser } from '../../../src/types';
-
-function makeRouter() {
-  const middleware = new MiddlewareManager();
-  const auth = new AuthManager();
-  const cache = new CacheManager();
-  return {
-    router: new VectorRouter(middleware, auth, cache),
-    auth,
-    cache,
-    middleware,
-  };
-}
+import { makeRouter } from '../../helpers/router';
 
 describe('Router — caching integration', () => {
   it('tags route cache.key with the checkpoint version when override is enabled', async () => {
+    expect.hasAssertions();
     const { router, cache } = makeRouter();
     const store = new Map<string, unknown>();
     const seenKeys: string[] = [];
@@ -95,6 +81,7 @@ describe('Router — caching integration', () => {
   });
 
   it('keeps route cache.key when override is disabled', async () => {
+    expect.hasAssertions();
     const { router, cache } = makeRouter();
     const store = new Map<string, unknown>();
     const seenKeys: string[] = [];
@@ -152,6 +139,7 @@ describe('Router — caching integration', () => {
   });
 
   it('namespaces string keys per route so identical keys never collide', async () => {
+    expect.hasAssertions();
     const { router, cache } = makeRouter();
     const store = new Map<string, unknown>();
     let usersCalls = 0;
@@ -186,6 +174,7 @@ describe('Router — caching integration', () => {
   });
 
   it('namespaces string keys per resolved route params', async () => {
+    expect.hasAssertions();
     const { router, cache } = makeRouter();
     const store = new Map<string, unknown>();
     let callCount = 0;
@@ -218,6 +207,7 @@ describe('Router — caching integration', () => {
   });
 
   it('shares one cache entry across users when shared is true', async () => {
+    expect.hasAssertions();
     const { router, auth, cache } = makeRouter();
     const store = new Map<string, unknown>();
     const seenKeys: string[] = [];
@@ -261,6 +251,7 @@ describe('Router — caching integration', () => {
   });
 
   it('keeps parameterized paths distinct when shared is true with a string key', async () => {
+    expect.hasAssertions();
     const { router, auth, cache } = makeRouter();
     const store = new Map<string, unknown>();
     const seenKeys: string[] = [];
@@ -309,6 +300,7 @@ describe('Router — caching integration', () => {
   });
 
   it('appends checkpoint version to explicit keys without merging routes', async () => {
+    expect.hasAssertions();
     const { router, cache } = makeRouter();
     const store = new Map<string, unknown>();
     const seenKeys: string[] = [];

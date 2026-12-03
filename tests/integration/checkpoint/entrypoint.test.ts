@@ -2,16 +2,11 @@ import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
 import { existsSync, promises as fs } from 'node:fs';
 import { join, relative, sep } from 'node:path';
 import { CheckpointEntrypointGenerator } from '../../../src/checkpoint/entrypoint-generator';
-import { withTempDir } from '../.././helpers/tmp';
+import { cleanupDir } from '../../helpers/checkpoint';
+import { withTempDir } from '../../helpers/tmp';
 
 const TEST_OUTPUT_DIR = await withTempDir('vec-test-entrypoint-');
 const TEST_ROUTES_DIR = join(process.cwd(), 'tests/fixtures/routes');
-
-async function cleanup() {
-  if (existsSync(TEST_OUTPUT_DIR)) {
-    await fs.rm(TEST_OUTPUT_DIR, { recursive: true, force: true });
-  }
-}
 
 function toImportSpecifier(fromDir: string, toFile: string): string {
   const normalized = relative(fromDir, toFile).split(sep).join('/');
@@ -23,11 +18,11 @@ function toImportSpecifier(fromDir: string, toFile: string): string {
 
 describe('CheckpointEntrypointGenerator', () => {
   beforeEach(async () => {
-    await cleanup();
+    await cleanupDir(TEST_OUTPUT_DIR);
     await fs.mkdir(TEST_OUTPUT_DIR, { recursive: true });
   });
 
-  afterEach(cleanup);
+  afterEach(() => cleanupDir(TEST_OUTPUT_DIR));
 
   it('generates an entrypoint file', async () => {
     const generator = new CheckpointEntrypointGenerator();

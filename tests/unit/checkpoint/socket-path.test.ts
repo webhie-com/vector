@@ -3,7 +3,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { resolveCheckpointSocketPath } from '../../../src/checkpoint/socket-path';
-import { makeTempDir } from '../.././helpers/tmp';
+import { makeTempDir } from '../../helpers/tmp';
 
 const SPAWN_ID = '1234-deadbeef';
 const SOCKET_PATH_MAX_BYTES = 103;

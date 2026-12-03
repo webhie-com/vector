@@ -6,6 +6,7 @@ import { type RouteBooleanDefaults } from '../../../src/types';
 
 describe('Vector Config Defaults Wiring', () => {
   it('passes defaults.route values into router defaults during startServer', async () => {
+    expect.hasAssertions();
     Vector.resetInstance();
     const vector = getVectorInstance();
     const router = vector.getRouter();

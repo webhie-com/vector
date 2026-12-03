@@ -1,24 +1,10 @@
 import { describe, expect, it } from 'bun:test';
-import { AuthManager } from '../../../src/auth/protected';
-import { CacheManager } from '../../../src/cache/manager';
-import { VectorRouter } from '../../../src/core/router';
-import { MiddlewareManager } from '../../../src/middleware/manager';
 import { AuthKind } from '../../../src/types';
-
-function makeRouter() {
-  const middleware = new MiddlewareManager();
-  const auth = new AuthManager();
-  const cache = new CacheManager();
-  return {
-    router: new VectorRouter(middleware, auth, cache),
-    auth,
-    cache,
-    middleware,
-  };
-}
+import { makeRouter } from '../../helpers/router';
 
 describe('Router — authentication integration', () => {
   it('calls authenticate on auth:true routes', async () => {
+    expect.hasAssertions();
     const { router, auth } = makeRouter();
     auth.setProtectedHandler(async () => ({ id: '1' }));
 
@@ -34,6 +20,7 @@ describe('Router — authentication integration', () => {
   });
 
   it('calls authenticate on enum auth routes', async () => {
+    expect.hasAssertions();
     const { router, auth } = makeRouter();
     auth.setProtectedHandler(async () => ({ id: '2' }));
 
@@ -49,6 +36,7 @@ describe('Router — authentication integration', () => {
   });
 
   it('returns 401 when authenticate throws', async () => {
+    expect.hasAssertions();
     const { router, auth } = makeRouter();
     auth.setProtectedHandler(async () => {
       throw new Error('invalid token');
@@ -74,6 +62,7 @@ describe('Router — authentication integration', () => {
   });
 
   it('skips authenticate on auth:false routes', async () => {
+    expect.hasAssertions();
     const { router } = makeRouter();
     // No handler set — would throw if called
     let handlerCalled = false;

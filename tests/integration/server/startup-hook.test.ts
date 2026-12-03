@@ -16,6 +16,7 @@ describe('startup hook', () => {
   });
 
   it('runs startup before server start', async () => {
+    expect.hasAssertions();
     let startupComplete = false;
     let startCalled = false;
 
@@ -39,6 +40,7 @@ describe('startup hook', () => {
   });
 
   it('bubbles startup errors and skips server start', async () => {
+    expect.hasAssertions();
     let startCalled = false;
 
     startSpy.mockImplementation(async () => {

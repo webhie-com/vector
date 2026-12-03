@@ -33,6 +33,7 @@ describe('Route Specificity Scoring', () => {
   });
 
   it('should handle complex path patterns', () => {
+    expect.hasAssertions();
     const paths = [
       '/api/users/:id/posts/:postId',
       '/api/users/:id/posts',

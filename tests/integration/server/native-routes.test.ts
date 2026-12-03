@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'bun:test';
 import { isNativeCompatiblePath, selectNativePaths } from '../../../src/core/native-routes';
-import { useVectorApp } from '../.././helpers/vector-app';
+import { useVectorApp } from '../../helpers/vector-app';
 
 describe('isNativeCompatiblePath', () => {
   it('accepts plain segments and whole-segment params', () => {
@@ -61,6 +61,7 @@ describe('native routing through Bun.serve', () => {
   }
 
   it('serves params decoded, falls through for missing methods, and keeps the catch-all', async () => {
+    expect.hasAssertions();
     await start(() => {
       app.vector.addRoute({ method: 'GET', path: '/users/:id', auth: false }, async (ctx: any) => ({
         id: ctx.params.id,
@@ -83,6 +84,7 @@ describe('native routing through Bun.serve', () => {
   });
 
   it("parses cookies from the header on native routes, not from Bun's CookieMap", async () => {
+    expect.hasAssertions();
     await start(() => {
       app.vector.addRoute({ method: 'GET', path: '/me/:id', auth: false }, async (ctx: any) => ({
         cookies: ctx.cookies,
@@ -100,6 +102,7 @@ describe('native routing through Bun.serve', () => {
   });
 
   it('answers CORS preflight for native routes', async () => {
+    expect.hasAssertions();
     await start(
       () => {
         app.vector.addRoute({ method: 'GET', path: '/users/:id', auth: false }, async () => ({ ok: true }));
@@ -121,6 +124,7 @@ describe('native routing through Bun.serve', () => {
   });
 
   it('picks up routes added after the server started', async () => {
+    expect.hasAssertions();
     await start(() => {
       app.vector.addRoute({ method: 'GET', path: '/users/:id', auth: false }, async () => ({ route: 'param' }));
     });
@@ -134,6 +138,7 @@ describe('native routing through Bun.serve', () => {
   });
 
   it('keeps the OpenAPI document ahead of a native param route', async () => {
+    expect.hasAssertions();
     await start(
       () => {
         app.vector.addRoute({ method: 'GET', path: '/:slug', auth: false }, async () => ({ route: 'slug' }));

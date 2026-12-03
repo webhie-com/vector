@@ -27,6 +27,7 @@ describe('CacheManager', () => {
     });
 
     it('should call factory function when cache misses', async () => {
+      expect.hasAssertions();
       let factoryCalled = false;
       const value = { data: 'fresh' };
 
@@ -177,6 +178,7 @@ describe('CacheManager', () => {
 
   describe('Custom Cache Handler', () => {
     it('should use custom cache handler when set', async () => {
+      expect.hasAssertions();
       let customHandlerCalled = false;
       const customValue = { custom: true };
 
@@ -194,6 +196,7 @@ describe('CacheManager', () => {
 
   describe('Cache Stampede Prevention (Bug A1)', () => {
     it('should call factory exactly once for concurrent requests on the same key', async () => {
+      expect.hasAssertions();
       let factoryCallCount = 0;
       const factory = async () => {
         factoryCallCount++;
@@ -214,6 +217,7 @@ describe('CacheManager', () => {
     });
 
     it('should handle three concurrent requests with factory called exactly once', async () => {
+      expect.hasAssertions();
       let factoryCallCount = 0;
       const factory = async () => {
         factoryCallCount++;
@@ -497,6 +501,7 @@ describe('CacheManager', () => {
 
   describe('In-Flight Rejections', () => {
     it('should not store anything when the factory rejects and retry on next get', async () => {
+      expect.hasAssertions();
       let calls = 0;
       const factory = async () => {
         calls += 1;
@@ -515,6 +520,7 @@ describe('CacheManager', () => {
     });
 
     it('should reject all concurrent waiters without storing', async () => {
+      expect.hasAssertions();
       let calls = 0;
       const factory = async () => {
         calls += 1;

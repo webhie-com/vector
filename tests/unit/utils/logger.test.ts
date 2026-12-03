@@ -85,6 +85,7 @@ describe('logger', () => {
   });
 
   it('restores the console-backed sink when setLogSink(null) is called', () => {
+    expect.hasAssertions();
     process.env.VECTOR_LOG_LEVEL = 'error';
     const originalError = console.error;
     const seen: unknown[][] = [];

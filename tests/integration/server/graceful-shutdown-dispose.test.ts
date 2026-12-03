@@ -3,6 +3,7 @@ import { installGracefulShutdownHandlers } from '../../../src/cli/graceful-shutd
 
 describe('installGracefulShutdownHandlers', () => {
   it('returned disposer removes both signal listeners', async () => {
+    expect.hasAssertions();
     const registered = new Map<string, Array<() => void>>();
     const on = (event: string, listener: () => void) => {
       registered.set(event, [...(registered.get(event) ?? []), listener]);

@@ -68,7 +68,7 @@ describe('buildRouteRegex', () => {
   describe('greedy params (:name+)', () => {
     it('matches greedy param across segments', () => {
       const match = '/files/docs/readme.md'.match(buildRouteRegex('/files/:path+'));
-      expect(match?.groups?.path).toBeTruthy();
+      expect(match?.groups?.path).toBe('docs/readme.md');
     });
   });
 

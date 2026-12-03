@@ -25,9 +25,9 @@ describe('Route Registration', () => {
     router.route({ method: 'GET', path: '/users', expose: true }, async () => 'users');
 
     const table = router.getRouteTable();
-    expect(table['/users/:id']).toBeDefined();
-    expect(table['/users/profile']).toBeDefined();
-    expect(table['/users']).toBeDefined();
+    expect(table['/users/:id']).toEqual({ GET: expect.any(Function) });
+    expect(table['/users/profile']).toEqual({ GET: expect.any(Function) });
+    expect(table['/users']).toEqual({ GET: expect.any(Function) });
   });
 
   it('should register wildcard routes', () => {
@@ -96,6 +96,7 @@ describe('Bug B2 — bulkAddRoutes', () => {
 // CORE-23 (VEC-14): exact-path legacy handler returning falsy must not re-run in the matcher loop
 describe('Legacy exact-path fall-through', () => {
   it('runs a legacy exact-path handler that returns undefined exactly once and ends 404', async () => {
+    expect.hasAssertions();
     let calls = 0;
     const entry: LegacyRouteEntry = [
       'GET',

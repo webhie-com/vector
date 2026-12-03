@@ -2,7 +2,7 @@ import { describe, expect, it } from 'bun:test';
 import type { RegisteredRouteDefinition } from '../../../src/core/router';
 import { generateOpenAPIDocument } from '../../../src/openapi/generator';
 import { AuthKind, OpenApiSecuritySchemeType } from '../../../src/types';
-import { assertOpenAPISemantics } from '../.././helpers/openapi-assert';
+import { assertOpenAPISemantics } from '../../helpers/openapi-assert';
 
 describe('OpenAPI generator', () => {
   it('emits security schemes and operation security from route auth settings', () => {

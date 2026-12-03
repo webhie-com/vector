@@ -4,7 +4,9 @@ import { CacheManager } from '../../../src/cache/manager';
 import { VectorRouter } from '../../../src/core/router';
 import { VectorServer } from '../../../src/core/server';
 import { MiddlewareManager } from '../../../src/middleware/manager';
-import type { StandardSchemaV1, VectorContext } from '../../../src/types';
+import type { VectorContext } from '../../../src/types';
+import { chunkedBody } from '../../helpers/router';
+import { standardSchema } from '../../helpers/schema';
 
 describe('Vector Context Contract', () => {
   let router: VectorRouter;
@@ -20,6 +22,7 @@ describe('Vector Context Contract', () => {
   });
 
   it('provides a separate context object with a raw request reference', async () => {
+    expect.hasAssertions();
     let captured: VectorContext | null = null;
 
     router.route({ method: 'GET', path: '/ctx', expose: true }, async (ctx) => {
@@ -42,6 +45,7 @@ describe('Vector Context Contract', () => {
   });
 
   it('does not mutate request with framework fields', async () => {
+    expect.hasAssertions();
     let capturedRequest: Request | null = null;
 
     router.route({ method: 'POST', path: '/no-mutate/:id', expose: true }, async (ctx) => {
@@ -68,6 +72,7 @@ describe('Vector Context Contract', () => {
   });
 
   it('parses request body into context.content only for non-raw requests', async () => {
+    expect.hasAssertions();
     let seen: any;
 
     router.route({ method: 'POST', path: '/json', expose: true }, async (ctx) => {
@@ -92,6 +97,7 @@ describe('Vector Context Contract', () => {
   });
 
   it('does not parse request body into context.content when rawRequest is true', async () => {
+    expect.hasAssertions();
     let contentSeen: any = 'unset';
 
     router.route({ method: 'POST', path: '/raw', expose: true, rawRequest: true }, async (ctx) => {
@@ -112,6 +118,7 @@ describe('Vector Context Contract', () => {
   });
 
   it('initializes context metadata from route options without mutating request', async () => {
+    expect.hasAssertions();
     let seenMetadata: any;
     let requestMetadata: any;
 
@@ -136,6 +143,7 @@ describe('Vector Context Contract', () => {
   });
 
   it('allows before middleware to mutate context in place', async () => {
+    expect.hasAssertions();
     middlewareManager.addBefore((ctx) => {
       ctx.metadata.fromBefore = true;
       (ctx as any).custom = 'ok';
@@ -159,6 +167,7 @@ describe('Vector Context Contract', () => {
   });
 
   it('allows before middleware to short-circuit with a Response', async () => {
+    expect.hasAssertions();
     let calledHandler = false;
 
     middlewareManager.addBefore(() => new Response('blocked', { status: 403 }));
@@ -174,6 +183,7 @@ describe('Vector Context Contract', () => {
   });
 
   it('derives params/query/cookies on context without mutating request', async () => {
+    expect.hasAssertions();
     let payloadSeenByValidator: any;
     let contextShape: any;
 
@@ -229,30 +239,6 @@ describe('Vector Context Contract', () => {
   });
 });
 
-function standardSchema<TOutput = unknown>(
-  validate: StandardSchemaV1<unknown, TOutput>['~standard']['validate']
-): StandardSchemaV1<unknown, TOutput> {
-  return {
-    '~standard': {
-      version: 1 as const,
-      vendor: 'test',
-      validate,
-    },
-  };
-}
-
-function createChunkedTextBody(chunks: string[]): ReadableStream<Uint8Array> {
-  const encoder = new TextEncoder();
-  return new ReadableStream({
-    start(controller) {
-      for (const chunk of chunks) {
-        controller.enqueue(encoder.encode(chunk));
-      }
-      controller.close();
-    },
-  });
-}
-
 describe('Vector server request limits (real server)', () => {
   let server: VectorServer | null = null;
 
@@ -272,6 +258,7 @@ describe('Vector server request limits (real server)', () => {
   }
 
   it('reads chunked optional bodies into content and validatedInput over real HTTP', async () => {
+    expect.hasAssertions();
     const { baseUrl, router } = await startServer();
 
     const input = standardSchema(async (value) => {
@@ -298,7 +285,7 @@ describe('Vector server request limits (real server)', () => {
     const response = await fetch(`${baseUrl}/chunked-optional-body`, {
       method: 'POST',
       headers: { 'content-type': 'application/json' },
-      body: createChunkedTextBody(['{"name":"al', 'ice"}']),
+      body: chunkedBody(['{"name":"al', 'ice"}']),
       duplex: 'half',
     } as any);
 
@@ -307,6 +294,7 @@ describe('Vector server request limits (real server)', () => {
   });
 
   it('enforces maxRequestBodySize with 413 for content-length and chunked bodies', async () => {
+    expect.hasAssertions();
     let handlerRan = false;
     const { baseUrl, router } = await startServer({ maxRequestBodySize: 1024 });
 
@@ -326,7 +314,7 @@ describe('Vector server request limits (real server)', () => {
     const chunkedResponse = await fetch(`${baseUrl}/limited`, {
       method: 'POST',
       headers: { 'content-type': 'text/plain' },
-      body: createChunkedTextBody(['x'.repeat(1024), 'y'.repeat(1024)]),
+      body: chunkedBody(['x'.repeat(1024), 'y'.repeat(1024)]),
       duplex: 'half',
     } as any);
     expect(chunkedResponse.status).toBe(413);

@@ -7,7 +7,7 @@ import type {
   DefaultVectorTypes,
   VectorConfig,
 } from '../../../src/types';
-import { useVectorApp } from '../.././helpers/vector-app';
+import { useVectorApp } from '../../helpers/vector-app';
 
 afterAll(() => {
   // The development-mode auto-discovery test writes ./.vector/routes.generated.ts
@@ -31,6 +31,7 @@ describe('Middleware Integration with Auto-Discovery', () => {
   });
 
   it('should execute before middleware for auto-discovered routes', async () => {
+    expect.hasAssertions();
     let middlewareExecuted = false;
 
     const beforeMiddleware: BeforeMiddlewareHandler = async (context) => {
@@ -87,6 +88,7 @@ describe('Middleware Integration with Auto-Discovery', () => {
   });
 
   it('should execute after/finally middleware for auto-discovered routes', async () => {
+    expect.hasAssertions();
     let finallyExecuted = false;
     const customHeader = 'X-Custom-Header';
 
@@ -122,6 +124,7 @@ describe('Middleware Integration with Auto-Discovery', () => {
   });
 
   it('should handle errors thrown in before middleware', async () => {
+    expect.hasAssertions();
     const beforeMiddleware: BeforeMiddlewareHandler = async (_request) => {
       throw new Error('Middleware error');
     };
@@ -151,6 +154,7 @@ describe('Middleware Integration with Auto-Discovery', () => {
   });
 
   it('should execute multiple middleware in order', async () => {
+    expect.hasAssertions();
     const executionOrder: string[] = [];
 
     const middleware1: BeforeMiddlewareHandler = async (context) => {
@@ -189,6 +193,7 @@ describe('Middleware Integration with Auto-Discovery', () => {
   });
 
   it('should load middleware from config file', async () => {
+    expect.hasAssertions();
     // Create a test config with middleware
     const testMiddleware: BeforeMiddlewareHandler = async (context) => {
       context.metadata.testMiddleware = true;
@@ -348,6 +353,7 @@ describe('finally middleware runs for all responses (VEC-14)', () => {
   });
 
   it('does NOT run finally for CORS preflight (OPTIONS) requests', async () => {
+    expect.hasAssertions();
     let finallyCalls = 0;
     const finallyMiddleware: AfterMiddlewareHandler = async (response) => {
       finallyCalls += 1;

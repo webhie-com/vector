@@ -4,42 +4,13 @@ import { CacheManager } from '../../../src/cache/manager';
 import { VectorRouter } from '../../../src/core/router';
 import { APIError, createResponse } from '../../../src/http';
 import { MiddlewareManager } from '../../../src/middleware/manager';
-import { type DefaultAuthUser, type StandardSchemaV1 } from '../../../src/types';
-
-function makeRouter() {
-  const middleware = new MiddlewareManager();
-  const auth = new AuthManager();
-  const cache = new CacheManager();
-  return {
-    router: new VectorRouter(middleware, auth, cache),
-    auth,
-    cache,
-    middleware,
-  };
-}
-
-function jsonRequest(url: string, method = 'POST', body?: object) {
-  return new Request(url, {
-    method,
-    headers: { 'content-type': 'application/json' },
-    ...(method !== 'GET' && { body: body ? JSON.stringify(body) : undefined }),
-  });
-}
-
-function standardSchema<TOutput = unknown>(
-  validate: StandardSchemaV1<unknown, TOutput>['~standard']['validate']
-): StandardSchemaV1<unknown, TOutput> {
-  return {
-    '~standard': {
-      version: 1 as const,
-      vendor: 'test',
-      validate,
-    },
-  };
-}
+import { type DefaultAuthUser } from '../../../src/types';
+import { jsonRequest, makeRouter } from '../../helpers/router';
+import { standardSchema } from '../../helpers/schema';
 
 describe('Router — caching integration', () => {
   it('caches handler result with numeric ttl', async () => {
+    expect.hasAssertions();
     const { router } = makeRouter();
     let callCount = 0;
 
@@ -55,6 +26,7 @@ describe('Router — caching integration', () => {
   });
 
   it('caches handler result with object ttl', async () => {
+    expect.hasAssertions();
     const { router } = makeRouter();
     let callCount = 0;
 
@@ -70,6 +42,7 @@ describe('Router — caching integration', () => {
   });
 
   it('preserves binary response bodies when cached', async () => {
+    expect.hasAssertions();
     const { router } = makeRouter();
     let callCount = 0;
 
@@ -89,6 +62,7 @@ describe('Router — caching integration', () => {
   });
 
   it('does not cache when cache is undefined', async () => {
+    expect.hasAssertions();
     const { router } = makeRouter();
     let callCount = 0;
 
@@ -104,6 +78,7 @@ describe('Router — caching integration', () => {
   });
 
   it('applies cache to checkpoint-forwarded responses with version-isolated keys', async () => {
+    expect.hasAssertions();
     const { router, cache } = makeRouter();
     const store = new Map<string, unknown>();
     const seenKeys: string[] = [];
@@ -162,6 +137,7 @@ describe('Router — caching integration', () => {
   });
 
   it('isolates cached entries per sub claim on auth routes', async () => {
+    expect.hasAssertions();
     const { router, auth, cache } = makeRouter();
     const store = new Map<string, unknown>();
     const seenKeys: string[] = [];
@@ -201,6 +177,7 @@ describe('Router — caching integration', () => {
   });
 
   it('bypasses cache and warns once when an auth route exposes no identity', async () => {
+    expect.hasAssertions();
     const { router, auth } = makeRouter();
     const originalWarn = console.warn;
     const warnings: unknown[][] = [];
@@ -231,6 +208,7 @@ describe('Router — caching integration', () => {
   });
 
   it('ignores cache on non-GET routes without a key function and warns at registration', async () => {
+    expect.hasAssertions();
     const { router } = makeRouter();
     const originalWarn = console.warn;
     const warnings: unknown[][] = [];
@@ -262,6 +240,7 @@ describe('Router — caching integration', () => {
   });
 
   it('caches non-GET routes only when cache.key is a function', async () => {
+    expect.hasAssertions();
     const { router, cache } = makeRouter();
     const store = new Map<string, unknown>();
     const seenKeys: string[] = [];
@@ -304,6 +283,7 @@ describe('Router — caching integration', () => {
   });
 
   it('never caches validation failures even when an explicit string key ignores the query', async () => {
+    expect.hasAssertions();
     const { router } = makeRouter();
     let callCount = 0;
 
@@ -338,6 +318,7 @@ describe('Router — caching integration', () => {
   });
 
   it('runs the handler on every request and per-client cookies when the response sets cookies', async () => {
+    expect.hasAssertions();
     const { router } = makeRouter();
     let callCount = 0;
 
@@ -355,6 +336,7 @@ describe('Router — caching integration', () => {
   });
 
   it('does not cache non-2xx responses', async () => {
+    expect.hasAssertions();
     const { router } = makeRouter();
     let callCount = 0;
 
@@ -372,6 +354,7 @@ describe('Router — caching integration', () => {
   });
 
   it('does not cache thrown APIErrors', async () => {
+    expect.hasAssertions();
     const { router } = makeRouter();
     let callCount = 0;
 
@@ -389,6 +372,7 @@ describe('Router — caching integration', () => {
   });
 
   it('does not cache responses with cache-control no-store or private', async () => {
+    expect.hasAssertions();
     const { router } = makeRouter();
     let callCount = 0;
 
@@ -410,6 +394,7 @@ describe('Router — caching integration', () => {
   });
 
   it('round-trips responses through JSON-serializing custom cache handlers', async () => {
+    expect.hasAssertions();
     const { router, cache } = makeRouter();
     const store = new Map<string, string>();
     let callCount = 0;
@@ -442,6 +427,7 @@ describe('Router — caching integration', () => {
   });
 
   it('preserves binary response bodies through JSON-serializing custom cache handlers', async () => {
+    expect.hasAssertions();
     const { router, cache } = makeRouter();
     const store = new Map<string, string>();
     let callCount = 0;
@@ -472,6 +458,7 @@ describe('Router — caching integration', () => {
   });
 
   it('bounds the in-memory cache with maxEntries under high query cardinality', async () => {
+    expect.hasAssertions();
     const cache = new CacheManager({ maxEntries: 100 });
     const router = new VectorRouter(new MiddlewareManager(), new AuthManager(), cache);
     let callCount = 0;

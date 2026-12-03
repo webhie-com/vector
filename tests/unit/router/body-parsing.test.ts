@@ -1,31 +1,9 @@
 import { describe, expect, it } from 'bun:test';
-import { AuthManager } from '../../../src/auth/protected';
-import { CacheManager } from '../../../src/cache/manager';
-import { VectorRouter } from '../../../src/core/router';
-import { MiddlewareManager } from '../../../src/middleware/manager';
-
-function makeRouter() {
-  const middleware = new MiddlewareManager();
-  const auth = new AuthManager();
-  const cache = new CacheManager();
-  return {
-    router: new VectorRouter(middleware, auth, cache),
-    auth,
-    cache,
-    middleware,
-  };
-}
-
-function jsonRequest(url: string, method = 'POST', body?: object) {
-  return new Request(url, {
-    method,
-    headers: { 'content-type': 'application/json' },
-    ...(method !== 'GET' && { body: body ? JSON.stringify(body) : undefined }),
-  });
-}
+import { jsonRequest, makeRouter } from '../../helpers/router';
 
 describe('Router — request body parsing', () => {
   it('exposes params/query/cookies on context for non-schema routes', async () => {
+    expect.hasAssertions();
     const { router } = makeRouter();
     let captured: any;
 
@@ -53,6 +31,7 @@ describe('Router — request body parsing', () => {
   });
 
   it('parses JSON body on POST', async () => {
+    expect.hasAssertions();
     const { router } = makeRouter();
     let captured: any;
 
@@ -66,6 +45,7 @@ describe('Router — request body parsing', () => {
   });
 
   it('parses application/x-www-form-urlencoded body', async () => {
+    expect.hasAssertions();
     const { router } = makeRouter();
     let captured: any;
 
@@ -85,6 +65,7 @@ describe('Router — request body parsing', () => {
   });
 
   it('parses plain text body', async () => {
+    expect.hasAssertions();
     const { router } = makeRouter();
     let captured: any;
 
@@ -104,6 +85,7 @@ describe('Router — request body parsing', () => {
   });
 
   it('does not throw when content field is readonly during body parse', async () => {
+    expect.hasAssertions();
     const { router } = makeRouter();
     let captured: any;
 
@@ -132,6 +114,7 @@ describe('Router — request body parsing', () => {
   });
 
   it('does not parse body for GET requests', async () => {
+    expect.hasAssertions();
     const { router } = makeRouter();
     let captured: any = 'untouched';
 
@@ -145,6 +128,7 @@ describe('Router — request body parsing', () => {
   });
 
   it('skips parsing when rawRequest is true', async () => {
+    expect.hasAssertions();
     const { router } = makeRouter();
     let captured: any = 'untouched';
 
@@ -158,6 +142,7 @@ describe('Router — request body parsing', () => {
   });
 
   it('parses +json and mixed-case JSON media types', async () => {
+    expect.hasAssertions();
     const { router } = makeRouter();
     const seen: any = {};
 
@@ -186,6 +171,7 @@ describe('Router — request body parsing', () => {
   });
 
   it('returns 400 for malformed JSON without running the handler', async () => {
+    expect.hasAssertions();
     const { router } = makeRouter();
     let handlerRan = false;
 

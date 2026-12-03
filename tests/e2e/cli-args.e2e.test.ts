@@ -117,6 +117,7 @@ describe('vector CLI arguments (e2e)', () => {
   });
 
   it('dev --no-cors overrides config cors: no Access-Control-* headers, SIGTERM exits 143', async () => {
+    expect.hasAssertions();
     const dir = mkdtempSync(join(tmpdir(), 'vector-cli-args-'));
     tempDirs.push(dir);
     mkdirSync(join(dir, 'routes'), { recursive: true });
@@ -168,6 +169,7 @@ describe('vector CLI arguments (e2e)', () => {
   }, 120000);
 
   it('dev --no-watch starts without the supervisor and serves requests', async () => {
+    expect.hasAssertions();
     const dir = mkdtempSync(join(tmpdir(), 'vector-cli-nowatch-'));
     tempDirs.push(dir);
     mkdirSync(join(dir, 'routes'), { recursive: true });

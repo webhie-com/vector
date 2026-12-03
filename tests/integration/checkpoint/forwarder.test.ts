@@ -9,16 +9,11 @@ import {
   CheckpointForwarder,
 } from '../../../src/checkpoint/forwarder';
 import { createResponse } from '../../../src/http';
-import { withTempDir } from '../.././helpers/tmp';
+import { cleanupDir } from '../../helpers/checkpoint';
+import { withTempDir } from '../../helpers/tmp';
 
 const TEST_DIR = await withTempDir('vec-test-forwarder-');
 const SOCKET_PATH = join(TEST_DIR, 'test.sock');
-
-async function cleanup() {
-  if (existsSync(TEST_DIR)) {
-    await fs.rm(TEST_DIR, { recursive: true, force: true });
-  }
-}
 
 function createChunkedTextBody(chunks: string[]): ReadableStream<Uint8Array> {
   const encoder = new TextEncoder();
@@ -37,7 +32,7 @@ describe('CheckpointForwarder', () => {
   let server: ReturnType<typeof Bun.serve> | null = null;
 
   beforeEach(async () => {
-    await cleanup();
+    await cleanupDir(TEST_DIR);
     await fs.mkdir(TEST_DIR, { recursive: true });
     forwarder = new CheckpointForwarder();
   });
@@ -47,7 +42,7 @@ describe('CheckpointForwarder', () => {
       server.stop();
       server = null;
     }
-    await cleanup();
+    await cleanupDir(TEST_DIR);
   });
 
   function startSocketServer() {
@@ -96,6 +91,7 @@ describe('CheckpointForwarder', () => {
   });
 
   it('strips hop-by-hop headers', async () => {
+    expect.hasAssertions();
     const originalFetch = globalThis.fetch;
     let seenHeaders: Headers | null = null;
     (globalThis as any).fetch = async (_url: string, init?: RequestInit) => {
@@ -183,6 +179,7 @@ describe('CheckpointForwarder', () => {
   });
 
   it('logs and returns 503 when forward fails with a non-unreachable error', async () => {
+    expect.hasAssertions();
     const previousLevel = process.env.VECTOR_LOG_LEVEL;
     process.env.VECTOR_LOG_LEVEL = 'error';
     const errorSpy = spyOn(console, 'error').mockImplementation(() => {});
@@ -304,6 +301,7 @@ describe('CheckpointForwarder', () => {
   });
 
   it('adds serialized checkpoint context header when payload is provided', async () => {
+    expect.hasAssertions();
     const originalFetch = globalThis.fetch;
     let capturedHeader: string | null = null;
 
@@ -333,6 +331,7 @@ describe('CheckpointForwarder', () => {
   });
 
   it('does not add checkpoint context header when payload is empty', async () => {
+    expect.hasAssertions();
     const originalFetch = globalThis.fetch;
     let capturedHeader: string | null = null;
 
@@ -353,6 +352,7 @@ describe('CheckpointForwarder', () => {
   });
 
   it('always strips client-supplied context, frame, and auth control headers (CKPT-10)', async () => {
+    expect.hasAssertions();
     const originalFetch = globalThis.fetch;
     let seenHeaders: Headers | null = null;
 
@@ -387,6 +387,7 @@ describe('CheckpointForwarder', () => {
   });
 
   it('returns 500 without forwarding when legacy context encoding fails (BigInt)', async () => {
+    expect.hasAssertions();
     const fetchSpy = spyOn(globalThis, 'fetch').mockImplementation(((
       ..._args: Parameters<typeof fetch>
     ): Promise<Response> => {
@@ -412,6 +413,7 @@ describe('CheckpointForwarder', () => {
   });
 
   it('returns 500 without forwarding when frame context encoding fails (BigInt, readyProtocol 3)', async () => {
+    expect.hasAssertions();
     const fetchSpy = spyOn(globalThis, 'fetch').mockImplementation(((
       ..._args: Parameters<typeof fetch>
     ): Promise<Response> => {

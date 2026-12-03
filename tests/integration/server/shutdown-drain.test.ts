@@ -7,6 +7,7 @@ describe('Vector.shutdown drain ordering', () => {
   });
 
   it('awaits in-flight request drain before stopAll and shutdown hooks', async () => {
+    expect.hasAssertions();
     const timeline: string[] = [];
 
     const vector = getVectorInstance();

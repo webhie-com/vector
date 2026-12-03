@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'bun:test';
 import type { RegisteredRouteDefinition } from '../../../src/core/router';
 import { generateOpenAPIDocument } from '../../../src/openapi/generator';
-import { assertOpenAPISemantics } from '../.././helpers/openapi-assert';
+import { assertOpenAPISemantics } from '../../helpers/openapi-assert';
 
 function schemaWithJson(input: Record<string, unknown>, output?: Record<string, unknown>) {
   return {

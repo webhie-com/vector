@@ -1,16 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, spyOn } from 'bun:test';
-import { AuthManager } from '../../../src/auth/protected';
-import { CacheManager } from '../../../src/cache/manager';
-import { VectorRouter } from '../../../src/core/router';
 import { VectorServer } from '../../../src/core/server';
-import { MiddlewareManager } from '../../../src/middleware/manager';
-
-function makeRouter() {
-  const middleware = new MiddlewareManager();
-  const auth = new AuthManager();
-  const cache = new CacheManager();
-  return new VectorRouter(middleware, auth, cache);
-}
+import { makeRouter } from '../../helpers/router';
 
 describe('server idleTimeout configuration', () => {
   let serveSpy: ReturnType<typeof spyOn<typeof Bun, 'serve'>>;
@@ -33,7 +23,7 @@ describe('server idleTimeout configuration', () => {
   });
 
   it('passes idleTimeout: 0 through to Bun.serve', async () => {
-    const router = makeRouter();
+    const router = makeRouter().router;
 
     const server = new VectorServer(router, {
       development: true,
@@ -45,7 +35,7 @@ describe('server idleTimeout configuration', () => {
   });
 
   it('defaults idleTimeout to 60 when not provided', async () => {
-    const router = makeRouter();
+    const router = makeRouter().router;
 
     const server = new VectorServer(router, {
       development: true,

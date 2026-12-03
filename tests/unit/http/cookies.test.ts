@@ -71,6 +71,7 @@ describe('serializeCookie (via createResponse)', () => {
   });
 
   it('adds Secure and warns once for SameSite=None without secure', () => {
+    expect.hasAssertions();
     cookieGlobals.__vectorSameSiteNoneRuns = (cookieGlobals.__vectorSameSiteNoneRuns ?? 0) + 1;
     const warn = spyOn(console, 'warn').mockImplementation(() => {});
     try {
@@ -95,6 +96,7 @@ describe('serializeCookie (via createResponse)', () => {
   });
 
   it('does not warn when SameSite=None already sets secure', () => {
+    expect.hasAssertions();
     const warn = spyOn(console, 'warn').mockImplementation(() => {});
     try {
       const cookie = serializeCookie({ name: 'a', value: 'x', sameSite: 'None', secure: true });

@@ -3,6 +3,7 @@ import { startWithTimeout } from '../../../src/cli/startup-timeout';
 
 describe('startWithTimeout', () => {
   it('resolves with the started app and leaves no pending timer behind', async () => {
+    expect.hasAssertions();
     const timers = { created: [] as number[], cleared: [] as ReturnType<typeof setTimeout>[] };
     const app = { shutdown: () => {} };
 
@@ -23,6 +24,7 @@ describe('startWithTimeout', () => {
   });
 
   it('rejects on timeout and tears down the start that finishes late', async () => {
+    expect.hasAssertions();
     let shutdownCalls = 0;
 
     const slowStart = () =>
@@ -52,6 +54,7 @@ describe('startWithTimeout', () => {
   });
 
   it('ignores rejections of the late start on the timeout path', async () => {
+    expect.hasAssertions();
     const failingSlowStart = () =>
       new Promise<{ shutdown: () => void }>((_, reject) => {
         setTimeout(() => reject(new Error('EADDRINUSE')), 20);
@@ -64,6 +67,7 @@ describe('startWithTimeout', () => {
   });
 
   it('applies no timeout when timeoutMs is not finite (vector start)', async () => {
+    expect.hasAssertions();
     const slowStart = () =>
       new Promise<{ shutdown: () => void }>((resolve) => {
         setTimeout(() => resolve({ shutdown: () => {} }), 30);

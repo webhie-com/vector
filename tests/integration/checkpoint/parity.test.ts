@@ -10,7 +10,7 @@ import { CheckpointProcessManager } from '../../../src/checkpoint/process-manage
 import { CheckpointResolver } from '../../../src/checkpoint/resolver';
 import { VectorRouter } from '../../../src/core/router';
 import { MiddlewareManager } from '../../../src/middleware/manager';
-import { withTempDir } from '../.././helpers/tmp';
+import { withTempDir } from '../../helpers/tmp';
 
 const TEST_STORAGE_DIR = await withTempDir('vec-test-parity-');
 const ROUTES_DIR = join(process.cwd(), 'tests/fixtures/checkpoint-parity');

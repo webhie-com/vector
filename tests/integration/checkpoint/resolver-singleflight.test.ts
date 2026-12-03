@@ -5,6 +5,7 @@ import type { CheckpointManifest } from '../../../src/checkpoint/types';
 
 describe('CheckpointResolver single-flight', () => {
   it('deduplicates concurrent cold-start resolve calls for the same version', async () => {
+    expect.hasAssertions();
     const version = '1.0.0';
     const socketPath = `/tmp/vector-checkpoint-${version}.sock`;
 

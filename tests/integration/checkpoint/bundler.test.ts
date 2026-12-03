@@ -2,15 +2,10 @@ import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
 import { existsSync, promises as fs } from 'node:fs';
 import { join } from 'node:path';
 import { CheckpointBundler } from '../../../src/checkpoint/bundler';
-import { withTempDir } from '../.././helpers/tmp';
+import { cleanupDir } from '../../helpers/checkpoint';
+import { withTempDir } from '../../helpers/tmp';
 
 const TEST_OUTPUT_DIR = await withTempDir('vec-test-bundler-');
-
-async function cleanup() {
-  if (existsSync(TEST_OUTPUT_DIR)) {
-    await fs.rm(TEST_OUTPUT_DIR, { recursive: true, force: true });
-  }
-}
 
 async function createTestEntrypoint(filename = 'entrypoint.ts'): Promise<string> {
   await fs.mkdir(TEST_OUTPUT_DIR, { recursive: true });
@@ -32,8 +27,8 @@ console.log("started");
 }
 
 describe('CheckpointBundler', () => {
-  beforeEach(cleanup);
-  afterEach(cleanup);
+  beforeEach(() => cleanupDir(TEST_OUTPUT_DIR));
+  afterEach(() => cleanupDir(TEST_OUTPUT_DIR));
 
   it('produces a bundled output file', async () => {
     const entrypointPath = await createTestEntrypoint();

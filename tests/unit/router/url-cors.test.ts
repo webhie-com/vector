@@ -211,6 +211,7 @@ describe('CORS behavior', () => {
   });
 
   it('uses middleware-mutated request headers for dynamic CORS decisions', async () => {
+    expect.hasAssertions();
     middlewareManager.addBefore((ctx) => {
       const headers = new Headers(ctx.request.headers);
       headers.set('origin', 'https://allowed.example');
@@ -241,6 +242,7 @@ describe('CORS behavior', () => {
   });
 
   it('applies equivalent CORS headers for live and checkpoint requests on same route', async () => {
+    expect.hasAssertions();
     middlewareManager.addBefore((ctx) => {
       const headers = new Headers(ctx.request.headers);
       headers.set('origin', 'https://allowed.example');
@@ -323,6 +325,7 @@ describe('CORS behavior', () => {
 
   // VEC-14 inverted: `finally` now runs for auth-failure 401 short-circuits (previously skipped).
   it('applies CORS headers and runs finally when auth fails', async () => {
+    expect.hasAssertions();
     let finallyExecuted = false;
     middlewareManager.addFinally((response) => {
       finallyExecuted = true;
@@ -358,6 +361,7 @@ describe('CORS behavior', () => {
 
   // VEC-14 inverted: `finally` now runs for before-middleware short-circuits (previously skipped).
   it('applies CORS headers and runs finally when before middleware short-circuits', async () => {
+    expect.hasAssertions();
     let finallyExecuted = false;
     middlewareManager.addBefore(() => new Response('blocked', { status: 429 }));
     middlewareManager.addFinally((response) => {

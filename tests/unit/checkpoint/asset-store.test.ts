@@ -2,16 +2,11 @@ import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
 import { existsSync, promises as fs } from 'node:fs';
 import { join } from 'node:path';
 import { AssetStore } from '../../../src/checkpoint/asset-store';
-import { withTempDir } from '../.././helpers/tmp';
+import { cleanupDir } from '../../helpers/checkpoint';
+import { withTempDir } from '../../helpers/tmp';
 
 const TEST_DIR = await withTempDir('vec-test-assets-');
 const FIXTURES_DIR = join(TEST_DIR, 'fixtures');
-
-async function cleanup() {
-  if (existsSync(TEST_DIR)) {
-    await fs.rm(TEST_DIR, { recursive: true, force: true });
-  }
-}
 
 async function createFixture(name: string, content: string | Buffer): Promise<string> {
   await fs.mkdir(FIXTURES_DIR, { recursive: true });
@@ -24,12 +19,12 @@ describe('AssetStore', () => {
   let store: AssetStore;
 
   beforeEach(async () => {
-    await cleanup();
+    await cleanupDir(TEST_DIR);
     await fs.mkdir(TEST_DIR, { recursive: true });
     store = new AssetStore(TEST_DIR);
   });
 
-  afterEach(cleanup);
+  afterEach(() => cleanupDir(TEST_DIR));
 
   describe('addEmbedded', () => {
     it('returns correct hash and size for a small file', async () => {

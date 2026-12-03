@@ -2,109 +2,33 @@ import { afterEach, beforeEach, describe, expect, it, spyOn } from 'bun:test';
 import { existsSync, promises as fs } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { sha256Hex } from '../../../src/checkpoint/artifacts/hasher';
-import { AssetStore } from '../../../src/checkpoint/asset-store';
 import { CheckpointProcessManager } from '../../../src/checkpoint/process-manager';
 import { resolveCheckpointSocketPath } from '../../../src/checkpoint/socket-path';
 import type { CheckpointManifest } from '../../../src/checkpoint/types';
 import { logger } from '../../../src/utils/logger';
-import { withTempDir } from '../.././helpers/tmp';
-import { waitFor } from '../.././helpers/wait';
+import { cleanupDir, createTestCheckpoint } from '../../helpers/checkpoint';
+import { withTempDir } from '../../helpers/tmp';
+import { waitFor } from '../../helpers/wait';
 
 const TEST_STORAGE_DIR = await withTempDir('vec-test-process-mgr-');
 const EMPTY_BUNDLE_HASH = sha256Hex(new TextEncoder().encode(''));
-
-async function cleanup() {
-  if (existsSync(TEST_STORAGE_DIR)) {
-    await fs.rm(TEST_STORAGE_DIR, { recursive: true, force: true });
-  }
-}
-
-export async function createTestCheckpoint(
-  version: string,
-  options: { includeAsset?: boolean; readyProtocol?: number; storageDir?: string } = {}
-): Promise<CheckpointManifest> {
-  const storageDir = options.storageDir ?? TEST_STORAGE_DIR;
-  const versionDir = join(storageDir, version);
-  await fs.mkdir(versionDir, { recursive: true });
-
-  // Create a minimal working checkpoint that listens on a Unix socket
-  const nonceReady = (options.readyProtocol ?? 1) >= 2;
-  const checkpointCode = `
-const socketPath = process.env.VECTOR_CHECKPOINT_SOCKET;
-
-const server = Bun.serve({
-  unix: socketPath,
-  routes: {
-    '/_vector/health': {
-      GET: () => Response.json({ status: 'ok', version: '${version}' }),
-    },
-    '/test': {
-      GET: () => Response.json({ message: 'hello from checkpoint ${version}' }),
-    },
-  },
-  fetch(req) {
-    return Response.json({ error: true, message: 'Not Found' }, { status: 404 });
-  },
-});
-
-${
-  nonceReady
-    ? `const readyNonce = process.env.VECTOR_CHECKPOINT_READY_NONCE;
-process.stdout.write(JSON.stringify({ type: 'ready', nonce: readyNonce }) + '\\n');`
-    : "process.stdout.write('READY\\n');"
-}
-
-process.on('SIGTERM', () => {
-  server.stop();
-  process.exit(0);
-});
-`;
-
-  await fs.writeFile(join(versionDir, 'checkpoint.js'), checkpointCode, 'utf-8');
-
-  const assets: CheckpointManifest['assets'] = [];
-  if (options.includeAsset) {
-    const fixtureDir = join(TEST_STORAGE_DIR, 'fixtures', version);
-    await fs.mkdir(fixtureDir, { recursive: true });
-    const fixtureFile = join(fixtureDir, 'config.json');
-    await fs.writeFile(fixtureFile, JSON.stringify({ version, feature: 'asset-materialization' }), 'utf-8');
-    const store = new AssetStore(TEST_STORAGE_DIR);
-    assets.push(await store.addSidecar(`fixtures/${version}/config.json`, fixtureFile));
-  }
-
-  const manifest: CheckpointManifest = {
-    formatVersion: 1,
-    version,
-    createdAt: new Date().toISOString(),
-    entrypoint: 'checkpoint.js',
-    routes: [{ method: 'GET', path: '/test' }],
-    assets,
-    bundleHash: sha256Hex(new TextEncoder().encode(checkpointCode)),
-    bundleSize: Buffer.byteLength(checkpointCode),
-    readyProtocol: options.readyProtocol,
-  };
-
-  await fs.writeFile(join(versionDir, 'manifest.json'), JSON.stringify(manifest, null, 2), 'utf-8');
-
-  return manifest;
-}
 
 describe('CheckpointProcessManager', () => {
   let processManager: CheckpointProcessManager;
 
   beforeEach(async () => {
-    await cleanup();
+    await cleanupDir(TEST_STORAGE_DIR);
     processManager = new CheckpointProcessManager(5000);
   });
 
   afterEach(async () => {
     await processManager.stopAll();
-    await cleanup();
+    await cleanupDir(TEST_STORAGE_DIR);
   });
 
   describe('spawn', () => {
     it('starts a checkpoint child process', async () => {
-      const manifest = await createTestCheckpoint('1.0.0');
+      const manifest = await createTestCheckpoint(TEST_STORAGE_DIR, '1.0.0');
       const spawned = await processManager.spawn(manifest, TEST_STORAGE_DIR);
 
       expect(spawned.version).toBe('1.0.0');
@@ -115,9 +39,10 @@ describe('CheckpointProcessManager', () => {
     });
 
     it('logs a one-time warning when spawning a pre-context-auth manifest (readyProtocol 3)', async () => {
+      expect.hasAssertions();
       const warnSpy = spyOn(logger, 'warn').mockImplementation(() => {});
       try {
-        const manifest = await createTestCheckpoint('1.0.0', { readyProtocol: 3 });
+        const manifest = await createTestCheckpoint(TEST_STORAGE_DIR, '1.0.0', { readyProtocol: 3 });
         await processManager.spawn(manifest, TEST_STORAGE_DIR);
         await processManager.stop('1.0.0');
         await processManager.spawn(manifest, TEST_STORAGE_DIR);
@@ -132,7 +57,7 @@ describe('CheckpointProcessManager', () => {
     });
 
     it('returns existing checkpoint if already running', async () => {
-      const manifest = await createTestCheckpoint('1.0.0');
+      const manifest = await createTestCheckpoint(TEST_STORAGE_DIR, '1.0.0');
       const first = await processManager.spawn(manifest, TEST_STORAGE_DIR);
       const second = await processManager.spawn(manifest, TEST_STORAGE_DIR);
 
@@ -157,7 +82,7 @@ describe('CheckpointProcessManager', () => {
     });
 
     it('materializes declared assets before process start', async () => {
-      const manifest = await createTestCheckpoint('1.2.0', { includeAsset: true });
+      const manifest = await createTestCheckpoint(TEST_STORAGE_DIR, '1.2.0', { includeAsset: true });
       await processManager.spawn(manifest, TEST_STORAGE_DIR);
 
       expect(manifest.assets[0]).toBeDefined();
@@ -175,14 +100,14 @@ describe('CheckpointProcessManager', () => {
     });
 
     it('returns true after spawn', async () => {
-      const manifest = await createTestCheckpoint('1.0.0');
+      const manifest = await createTestCheckpoint(TEST_STORAGE_DIR, '1.0.0');
       await processManager.spawn(manifest, TEST_STORAGE_DIR);
 
       expect(processManager.isRunning('1.0.0')).toBe(true);
     });
 
     it('returns false after stop', async () => {
-      const manifest = await createTestCheckpoint('1.0.0');
+      const manifest = await createTestCheckpoint(TEST_STORAGE_DIR, '1.0.0');
       await processManager.spawn(manifest, TEST_STORAGE_DIR);
       await processManager.stop('1.0.0');
 
@@ -192,7 +117,7 @@ describe('CheckpointProcessManager', () => {
 
   describe('stop', () => {
     it('stops a running checkpoint process', async () => {
-      const manifest = await createTestCheckpoint('1.0.0');
+      const manifest = await createTestCheckpoint(TEST_STORAGE_DIR, '1.0.0');
       await processManager.spawn(manifest, TEST_STORAGE_DIR);
 
       expect(processManager.isRunning('1.0.0')).toBe(true);
@@ -208,8 +133,8 @@ describe('CheckpointProcessManager', () => {
 
   describe('stopAll', () => {
     it('stops all running checkpoints', async () => {
-      const manifest1 = await createTestCheckpoint('1.0.0');
-      const manifest2 = await createTestCheckpoint('1.1.0');
+      const manifest1 = await createTestCheckpoint(TEST_STORAGE_DIR, '1.0.0');
+      const manifest2 = await createTestCheckpoint(TEST_STORAGE_DIR, '1.1.0');
 
       await processManager.spawn(manifest1, TEST_STORAGE_DIR);
       await processManager.spawn(manifest2, TEST_STORAGE_DIR);
@@ -224,7 +149,7 @@ describe('CheckpointProcessManager', () => {
 
   describe('health', () => {
     it('returns true for a healthy running checkpoint', async () => {
-      const manifest = await createTestCheckpoint('1.0.0');
+      const manifest = await createTestCheckpoint(TEST_STORAGE_DIR, '1.0.0');
       await processManager.spawn(manifest, TEST_STORAGE_DIR);
 
       const healthy = await processManager.health('1.0.0');
@@ -237,7 +162,7 @@ describe('CheckpointProcessManager', () => {
     });
 
     it('returns false after stop', async () => {
-      const manifest = await createTestCheckpoint('1.0.0');
+      const manifest = await createTestCheckpoint(TEST_STORAGE_DIR, '1.0.0');
       await processManager.spawn(manifest, TEST_STORAGE_DIR);
       await processManager.stop('1.0.0');
 
@@ -252,7 +177,7 @@ describe('CheckpointProcessManager', () => {
     });
 
     it('returns SpawnedCheckpoint after spawn', async () => {
-      const manifest = await createTestCheckpoint('1.0.0');
+      const manifest = await createTestCheckpoint(TEST_STORAGE_DIR, '1.0.0');
       await processManager.spawn(manifest, TEST_STORAGE_DIR);
 
       const spawned = processManager.getRunning('1.0.0');
@@ -267,8 +192,8 @@ describe('CheckpointProcessManager', () => {
     });
 
     it('returns list of running versions', async () => {
-      const manifest1 = await createTestCheckpoint('1.0.0');
-      const manifest2 = await createTestCheckpoint('2.0.0');
+      const manifest1 = await createTestCheckpoint(TEST_STORAGE_DIR, '1.0.0');
+      const manifest2 = await createTestCheckpoint(TEST_STORAGE_DIR, '2.0.0');
 
       await processManager.spawn(manifest1, TEST_STORAGE_DIR);
       await processManager.spawn(manifest2, TEST_STORAGE_DIR);
@@ -281,7 +206,7 @@ describe('CheckpointProcessManager', () => {
 
   describe('edge cases', () => {
     it('cleans up stale socket file before spawn', async () => {
-      const manifest = await createTestCheckpoint('1.0.0');
+      const manifest = await createTestCheckpoint(TEST_STORAGE_DIR, '1.0.0');
       const staleSocketPath = join(TEST_STORAGE_DIR, '1.0.0', 'run-999999-deadbeef.sock');
 
       // Create a stale socket file attributed to a dead pid
@@ -296,7 +221,7 @@ describe('CheckpointProcessManager', () => {
     });
 
     it('concurrent spawns for same version return same process', async () => {
-      const manifest = await createTestCheckpoint('1.0.0');
+      const manifest = await createTestCheckpoint(TEST_STORAGE_DIR, '1.0.0');
 
       // Launch two spawns concurrently
       const [first, second] = await Promise.all([
@@ -308,7 +233,7 @@ describe('CheckpointProcessManager', () => {
     });
 
     it('socket file is cleaned up after stop', async () => {
-      const manifest = await createTestCheckpoint('1.0.0');
+      const manifest = await createTestCheckpoint(TEST_STORAGE_DIR, '1.0.0');
       const spawned = await processManager.spawn(manifest, TEST_STORAGE_DIR);
       const socketPath = spawned.socketPath;
 
@@ -326,7 +251,7 @@ describe('CheckpointProcessManager', () => {
       });
 
       try {
-        const manifest = await createTestCheckpoint('3.0.0');
+        const manifest = await createTestCheckpoint(TEST_STORAGE_DIR, '3.0.0');
         await idleManager.spawn(manifest, TEST_STORAGE_DIR);
         expect(idleManager.isRunning('3.0.0')).toBe(true);
 
@@ -343,7 +268,7 @@ describe('CheckpointProcessManager', () => {
       });
 
       try {
-        const manifest = await createTestCheckpoint('4.0.0');
+        const manifest = await createTestCheckpoint(TEST_STORAGE_DIR, '4.0.0');
         await idleManager.spawn(manifest, TEST_STORAGE_DIR);
         expect(idleManager.isRunning('4.0.0')).toBe(true);
 
@@ -369,7 +294,7 @@ describe('CheckpointProcessManager', () => {
       });
 
       try {
-        const manifest = await createTestCheckpoint('5.0.0');
+        const manifest = await createTestCheckpoint(TEST_STORAGE_DIR, '5.0.0');
         await idleManager.spawn(manifest, TEST_STORAGE_DIR);
         idleManager.pin('5.0.0');
         expect(idleManager.isRunning('5.0.0')).toBe(true);
@@ -388,7 +313,7 @@ describe('CheckpointProcessManager', () => {
       });
 
       try {
-        const manifest = await createTestCheckpoint('6.0.0');
+        const manifest = await createTestCheckpoint(TEST_STORAGE_DIR, '6.0.0');
         await idleManager.spawn(manifest, TEST_STORAGE_DIR);
         expect(idleManager.isRunning('6.0.0')).toBe(true);
 
@@ -405,7 +330,7 @@ describe('CheckpointProcessManager', () => {
       });
 
       try {
-        const manifest = await createTestCheckpoint('7.0.0');
+        const manifest = await createTestCheckpoint(TEST_STORAGE_DIR, '7.0.0');
         await idleManager.spawn(manifest, TEST_STORAGE_DIR);
         idleManager.pin('7.0.0');
 

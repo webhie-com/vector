@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'bun:test';
 import { installGracefulShutdownHandlers } from '../../../src/cli/graceful-shutdown';
-import { waitFor } from '../.././helpers/wait';
+import { waitFor } from '../../helpers/wait';
 
 type SignalEvent = 'SIGINT' | 'SIGTERM';
 

@@ -1,33 +1,7 @@
 import { describe, expect, it } from 'bun:test';
-import { AuthManager } from '../../../src/auth/protected';
-import { CacheManager } from '../../../src/cache/manager';
-import { VectorRouter } from '../../../src/core/router';
 import { createResponse } from '../../../src/http';
-import { MiddlewareManager } from '../../../src/middleware/manager';
+import { chunkedBody, makeRouter } from '../../helpers/router';
 
-function makeRouter() {
-  const middleware = new MiddlewareManager();
-  const auth = new AuthManager();
-  const cache = new CacheManager();
-  return {
-    router: new VectorRouter(middleware, auth, cache),
-    auth,
-    cache,
-    middleware,
-  };
-}
-
-function createChunkedTextBody(chunks: string[]): ReadableStream<Uint8Array> {
-  const encoder = new TextEncoder();
-  return new ReadableStream({
-    start(controller) {
-      for (const chunk of chunks) {
-        controller.enqueue(encoder.encode(chunk));
-      }
-      controller.close();
-    },
-  });
-}
 describe('Router — response customization', () => {
   it('supports createResponse options with all cookie fields on live routes', async () => {
     const { router } = makeRouter();
@@ -126,7 +100,7 @@ describe('Router — response customization', () => {
     const { router } = makeRouter();
 
     router.route({ method: 'GET', path: '/stream-live-response-options', expose: true }, async () =>
-      createResponse(206, createChunkedTextBody(['live-', 'stream']), {
+      createResponse(206, chunkedBody(['live-', 'stream']), {
         contentType: 'text/plain; charset=utf-8',
         statusText: 'Partial Content',
         headers: { 'x-live-stream': '1' },
@@ -145,6 +119,7 @@ describe('Router — response customization', () => {
   });
 
   it('preserves createResponse options for checkpoint-tagged responses', async () => {
+    expect.hasAssertions();
     const { router } = makeRouter();
     const expiresAt = new Date('2032-02-03T04:05:06Z');
     let liveCalls = 0;
@@ -230,7 +205,7 @@ describe('Router — response customization', () => {
           return null;
         }
 
-        return createResponse(206, createChunkedTextBody(['checkpoint-', 'stream']), {
+        return createResponse(206, chunkedBody(['checkpoint-', 'stream']), {
           contentType: 'text/plain; charset=utf-8',
           statusText: 'Partial Content',
           headers: { 'x-checkpoint-stream': '1' },

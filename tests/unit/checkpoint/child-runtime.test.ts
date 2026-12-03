@@ -82,6 +82,7 @@ describe('checkpoint child runtime frame split', () => {
   });
 
   it('streams the original bytes unmodified after the frame (binary-safe leftover)', async () => {
+    expect.hasAssertions();
     const binary = new Uint8Array([0x00, 0xff, 0x1f, 0x8b, 0x0d, 0x0a, 0x2d, 0x2d]);
     const jsonFrame = new TextEncoder().encode('{}');
     const request = new Request('http://localhost/echo', {
@@ -164,6 +165,7 @@ describe('checkpoint child runtime module registration', () => {
   });
 
   it('frame request without content-length leaves the header absent on ctx.request', async () => {
+    expect.hasAssertions();
     const frame = new TextEncoder().encode('{}');
     let declared: string | null = 'unset';
     const handler = createCheckpointRouteHandler({ method: 'POST', path: '/p' }, async (ctx: any) => {
@@ -276,6 +278,7 @@ describe('checkpoint child runtime context auth (CKPT-10)', () => {
   });
 
   it('ctx.request never exposes x-vector-checkpoint-auth on the frame transport', async () => {
+    expect.hasAssertions();
     const frame = new TextEncoder().encode('{}');
     const handler = createCheckpointRouteHandler({ method: 'POST', path: '/f', rawRequest: true }, async (ctx: any) => {
       await ctx.request.text();

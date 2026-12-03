@@ -4,7 +4,7 @@ import * as v from 'valibot';
 import { z } from 'zod';
 import type { RegisteredRouteDefinition } from '../../../src/core/router';
 import { generateOpenAPIDocument } from '../../../src/openapi/generator';
-import { assertOpenAPISemantics, assertValidOpenAPIDocument } from '../.././helpers/openapi-assert';
+import { assertOpenAPISemantics, assertValidOpenAPIDocument } from '../../helpers/openapi-assert';
 
 function route(method: string, path: string, schema: Record<string, unknown>): RegisteredRouteDefinition {
   return {

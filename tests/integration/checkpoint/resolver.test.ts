@@ -1,7 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
-import { existsSync, promises as fs } from 'node:fs';
-import { dirname, join } from 'node:path';
-import { sha256Hex } from '../../../src/checkpoint/artifacts/hasher';
+import { dirname } from 'node:path';
 import { CheckpointManager } from '../../../src/checkpoint/manager';
 import { CheckpointProcessManager } from '../../../src/checkpoint/process-manager';
 import {
@@ -11,25 +9,10 @@ import {
 } from '../../../src/checkpoint/resolver';
 import { resolveCheckpointSocketPath } from '../../../src/checkpoint/socket-path';
 import type { CheckpointManifest } from '../../../src/checkpoint/types';
-import { withTempDir } from '../.././helpers/tmp';
+import { cleanupDir, createFakeCheckpoint } from '../../helpers/checkpoint';
+import { withTempDir } from '../../helpers/tmp';
 
-const TEST_STORAGE_DIR = await withTempDir('vec-test-resolver-');
-
-async function cleanup() {
-  if (existsSync(TEST_STORAGE_DIR)) {
-    await fs.rm(TEST_STORAGE_DIR, { recursive: true, force: true });
-  }
-}
-
-async function createFakeCheckpoint(
-  manager: CheckpointManager,
-  version: string,
-  createdAt: string = new Date().toISOString()
-): Promise<CheckpointManifest> {
-  const versionDir = manager.versionDir(version);
-  await fs.mkdir(versionDir, { recursive: true });
-
-  const checkpointCode = `
+const liveBundle = (version: string): string => `
 const socketPath = process.env.VECTOR_CHECKPOINT_SOCKET;
 const server = Bun.serve({
   unix: socketPath,
@@ -48,49 +31,28 @@ const server = Bun.serve({
 process.stdout.write('READY\\n');
 process.on('SIGTERM', () => { server.stop(); process.exit(0); });
 `;
-  await fs.writeFile(join(versionDir, 'checkpoint.js'), checkpointCode, 'utf-8');
-
-  const manifest: CheckpointManifest = {
-    formatVersion: 1,
-    version,
-    createdAt,
-    entrypoint: 'checkpoint.js',
-    routes: [],
-    assets: [],
-    bundleHash: sha256Hex(new TextEncoder().encode(checkpointCode)),
-    bundleSize: Buffer.byteLength(checkpointCode),
-  };
-  await fs.writeFile(join(versionDir, 'manifest.json'), JSON.stringify(manifest), 'utf-8');
-  return manifest;
-}
-
+const TEST_STORAGE_DIR = await withTempDir('vec-test-resolver-');
 describe('CheckpointResolver', () => {
   let manager: CheckpointManager;
   let processManager: CheckpointProcessManager;
   let resolver: CheckpointResolver;
-
   beforeEach(async () => {
-    await cleanup();
+    await cleanupDir(TEST_STORAGE_DIR);
     manager = new CheckpointManager({ storageDir: TEST_STORAGE_DIR });
     processManager = new CheckpointProcessManager({ readyTimeoutMs: 5000, idleTimeoutMs: 60_000 });
     resolver = new CheckpointResolver(manager, processManager);
   });
-
   afterEach(async () => {
     await processManager.stopAll();
-    await cleanup();
+    await cleanupDir(TEST_STORAGE_DIR);
   });
-
   it('returns null when no checkpoints exist', async () => {
     const result = await resolver.resolve(new Request('http://localhost/test'));
     expect(result).toBeNull();
   });
-
   it('routes by version header and auto-spawns requested checkpoint', async () => {
-    await createFakeCheckpoint(manager, '1.0.0');
-
+    await createFakeCheckpoint(manager, '1.0.0', { bundle: liveBundle('1.0.0'), routes: [], pretty: false });
     expect(processManager.isRunning('1.0.0')).toBe(false);
-
     const result = await resolver.resolve(
       new Request('http://localhost/test', {
         headers: {
@@ -98,24 +60,19 @@ describe('CheckpointResolver', () => {
         },
       })
     );
-
     expect(result).not.toBeNull();
     expect(dirname(result!.socketPath)).toBe(dirname(resolveCheckpointSocketPath(TEST_STORAGE_DIR, '1.0.0')));
     expect(result!.secret).toHaveLength(64);
     expect(processManager.isRunning('1.0.0')).toBe(true);
   });
-
   it('returns null when no version header is provided', async () => {
-    await createFakeCheckpoint(manager, '1.0.0');
+    await createFakeCheckpoint(manager, '1.0.0', { bundle: liveBundle('1.0.0'), routes: [], pretty: false });
     await manager.setActive('1.0.0');
-
     const result = await resolver.resolve(new Request('http://localhost/test'));
     expect(result).toBeNull();
   });
-
   it('throws CheckpointUnknownVersionError for unknown requested version header', async () => {
-    await createFakeCheckpoint(manager, '1.0.0');
-
+    await createFakeCheckpoint(manager, '1.0.0', { bundle: liveBundle('1.0.0'), routes: [], pretty: false });
     await expect(
       resolver.resolve(
         new Request('http://localhost/test', {
@@ -126,7 +83,6 @@ describe('CheckpointResolver', () => {
       )
     ).rejects.toThrow(CheckpointUnknownVersionError);
   });
-
   it('rejects an invalid version header with CheckpointInvalidVersionError before any FS access', async () => {
     let readManifestCalls = 0;
     const countingManager = {
@@ -137,7 +93,6 @@ describe('CheckpointResolver', () => {
       getStorageDir: () => TEST_STORAGE_DIR,
     } as any;
     const testResolver = new CheckpointResolver(countingManager, processManager);
-
     for (const headerValue of ['../x', 'a/b', "it's", 'x'.repeat(65)]) {
       await expect(
         testResolver.resolve(
@@ -149,7 +104,6 @@ describe('CheckpointResolver', () => {
     }
     expect(readManifestCalls).toBe(0);
   });
-
   it('treats a manifest version mismatch as unknown version without spawning', async () => {
     const fake = createFakeProcessManager();
     fake.spawnError = null;
@@ -160,7 +114,6 @@ describe('CheckpointResolver', () => {
       getStorageDir: () => TEST_STORAGE_DIR,
     } as any;
     const testResolver = new CheckpointResolver(mismatchedManager, fake as any);
-
     await expect(
       testResolver.resolve(
         new Request('http://localhost/test', {
@@ -170,11 +123,9 @@ describe('CheckpointResolver', () => {
     ).rejects.toThrow(CheckpointUnknownVersionError);
     expect(fake.spawnCount).toBe(0);
   });
-
   it('can route different requests to different versions via header', async () => {
-    await createFakeCheckpoint(manager, '1.0.0');
-    await createFakeCheckpoint(manager, '2.0.0');
-
+    await createFakeCheckpoint(manager, '1.0.0', { bundle: liveBundle('1.0.0'), routes: [], pretty: false });
+    await createFakeCheckpoint(manager, '2.0.0', { bundle: liveBundle('2.0.0'), routes: [], pretty: false });
     const first = await resolver.resolve(
       new Request('http://localhost/test', {
         headers: { 'x-vector-checkpoint-version': '1.0.0' },
@@ -185,13 +136,11 @@ describe('CheckpointResolver', () => {
         headers: { 'x-vector-checkpoint-version': '2.0.0' },
       })
     );
-
     expect(dirname(first!.socketPath)).toBe(dirname(resolveCheckpointSocketPath(TEST_STORAGE_DIR, '1.0.0')));
     expect(dirname(second!.socketPath)).toBe(dirname(resolveCheckpointSocketPath(TEST_STORAGE_DIR, '2.0.0')));
     expect(processManager.getRunningVersions()).toHaveLength(2);
   });
 });
-
 interface FakeProcessManager {
   spawnCount: number;
   spawnError: Error | null;
@@ -200,7 +149,6 @@ interface FakeProcessManager {
   markUsed(version: string): void;
   invalidate(version: string, pid: number): void;
 }
-
 function createFakeProcessManager(): FakeProcessManager {
   return {
     spawnCount: 0,
@@ -217,7 +165,6 @@ function createFakeProcessManager(): FakeProcessManager {
     invalidate: () => {},
   };
 }
-
 function createNotFoundManager(): any {
   return {
     async readManifest() {
@@ -228,7 +175,6 @@ function createNotFoundManager(): any {
     getStorageDir: () => TEST_STORAGE_DIR,
   };
 }
-
 describe('CheckpointResolver start failures', () => {
   it('manifest ENOENT surfaces CheckpointUnknownVersionError (gateway 404 path)', async () => {
     const fake = createFakeProcessManager();
@@ -238,8 +184,8 @@ describe('CheckpointResolver start failures', () => {
     ).rejects.toThrow(CheckpointUnknownVersionError);
     expect(fake.spawnCount).toBe(0);
   });
-
   it('spawn failure returns null (gateway 503 path) and logs exactly once per window', async () => {
+    expect.hasAssertions();
     const fake = createFakeProcessManager();
     const resolver = new CheckpointResolver(
       {
@@ -264,8 +210,8 @@ describe('CheckpointResolver start failures', () => {
     expect(errors).toHaveLength(1);
     expect(String(errors[0]![0])).toContain('[Checkpoint] Failed to start version 1.0.0: bundle boom');
   });
-
   it('negative cache: 100 requests within 1 s trigger at most 1 spawn', async () => {
+    expect.hasAssertions();
     const fake = createFakeProcessManager();
     const resolver = new CheckpointResolver(
       {

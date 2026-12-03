@@ -6,7 +6,7 @@ import { CheckpointGateway } from '../../../src/checkpoint/gateway';
 import { CheckpointManager } from '../../../src/checkpoint/manager';
 import { CheckpointProcessManager } from '../../../src/checkpoint/process-manager';
 import { CheckpointResolver } from '../../../src/checkpoint/resolver';
-import { withTempDir } from '../.././helpers/tmp';
+import { withTempDir } from '../../helpers/tmp';
 
 const TEST_DIR = await withTempDir('vec-test-forwarder-');
 const SOCKET_PATH = join(TEST_DIR, 'test.sock');
@@ -126,6 +126,7 @@ describe('CheckpointForwarder integration (published child)', async () => {
   });
 
   it('cancels the upstream fetch (child req.signal aborts) when the client disconnects', async () => {
+    expect.hasAssertions();
     const bundlePath = join(STORAGE_DIR, VERSION, 'checkpoint.js');
     const abortSocketPath = join(STORAGE_DIR, 'abort-test.sock');
     if (existsSync(abortSocketPath)) {

@@ -1,11 +1,8 @@
 import { describe, expect, it } from 'bun:test';
 import { z } from 'zod';
-import { AuthManager } from '../../../src/auth/protected';
-import { CacheManager } from '../../../src/cache/manager';
-import { VectorRouter } from '../../../src/core/router';
 import { VectorServer } from '../../../src/core/server';
-import { MiddlewareManager } from '../../../src/middleware/manager';
 import { AuthKind, OpenApiSecuritySchemeType } from '../../../src/types';
+import { makeRouter } from '../../helpers/router';
 
 interface SpecResponse {
   content: Record<string, { schema: { properties: Record<string, { description?: string }> } }>;
@@ -19,13 +16,6 @@ interface SpecDocument {
   info?: { title?: string; version?: string };
   paths: Record<string, Partial<Record<string, SpecOperation>>>;
   components: { securitySchemes: Record<string, unknown> };
-}
-
-function makeRouter() {
-  const middleware = new MiddlewareManager();
-  const auth = new AuthManager();
-  const cache = new CacheManager();
-  return new VectorRouter(middleware, auth, cache);
 }
 
 function requestDocs(server: any, url = 'http://localhost/docs'): Response | null {
@@ -59,7 +49,7 @@ async function docsBundle(server: any): Promise<{ html: string; js: string; base
 
 describe('OpenAPI server endpoints', () => {
   it('serves custom docs UI HTML when docs are enabled', async () => {
-    const router = makeRouter();
+    const router = makeRouter().router;
     router.route({ method: 'GET', path: '/health', expose: true }, async () => ({ ok: true }));
 
     const server = new VectorServer(router, {
@@ -113,7 +103,7 @@ describe('OpenAPI server endpoints', () => {
   });
 
   it('includes advanced auth UI handlers (openIdConnect, apiKey cookie, security alternatives)', async () => {
-    const router = makeRouter();
+    const router = makeRouter().router;
     router.route({ method: 'GET', path: '/oidc', expose: true, auth: AuthKind.OpenIdConnect }, async () => ({
       ok: true,
     }));
@@ -157,7 +147,7 @@ describe('OpenAPI server endpoints', () => {
   });
 
   it('renders response schemas in docs UI for routes with schema.output', async () => {
-    const router = makeRouter();
+    const router = makeRouter().router;
     const outputSchema = z.object({
       id: z.string(),
       email: z.string().email(),
@@ -200,7 +190,7 @@ describe('OpenAPI server endpoints', () => {
   });
 
   it('publishes zod field descriptions and includes tooltip renderer wiring in docs UI', async () => {
-    const router = makeRouter();
+    const router = makeRouter().router;
     const outputSchema = z.object({
       id: z.string().describe('Zod id field'),
       email: z.string().email(),
@@ -250,7 +240,7 @@ describe('OpenAPI server endpoints', () => {
   });
 
   it('filters docs UI to configured docs.exposePaths while keeping openapi.json complete', async () => {
-    const router = makeRouter();
+    const router = makeRouter().router;
     router.route({ method: 'GET', path: '/health', expose: true }, async () => ({ ok: true }));
     router.route({ method: 'GET', path: '/users', expose: true }, async () => ({ users: [] }));
 
@@ -278,7 +268,7 @@ describe('OpenAPI server endpoints', () => {
   });
 
   it('shows all exposed paths when docs.exposePaths is not provided', async () => {
-    const router = makeRouter();
+    const router = makeRouter().router;
     router.route({ method: 'GET', path: '/health', expose: true }, async () => ({ ok: true }));
     router.route({ method: 'GET', path: '/users', expose: true }, async () => ({ users: [] }));
 
@@ -300,7 +290,7 @@ describe('OpenAPI server endpoints', () => {
   });
 
   it('shows all exposed paths when docs.exposePaths is an empty array', async () => {
-    const router = makeRouter();
+    const router = makeRouter().router;
     router.route({ method: 'GET', path: '/health', expose: true }, async () => ({ ok: true }));
     router.route({ method: 'GET', path: '/users', expose: true }, async () => ({ users: [] }));
 
@@ -323,7 +313,7 @@ describe('OpenAPI server endpoints', () => {
   });
 
   it('supports wildcard patterns in docs.exposePaths', async () => {
-    const router = makeRouter();
+    const router = makeRouter().router;
     router.route({ method: 'GET', path: '/users', expose: true }, async () => ({ users: [] }));
     router.route({ method: 'GET', path: '/users/:id', expose: true }, async () => ({ id: '1' }));
     router.route({ method: 'GET', path: '/health', expose: true }, async () => ({ ok: true }));
@@ -348,7 +338,7 @@ describe('OpenAPI server endpoints', () => {
   });
 
   it('serves gzip docs HTML when client accepts gzip', async () => {
-    const router = makeRouter();
+    const router = makeRouter().router;
     router.route({ method: 'GET', path: '/health', expose: true }, async () => ({ ok: true }));
 
     const server = new VectorServer(router, {
@@ -375,7 +365,7 @@ describe('OpenAPI server endpoints', () => {
   });
 
   it('returns 304 for docs HTML when etag matches', async () => {
-    const router = makeRouter();
+    const router = makeRouter().router;
     router.route({ method: 'GET', path: '/health', expose: true }, async () => ({ ok: true }));
 
     const server = new VectorServer(router, {
@@ -404,7 +394,7 @@ describe('OpenAPI server endpoints', () => {
   });
 
   it('serves hashed docs JS and precompiled CSS assets for docs UI', async () => {
-    const router = makeRouter();
+    const router = makeRouter().router;
     router.route({ method: 'GET', path: '/health', expose: true }, async () => ({ ok: true }));
 
     const server = new VectorServer(router, {
@@ -454,7 +444,7 @@ describe('OpenAPI server endpoints', () => {
   });
 
   it('answers 404 with no-store for missing docs assets', async () => {
-    const router = makeRouter();
+    const router = makeRouter().router;
     router.route({ method: 'GET', path: '/health', expose: true }, async () => ({ ok: true }));
 
     const server = new VectorServer(router, {
@@ -488,7 +478,7 @@ describe('OpenAPI server endpoints', () => {
   });
 
   it('serves local logo assets for docs UI', async () => {
-    const router = makeRouter();
+    const router = makeRouter().router;
     router.route({ method: 'GET', path: '/health', expose: true }, async () => ({ ok: true }));
 
     const server = new VectorServer(router, {
@@ -524,7 +514,7 @@ describe('OpenAPI server endpoints', () => {
   });
 
   it('serves favicon assets and manifest for docs UI', async () => {
-    const router = makeRouter();
+    const router = makeRouter().router;
     router.route({ method: 'GET', path: '/health', expose: true }, async () => ({ ok: true }));
 
     const server = new VectorServer(router, {

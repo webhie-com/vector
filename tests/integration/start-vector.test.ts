@@ -9,7 +9,7 @@ import { getVectorInstance, Vector } from '../../src/core/vector';
 import { MiddlewareManager } from '../../src/middleware/manager';
 import { startVector } from '../../src/start-vector';
 import { setLogSink } from '../../src/utils/logger';
-import { withTempDir } from '.././helpers/tmp';
+import { withTempDir } from '../helpers/tmp';
 
 const tempDir = await withTempDir('vec-start-');
 const tempFiles: string[] = [];
@@ -163,6 +163,7 @@ describe('startVector', () => {
   });
 
   it('does not enable checkpoint gateway when checkpoint.enabled is false', async () => {
+    expect.hasAssertions();
     const tempPath = join(tempDir, `checkpoint-disabled.${Date.now()}.mjs`);
     tempFiles.push(tempPath);
 
@@ -232,6 +233,7 @@ describe('startVector', () => {
   });
 
   it('enables checkpoint gateway when checkpoint.enabled is true', async () => {
+    expect.hasAssertions();
     const tempPath = join(tempDir, `checkpoint-enabled.${Date.now()}.mjs`);
     tempFiles.push(tempPath);
 

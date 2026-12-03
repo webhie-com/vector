@@ -153,6 +153,7 @@ describe('vector dev reloads (supervisor + child)', () => {
   });
 
   it('restarts the child on transitive edits, balances hooks, keeps RSS flat and exits on SIGINT', async () => {
+    expect.hasAssertions();
     const handles = createProject();
     tempDirs.push(handles.dir);
 

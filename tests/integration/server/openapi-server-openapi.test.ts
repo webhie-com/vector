@@ -1,10 +1,7 @@
 import { describe, expect, it } from 'bun:test';
-import { AuthManager } from '../../../src/auth/protected';
-import { CacheManager } from '../../../src/cache/manager';
-import { VectorRouter } from '../../../src/core/router';
 import { VectorServer } from '../../../src/core/server';
-import { MiddlewareManager } from '../../../src/middleware/manager';
 import { AuthKind, OpenApiSecuritySchemeType } from '../../../src/types';
+import { makeRouter } from '../../helpers/router';
 
 interface SpecResponse {
   content: Record<string, { schema: { properties: Record<string, { description?: string }> } }>;
@@ -20,16 +17,9 @@ interface SpecDocument {
   components: { securitySchemes: Record<string, unknown> };
 }
 
-function makeRouter() {
-  const middleware = new MiddlewareManager();
-  const auth = new AuthManager();
-  const cache = new CacheManager();
-  return new VectorRouter(middleware, auth, cache);
-}
-
 describe('OpenAPI server endpoints', () => {
   it('serves /openapi.json in development by default and keeps /docs disabled', async () => {
-    const router = makeRouter();
+    const router = makeRouter().router;
     router.route({ method: 'GET', path: '/health', expose: true }, async () => ({ ok: true }));
 
     const server = new VectorServer(router, {
@@ -51,7 +41,7 @@ describe('OpenAPI server endpoints', () => {
   });
 
   it('publishes security metadata in /openapi.json for auth-enabled routes', async () => {
-    const router = makeRouter();
+    const router = makeRouter().router;
     router.setRouteBooleanDefaults({ auth: AuthKind.ApiKey });
     router.route({ method: 'GET', path: '/secure', expose: true, auth: AuthKind.HttpBearer }, async () => ({
       ok: true,
@@ -101,6 +91,7 @@ describe('OpenAPI server endpoints', () => {
   });
 
   it('suppresses openapi conversion warnings when not in debug logging mode', async () => {
+    expect.hasAssertions();
     const previousNodeEnv = process.env.NODE_ENV;
     const previousLogLevel = process.env.LOG_LEVEL;
     process.env.NODE_ENV = 'development';
@@ -113,7 +104,7 @@ describe('OpenAPI server endpoints', () => {
     };
 
     try {
-      const router = makeRouter();
+      const router = makeRouter().router;
       const throwingOutputSchema = {
         '~standard': {
           version: 1 as const,
@@ -169,6 +160,7 @@ describe('OpenAPI server endpoints', () => {
   });
 
   it('logs openapi conversion warnings in development when LOG_LEVEL=DEBUG', async () => {
+    expect.hasAssertions();
     const previousNodeEnv = process.env.NODE_ENV;
     const previousLogLevel = process.env.LOG_LEVEL;
     const previousVectorLogLevel = process.env.VECTOR_LOG_LEVEL;
@@ -183,7 +175,7 @@ describe('OpenAPI server endpoints', () => {
     };
 
     try {
-      const router = makeRouter();
+      const router = makeRouter().router;
       const throwingOutputSchema = {
         '~standard': {
           version: 1 as const,
@@ -248,7 +240,7 @@ describe('OpenAPI server endpoints', () => {
     delete process.env.NODE_ENV;
 
     try {
-      const router = makeRouter();
+      const router = makeRouter().router;
       router.route({ method: 'GET', path: '/health', expose: true }, async () => ({ ok: true }));
 
       const server = new VectorServer(router, {});
@@ -268,7 +260,7 @@ describe('OpenAPI server endpoints', () => {
     const previousNodeEnv = process.env.NODE_ENV;
     delete process.env.NODE_ENV;
 
-    const router = makeRouter();
+    const router = makeRouter().router;
     router.route({ method: 'GET', path: '/health', expose: true }, async () => ({ ok: true }));
     const server = new VectorServer(router, { port: 0, hostname: '127.0.0.1' });
 
@@ -289,7 +281,8 @@ describe('OpenAPI server endpoints', () => {
   });
 
   it('warns when enabled outside development and stays silent with development: true', () => {
-    const router = makeRouter();
+    expect.hasAssertions();
+    const router = makeRouter().router;
     router.route({ method: 'GET', path: '/health', expose: true }, async () => ({ ok: true }));
 
     const previousVectorLogLevel = process.env.VECTOR_LOG_LEVEL;
@@ -322,7 +315,7 @@ describe('OpenAPI server endpoints', () => {
   });
 
   it('invalidates cached spec and docs HTML when routes are added after start', async () => {
-    const router = makeRouter();
+    const router = makeRouter().router;
     router.route({ method: 'GET', path: '/health', expose: true }, async () => ({ ok: true }));
 
     const server = new VectorServer(router, {
@@ -358,7 +351,7 @@ describe('OpenAPI server endpoints', () => {
   });
 
   it('serves /openapi.json with an etag and answers 304 on If-None-Match', async () => {
-    const router = makeRouter();
+    const router = makeRouter().router;
     router.route({ method: 'GET', path: '/health', expose: true }, async () => ({ ok: true }));
 
     const server = new VectorServer(router, {
@@ -392,7 +385,7 @@ describe('OpenAPI server endpoints', () => {
   });
 
   it('answers HEAD for /openapi.json and /docs with GET headers and empty body', async () => {
-    const router = makeRouter();
+    const router = makeRouter().router;
     router.route({ method: 'GET', path: '/health', expose: true }, async () => ({ ok: true }));
 
     const server = new VectorServer(router, {
@@ -430,7 +423,8 @@ describe('OpenAPI server endpoints', () => {
   });
 
   it('logs reserved path conflicts for routes added after start while built-ins keep answering', async () => {
-    const router = makeRouter();
+    expect.hasAssertions();
+    const router = makeRouter().router;
     router.route({ method: 'GET', path: '/health', expose: true }, async () => ({ ok: true }));
 
     const server = new VectorServer(router, {

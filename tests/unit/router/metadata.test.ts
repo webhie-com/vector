@@ -1,23 +1,9 @@
 import { describe, expect, it } from 'bun:test';
-import { AuthManager } from '../../../src/auth/protected';
-import { CacheManager } from '../../../src/cache/manager';
-import { VectorRouter } from '../../../src/core/router';
-import { MiddlewareManager } from '../../../src/middleware/manager';
-
-function makeRouter() {
-  const middleware = new MiddlewareManager();
-  const auth = new AuthManager();
-  const cache = new CacheManager();
-  return {
-    router: new VectorRouter(middleware, auth, cache),
-    auth,
-    cache,
-    middleware,
-  };
-}
+import { makeRouter } from '../../helpers/router';
 
 describe('Router — metadata handling', () => {
   it('does not leak mutable route metadata across requests', async () => {
+    expect.hasAssertions();
     const { router, middleware } = makeRouter();
 
     middleware.addBefore((ctx) => {
@@ -48,6 +34,7 @@ describe('Router — metadata handling', () => {
   });
 
   it('allows before middleware to override context metadata', async () => {
+    expect.hasAssertions();
     const { router, middleware } = makeRouter();
 
     middleware.addBefore((ctx) => {
