@@ -2,7 +2,7 @@ import { mkdtempSync } from 'node:fs';
 import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { CheckpointManager } from '../../src/checkpoint/manager';
+import { CheckpointManager } from '../src/checkpoint/manager';
 
 const CONFIG = {
   defaultPort: 3015,

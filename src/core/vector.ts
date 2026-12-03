@@ -17,6 +17,7 @@ import type {
   VectorConfig,
   VectorTypes,
 } from '../types';
+import { logger } from '../utils/logger';
 import { toFileUrl } from '../utils/path';
 import { VectorRouter } from './router';
 import { VectorServer } from './server';
@@ -198,13 +199,13 @@ export class Vector<TTypes extends VectorTypes = DefaultVectorTypes> {
               }
             }
           } catch (error) {
-            console.error(`Failed to load route ${route.name} from ${route.path}:`, error);
+            logger.error(`Failed to load route ${route.name} from ${route.path}:`, error);
           }
         }
       }
     } catch (error) {
       if ((error as any).code !== 'ENOENT' && (error as any).code !== 'ENOTDIR') {
-        console.error('Failed to discover routes:', error);
+        logger.error('Failed to discover routes:', error);
       }
     }
   }
@@ -296,7 +297,7 @@ export class Vector<TTypes extends VectorTypes = DefaultVectorTypes> {
         const manifest = await manager.readManifest(active.version);
         await processManager.spawn(manifest, manager.getStorageDir());
       } catch (err) {
-        console.error(`[Checkpoint] Failed to start active checkpoint ${active.version}:`, err);
+        logger.error(`[Checkpoint] Failed to start active checkpoint ${active.version}:`, err);
       }
     }
   }

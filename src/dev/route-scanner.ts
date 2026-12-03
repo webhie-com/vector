@@ -1,6 +1,7 @@
 import { existsSync, promises as fs } from 'node:fs';
 import { join, relative, resolve, sep } from 'node:path';
 import type { GeneratedRoute } from '../types';
+import { logger } from '../utils/logger';
 
 export class RouteScanner {
   private routesDir: string;
@@ -40,7 +41,7 @@ export class RouteScanner {
       await this.scanDirectory(this.routesDir, routes);
     } catch (error) {
       if ((error as any).code === 'ENOENT') {
-        console.warn(`  ✗ Routes directory not accessible: ${this.routesDir}`);
+        logger.warn(`  ✗ Routes directory not accessible: ${this.routesDir}`);
         return [];
       }
       throw error;
@@ -142,7 +143,7 @@ export class RouteScanner {
             }
           }
         } catch (error) {
-          console.error(`Failed to load route from ${fullPath}:`, error);
+          logger.error(`Failed to load route from ${fullPath}:`, error);
         }
       }
     }
@@ -150,7 +151,7 @@ export class RouteScanner {
 
   enableWatch(callback: () => void) {
     if (typeof Bun !== 'undefined' && Bun.env.NODE_ENV === 'development') {
-      console.log(`Watching for route changes in ${this.routesDir}`);
+      logger.info(`Watching for route changes in ${this.routesDir}`);
 
       setInterval(async () => {
         await callback();

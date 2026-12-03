@@ -1,3 +1,5 @@
+import { logger } from '../utils/logger';
+
 export const CHECKPOINT_CONTEXT_HEADER = 'x-vector-checkpoint-context';
 
 export type CheckpointContextPayload = Record<string, unknown>;
@@ -42,7 +44,7 @@ export class CheckpointForwarder {
         // retries/reports) instead of building a 503 here.
         throw new CheckpointConnectionError(code);
       }
-      console.error('[CheckpointForwarder] Forward failed:', error);
+      logger.error('[CheckpointForwarder] Forward failed:', error);
       return new Response(JSON.stringify({ error: true, message: 'Checkpoint unavailable', statusCode: 503 }), {
         status: 503,
         headers: { 'content-type': 'application/json' },

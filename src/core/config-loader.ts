@@ -9,6 +9,7 @@ import type {
   VectorConfigSchema,
   VectorTypes,
 } from '../types';
+import { logger } from '../utils/logger';
 import { toFileUrl } from '../utils/path';
 
 export class ConfigLoader<TTypes extends VectorTypes = DefaultVectorTypes> {
@@ -36,8 +37,8 @@ export class ConfigLoader<TTypes extends VectorTypes = DefaultVectorTypes> {
         this.configSource = 'user';
       } catch (error: any) {
         const msg = error instanceof Error ? error.message : String(error);
-        console.error(`[vector] Failed to load config from ${this.configPath}: ${msg}`);
-        console.error('[vector] Server is using default configuration. Fix your config file and restart.');
+        logger.error(`[vector] Failed to load config from ${this.configPath}: ${msg}`);
+        logger.error('[vector] Server is using default configuration. Fix your config file and restart.');
         this.config = {};
       }
     } else {

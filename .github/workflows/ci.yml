@@ -63,14 +63,22 @@ jobs:
 
       - name: Generate coverage report
         if: matrix.os == 'ubuntu-latest'
-        run: bun test:coverage
+        run: bun run test:coverage
 
       - name: Upload coverage
-        if: matrix.os == 'ubuntu-latest'
+        # Only the default branch accepts tokenless uploads: Codecov treats
+        # feature branches as "protected" and rejects them with "Token required"
+        # when the repo has no CODECOV_TOKEN secret, failing PR CI. Main still
+        # uploads ./coverage/lcov.info and fails loudly on upload errors.
+        if: matrix.os == 'ubuntu-latest' && github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event.pull_request.head.repo.full_name == github.repository)
         uses: codecov/codecov-action@v4
         with:
-          token: ${{ secrets.CODECOV_TOKEN }}
-          fail_ci_if_error: false
+          # No explicit token: codecov-action v4 uses the GitHub Actions proxy
+          # (tokenless) on GitHub-hosted runners. The repo has no CODECOV_TOKEN
+          # secret, so passing an empty `token:` makes Codecov reject the
+          # upload ("not valid tokenless upload") and `fail_ci_if_error` fails CI.
+          files: ./coverage/lcov.info
+          fail_ci_if_error: true
 
   e2e:
     name: E2E Tests
@@ -94,8 +102,8 @@ jobs:
 
       - name: Performance tests
         run: |
-          bun run test:benchmark || true
-          bun run test:load || true
+          bun run bench || true
+          bun run bench:load || true
         continue-on-error: true
 
   docker:

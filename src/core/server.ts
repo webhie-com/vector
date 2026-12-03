@@ -13,6 +13,7 @@ import type {
 } from '../types';
 import { type CorsConfig, cors } from '../utils/cors';
 import { resolveDevelopmentMode } from '../utils/environment';
+import { logger } from '../utils/logger';
 import type { VectorRouter } from './router';
 
 interface NormalizedOpenAPIConfig {
@@ -227,7 +228,7 @@ export class VectorServer<TTypes extends VectorTypes = DefaultVectorTypes> {
     this.openapiConfig = this.normalizeOpenAPIConfig(config.openapi, config.development);
 
     if (this.openapiConfig.enabled && config.development !== true) {
-      console.warn('[vector] OpenAPI is enabled outside development; /openapi.json is public');
+      logger.warn('[vector] OpenAPI is enabled outside development; /openapi.json is public');
     }
 
     if (config.cors) {
@@ -342,7 +343,7 @@ export class VectorServer<TTypes extends VectorTypes = DefaultVectorTypes> {
     if (!this.openapiWarningsLogged && result.warnings.length > 0) {
       if (this.shouldLogOpenAPIConversionWarnings()) {
         for (const warning of result.warnings) {
-          console.warn(warning);
+          logger.warn(warning);
         }
       }
       this.openapiWarningsLogged = true;
@@ -502,9 +503,7 @@ export class VectorServer<TTypes extends VectorTypes = DefaultVectorTypes> {
       if (!OPENAPI_TAILWIND_ASSET_FILE) {
         if (!this.openapiTailwindMissingLogged) {
           this.openapiTailwindMissingLogged = true;
-          console.warn(
-            '[OpenAPI] Missing docs runtime asset "tailwindcdn.js". Serving inline fallback script instead.'
-          );
+          logger.warn('[OpenAPI] Missing docs runtime asset "tailwindcdn.js". Serving inline fallback script instead.');
         }
 
         return new Response(OPENAPI_TAILWIND_ASSET_INLINE_FALLBACK, {
@@ -529,7 +528,7 @@ export class VectorServer<TTypes extends VectorTypes = DefaultVectorTypes> {
       if (!OPENAPI_LOGO_DARK_ASSET_FILE) {
         if (!this.openapiLogoDarkMissingLogged) {
           this.openapiLogoDarkMissingLogged = true;
-          console.warn('[OpenAPI] Missing docs runtime asset "logo_dark.svg".');
+          logger.warn('[OpenAPI] Missing docs runtime asset "logo_dark.svg".');
         }
 
         return new Response('OpenAPI docs runtime asset missing: logo_dark.svg', {
@@ -554,7 +553,7 @@ export class VectorServer<TTypes extends VectorTypes = DefaultVectorTypes> {
       if (!OPENAPI_LOGO_WHITE_ASSET_FILE) {
         if (!this.openapiLogoWhiteMissingLogged) {
           this.openapiLogoWhiteMissingLogged = true;
-          console.warn('[OpenAPI] Missing docs runtime asset "logo_white.svg".');
+          logger.warn('[OpenAPI] Missing docs runtime asset "logo_white.svg".');
         }
 
         return new Response('OpenAPI docs runtime asset missing: logo_white.svg', {
@@ -664,13 +663,13 @@ export class VectorServer<TTypes extends VectorTypes = DefaultVectorTypes> {
         // Route through Vector router (includes middleware/auth/validation + CORS).
         return await this.router.handle(request);
       } catch (error) {
-        console.error('Server error:', error);
+        logger.error('Server error:', error);
         return this.applyCors(new Response('Internal Server Error', { status: 500 }), request);
       }
     };
 
     const errorHandler = (error: Error, request?: Request): Response => {
-      console.error('[ERROR] Server error:', error);
+      logger.error('[ERROR] Server error:', error);
       return this.applyCors(new Response('Internal Server Error', { status: 500 }), request);
     };
 
@@ -760,7 +759,7 @@ export class VectorServer<TTypes extends VectorTypes = DefaultVectorTypes> {
       this.openapiDocCache = null;
       this.openapiDocsHtmlCache = null;
       this.openapiWarningsLogged = false;
-      console.log('Server stopped');
+      logger.debug('Server stopped');
     }
   }
 

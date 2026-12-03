@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { existsSync, promises as fs, unlinkSync } from 'node:fs';
 import { dirname, join } from 'node:path';
+import { logger } from '../utils/logger';
 import { CheckpointArtifactMaterializer } from './artifacts/materializer';
 import { monitorCheckpointStdout } from './ipc';
 import { resolveCheckpointSocketPath } from './socket-path';
@@ -144,7 +145,7 @@ export class CheckpointProcessManager {
         this.clearIdleTimer(manifest.version);
         this.lastUsedAt.delete(manifest.version);
         this.tryUnlinkSocket(socketPath);
-        console.error(`[CheckpointProcessManager] Checkpoint ${manifest.version} exited with code ${code}`);
+        logger.error(`[CheckpointProcessManager] Checkpoint ${manifest.version} exited with code ${code}`);
       }
     });
 
@@ -284,7 +285,7 @@ export class CheckpointProcessManager {
     try {
       await this.stop(version);
     } catch (error) {
-      console.error(`[CheckpointProcessManager] Failed to stop idle checkpoint ${version}:`, error);
+      logger.error(`[CheckpointProcessManager] Failed to stop idle checkpoint ${version}:`, error);
     }
   }
 

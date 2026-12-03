@@ -155,8 +155,10 @@ describe('OpenAPI server endpoints', () => {
   it('logs openapi conversion warnings in development when LOG_LEVEL=DEBUG', async () => {
     const previousNodeEnv = process.env.NODE_ENV;
     const previousLogLevel = process.env.LOG_LEVEL;
+    const previousVectorLogLevel = process.env.VECTOR_LOG_LEVEL;
     process.env.NODE_ENV = 'development';
     process.env.LOG_LEVEL = 'DEBUG';
+    process.env.VECTOR_LOG_LEVEL = 'debug';
 
     const originalWarn = console.warn;
     const warnCalls: string[] = [];
@@ -216,6 +218,11 @@ describe('OpenAPI server endpoints', () => {
         delete process.env.LOG_LEVEL;
       } else {
         process.env.LOG_LEVEL = previousLogLevel;
+      }
+      if (previousVectorLogLevel === undefined) {
+        delete process.env.VECTOR_LOG_LEVEL;
+      } else {
+        process.env.VECTOR_LOG_LEVEL = previousVectorLogLevel;
       }
     }
   });
@@ -967,6 +974,8 @@ describe('OpenAPI server endpoints', () => {
     const router = makeRouter();
     router.route({ method: 'GET', path: '/health', expose: true }, async () => ({ ok: true }));
 
+    const previousVectorLogLevel = process.env.VECTOR_LOG_LEVEL;
+    process.env.VECTOR_LOG_LEVEL = 'warn';
     const originalWarn = console.warn;
     const warnCalls: string[] = [];
     console.warn = (...args: any[]) => {
@@ -986,6 +995,11 @@ describe('OpenAPI server endpoints', () => {
       expect(warnCalls.length).toBe(2);
     } finally {
       console.warn = originalWarn;
+      if (previousVectorLogLevel === undefined) {
+        delete process.env.VECTOR_LOG_LEVEL;
+      } else {
+        process.env.VECTOR_LOG_LEVEL = previousVectorLogLevel;
+      }
     }
   });
 });

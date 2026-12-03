@@ -10,18 +10,18 @@ Vector performance comes from a small runtime model:
   falls through to the pre-compiled JS matchers, with the same priority order
 - Built-in cache hooks to avoid duplicate expensive work
 
-Benchmarks in this repository include load, soak, and benchmark scripts under `tests/e2e`.
+Benchmarks in this repository include load, soak, and benchmark scripts under `bench/`.
 
 Run examples:
 
 ```bash
-bun run test:load
-bun run test:soak
-bun run test:benchmark
-bun run test:benchmark:io-schema
+bun run bench:load
+bun run bench:soak
+bun run bench
+bun run bench:io-schema
 ```
 
-`test:benchmark:io-schema` is a concurrency sweep with mixed validated API traffic and
+`bench:io-schema` is a concurrency sweep with mixed validated API traffic and
 Promise-based simulated I/O, useful for estimating max RPS under typical app patterns.
 
 Performance depends on route logic, auth/cache integrations, and infrastructure.

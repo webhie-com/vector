@@ -77,7 +77,7 @@ ENV NODE_ENV=test
 COPY --from=deps /app/node_modules ./node_modules
 COPY . .
 
-CMD ["bun", "run", "test:load"]
+CMD ["bun", "run", "bench:load"]
 
 # Benchmark stage
 FROM base AS benchmark
@@ -86,4 +86,4 @@ ENV NODE_ENV=test
 COPY --from=deps /app/node_modules ./node_modules
 COPY . .
 
-CMD ["bun", "run", "test:benchmark"]
+CMD ["bun", "run", "bench"]

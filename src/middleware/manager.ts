@@ -5,6 +5,7 @@ import type {
   VectorContext,
   VectorTypes,
 } from '../types';
+import { logger } from '../utils/logger';
 
 export class MiddlewareManager<TTypes extends VectorTypes = DefaultVectorTypes> {
   private beforeHandlers: BeforeMiddlewareHandler<TTypes>[] = [];
@@ -46,7 +47,7 @@ export class MiddlewareManager<TTypes extends VectorTypes = DefaultVectorTypes> 
         currentResponse = await handler(currentResponse, context);
       } catch (error) {
         // Log but don't throw - we don't want to break the response chain
-        console.error('After middleware error:', error);
+        logger.error('After middleware error:', error);
         // Continue with the current response
       }
     }

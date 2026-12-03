@@ -23,6 +23,7 @@ import type {
 } from '../types';
 import { AuthKind } from '../types';
 import { resolveDevelopmentMode } from '../utils/environment';
+import { logger } from '../utils/logger';
 import { buildRouteRegex } from '../utils/path';
 import { parseBody, parseCookies, parseQuery } from '../utils/request-input';
 import {
@@ -715,7 +716,7 @@ export class VectorRouter<TTypes extends VectorTypes = DefaultVectorTypes> {
           return await finalizeResponse(error);
         }
 
-        console.error('Route handler error:', error);
+        logger.error('Route handler error:', error);
         return await finalizeResponse(
           mapErrorToResponse(error, { development: this.developmentMode, contentType: options.responseContentType })
         );
