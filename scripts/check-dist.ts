@@ -38,7 +38,9 @@ const requiredFiles = [
   'dist/types/index.cjs',
   'dist/types/index.d.ts',
   'dist/types/index.d.cts',
-  'dist/openapi/assets/tailwindcdn.js',
+  'dist/openapi/assets/docs.js',
+  'dist/openapi/assets/docs.css',
+  'dist/openapi/ui/docs.html',
   'dist/checkpoint-child-runtime.js',
 ];
 

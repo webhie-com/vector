@@ -10,7 +10,7 @@
       "**",
       "!!**/dist",
       "!!**/node_modules",
-      "!!src/openapi/assets/tailwindcdn.js",
+      "!!src/openapi/ui/docs.html",
       "!!tests/fixtures/routes-syntax-error"
     ]
   },
@@ -28,6 +28,11 @@
       "quoteStyle": "single",
       "trailingCommas": "es5",
       "semicolons": "always"
+    }
+  },
+  "css": {
+    "parser": {
+      "tailwindDirectives": true
     }
   },
   "assist": {
