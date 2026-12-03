@@ -143,6 +143,7 @@
     "docker:build": "docker build -t vector:example --target example .",
     "docker:build:test": "docker build -t vector:test --target test .",
     "docker:test": "docker compose -f docker-compose.test.yml run --rm test",
+    "docs:check": "bun run scripts/check-doc-snippets.ts",
     "format": "biome format --write .",
     "format:check": "biome ci .",
     "format:fix": "biome check --write .",

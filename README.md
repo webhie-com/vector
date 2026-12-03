@@ -19,7 +19,7 @@ bun add vector-framework
 
 Requirements:
 
-- Bun `>= 1.4.0`
+- Bun `>=1.4.0`
 - `@types/bun` (`>= 1.2.3`) is an optional peer dependency for TypeScript typings (required when compiling consumers with `moduleResolution: node16`/`node16next`)
 
 ## Quick Start
@@ -152,6 +152,7 @@ export const createUser = route(
 Enable OpenAPI in `vector.config.ts`:
 
 ```ts
+// @doc-skip: config property fragment, not a standalone module
 openapi: {
   enabled: true,
   path: '/openapi.json',

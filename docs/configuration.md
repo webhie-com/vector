@@ -5,6 +5,8 @@ Vector apps are configured with `vector.config.ts` using `VectorConfigSchema`.
 ## Config Schema
 
 ```ts
+import type { VectorContext } from "vector-framework";
+
 interface VectorConfigSchema {
   // Server
   port?: number | string;
@@ -232,7 +234,7 @@ import { createRedisCache } from 'vector-framework/cache/redis';
 
 const config: VectorConfigSchema = {
   // Reuse an existing client (e.g. Bun.redis)...
-  cache: createRedisCache({ client: Bun.redis, keyPrefix: 'vector:', onError: (error) => log.warn(error) }),
+  cache: createRedisCache({ client: Bun.redis, keyPrefix: 'vector:', onError: (error) => console.warn(error) }),
 
   // ...or let the adapter lazily create one from a URL/options (no connection at import time):
   // cache: createRedisCache({ url: 'redis://127.0.0.1:6379' }),
@@ -246,6 +248,14 @@ load it.
 
 ```ts
 import type { VectorConfigSchema } from "vector-framework";
+
+// App-provided placeholders (declare so the snippet type-checks in docs:check).
+declare const redis: {
+  get(key: string): Promise<string | null>;
+  setex(key: string, ttl: number, value: string): Promise<unknown>;
+};
+declare function loadOramaDatastore(): Promise<void>;
+declare function closeOramaDatastore(): Promise<void>;
 
 const config: VectorConfigSchema = {
   // number | string: TCP port for Bun.serve (string is coerced with Number() at runtime)
