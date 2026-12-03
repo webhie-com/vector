@@ -131,7 +131,10 @@ jobs:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
         with:
           fetch-depth: 0 # full history for tag existence check + release notes
-          persist-credentials: false
+          # persist-credentials stays at its default (true) ONLY here: this job
+          # holds contents: write and must `git push` the tag; with false the
+          # push would fail with "could not read Username". All other checkouts
+          # in all workflows keep persist-credentials: false.
 
       - name: Create and push tag
         run: |
