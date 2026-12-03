@@ -197,10 +197,11 @@ Example precedence:
 ## Hook Execution Semantics
 
 - Per-request order is: `before` -> `auth` (when enabled) -> handler/checkpoint -> `after`.
-- `after` runs for responses produced during handler/checkpoint execution, including validation failures and thrown errors/responses.
-- `after` does not run for early short-circuit responses: `before` returning `Response`, auth failures (`401`), or `expose: false` route rejections (`403`).
-- With CORS enabled, CORS headers are still applied to these short-circuit responses.
-- Observability tip: if you need logs for denied/short-circuit requests, instrument `before` and/or `auth` (not only `after`).
+- `after` runs for every matched-route response: handler/checkpoint results, validation failures, thrown errors/responses, `before` returning `Response` (short-circuit), auth failures (`401`), `expose: false` route rejections (`403`), and `404` for unmatched routes.
+- On `401`/`403`/`before` short-circuits and `404`s the context is reduced: `context.authUser` is unset (`undefined`), and `404` contexts carry no route `metadata`/`params`/`query`/`cookies` — `after` handlers must tolerate that.
+- With CORS enabled, CORS headers are applied after `after` on all of these responses.
+- `after` does NOT run for CORS preflight (`OPTIONS` when CORS is enabled): the preflight is a protocol response with no route context (documented decision).
+- Observability tip: `after` now sees denied/short-circuit and `404` requests, so security headers, request logging, and metrics can be centralized there (instrument `before`/`auth` only if you need per-stage detail).
 
 ## Example Configuration
 

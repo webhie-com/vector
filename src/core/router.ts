@@ -217,6 +217,11 @@ export class VectorRouter<TTypes extends VectorTypes = DefaultVectorTypes> {
     return nativeRoutes;
   }
 
+  /**
+   * @deprecated Legacy tuple registration. Prefer `route(options, handler)`, which applies
+   * middleware, auth, validation, and `finally`. Kept for backward compatibility;
+   * `discoverRoutes` logs a one-time deprecation warning when a route file exports a tuple.
+   */
   addRoute(entry: LegacyRouteEntry): void {
     const [method, , handlers, path] = entry;
     if (!path) return;
@@ -236,6 +241,9 @@ export class VectorRouter<TTypes extends VectorTypes = DefaultVectorTypes> {
     this.notifyRoutesChanged();
   }
 
+  /**
+   * @deprecated Legacy tuple registration. Prefer `route(options, handler)`.
+   */
   bulkAddRoutes(entries: LegacyRouteEntry[]): void {
     for (const entry of entries) {
       this.addRoute(entry);
@@ -256,7 +264,10 @@ export class VectorRouter<TTypes extends VectorTypes = DefaultVectorTypes> {
     return this.routeTable;
   }
 
-  // Legacy compatibility: returns route entries in a flat list for tests
+  /**
+   * @deprecated Legacy compatibility: returns route entries in a flat list for tests.
+   * Prefer `getRouteDefinitions()`.
+   */
   getRoutes(): LegacyRouteEntry[] {
     const routes: LegacyRouteEntry[] = [];
     for (const matcher of this.routeMatchers) {
@@ -347,7 +358,19 @@ export class VectorRouter<TTypes extends VectorTypes = DefaultVectorTypes> {
     }
 
     // STATIC_RESPONSES are shared singletons; clone before per-request header mutation.
-    return this.applyCorsResponse(STATIC_RESPONSES.NOT_FOUND.clone() as unknown as Response, request);
+    // VEC-14: unmatched requests run global `finally` (logging/metrics) before CORS.
+    return await this.finalizeUnmatched(STATIC_RESPONSES.NOT_FOUND.clone() as unknown as Response, request);
+  }
+
+  /**
+   * Runs the global `finally` middleware for a response with no matched route (404; VEC-15 will
+   * reuse for 405), then applies CORS. Context is minimal (`createContext(request, {})`): no
+   * params/query/cookies parsing, no `authUser`, no route `metadata`.
+   */
+  private async finalizeUnmatched(response: Response, request: Request): Promise<Response> {
+    const context = this.createContext(request as unknown as VectorRequest<TTypes>, {});
+    const finalized = await this.middlewareManager.executeFinally(response, context);
+    return this.applyCorsResponse(finalized, request);
   }
 
   private cloneMetadata<T>(value: T): T {
@@ -602,19 +625,22 @@ export class VectorRouter<TTypes extends VectorTypes = DefaultVectorTypes> {
 
       try {
         if (options.expose === false) {
-          return this.applyCorsResponse(APIError.forbidden('Forbidden'), context.request as unknown as Request);
+          // VEC-14: short-circuit responses run `finally` too; `context.authUser` stays unset.
+          return await finalizeResponse(APIError.forbidden('Forbidden'));
         }
 
         const beforeResponse = await this.middlewareManager.executeBefore(context);
         if (beforeResponse instanceof Response) {
-          return this.applyCorsResponse(beforeResponse, context.request as unknown as Request);
+          // VEC-14: before short-circuits run `finally` too; `context.authUser` stays unset.
+          return await finalizeResponse(beforeResponse);
         }
 
         if (options.auth) {
           try {
             await this.authManager.authenticate(context);
           } catch (error) {
-            return this.applyCorsResponse(
+            // VEC-14: auth failures run `finally` too; `context.authUser` stays unset.
+            return await finalizeResponse(
               APIError.unauthorized(
                 this.isDevelopmentMode()
                   ? error instanceof Error
@@ -622,8 +648,7 @@ export class VectorRouter<TTypes extends VectorTypes = DefaultVectorTypes> {
                     : 'Authentication failed'
                   : 'Unauthorized',
                 options.responseContentType
-              ),
-              context.request as unknown as Request
+              )
             );
           }
         }

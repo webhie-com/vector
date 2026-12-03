@@ -41,3 +41,9 @@ Note: routes that relied on malformed JSON yielding `ctx.content = null`, unknow
 - Checkpoint bundles are now verified against the manifest before a child process starts: `checkpoint.js` is stream-hashed (`sha256`) and compared with `bundleHash`/`bundleSize` (cached per `(path, size, mtimeMs)`); a mismatch throws `Checkpoint bundle hash mismatch for <version>` and no process is spawned. This detects corruption and partial writes on disk — it is not a defense against an attacker who can rewrite `manifest.json` (manifest signing remains out of scope).
 
 Note: cache hit rates will change after this fix (keys gained parts), and POST/PUT/PATCH/DELETE caching stops unless `cache.key` is a function.
+
+### Changed (behavior change: middleware sees more responses)
+
+- `finally` (`after`) middleware now runs for **every** matched-route response: `before` short-circuits (`before` returning `Response`), auth failures (`401`), `expose: false` rejections (`403`), and `404` for unmatched routes (previously only handler results and thrown errors/responses). With CORS enabled, CORS headers are still applied **after** `finally` on all of these. `context.authUser` is unset on `401`/`403` short-circuits, and `404` contexts carry no route `metadata`/`params`/`query`/`cookies` — `finally` handlers must tolerate that. `finally` intentionally does NOT run for CORS preflight (`OPTIONS`) responses.
+- Legacy `addRoute` tuple handlers that return a falsy value for an exact registered path now run exactly once and end in `404` (previously the same handler ran a second time inside the matcher loop, possibly with a consumed body).
+- `addRoute`, `bulkAddRoutes`, `getRoutes`, and `LegacyRouteEntry` are deprecated (kept for backward compatibility); `discoverRoutes` logs a one-time warning when a route file exports a legacy tuple.

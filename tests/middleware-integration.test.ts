@@ -209,3 +209,154 @@ describe('Middleware Integration with Auto-Discovery', () => {
     server.stop();
   });
 });
+
+// VEC-14: `finally` must run for every matched-route response (401/403/before short-circuit/
+// 200/500) AND 404s, with CORS applied after `finally`. Preflight is the documented exception.
+describe('finally middleware runs for all responses (VEC-14)', () => {
+  beforeEach(() => {
+    const vector = getVectorInstance();
+    vector.stop();
+    vector.setProtectedHandler(async () => ({ id: 'fixture-user' }));
+  });
+
+  interface FinallyCase {
+    name: string;
+    path: string;
+    status: number;
+    method?: string;
+    before?: BeforeMiddlewareHandler[];
+    afterStart?: (vector: ReturnType<typeof getVectorInstance>) => void;
+  }
+
+  const cases: FinallyCase[] = [
+    { name: '200', path: '/hello', status: 200 },
+    {
+      name: '401',
+      path: '/finally-auth',
+      status: 401,
+      afterStart: (vector) => {
+        vector.setProtectedHandler(async () => {
+          throw new Error('denied');
+        });
+        vector.addRoute({ method: 'GET', path: '/finally-auth', expose: true, auth: true }, async () => ({ ok: true }));
+      },
+    },
+    {
+      name: '403',
+      path: '/finally-hidden',
+      status: 403,
+      afterStart: (vector) => {
+        vector.addRoute({ method: 'GET', path: '/finally-hidden', expose: false }, async () => ({ ok: true }));
+      },
+    },
+    {
+      name: 'before-short-circuit',
+      path: '/hello',
+      status: 451,
+      before: [async () => new Response('blocked', { status: 451 })],
+    },
+    {
+      name: '500',
+      path: '/finally-boom',
+      status: 500,
+      afterStart: (vector) => {
+        vector.addRoute({ method: 'GET', path: '/finally-boom', expose: true }, async () => {
+          throw new Error('boom');
+        });
+      },
+    },
+    { name: '404', path: '/finally-missing', status: 404 },
+  ];
+
+  const startAndFetch = async (testCase: FinallyCase, configOverrides: Partial<VectorConfig> = {}) => {
+    let finallyCalls = 0;
+    const finallyMiddleware: AfterMiddlewareHandler = async (response) => {
+      finallyCalls += 1;
+      const headers = new Headers(response.headers);
+      headers.set('x-finally', 'yes');
+      return new Response(response.body, { status: response.status, headers });
+    };
+
+    const vector = getVectorInstance();
+    const config: VectorConfig = {
+      port: 0,
+      hostname: 'localhost',
+      routesDir: './tests/fixtures/routes',
+      autoDiscover: true,
+      finally: [finallyMiddleware],
+      ...(testCase.before ? { before: testCase.before } : {}),
+      ...configOverrides,
+    };
+
+    const server = await vector.startServer(config);
+    // Routes must be added after startServer: auto-discovery clears the table on start.
+    testCase.afterStart?.(vector);
+
+    let response: Response;
+    try {
+      response = await fetch(`http://localhost:${server.port}${testCase.path}`, {
+        method: testCase.method ?? 'GET',
+      });
+    } finally {
+      server.stop();
+    }
+    return { response, finallyCalls };
+  };
+
+  it.each(cases)('runs finally for $name responses', async ({ name, path, status, before, afterStart }) => {
+    const { response, finallyCalls } = await startAndFetch({ name, path, status, before, afterStart });
+    expect(response.status).toBe(status);
+    expect(finallyCalls).toBe(1);
+    expect(response.headers.get('x-finally')).toBe('yes');
+  });
+
+  it.each(cases)('applies CORS after finally for $name responses when CORS is enabled', async ({
+    name,
+    path,
+    status,
+    before,
+    afterStart,
+  }) => {
+    const { response, finallyCalls } = await startAndFetch(
+      { name, path, status, before, afterStart },
+      {
+        cors: { origin: 'https://app.example.com', credentials: true },
+      }
+    );
+    expect(response.status).toBe(status);
+    expect(finallyCalls).toBe(1);
+    // finally ran (header present) AND CORS ran afterwards (origin header present).
+    expect(response.headers.get('x-finally')).toBe('yes');
+    expect(response.headers.get('access-control-allow-origin')).toBe('https://app.example.com');
+  });
+
+  it('does NOT run finally for CORS preflight (OPTIONS) requests', async () => {
+    let finallyCalls = 0;
+    const finallyMiddleware: AfterMiddlewareHandler = async (response) => {
+      finallyCalls += 1;
+      return response;
+    };
+
+    const vector = getVectorInstance();
+    const server = await vector.startServer({
+      port: 0,
+      hostname: 'localhost',
+      routesDir: './tests/fixtures/routes',
+      autoDiscover: true,
+      cors: { origin: 'https://app.example.com', credentials: true },
+      finally: [finallyMiddleware],
+    });
+
+    let response: Response;
+    try {
+      response = await fetch(`http://localhost:${server.port}/hello`, { method: 'OPTIONS' });
+    } finally {
+      server.stop();
+    }
+
+    expect(response.status).toBe(204);
+    expect(finallyCalls).toBe(0);
+    expect(response.headers.get('x-finally')).toBeNull();
+    expect(response.headers.get('access-control-allow-origin')).toBe('https://app.example.com');
+  });
+});
