@@ -90,6 +90,7 @@ export async function runDevSupervisor(deps: SupervisorDeps): Promise<void> {
   let unknownChangeCooldownUntil = 0;
 
   const openWatchers: Array<{ close: () => void }> = [];
+  const liveChildren = new Set<SupervisorChild>();
 
   const stopChild = async (target: SupervisorChild, signal: NodeJS.Signals): Promise<ExitOutcome> => {
     target.kill(signal);
@@ -116,10 +117,12 @@ export async function runDevSupervisor(deps: SupervisorDeps): Promise<void> {
     });
 
     child = next;
+    liveChildren.add(next);
     logger.info(`[vector] dev child started${next.pid ? ` (pid ${next.pid})` : ''}`);
 
     void next.exited.then(
       (code) => {
+        liveChildren.delete(next);
         if (shuttingDown) {
           return;
         }
@@ -129,6 +132,7 @@ export async function runDevSupervisor(deps: SupervisorDeps): Promise<void> {
         logger.info(`[vector] dev child exited with code ${code}; waiting for a file change to start a new one`);
       },
       (error: unknown) => {
+        liveChildren.delete(next);
         if (shuttingDown) {
           return;
         }
@@ -278,13 +282,23 @@ export async function runDevSupervisor(deps: SupervisorDeps): Promise<void> {
 
     void (async () => {
       const current = child;
-      if (!current) {
-        deps.exit(0);
-        return;
+      let code = 0;
+      if (current) {
+        const outcome = await stopChild(current, signal);
+        code = outcome.code ?? 0;
       }
 
-      const outcome = await stopChild(current, signal);
-      deps.exit(outcome.code ?? 0);
+      // A previous restart may have given up on a child whose `exited`
+      // promise never settled; make sure no untracked child outlives us.
+      for (const stray of liveChildren) {
+        try {
+          stray.kill(9);
+        } catch {
+          // Already exited.
+        }
+      }
+
+      deps.exit(code);
     })();
   };
 

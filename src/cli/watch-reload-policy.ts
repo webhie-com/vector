@@ -1,5 +1,5 @@
 import { type Dirent, readdirSync } from 'node:fs';
-import { dirname, isAbsolute, relative, resolve } from 'node:path';
+import { dirname, isAbsolute, relative, resolve, sep } from 'node:path';
 
 const WATCHED_SUFFIXES = ['.ts', '.js', '.json', '.tsx', '.mts', '.mjs', '.cts', '.cjs'];
 const WATCHED_BASENAME_PREFIXES = ['.env'];
@@ -30,19 +30,27 @@ export interface WatchRootsInput {
  *   `.git`, `.vector`, `dist`, `coverage` and other dot-directories;
  * - `cwd` itself NON-recursive (covers root files such as `vector.config.ts`,
  *   `.env`, `package.json` without watching nested directories twice);
- * - `routesDir` and the config file's directory when they live outside `cwd`.
+ * - `routesDir` and the config file's directory when they live outside `cwd`
+ *   (or inside `cwd` under a skipped dot/excluded directory).
  */
 export function computeWatchRoots({ cwd, routesDir, configPath }: WatchRootsInput): WatchRoot[] {
   const roots: WatchRoot[] = [{ path: cwd, recursive: false }];
   const seen = new Set<string>([cwd]);
 
-  const isInsideCwd = (target: string): boolean => {
-    const rel = relative(cwd, target);
-    return rel === '' || (!rel.startsWith('..') && !isAbsolute(rel));
-  };
-
   const addExternal = (target: string): void => {
-    if (isInsideCwd(target) || seen.has(target)) {
+    const rel = relative(cwd, target);
+    const isInside = rel === '' || (!isAbsolute(rel) && rel !== '..' && !rel.startsWith(`..${sep}`));
+
+    if (isInside) {
+      const firstSegment = rel.split(sep)[0] ?? '';
+      const coveredByTopLevelScan =
+        firstSegment === '' || (!firstSegment.startsWith('.') && !EXCLUDED_WATCH_DIRS.has(firstSegment));
+      if (coveredByTopLevelScan) {
+        return;
+      }
+    }
+
+    if (seen.has(target)) {
       return;
     }
     seen.add(target);

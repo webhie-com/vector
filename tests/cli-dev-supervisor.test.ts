@@ -244,4 +244,38 @@ describe('dev supervisor', () => {
     await new Promise((resolve) => setTimeout(resolve, 200));
     expect(children).toHaveLength(3);
   });
+
+  it('SIGKILLs an abandoned live child on shutdown when its exit was never reported', async () => {
+    const signalListeners = new Map<string, Array<() => void>>();
+    const { deps, watchers, children, exitCode } = createDeps({
+      onSignal: (event, listener) => {
+        signalListeners.set(event, [...(signalListeners.get(event) ?? []), listener]);
+      },
+      offSignal: (event, listener) => {
+        signalListeners.set(
+          event,
+          (signalListeners.get(event) ?? []).filter((l) => l !== listener)
+        );
+      },
+    });
+
+    await runDevSupervisor(deps);
+    const first = children[0];
+
+    // First child ignores SIGTERM and SIGKILL: the restart gives up and a
+    // second child is spawned while the first is still "live".
+    triggerChange(watchers);
+    await pollUntil(() => first.signals.includes(9));
+    await pollUntil(() => children.length === 2);
+    const second = children[1];
+
+    signalListeners.get('SIGINT')![0]();
+    await pollUntil(() => second.signals.includes('SIGINT'));
+    second.resolveExit(0);
+    await pollUntil(() => exitCode.value === 0);
+
+    // The abandoned child must be swept (SIGKILL again) before the
+    // supervisor exits, so no dev child outlives it.
+    expect(first.signals.filter((signal) => signal === 9)).toHaveLength(2);
+  });
 });

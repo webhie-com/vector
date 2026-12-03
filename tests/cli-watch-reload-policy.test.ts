@@ -152,6 +152,21 @@ describe('CLI watch reload policy', () => {
       expect(external.filter((root) => root.path === outside)).toHaveLength(1);
     });
 
+    it('watches explicit routesDir/config paths inside dot or dot-prefixed dirs', () => {
+      const cwd = makeTree();
+      const roots = computeWatchRoots({
+        cwd,
+        routesDir: join(cwd, '..evil', 'routes'),
+        configPath: join(cwd, '.config', 'vector.config.ts'),
+      });
+
+      const byPath = new Map(roots.map((root) => [root.path, root.recursive]));
+      // `..evil` and `.config` are skipped by the top-level scan, so the
+      // explicit paths must be watched anyway.
+      expect(byPath.get(join(cwd, '..evil', 'routes'))).toBe(true);
+      expect(byPath.get(join(cwd, '.config'))).toBe(true);
+    });
+
     it('does not fail when cwd is missing', () => {
       const roots = computeWatchRoots({ cwd: '/definitely/not/a/real/vector-dir' });
       expect(roots).toEqual([{ path: '/definitely/not/a/real/vector-dir', recursive: false }]);
