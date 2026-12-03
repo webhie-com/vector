@@ -65,7 +65,7 @@ async function pollUntil(
 function readRssKb(pid: number): number {
   const status = readFileSync(`/proc/${pid}/status`, 'utf8');
   const match = /^VmRSS:\s+(\d+)\s+kB$/m.exec(status);
-  if (!match) {
+  if (!match?.[1]) {
     throw new Error(`VmRSS not found for pid ${pid}`);
   }
   return Number.parseInt(match[1], 10);

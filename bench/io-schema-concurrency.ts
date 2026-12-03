@@ -209,7 +209,7 @@ async function runBenchmark(): Promise<void> {
       }
     }
 
-    const best = results.reduce((acc, row) => (row.throughput > acc.throughput ? row : acc), results[0]);
+    const best = results.reduce((acc, row) => (row.throughput > acc.throughput ? row : acc), results[0]!);
 
     console.log('\nSummary (IO + schema workload)');
     console.log('Concurrency | Throughput(rps) | Avg(ms) | P95(ms) | Error(%) | Requests');

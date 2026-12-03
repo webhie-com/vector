@@ -78,7 +78,7 @@ describe('serializeCookie (via createResponse)', () => {
 
       const noneWarnings = warn.mock.calls.filter((args) => String(args[0]).includes('SameSite=None'));
       expect(noneWarnings).toHaveLength(1);
-      expect(String(noneWarnings[0][0])).toContain('"a"');
+      expect(String(noneWarnings[0]![0])).toContain('"a"');
     } finally {
       warn.mockRestore();
     }

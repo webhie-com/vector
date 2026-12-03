@@ -148,14 +148,14 @@ describe('dev supervisor', () => {
     await runDevSupervisor(deps);
 
     expect(watchers.length).toBeGreaterThanOrEqual(2);
-    watchers[0].emit('error', new Error('ENOSPC: System limit for number of file watchers reached'));
-    watchers[0].emit('error', new Error('ENOSPC again'));
+    watchers[0]!.emit('error', new Error('ENOSPC: System limit for number of file watchers reached'));
+    watchers[0]!.emit('error', new Error('ENOSPC again'));
 
     const errorLines = logLines.filter((line) => line.startsWith('error:'));
     expect(errorLines).toHaveLength(1);
     expect(errorLines[0]).toContain('ENOSPC');
-    expect(watchers[0].closed).toBe(true);
-    expect(watchers[1].closed).toBe(false);
+    expect(watchers[0]!.closed).toBe(true);
+    expect(watchers[1]!.closed).toBe(false);
   });
 
   it('forwards the signal to the child, waits for exit and exits with the child code', async () => {
@@ -173,9 +173,11 @@ describe('dev supervisor', () => {
     });
 
     await runDevSupervisor(deps);
-    const child = children[0];
+    expect(children[0]).toBeDefined();
+    const child = children[0]!;
 
-    signalListeners.get('SIGINT')![0]();
+    expect(signalListeners.get('SIGINT')![0]).toBeDefined();
+    signalListeners.get('SIGINT')![0]!();
 
     await pollUntil(() => child.signals.includes('SIGINT'));
     expect(watchers.every((watcher) => watcher.closed)).toBe(true);
@@ -189,7 +191,8 @@ describe('dev supervisor', () => {
     const { deps, watchers, children, logLines } = createDeps();
 
     await runDevSupervisor(deps);
-    const first = children[0];
+    expect(children[0]).toBeDefined();
+    const first = children[0]!;
 
     triggerChange(watchers);
 
@@ -202,14 +205,16 @@ describe('dev supervisor', () => {
     first.resolveExit(137);
 
     await pollUntil(() => children.length === 2);
-    expect(children[1].pid).not.toBe(first.pid);
+    expect(children[1]).toBeDefined();
+    expect(children[1]!.pid).not.toBe(first.pid);
   });
 
   it('does not respawn on child self-exit; waits for the next change', async () => {
     const { deps, watchers, children, logLines } = createDeps();
 
     await runDevSupervisor(deps);
-    const first = children[0];
+    expect(children[0]).toBeDefined();
+    const first = children[0]!;
 
     first.resolveExit(1);
 
@@ -225,7 +230,8 @@ describe('dev supervisor', () => {
     const { deps, watchers, children } = createDeps();
 
     await runDevSupervisor(deps);
-    const first = children[0];
+    expect(children[0]).toBeDefined();
+    const first = children[0]!;
 
     triggerChange(watchers);
     await pollUntil(() => first.signals.includes('SIGTERM'));
@@ -236,7 +242,8 @@ describe('dev supervisor', () => {
     first.resolveExit(0);
 
     await pollUntil(() => children.length === 2);
-    const second = children[1];
+    expect(children[1]).toBeDefined();
+    const second = children[1]!;
 
     // The two queued changes must result in exactly ONE additional restart.
     await pollUntil(() => second.signals.includes('SIGTERM'));
@@ -260,16 +267,19 @@ describe('dev supervisor', () => {
     });
 
     await runDevSupervisor(deps);
-    const first = children[0];
+    expect(children[0]).toBeDefined();
+    const first = children[0]!;
 
     // First child ignores SIGTERM and SIGKILL: the restart gives up and a
     // second child is spawned while the first is still "live".
     triggerChange(watchers);
     await pollUntil(() => first.signals.includes(9));
     await pollUntil(() => children.length === 2);
-    const second = children[1];
+    expect(children[1]).toBeDefined();
+    const second = children[1]!;
 
-    signalListeners.get('SIGINT')![0]();
+    expect(signalListeners.get('SIGINT')![0]).toBeDefined();
+    signalListeners.get('SIGINT')![0]!();
     await pollUntil(() => second.signals.includes('SIGINT'));
     second.resolveExit(0);
     await pollUntil(() => exitCode.value === 0);

@@ -103,9 +103,10 @@ describe('normalizeConvertedSchema: $defs lifting and $ref rewriting', () => {
     expect(result.definitions).toBeUndefined();
     expect(result.$defs).toBeUndefined();
     const lifted = registry.getSchemas().User;
-    expect(lifted.$schema).toBeUndefined();
-    expect(lifted.id).toBeUndefined();
-    expect(lifted.$id).toBeUndefined();
+    expect(lifted).toBeDefined();
+    expect(lifted!.$schema).toBeUndefined();
+    expect(lifted!.id).toBeUndefined();
+    expect(lifted!.$id).toBeUndefined();
   });
 
   it('rewrites refs inside lifted definitions too', () => {
@@ -116,7 +117,9 @@ describe('normalizeConvertedSchema: $defs lifting and $ref rewriting', () => {
       },
     });
 
-    expect(registry.getSchemas().User.properties.pet).toEqual({ $ref: '#/components/schemas/Pet' });
+    const user = registry.getSchemas().User;
+    expect(user).toBeDefined();
+    expect((user!.properties as Record<string, unknown>).pet).toEqual({ $ref: '#/components/schemas/Pet' });
   });
 
   it('registers root schema under hint when root $ref is "#"', () => {
@@ -128,8 +131,9 @@ describe('normalizeConvertedSchema: $defs lifting and $ref rewriting', () => {
     });
 
     expect(result).toEqual({ $ref: '#/components/schemas/get_users_200' });
-    expect(registry.getSchemas().get_users_200).toBeDefined();
-    expect(registry.getSchemas().get_users_200.properties.name).toEqual({ type: 'string' });
+    const rootSchema = registry.getSchemas().get_users_200;
+    expect(rootSchema).toBeDefined();
+    expect((rootSchema!.properties as Record<string, unknown>).name).toEqual({ type: 'string' });
   });
 
   it('rewrites nested root self-refs (zod lazy) to the hint component', () => {
@@ -140,8 +144,12 @@ describe('normalizeConvertedSchema: $defs lifting and $ref rewriting', () => {
       },
     });
 
-    expect(result.properties.children.items).toEqual({ $ref: '#/components/schemas/get_users_200' });
-    expect(registry.getSchemas().get_users_200.properties.children.items).toEqual({
+    expect((result.properties as { children: { items: unknown } }).children.items).toEqual({
+      $ref: '#/components/schemas/get_users_200',
+    });
+    const rootSelfRef = registry.getSchemas().get_users_200;
+    expect(rootSelfRef).toBeDefined();
+    expect((rootSelfRef!.properties as { children: { items: unknown } }).children.items).toEqual({
       $ref: '#/components/schemas/get_users_200',
     });
   });
@@ -152,7 +160,7 @@ describe('normalizeConvertedSchema: $defs lifting and $ref rewriting', () => {
       $defs: { 'escaped/ref': { type: 'string', title: 'Escaped' } },
     });
 
-    expect(result.properties.a).toEqual({ $ref: '#/components/schemas/Escaped' });
+    expect((result.properties as Record<string, unknown>).a).toEqual({ $ref: '#/components/schemas/Escaped' });
   });
 });
 
@@ -286,7 +294,7 @@ describe('normalizeConvertedSchema: openapi-3.0 down-level integration', () => {
       { target: 'openapi-3.0' }
     );
 
-    expect(result.properties.maybe).toEqual({ type: 'string', nullable: true });
+    expect((result.properties as Record<string, unknown>).maybe).toEqual({ type: 'string', nullable: true });
     expect(registry.getSchemas().Tuple).toEqual({
       type: 'array',
       items: { type: 'string' },

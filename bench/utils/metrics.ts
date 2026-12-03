@@ -83,7 +83,7 @@ export class MetricsCollector {
   private calculatePercentile(sortedValues: number[], percentile: number): number {
     if (sortedValues.length === 0) return 0;
     const index = Math.ceil((percentile / 100) * sortedValues.length) - 1;
-    return sortedValues[Math.max(0, index)];
+    return sortedValues[Math.max(0, index)]!;
   }
 
   getStatusCodeDistribution(): Record<string, number> {
@@ -200,7 +200,7 @@ export class MemoryMonitor {
     if (values.length === 0) return 0;
     const sorted = [...values].sort((a, b) => a - b);
     const mid = Math.floor(sorted.length / 2);
-    return sorted.length % 2 === 0 ? (sorted[mid - 1] + sorted[mid]) / 2 : sorted[mid];
+    return sorted.length % 2 === 0 ? (sorted[mid - 1]! + sorted[mid]!) / 2 : sorted[mid]!;
   }
 
   hasMemoryLeak(threshold = 10): boolean {

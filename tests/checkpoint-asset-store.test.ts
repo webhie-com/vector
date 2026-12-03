@@ -132,8 +132,8 @@ describe('AssetStore', () => {
       const records = await store.collect([embeddedFile], [sidecarFile]);
 
       expect(records).toHaveLength(2);
-      expect(records[0].type).toBe('embedded');
-      expect(records[1].type).toBe('sidecar');
+      expect(records[0]!.type).toBe('embedded');
+      expect(records[1]!.type).toBe('sidecar');
     });
 
     it('returns empty array for no assets', async () => {
