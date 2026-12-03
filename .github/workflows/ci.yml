@@ -225,6 +225,9 @@ jobs:
       - name: Build library
         run: bun run build:lib
 
+      - name: Run contract tests (packed tarball, offline)
+        run: bun run test:contract
+
       - name: Check build output
         run: |
           ls -la dist/

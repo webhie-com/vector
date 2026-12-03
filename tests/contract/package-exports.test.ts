@@ -1,0 +1,160 @@
+import { afterAll, beforeAll, describe, expect, it } from 'bun:test';
+import { existsSync } from 'node:fs';
+import { join } from 'node:path';
+import { getConsumer, type PackedConsumer, releaseConsumer } from './setup';
+
+type ExportConditions = Record<string, string | ExportConditions>;
+
+function flattenConditions(conditions: ExportConditions): Array<[string, string]> {
+  const flattened: Array<[string, string]> = [];
+  for (const [condition, value] of Object.entries(conditions)) {
+    if (typeof value === 'string') {
+      flattened.push([condition, value]);
+    } else {
+      flattened.push(...flattenConditions(value));
+    }
+  }
+  return flattened;
+}
+
+const NAMED_EXPORTS = ['route', 'depRoute', 'createResponse', 'APIError', 'startVector', 'UncacheableResult'];
+
+let consumer: PackedConsumer;
+let tarballEntries: string[];
+
+beforeAll(async () => {
+  consumer = await getConsumer();
+  const list = Bun.spawnSync(['tar', '-tzf', consumer.tarball], { timeout: 60_000 });
+  expect(list.exitCode).toBe(0);
+  tarballEntries = list.stdout
+    .toString()
+    .split('\n')
+    .filter((entry) => entry.length > 0);
+}, 60_000);
+
+afterAll(releaseConsumer, 60_000);
+
+describe('packed package exports', () => {
+  it('every exports target exists in the tarball', async () => {
+    const pkg = await Bun.file(join(consumer.packageDir, 'package.json')).json();
+    const missing: string[] = [];
+
+    for (const [entrypoint, conditions] of Object.entries(pkg.exports as ExportConditions)) {
+      if (typeof conditions === 'string') {
+        if (!existsSync(join(consumer.packageDir, conditions))) {
+          missing.push(`${entrypoint} → ${conditions}`);
+        }
+        continue;
+      }
+      for (const [condition, filePath] of flattenConditions(conditions)) {
+        if (!existsSync(join(consumer.packageDir, filePath))) {
+          missing.push(`${entrypoint} [${condition}] → ${filePath}`);
+        }
+      }
+    }
+
+    expect(missing).toEqual([]);
+  });
+
+  it('ESM import exposes the named public API', () => {
+    const names = NAMED_EXPORTS.join(',');
+    const script = `import * as m from 'vector-framework';
+const missing = ${JSON.stringify(names)}.split(',').filter((name) => !(name in m));
+if (missing.length) { console.error('missing: ' + missing.join(',')); process.exit(1); }
+console.log('OK');`;
+
+    const result = Bun.spawnSync(['bun', '-e', script], { cwd: consumer.root, timeout: 60_000 });
+    expect(result.stderr.toString()).toBe('');
+    expect(result.stdout.toString().trim()).toBe('OK');
+    expect(result.exitCode).toBe(0);
+  });
+
+  it('ESM import exposes vector-framework/errors', () => {
+    const script = `import * as e from 'vector-framework/errors';
+for (const name of ['VectorError', 'isVectorError']) {
+  if (!(name in e)) { console.error('missing: ' + name); process.exit(1); }
+}
+console.log('OK');`;
+
+    const result = Bun.spawnSync(['bun', '-e', script], { cwd: consumer.root, timeout: 60_000 });
+    expect(result.stderr.toString()).toBe('');
+    expect(result.stdout.toString().trim()).toBe('OK');
+    expect(result.exitCode).toBe(0);
+  });
+
+  it('CJS require exposes the same named public API', () => {
+    const script = `const m = require('vector-framework');
+const missing = ${JSON.stringify(NAMED_EXPORTS.join(','))}.split(',').filter((name) => !(name in m));
+if (missing.length) { console.error('missing: ' + missing.join(',')); process.exit(1); }
+console.log('OK');`;
+
+    const result = Bun.spawnSync(['bun', '-e', script], { cwd: consumer.root, timeout: 60_000 });
+    expect(result.stderr.toString()).toBe('');
+    expect(result.stdout.toString().trim()).toBe('OK');
+    expect(result.exitCode).toBe(0);
+  });
+
+  it('CJS require exposes vector-framework/errors', () => {
+    const script = `const e = require('vector-framework/errors');
+for (const name of ['VectorError', 'isVectorError']) {
+  if (!(name in e)) { console.error('missing: ' + name); process.exit(1); }
+}
+console.log('OK');`;
+
+    const result = Bun.spawnSync(['bun', '-e', script], { cwd: consumer.root, timeout: 60_000 });
+    expect(result.stderr.toString()).toBe('');
+    expect(result.stdout.toString().trim()).toBe('OK');
+    expect(result.exitCode).toBe(0);
+  });
+
+  it('node_modules/.bin/vector exists, is executable, and prints usage on unknown command', () => {
+    expect(existsSync(consumer.binPath)).toBe(true);
+
+    const result = Bun.spawnSync([consumer.binPath, 'definitely-not-a-command'], {
+      cwd: consumer.root,
+      timeout: 60_000,
+    });
+    const output = `${result.stdout.toString()}${result.stderr.toString()}`;
+    expect(output).toContain('Usage: vector');
+  });
+
+  it('tarball contains only packaged files (no src/, tests/, .map)', () => {
+    const violations: string[] = [];
+    for (const entry of tarballEntries) {
+      const relative = entry.replace(/^package\//, '');
+      if (relative === 'src' || relative.startsWith('src/')) {
+        violations.push(entry);
+      }
+      if (relative === 'tests' || relative.startsWith('tests/')) {
+        violations.push(entry);
+      }
+      if (relative.endsWith('.map')) {
+        violations.push(entry);
+      }
+    }
+
+    expect(violations).toEqual([]);
+    expect(tarballEntries).toContain('package/dist/index.mjs');
+    expect(tarballEntries).toContain('package/package.json');
+  });
+
+  it('arethetypeswrong reports no errors for the packed tarball (node16 profile)', () => {
+    const attwBin = join(consumer.root, 'node_modules', '@arethetypeswrong', 'cli', 'dist', 'index.js');
+    const result = Bun.spawnSync(['node', attwBin, '--pack', consumer.tarball, '--profile', 'node16'], {
+      cwd: consumer.root,
+      timeout: 60_000,
+    });
+    const output = `${result.stdout.toString()}\n${result.stderr.toString()}`;
+    expect(result.exitCode, `attw failed:\n${output}`).toBe(0);
+  });
+
+  it('publint reports no errors for the extracted package', () => {
+    const publintBin = join(consumer.root, 'node_modules', 'publint', 'src', 'cli.js');
+    const result = Bun.spawnSync(['node', publintBin, consumer.packageDir], {
+      cwd: consumer.root,
+      timeout: 60_000,
+    });
+    const output = `${result.stdout.toString()}\n${result.stderr.toString()}`;
+    expect(result.exitCode, `publint failed:\n${output}`).toBe(0);
+  });
+});
