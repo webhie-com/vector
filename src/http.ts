@@ -383,6 +383,7 @@ export const protectedRoute = async <TTypes extends VectorTypes = DefaultVectorT
 export interface ApiOptions<TSchemaDef extends RouteSchemaDefinition | undefined = RouteSchemaDefinition | undefined> {
   auth?: RouteAuthOption;
   expose?: boolean;
+  openapi?: boolean; // set `false` to omit from the OpenAPI document and docs UI; still served
   deprecated?: boolean;
   rawRequest?: boolean;
   validate?: boolean;

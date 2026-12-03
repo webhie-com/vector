@@ -167,6 +167,7 @@ export interface RouteOptions<TTypes extends VectorTypes = DefaultVectorTypes> {
   path: string;
   auth?: RouteAuthOption;
   expose?: boolean; // defaults to true
+  openapi?: boolean; // set `false` to omit from the OpenAPI document and docs UI; still served
   deprecated?: boolean; // OpenAPI operation.deprecated flag
   cache?: CacheOptions<TTypes> | number;
   rawRequest?: boolean;

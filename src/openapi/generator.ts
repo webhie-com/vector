@@ -898,7 +898,10 @@ export function generateOpenAPIDocument(
   const usedAuthKinds = new Set<AuthKind>();
 
   for (const route of routes) {
+    // `expose: false` hides the route AND 403s it at runtime; `openapi: false` only hides it
+    // from the document and docs UI while the route keeps serving requests.
     if (route.options.expose === false) continue;
+    if (route.options.openapi === false) continue;
     if (!route.method || !route.path) continue;
 
     const method = route.method.toLowerCase();
