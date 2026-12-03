@@ -1,5 +1,6 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
+import { logger } from '../utils/logger';
 
 /**
  * OpenAPI docs asset table and resolution (E3/VEC-29), moved from `src/core/server.ts`
@@ -283,3 +284,75 @@ export const DOCS_SECURITY_HEADERS: Readonly<Record<string, string>> = {
   'x-content-type-options': 'nosniff',
   'referrer-policy': 'no-referrer',
 };
+
+/**
+ * Serves an entry of {@link OPENAPI_DOC_ASSETS}: versioned (`immutable`) vs legacy
+ * (`max-age=0, must-revalidate`) cache-control, the hash-substituted web manifest, the
+ * `no-store` missing-asset 404 (warn-once per filename) and the `no-store` 404 for
+ * unknown files inside the content-hashed namespace. Returns `null` when the pathname
+ * belongs to neither (the request falls through to the router).
+ */
+export function buildDocsAssetResponse(
+  pathname: string,
+  isHead: boolean,
+  missingAssetLogged: Set<string>
+): Response | null {
+  const asset = OPENAPI_DOC_ASSETS.find((entry) => pathname === entry.path || pathname === entry.unversionedPath);
+  if (!asset && pathname.startsWith(`${OPENAPI_VERSIONED_ASSET_BASE}/`)) {
+    // Unknown files inside the content-hashed namespace never existed.
+    return new Response(isHead ? null : 'OpenAPI docs asset not found.', {
+      status: 404,
+      headers: {
+        'content-type': 'text/plain; charset=utf-8',
+        'cache-control': DOCS_ASSET_ERROR_CACHE_CONTROL,
+        ...DOCS_SECURITY_HEADERS,
+      },
+    });
+  }
+
+  if (!asset) {
+    return null;
+  }
+
+  if (!asset.file) {
+    if (!missingAssetLogged.has(asset.filename)) {
+      missingAssetLogged.add(asset.filename);
+      logger.warn(`[OpenAPI] Missing docs runtime asset "${asset.filename}".`);
+    }
+
+    // Every fallback/missing-asset response is `no-store` (OAPI-10).
+    return new Response(isHead ? null : `OpenAPI docs runtime asset missing: ${asset.filename}`, {
+      status: 404,
+      headers: {
+        'content-type': 'text/plain; charset=utf-8',
+        'cache-control': DOCS_ASSET_ERROR_CACHE_CONTROL,
+        ...DOCS_SECURITY_HEADERS,
+      },
+    });
+  }
+
+  const isVersioned = pathname === asset.path;
+  const cacheControl = isVersioned ? DOCS_ASSET_CACHE_CONTROL : DOCS_HTML_CACHE_CONTROL;
+
+  if (asset.isManifest) {
+    // The web manifest embeds icon URLs under the content-hashed prefix.
+    const manifestText = typeof asset.file === 'string' ? asset.file : readFileSync(assetPath(asset.file), 'utf8');
+    return new Response(isHead ? null : manifestText.split(MANIFEST_HASH_PLACEHOLDER).join(OPENAPI_ASSET_HASH), {
+      status: 200,
+      headers: {
+        'content-type': asset.contentType,
+        'cache-control': cacheControl,
+        ...DOCS_SECURITY_HEADERS,
+      },
+    });
+  }
+
+  return new Response(isHead ? null : asset.file, {
+    status: 200,
+    headers: {
+      'content-type': asset.contentType,
+      'cache-control': cacheControl,
+      ...DOCS_SECURITY_HEADERS,
+    },
+  });
+}

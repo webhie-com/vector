@@ -1,16 +1,11 @@
-import { readFileSync } from 'node:fs';
 import type { OpenAPIAuthOptions, OpenAPIOptions } from '../types';
 import { resolveDevelopmentMode } from '../utils/environment';
 import { logger } from '../utils/logger';
 import { escapeRegex } from '../utils/path';
 import {
-  assetPath,
-  DOCS_ASSET_CACHE_CONTROL,
-  DOCS_ASSET_ERROR_CACHE_CONTROL,
+  buildDocsAssetResponse,
   DOCS_HTML_CACHE_CONTROL,
   DOCS_SECURITY_HEADERS,
-  MANIFEST_HASH_PLACEHOLDER,
-  OPENAPI_ASSET_HASH,
   OPENAPI_DOC_ASSETS,
   OPENAPI_JSON_CACHE_CONTROL,
   OPENAPI_VERSIONED_ASSET_BASE,
@@ -46,13 +41,23 @@ export interface OpenAPIRouteSource {
   getRouteTable(): Record<string, unknown>;
 }
 
-interface OpenAPIDocsHtmlCacheEntry {
-  html: string;
-  gzip: Uint8Array;
-  etag: string;
-}
+type CacheResponseOptions = { contentType: string; cacheControl: string; docsSecurityHeaders: boolean; vary: boolean };
 
-interface OpenAPIJsonCacheEntry {
+const SPEC_JSON_RESPONSE: CacheResponseOptions = {
+  contentType: 'application/json; charset=utf-8',
+  cacheControl: OPENAPI_JSON_CACHE_CONTROL,
+  docsSecurityHeaders: false,
+  vary: false,
+};
+const DOCS_SPEC_JSON_RESPONSE: CacheResponseOptions = { ...SPEC_JSON_RESPONSE, docsSecurityHeaders: true };
+const DOCS_HTML_RESPONSE: CacheResponseOptions = {
+  contentType: 'text/html; charset=utf-8',
+  cacheControl: DOCS_HTML_CACHE_CONTROL,
+  docsSecurityHeaders: true,
+  vary: true,
+};
+
+interface OpenAPICacheEntry {
   body: string;
   gzip: Uint8Array;
   etag: string;
@@ -61,14 +66,9 @@ interface OpenAPIJsonCacheEntry {
 function wildcardPatternToRegex(pattern: string): RegExp {
   let regexSource = '^';
   for (const char of pattern) {
-    if (char === '*') {
-      regexSource += '.*';
-      continue;
-    }
-    regexSource += escapeRegex(char);
+    regexSource += char === '*' ? '.*' : escapeRegex(char);
   }
-  regexSource += '$';
-  return new RegExp(regexSource);
+  return new RegExp(`${regexSource}$`);
 }
 
 function matchesExposePath(path: string, exposePathPattern: string): boolean {
@@ -88,9 +88,9 @@ export class OpenAPIEndpoints {
   private routeSource: OpenAPIRouteSource;
   private development: boolean | undefined;
   private openapiDocCache: Record<string, unknown> | null = null;
-  private openapiJsonCache: OpenAPIJsonCacheEntry | null = null;
-  private openapiDocsJsonCache: OpenAPIJsonCacheEntry | null = null;
-  private openapiDocsHtmlCache: OpenAPIDocsHtmlCacheEntry | null = null;
+  private openapiJsonCache: OpenAPICacheEntry | null = null;
+  private openapiDocsJsonCache: OpenAPICacheEntry | null = null;
+  private openapiDocsHtmlCache: OpenAPICacheEntry | null = null;
   private openapiWarningsLogged = false;
   private openapiMissingAssetLogged = new Set<string>();
 
@@ -110,18 +110,9 @@ export class OpenAPIEndpoints {
   ): NormalizedOpenAPIConfig {
     const defaultEnabled = resolveDevelopmentMode(development);
 
-    if (openapi === false) {
+    if (openapi === false || openapi === true) {
       return {
-        enabled: false,
-        path: '/openapi.json',
-        target: 'openapi-3.0',
-        docs: { enabled: false, path: '/docs' },
-      };
-    }
-
-    if (openapi === true) {
-      return {
-        enabled: true,
+        enabled: openapi === true,
         path: '/openapi.json',
         target: 'openapi-3.0',
         docs: { enabled: false, path: '/docs' },
@@ -162,13 +153,6 @@ export class OpenAPIEndpoints {
     return `${this.config.docs.path}/openapi.json`;
   }
 
-  private isDocsReservedPath(path: string): boolean {
-    return (
-      path === this.config.path ||
-      (this.config.docs.enabled && (path === this.config.docs.path || path === this.getOpenAPIDocsSpecPath()))
-    );
-  }
-
   private shouldLogOpenAPIConversionWarnings(): boolean {
     if (!resolveDevelopmentMode(this.development)) {
       return false;
@@ -183,7 +167,10 @@ export class OpenAPIEndpoints {
       return this.openapiDocCache;
     }
 
-    const routes = this.routeSource.getRouteDefinitions().filter((route) => !this.isDocsReservedPath(route.path));
+    const isReserved = (path: string) =>
+      path === this.config.path ||
+      (this.config.docs.enabled && (path === this.config.docs.path || path === this.getOpenAPIDocsSpecPath()));
+    const routes = this.routeSource.getRouteDefinitions().filter((route) => !isReserved(route.path));
 
     const result = generateOpenAPIDocument(routes as any, {
       target: this.config.target,
@@ -230,7 +217,7 @@ export class OpenAPIEndpoints {
     };
   }
 
-  private getOpenAPIDocsHtmlCacheEntry(): OpenAPIDocsHtmlCacheEntry {
+  private getOpenAPIDocsHtmlCacheEntry(): OpenAPICacheEntry {
     if (this.openapiDocsHtmlCache) {
       return this.openapiDocsHtmlCache;
     }
@@ -251,42 +238,26 @@ export class OpenAPIEndpoints {
       webManifestUrl: `${OPENAPI_VERSIONED_ASSET_BASE}/favicon/site.webmanifest`,
     };
 
-    const html = renderOpenAPIDocsHtml({
-      title,
-      openapiPath: this.config.path,
-      assets,
-    });
-    const gzip = Bun.gzipSync(html);
-    const etag = `"${Bun.hash(html).toString(16)}"`;
+    const html = renderOpenAPIDocsHtml({ title, openapiPath: this.config.path, assets });
 
-    this.openapiDocsHtmlCache = { html, gzip, etag };
+    this.openapiDocsHtmlCache = serializeCacheEntry(html);
     return this.openapiDocsHtmlCache;
   }
 
-  private getOpenAPIJsonCacheEntry(): OpenAPIJsonCacheEntry {
-    if (this.openapiJsonCache) {
-      return this.openapiJsonCache;
+  private getOpenAPIJsonCacheEntry(isDocs: boolean): OpenAPICacheEntry {
+    const cached = isDocs ? this.openapiDocsJsonCache : this.openapiJsonCache;
+    if (cached) {
+      return cached;
     }
-
-    const body = JSON.stringify(this.getOpenAPIDocument());
-    const gzip = Bun.gzipSync(body);
-    const etag = `"${Bun.hash(body).toString(16)}"`;
-
-    this.openapiJsonCache = { body, gzip, etag };
-    return this.openapiJsonCache;
-  }
-
-  private getOpenAPIDocsJsonCacheEntry(): OpenAPIJsonCacheEntry {
-    if (this.openapiDocsJsonCache) {
-      return this.openapiDocsJsonCache;
+    const entry = serializeCacheEntry(
+      JSON.stringify(isDocs ? this.getOpenAPIDocumentForDocs() : this.getOpenAPIDocument())
+    );
+    if (isDocs) {
+      this.openapiDocsJsonCache = entry;
+    } else {
+      this.openapiJsonCache = entry;
     }
-
-    const body = JSON.stringify(this.getOpenAPIDocumentForDocs());
-    const gzip = Bun.gzipSync(body);
-    const etag = `"${Bun.hash(body).toString(16)}"`;
-
-    this.openapiDocsJsonCache = { body, gzip, etag };
-    return this.openapiDocsJsonCache;
+    return entry;
   }
 
   invalidateOpenAPICaches(): void {
@@ -295,7 +266,6 @@ export class OpenAPIEndpoints {
     this.openapiDocsJsonCache = null;
     this.openapiDocsHtmlCache = null;
   }
-
   /** Server `stop()` state reset: drop caches and allow conversion warnings once more. */
   reset(): void {
     this.invalidateOpenAPICaches();
@@ -307,46 +277,46 @@ export class OpenAPIEndpoints {
     return Boolean(acceptEncoding && /\bgzip\b/i.test(acceptEncoding));
   }
 
-  private serveOpenAPIJsonCacheEntry(
-    entry: OpenAPIJsonCacheEntry,
+  private serveCacheEntry(
+    entry: OpenAPICacheEntry,
     request: Request,
     isHead: boolean,
-    withDocsSecurityHeaders: boolean
+    options: CacheResponseOptions
   ): Response {
     const { body, gzip, etag } = entry;
-    const docsSecurityHeaders = withDocsSecurityHeaders ? DOCS_SECURITY_HEADERS : {};
-
+    const docsSecurityHeaders = options.docsSecurityHeaders ? DOCS_SECURITY_HEADERS : {};
+    const varyHeader = options.vary ? { vary: 'accept-encoding' } : {};
     if (request.headers.get('if-none-match') === etag) {
       return new Response(null, {
         status: 304,
         headers: {
           etag,
-          'cache-control': OPENAPI_JSON_CACHE_CONTROL,
+          'cache-control': options.cacheControl,
+          ...varyHeader,
           ...docsSecurityHeaders,
         },
       });
     }
-
     if (this.requestAcceptsGzip(request)) {
       return new Response(isHead ? null : gzip, {
         status: 200,
         headers: {
-          'content-type': 'application/json; charset=utf-8',
+          'content-type': options.contentType,
           'content-encoding': 'gzip',
           etag,
-          'cache-control': OPENAPI_JSON_CACHE_CONTROL,
+          'cache-control': options.cacheControl,
           vary: 'accept-encoding',
           ...docsSecurityHeaders,
         },
       });
     }
-
     return new Response(isHead ? null : body, {
       status: 200,
       headers: {
-        'content-type': 'application/json; charset=utf-8',
+        'content-type': options.contentType,
         etag,
-        'cache-control': OPENAPI_JSON_CACHE_CONTROL,
+        'cache-control': options.cacheControl,
+        ...varyHeader,
         ...docsSecurityHeaders,
       },
     });
@@ -357,7 +327,6 @@ export class OpenAPIEndpoints {
     if (!this.config.enabled) {
       return reserved;
     }
-
     reserved.add(this.config.path);
     if (this.config.docs.enabled) {
       reserved.add(this.config.docs.path);
@@ -391,9 +360,7 @@ export class OpenAPIEndpoints {
   }
 
   formatReservedOpenAPIPathConflictMessage(conflicts: string[]): string {
-    return `OpenAPI reserved path conflict: ${conflicts.join(
-      ', '
-    )}. Change your route path(s) or reconfigure openapi.path/docs.path.`;
+    return `OpenAPI reserved path conflict: ${conflicts.join(', ')}. Change your route path(s) or reconfigure openapi.path/docs.path.`;
   }
 
   validateReservedOpenAPIPaths(): void {
@@ -402,7 +369,6 @@ export class OpenAPIEndpoints {
       throw new Error(this.formatReservedOpenAPIPathConflictMessage(conflicts));
     }
   }
-
   tryHandleOpenAPIRequest(request: Request): Response | null {
     if (!this.config.enabled || (request.method !== 'GET' && request.method !== 'HEAD')) {
       return null;
@@ -411,7 +377,7 @@ export class OpenAPIEndpoints {
     const isHead = request.method === 'HEAD';
     const pathname = new URL(request.url).pathname;
     if (pathname === this.config.path) {
-      return this.serveOpenAPIJsonCacheEntry(this.getOpenAPIJsonCacheEntry(), request, isHead, false);
+      return this.serveCacheEntry(this.getOpenAPIJsonCacheEntry(false), request, isHead, SPEC_JSON_RESPONSE);
     }
 
     if (!this.config.docs.enabled) {
@@ -419,108 +385,23 @@ export class OpenAPIEndpoints {
     }
 
     if (pathname === this.config.docs.path) {
-      const { html, gzip, etag } = this.getOpenAPIDocsHtmlCacheEntry();
-      if (request.headers.get('if-none-match') === etag) {
-        return new Response(null, {
-          status: 304,
-          headers: {
-            etag,
-            'cache-control': DOCS_HTML_CACHE_CONTROL,
-            vary: 'accept-encoding',
-            ...DOCS_SECURITY_HEADERS,
-          },
-        });
-      }
-
-      if (this.requestAcceptsGzip(request)) {
-        return new Response(isHead ? null : gzip, {
-          status: 200,
-          headers: {
-            'content-type': 'text/html; charset=utf-8',
-            'content-encoding': 'gzip',
-            etag,
-            'cache-control': DOCS_HTML_CACHE_CONTROL,
-            vary: 'accept-encoding',
-            ...DOCS_SECURITY_HEADERS,
-          },
-        });
-      }
-
-      return new Response(isHead ? null : html, {
-        status: 200,
-        headers: {
-          'content-type': 'text/html; charset=utf-8',
-          etag,
-          'cache-control': DOCS_HTML_CACHE_CONTROL,
-          vary: 'accept-encoding',
-          ...DOCS_SECURITY_HEADERS,
-        },
-      });
+      return this.serveCacheEntry(this.getOpenAPIDocsHtmlCacheEntry(), request, isHead, DOCS_HTML_RESPONSE);
     }
 
     // Internal docs-only JSON endpoint: the page fetches the docs-filtered
     // document instead of the server inlining it into the HTML (OAPI-09).
     if (pathname === this.getOpenAPIDocsSpecPath()) {
-      return this.serveOpenAPIJsonCacheEntry(this.getOpenAPIDocsJsonCacheEntry(), request, isHead, true);
+      return this.serveCacheEntry(this.getOpenAPIJsonCacheEntry(true), request, isHead, DOCS_SPEC_JSON_RESPONSE);
     }
 
-    const asset = OPENAPI_DOC_ASSETS.find((entry) => pathname === entry.path || pathname === entry.unversionedPath);
-    if (!asset && pathname.startsWith(`${OPENAPI_VERSIONED_ASSET_BASE}/`)) {
-      // Unknown files inside the content-hashed namespace never existed.
-      return new Response(isHead ? null : 'OpenAPI docs asset not found.', {
-        status: 404,
-        headers: {
-          'content-type': 'text/plain; charset=utf-8',
-          'cache-control': DOCS_ASSET_ERROR_CACHE_CONTROL,
-          ...DOCS_SECURITY_HEADERS,
-        },
-      });
-    }
-
-    if (asset) {
-      if (!asset.file) {
-        if (!this.openapiMissingAssetLogged.has(asset.filename)) {
-          this.openapiMissingAssetLogged.add(asset.filename);
-          logger.warn(`[OpenAPI] Missing docs runtime asset "${asset.filename}".`);
-        }
-
-        // Every fallback/missing-asset response is `no-store` (OAPI-10).
-        return new Response(isHead ? null : `OpenAPI docs runtime asset missing: ${asset.filename}`, {
-          status: 404,
-          headers: {
-            'content-type': 'text/plain; charset=utf-8',
-            'cache-control': DOCS_ASSET_ERROR_CACHE_CONTROL,
-            ...DOCS_SECURITY_HEADERS,
-          },
-        });
-      }
-
-      const isVersioned = pathname === asset.path;
-      const cacheControl = isVersioned ? DOCS_ASSET_CACHE_CONTROL : DOCS_HTML_CACHE_CONTROL;
-
-      if (asset.isManifest) {
-        // The web manifest embeds icon URLs under the content-hashed prefix.
-        const manifestText = typeof asset.file === 'string' ? asset.file : readFileSync(assetPath(asset.file), 'utf8');
-        return new Response(isHead ? null : manifestText.split(MANIFEST_HASH_PLACEHOLDER).join(OPENAPI_ASSET_HASH), {
-          status: 200,
-          headers: {
-            'content-type': asset.contentType,
-            'cache-control': cacheControl,
-            ...DOCS_SECURITY_HEADERS,
-          },
-        });
-      }
-
-      return new Response(isHead ? null : asset.file, {
-        status: 200,
-        headers: {
-          'content-type': asset.contentType,
-          'cache-control': cacheControl,
-          ...DOCS_SECURITY_HEADERS,
-        },
-      });
-    }
-
-    return null;
+    return buildDocsAssetResponse(pathname, isHead, this.openapiMissingAssetLogged);
   }
+}
+
+function serializeCacheEntry(body: string): OpenAPICacheEntry {
+  return {
+    body,
+    gzip: Bun.gzipSync(body),
+    etag: `"${Bun.hash(body).toString(16)}"`,
+  };
 }

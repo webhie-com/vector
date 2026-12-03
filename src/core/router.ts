@@ -58,7 +58,6 @@ export class VectorRouter<TTypes extends VectorTypes = DefaultVectorTypes> {
   get routeMatchers(): { path: string; regex: RegExp; specificity: number }[] {
     return this.routeTable.routeMatchers;
   }
-
   constructor(
     middlewareManager: MiddlewareManager<TTypes>,
     authManager: AuthManager<TTypes>,
@@ -71,7 +70,7 @@ export class VectorRouter<TTypes extends VectorTypes = DefaultVectorTypes> {
       cacheManager,
       getCorsState: () => this.corsState,
       getCheckpointGateway: () => this.checkpointGateway,
-      isDevelopmentMode: () => this.isDevelopmentMode(),
+      isDevelopmentMode: () => resolveDevelopmentMode(this.developmentMode),
       getDevelopmentMode: () => this.developmentMode,
       routeCacheDeps: this.routeCacheDeps,
     };
@@ -288,10 +287,6 @@ export class VectorRouter<TTypes extends VectorTypes = DefaultVectorTypes> {
       request,
       this.corsState
     );
-  }
-
-  private isDevelopmentMode(): boolean {
-    return resolveDevelopmentMode(this.developmentMode);
   }
 
   private get corsState(): CorsRuntimeState {
