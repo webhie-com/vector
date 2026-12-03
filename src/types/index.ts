@@ -202,6 +202,8 @@ export interface VectorConfig<TTypes extends VectorTypes = DefaultVectorTypes> {
   routesDir?: string;
   routeExcludePatterns?: string[];
   autoDiscover?: boolean;
+  // Fail startup when a route file throws at import; default: !resolveDevelopmentMode(development)
+  strictRouteLoading?: boolean;
   idleTimeout?: number;
   maxRequestBodySize?: number; // bytes; framework default 10 MB, 0/Infinity → Bun's default
   defaults?: VectorDefaults;
@@ -244,6 +246,8 @@ export interface VectorConfigSchema<TTypes extends VectorTypes = DefaultVectorTy
   development?: boolean;
   routesDir?: string;
   routeExcludePatterns?: string[];
+  // Fail startup when a route file throws at import; default: !resolveDevelopmentMode(development)
+  strictRouteLoading?: boolean;
   idleTimeout?: number;
   maxRequestBodySize?: number; // bytes; framework default 10 MB, 0/Infinity → Bun's default
   defaults?: VectorDefaults;

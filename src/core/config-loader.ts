@@ -65,6 +65,7 @@ export class ConfigLoader<TTypes extends VectorTypes = DefaultVectorTypes> {
       config.development = this.config.development;
       config.routesDir = this.config.routesDir || './routes';
       config.routeExcludePatterns = this.config.routeExcludePatterns;
+      config.strictRouteLoading = this.config.strictRouteLoading;
       config.idleTimeout = this.config.idleTimeout;
       config.maxRequestBodySize = this.config.maxRequestBodySize;
       config.defaults = this.config.defaults;

@@ -8,6 +8,7 @@ import { VectorServer } from '../src/core/server';
 import { getVectorInstance, Vector } from '../src/core/vector';
 import { MiddlewareManager } from '../src/middleware/manager';
 import { startVector } from '../src/start-vector';
+import { setLogSink } from '../src/utils/logger';
 
 const tempFiles: string[] = [];
 
@@ -262,6 +263,67 @@ describe('startVector', () => {
     }
   });
 
+  it('rejects startup when a route file throws at import (strict default outside development)', async () => {
+    const tempPath = join(process.cwd(), `.tmp.vector.start.broken-strict.${Date.now()}.mjs`);
+    tempFiles.push(tempPath);
+
+    await Bun.write(
+      tempPath,
+      `
+      export default {
+        port: 3000,
+        development: false,
+        routesDir: './tests/fixtures/routes-broken',
+      };
+    `
+    );
+
+    await expect(startVector({ configPath: tempPath })).rejects.toThrow(
+      /tests[/\\]+fixtures[/\\]+routes-broken[/\\]+broken\.ts/
+    );
+  });
+
+  it('logs and continues when a route file throws at import in development', async () => {
+    const tempPath = join(process.cwd(), `.tmp.vector.start.broken-dev.${Date.now()}.mjs`);
+    tempFiles.push(tempPath);
+
+    await Bun.write(
+      tempPath,
+      `
+      export default {
+        port: 3000,
+        development: true,
+        routesDir: './tests/fixtures/routes-broken',
+      };
+    `
+    );
+
+    const errors: string[] = [];
+    const previousLevel = process.env.VECTOR_LOG_LEVEL;
+    process.env.VECTOR_LOG_LEVEL = 'error';
+    setLogSink({
+      debug: () => {},
+      info: () => {},
+      warn: () => {},
+      error: (message) => {
+        errors.push(message);
+      },
+    });
+
+    try {
+      const app = await startVector({ configPath: tempPath });
+      expect(app.server.port).toBe(3000);
+      expect(errors.some((message) => message.includes('broken.ts'))).toBe(true);
+      app.stop();
+    } finally {
+      setLogSink(null);
+      if (previousLevel === undefined) {
+        delete process.env.VECTOR_LOG_LEVEL;
+      } else {
+        process.env.VECTOR_LOG_LEVEL = previousLevel;
+      }
+    }
+  });
 });
 
 describe('VectorServer port binding', () => {
