@@ -6,20 +6,17 @@ import { createClient, withRetry } from './utils/http-client';
 describe('E2E Tests', () => {
   let server: Server<any> | null = null;
   let client: ReturnType<typeof createClient>;
-  let port = 0;
 
   beforeAll(async () => {
-    port = 3001 + Math.floor(Math.random() * 2000);
-    const baseUrl = `http://localhost:${port}`;
-
-    // Start test server
+    // Start test server on an ephemeral port to avoid colliding with other
+    // suites or the fixed benchmark ports.
     server = await testServer.serve({
-      port,
-      hostname: '0.0.0.0',
+      port: 0,
+      hostname: '127.0.0.1',
       development: false,
     });
 
-    client = createClient(baseUrl);
+    client = createClient(`http://127.0.0.1:${server.port}`);
 
     // Wait for server to be ready
     await withRetry(

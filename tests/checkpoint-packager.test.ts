@@ -2,8 +2,9 @@ import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
 import { existsSync, promises as fs, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { CheckpointPackager } from '../src/checkpoint/artifacts/packager';
+import { withTempDir } from './helpers/tmp';
 
-const TEST_STORAGE_DIR = join(process.cwd(), '.vector/test-packager');
+const TEST_STORAGE_DIR = await withTempDir('vec-test-packager-');
 
 async function cleanup() {
   if (existsSync(TEST_STORAGE_DIR)) {

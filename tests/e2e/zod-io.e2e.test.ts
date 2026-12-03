@@ -6,7 +6,6 @@ import { createClient, withRetry } from './utils/http-client';
 describe('E2E Zod + IO Workflows', () => {
   let server: Server<any> | null = null;
   let client: ReturnType<typeof createClient>;
-  let port = 0;
 
   const baseBody = {
     customerId: 'customer_001',
@@ -18,14 +17,15 @@ describe('E2E Zod + IO Workflows', () => {
   };
 
   beforeAll(async () => {
-    port = 3100 + Math.floor(Math.random() * 2000);
-    client = createClient(`http://localhost:${port}`);
-
+    // Start test server on an ephemeral port to avoid colliding with other
+    // suites or the fixed benchmark ports.
     server = await testServer.serve({
-      port,
-      hostname: '0.0.0.0',
+      port: 0,
+      hostname: '127.0.0.1',
       development: false,
     });
+
+    client = createClient(`http://127.0.0.1:${server.port}`);
 
     await withRetry(
       async () => {

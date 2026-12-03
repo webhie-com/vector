@@ -1,6 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
 import { existsSync, promises as fs } from 'node:fs';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import { sha256Hex } from '../src/checkpoint/artifacts/hasher';
 import { CheckpointManager } from '../src/checkpoint/manager';
 import { CheckpointProcessManager } from '../src/checkpoint/process-manager';
@@ -9,9 +9,11 @@ import {
   CheckpointResolver,
   CheckpointUnknownVersionError,
 } from '../src/checkpoint/resolver';
+import { resolveCheckpointSocketPath } from '../src/checkpoint/socket-path';
 import type { CheckpointManifest } from '../src/checkpoint/types';
+import { withTempDir } from './helpers/tmp';
 
-const TEST_STORAGE_DIR = join(process.cwd(), '.vector/test-resolver');
+const TEST_STORAGE_DIR = await withTempDir('vec-test-resolver-');
 
 async function cleanup() {
   if (existsSync(TEST_STORAGE_DIR)) {
@@ -98,7 +100,7 @@ describe('CheckpointResolver', () => {
     );
 
     expect(result).not.toBeNull();
-    expect(result!.socketPath).toContain('1.0.0/run-');
+    expect(dirname(result!.socketPath)).toBe(dirname(resolveCheckpointSocketPath(TEST_STORAGE_DIR, '1.0.0')));
     expect(result!.secret).toHaveLength(64);
     expect(processManager.isRunning('1.0.0')).toBe(true);
   });
@@ -184,8 +186,8 @@ describe('CheckpointResolver', () => {
       })
     );
 
-    expect(first!.socketPath).toContain('1.0.0/run-');
-    expect(second!.socketPath).toContain('2.0.0/run-');
+    expect(dirname(first!.socketPath)).toBe(dirname(resolveCheckpointSocketPath(TEST_STORAGE_DIR, '1.0.0')));
+    expect(dirname(second!.socketPath)).toBe(dirname(resolveCheckpointSocketPath(TEST_STORAGE_DIR, '2.0.0')));
     expect(processManager.getRunningVersions()).toHaveLength(2);
   });
 });

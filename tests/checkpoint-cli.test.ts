@@ -4,8 +4,9 @@ import { join, resolve } from 'node:path';
 import { sha256Hex } from '../src/checkpoint/artifacts/hasher';
 import { CheckpointManager } from '../src/checkpoint/manager';
 import { CheckpointProcessManager } from '../src/checkpoint/process-manager';
+import { withTempDir } from './helpers/tmp';
 
-const TEST_STORAGE_DIR = join(process.cwd(), '.vector/test-cli-checkpoints');
+const TEST_STORAGE_DIR = await withTempDir('vec-test-cli-checkpoints-');
 const FAKE_BUNDLE_HASH = sha256Hex(new TextEncoder().encode('// bundle'));
 
 async function cleanup() {
@@ -199,8 +200,8 @@ describe('Checkpoint CLI (via CheckpointManager)', () => {
   });
 });
 
-describe('Checkpoint CLI (real process)', () => {
-  const CLI_STORAGE_DIR = join(process.cwd(), '.vector/test-cli-activate');
+describe('Checkpoint CLI (real process)', async () => {
+  const CLI_STORAGE_DIR = await withTempDir('vec-test-cli-activate-');
 
   async function runCli(args: string[]): Promise<{ exitCode: number; stdout: string; stderr: string }> {
     const proc = Bun.spawn([process.execPath, 'src/cli/index.ts', 'checkpoint', ...args], {

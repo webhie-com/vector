@@ -1,26 +1,22 @@
-import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, it, spyOn } from 'bun:test';
 import { VectorServer } from '../src/core/server';
 import { getVectorInstance, Vector } from '../src/core/vector';
 
 describe('shutdown hook', () => {
-  let originalStart: typeof VectorServer.prototype.start;
+  let startSpy: ReturnType<typeof spyOn<typeof VectorServer.prototype, 'start'>>;
 
   beforeEach(() => {
     Vector.resetInstance();
-    originalStart = VectorServer.prototype.start;
+    startSpy = spyOn(VectorServer.prototype, 'start').mockImplementation(async () => ({ port: 3000 }) as any);
   });
 
   afterEach(() => {
-    (VectorServer.prototype as any).start = originalStart;
+    startSpy.mockRestore();
     Vector.resetInstance();
   });
 
   it('runs shutdown after stop', async () => {
     let shutdownCalled = false;
-
-    (VectorServer.prototype as any).start = async function () {
-      return { port: 3000 } as any;
-    };
 
     const vector = getVectorInstance();
     await vector.startServer({
@@ -37,10 +33,6 @@ describe('shutdown hook', () => {
   });
 
   it('resolves when no shutdown hook is configured', async () => {
-    (VectorServer.prototype as any).start = async function () {
-      return { port: 3000 } as any;
-    };
-
     const vector = getVectorInstance();
     await vector.startServer({
       autoDiscover: false,
@@ -51,10 +43,6 @@ describe('shutdown hook', () => {
   });
 
   it('propagates shutdown hook failures', async () => {
-    (VectorServer.prototype as any).start = async function () {
-      return { port: 3000 } as any;
-    };
-
     const vector = getVectorInstance();
     await vector.startServer({
       autoDiscover: false,

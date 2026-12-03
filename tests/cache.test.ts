@@ -1,4 +1,4 @@
-import { beforeEach, describe, expect, it } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, it, setSystemTime } from 'bun:test';
 import { UncacheableResult } from '../src/cache/envelope';
 import { CacheManager } from '../src/cache/manager';
 import { setLogSink } from '../src/utils/logger';
@@ -8,6 +8,10 @@ describe('CacheManager', () => {
 
   beforeEach(() => {
     cacheManager = new CacheManager();
+  });
+
+  afterEach(() => {
+    setSystemTime();
   });
 
   describe('Memory Cache Operations', () => {
@@ -43,16 +47,15 @@ describe('CacheManager', () => {
       const key = 'ttl-test';
       const value = { data: 'expires' };
 
-      // Set with very short TTL (0.1 seconds)
+      // Deterministic clock: set with a 100 ms TTL, then move the clock past it.
+      setSystemTime(new Date('2024-01-01T00:00:00.000Z'));
       await cacheManager.set(key, value, 0.1);
 
       // Should exist immediately
       expect(cacheManager.has(key)).toBe(true);
 
-      // Wait for expiration — use a generous margin so this is reliable under CI load
-      await new Promise((resolve) => setTimeout(resolve, 500));
-
-      // Should be expired
+      // Advance past the 100 ms expiry — no wall-clock wait needed
+      setSystemTime(new Date('2024-01-01T00:00:00.101Z'));
       expect(cacheManager.has(key)).toBe(false);
     });
 

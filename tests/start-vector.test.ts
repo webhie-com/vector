@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, it, spyOn } from 'bun:test';
 import { rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { AuthManager } from '../src/auth/protected';
@@ -9,25 +9,26 @@ import { getVectorInstance, Vector } from '../src/core/vector';
 import { MiddlewareManager } from '../src/middleware/manager';
 import { startVector } from '../src/start-vector';
 import { setLogSink } from '../src/utils/logger';
+import { withTempDir } from './helpers/tmp';
 
+const tempDir = await withTempDir('vec-start-');
 const tempFiles: string[] = [];
 
 describe('startVector', () => {
-  let originalStart: typeof VectorServer.prototype.start;
+  let startSpy: ReturnType<typeof spyOn<typeof VectorServer.prototype, 'start'>>;
 
   beforeEach(() => {
     Vector.resetInstance();
-    originalStart = VectorServer.prototype.start;
-    (VectorServer.prototype as any).start = async function () {
-      return {
-        port: (this as any).config?.port ?? 3000,
-        hostname: (this as any).config?.hostname ?? 'localhost',
-      } as any;
-    };
+    startSpy = spyOn(VectorServer.prototype, 'start').mockImplementation(function (this: any) {
+      return Promise.resolve({
+        port: this?.config?.port ?? 3000,
+        hostname: this?.config?.hostname ?? 'localhost',
+      } as any);
+    });
   });
 
   afterEach(() => {
-    (VectorServer.prototype as any).start = originalStart;
+    startSpy.mockRestore();
     Vector.resetInstance();
     for (const file of tempFiles.splice(0)) {
       try {
@@ -39,7 +40,7 @@ describe('startVector', () => {
   });
 
   it('loads handlers from config and returns lifecycle helpers', async () => {
-    const tempPath = join(process.cwd(), `.tmp.vector.start.config.${Date.now()}.mjs`);
+    const tempPath = join(tempDir, `config.${Date.now()}.mjs`);
     tempFiles.push(tempPath);
 
     await Bun.write(
@@ -69,7 +70,7 @@ describe('startVector', () => {
   });
 
   it('supports config mutation context and override precedence', async () => {
-    const tempPath = join(process.cwd(), `.tmp.vector.start.override.${Date.now()}.mjs`);
+    const tempPath = join(tempDir, `override.${Date.now()}.mjs`);
     tempFiles.push(tempPath);
 
     await Bun.write(
@@ -101,8 +102,8 @@ describe('startVector', () => {
   });
 
   it('allows explicitly clearing handlers', async () => {
-    const withHandlersPath = join(process.cwd(), `.tmp.vector.start.with.handlers.${Date.now()}.mjs`);
-    const withoutHandlersPath = join(process.cwd(), `.tmp.vector.start.without.handlers.${Date.now()}.mjs`);
+    const withHandlersPath = join(tempDir, `with.handlers.${Date.now()}.mjs`);
+    const withoutHandlersPath = join(tempDir, `without.handlers.${Date.now()}.mjs`);
     tempFiles.push(withHandlersPath, withoutHandlersPath);
 
     await Bun.write(
@@ -144,7 +145,7 @@ describe('startVector', () => {
   });
 
   it('preserves idleTimeout when explicitly set to 0', async () => {
-    const tempPath = join(process.cwd(), `.tmp.vector.start.idle-timeout.${Date.now()}.mjs`);
+    const tempPath = join(tempDir, `idle-timeout.${Date.now()}.mjs`);
     tempFiles.push(tempPath);
 
     await Bun.write(
@@ -162,7 +163,7 @@ describe('startVector', () => {
   });
 
   it('does not enable checkpoint gateway when checkpoint.enabled is false', async () => {
-    const tempPath = join(process.cwd(), `.tmp.vector.start.checkpoint-disabled.${Date.now()}.mjs`);
+    const tempPath = join(tempDir, `checkpoint-disabled.${Date.now()}.mjs`);
     tempFiles.push(tempPath);
 
     await Bun.write(
@@ -177,23 +178,19 @@ describe('startVector', () => {
     `
     );
 
-    const originalEnableCheckpointGateway = (Vector.prototype as any).enableCheckpointGateway;
-    let enableCalls = 0;
-    (Vector.prototype as any).enableCheckpointGateway = async function () {
-      enableCalls += 1;
-    };
+    const enableSpy = spyOn(Vector.prototype as any, 'enableCheckpointGateway').mockImplementation(async () => {});
 
     try {
       const app = await startVector({ configPath: tempPath, autoDiscover: false });
-      expect(enableCalls).toBe(0);
+      expect(enableSpy).not.toHaveBeenCalled();
       app.stop();
     } finally {
-      (Vector.prototype as any).enableCheckpointGateway = originalEnableCheckpointGateway;
+      enableSpy.mockRestore();
     }
   });
 
   it('throws at startup when an auth route exists without an auth handler', async () => {
-    const tempPath = join(process.cwd(), `.tmp.vector.start.auth-missing.${Date.now()}.mjs`);
+    const tempPath = join(tempDir, `auth-missing.${Date.now()}.mjs`);
     tempFiles.push(tempPath);
 
     await Bun.write(
@@ -214,7 +211,7 @@ describe('startVector', () => {
   });
 
   it('starts when an auth route has a configured auth handler', async () => {
-    const tempPath = join(process.cwd(), `.tmp.vector.start.auth-configured.${Date.now()}.mjs`);
+    const tempPath = join(tempDir, `auth-configured.${Date.now()}.mjs`);
     tempFiles.push(tempPath);
 
     await Bun.write(
@@ -235,7 +232,7 @@ describe('startVector', () => {
   });
 
   it('enables checkpoint gateway when checkpoint.enabled is true', async () => {
-    const tempPath = join(process.cwd(), `.tmp.vector.start.checkpoint-enabled.${Date.now()}.mjs`);
+    const tempPath = join(tempDir, `checkpoint-enabled.${Date.now()}.mjs`);
     tempFiles.push(tempPath);
 
     await Bun.write(
@@ -250,23 +247,19 @@ describe('startVector', () => {
     `
     );
 
-    const originalEnableCheckpointGateway = (Vector.prototype as any).enableCheckpointGateway;
-    let enableCalls = 0;
-    (Vector.prototype as any).enableCheckpointGateway = async function () {
-      enableCalls += 1;
-    };
+    const enableSpy = spyOn(Vector.prototype as any, 'enableCheckpointGateway').mockImplementation(async () => {});
 
     try {
       const app = await startVector({ configPath: tempPath, autoDiscover: false });
-      expect(enableCalls).toBe(1);
+      expect(enableSpy).toHaveBeenCalledTimes(1);
       app.stop();
     } finally {
-      (Vector.prototype as any).enableCheckpointGateway = originalEnableCheckpointGateway;
+      enableSpy.mockRestore();
     }
   });
 
   it('rejects startup when a route file throws at import (strict default outside development)', async () => {
-    const tempPath = join(process.cwd(), `.tmp.vector.start.broken-strict.${Date.now()}.mjs`);
+    const tempPath = join(tempDir, `broken-strict.${Date.now()}.mjs`);
     tempFiles.push(tempPath);
 
     await Bun.write(
@@ -286,7 +279,7 @@ describe('startVector', () => {
   });
 
   it('logs and continues when a route file throws at import in development', async () => {
-    const tempPath = join(process.cwd(), `.tmp.vector.start.broken-dev.${Date.now()}.mjs`);
+    const tempPath = join(tempDir, `broken-dev.${Date.now()}.mjs`);
     tempFiles.push(tempPath);
 
     await Bun.write(

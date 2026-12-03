@@ -6,6 +6,11 @@ function serializeCookie(cookie: ResponseCookie): string {
   return response.headers.getSetCookie()[0] as string;
 }
 
+// `bun test --rerun-each` re-evaluates this module per run, so the run count
+// lives on globalThis (stable within the process) to pair with the src-level
+// warn-once flag: only the first run may observe the warning.
+const cookieGlobals = globalThis as { __vectorSameSiteNoneRuns?: number };
+
 describe('serializeCookie (via createResponse)', () => {
   it('serializes valid cookies with all attributes', () => {
     const cookie = serializeCookie({
@@ -66,6 +71,7 @@ describe('serializeCookie (via createResponse)', () => {
   });
 
   it('adds Secure and warns once for SameSite=None without secure', () => {
+    cookieGlobals.__vectorSameSiteNoneRuns = (cookieGlobals.__vectorSameSiteNoneRuns ?? 0) + 1;
     const warn = spyOn(console, 'warn').mockImplementation(() => {});
     try {
       const first = serializeCookie({ name: 'a', value: 'x', sameSite: 'None' });
@@ -76,9 +82,13 @@ describe('serializeCookie (via createResponse)', () => {
       expect(second).toContain('SameSite=None');
       expect(second).toContain('Secure');
 
+      // The module-level warn-once flag can only fire on the first call in the
+      // process; under `bun test --rerun-each` later runs must see no extra warning.
       const noneWarnings = warn.mock.calls.filter((args) => String(args[0]).includes('SameSite=None'));
-      expect(noneWarnings).toHaveLength(1);
-      expect(String(noneWarnings[0]![0])).toContain('"a"');
+      expect(noneWarnings).toHaveLength(cookieGlobals.__vectorSameSiteNoneRuns === 1 ? 1 : 0);
+      if (cookieGlobals.__vectorSameSiteNoneRuns === 1) {
+        expect(String(noneWarnings[0]![0])).toContain('"a"');
+      }
     } finally {
       warn.mockRestore();
     }

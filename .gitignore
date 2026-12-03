@@ -43,6 +43,7 @@ junit.xml
 tmp/
 temp/
 *.tmp
+.tmp.vector.*
 
 # Generated files
 .vector/

@@ -8,8 +8,9 @@ import { CheckpointArtifactStore } from '../src/checkpoint/artifacts/store';
 import { CheckpointWorkerDecompressor } from '../src/checkpoint/artifacts/worker-decompressor';
 import { AssetStore } from '../src/checkpoint/asset-store';
 import type { CheckpointManifest } from '../src/checkpoint/types';
+import { withTempDir } from './helpers/tmp';
 
-const TEST_STORAGE_DIR = join(process.cwd(), '.vector/test-materializer');
+const TEST_STORAGE_DIR = await withTempDir('vec-test-materializer-');
 const EMPTY_BUNDLE_HASH = sha256Hex(new TextEncoder().encode(''));
 
 async function cleanup() {
