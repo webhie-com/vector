@@ -24,8 +24,29 @@ function createSignalBus() {
   };
 }
 
+function createTimerSpy() {
+  const created: number[] = [];
+  const cleared: number[] = [];
+
+  return {
+    setTimeoutImpl: (handler: () => void, ms: number) => {
+      created.push(ms);
+      return setTimeout(handler, ms);
+    },
+    clearTimeoutImpl: (timer: ReturnType<typeof setTimeout>) => {
+      cleared.push(timer);
+      clearTimeout(timer);
+    },
+    created,
+    cleared,
+  };
+}
+
+// setImmediate keeps the tick free of setTimeout, so timer spies stay exact.
+const tick = () => new Promise((resolve) => setImmediate(resolve));
+
 describe('graceful shutdown handlers', () => {
-  it('calls shutdown and exits with code 0 on SIGTERM', async () => {
+  it('exits with 143 after a SIGTERM-initiated shutdown completes', async () => {
     const bus = createSignalBus();
     let shutdownCalled = false;
     const exitCodes: number[] = [];
@@ -44,10 +65,31 @@ describe('graceful shutdown handlers', () => {
     });
 
     bus.emit('SIGTERM');
-    await new Promise((resolve) => setTimeout(resolve, 0));
+    await tick();
 
     expect(shutdownCalled).toBe(true);
-    expect(exitCodes).toEqual([0]);
+    expect(exitCodes).toEqual([143]);
+  });
+
+  it('exits with 130 after a SIGINT-initiated shutdown completes', async () => {
+    const bus = createSignalBus();
+    const exitCodes: number[] = [];
+
+    installGracefulShutdownHandlers({
+      getTarget: () => ({
+        shutdown: async () => {},
+      }),
+      on: bus.on,
+      off: bus.off,
+      exit: (code) => {
+        exitCodes.push(code);
+      },
+    });
+
+    bus.emit('SIGINT');
+    await tick();
+
+    expect(exitCodes).toEqual([130]);
   });
 
   it('falls back to stop when shutdown is not available', async () => {
@@ -69,10 +111,10 @@ describe('graceful shutdown handlers', () => {
     });
 
     bus.emit('SIGINT');
-    await new Promise((resolve) => setTimeout(resolve, 0));
+    await tick();
 
     expect(stopCalled).toBe(true);
-    expect(exitCodes).toEqual([0]);
+    expect(exitCodes).toEqual([130]);
   });
 
   it('exits with code 1 when shutdown throws', async () => {
@@ -97,22 +139,22 @@ describe('graceful shutdown handlers', () => {
     });
 
     bus.emit('SIGTERM');
-    await new Promise((resolve) => setTimeout(resolve, 0));
+    await tick();
 
     expect(exitCodes).toEqual([1]);
     expect(logs.length).toBeGreaterThan(0);
   });
 
-  it('handles duplicate signals only once', async () => {
+  it('exits immediately with 128+N when a second signal arrives while shutting down', async () => {
     const bus = createSignalBus();
     let shutdownCalls = 0;
     const exitCodes: number[] = [];
 
     installGracefulShutdownHandlers({
       getTarget: () => ({
-        shutdown: async () => {
+        shutdown: () => {
           shutdownCalls += 1;
-          await new Promise((resolve) => setTimeout(resolve, 5));
+          return new Promise<void>(() => {});
         },
       }),
       on: bus.on,
@@ -122,11 +164,88 @@ describe('graceful shutdown handlers', () => {
       },
     });
 
-    bus.emit('SIGTERM');
     bus.emit('SIGINT');
-    await new Promise((resolve) => setTimeout(resolve, 15));
+    await tick();
+    bus.emit('SIGINT');
+    await tick();
 
     expect(shutdownCalls).toBe(1);
-    expect(exitCodes).toEqual([0]);
+    expect(exitCodes).toEqual([130]);
+  });
+
+  it('exits with 130 when the second signal is SIGINT after SIGTERM', async () => {
+    const bus = createSignalBus();
+    const exitCodes: number[] = [];
+
+    installGracefulShutdownHandlers({
+      getTarget: () => ({
+        shutdown: () => new Promise<void>(() => {}),
+      }),
+      on: bus.on,
+      off: bus.off,
+      exit: (code) => {
+        exitCodes.push(code);
+      },
+    });
+
+    bus.emit('SIGTERM');
+    await tick();
+    bus.emit('SIGINT');
+
+    expect(exitCodes).toEqual([130]);
+  });
+
+  it('logs and exits with 1 when shutdown hangs past timeoutMs', async () => {
+    const bus = createSignalBus();
+    const exitCodes: number[] = [];
+    const logs: string[] = [];
+
+    installGracefulShutdownHandlers({
+      getTarget: () => ({
+        shutdown: () => new Promise<void>(() => {}),
+      }),
+      timeoutMs: 10,
+      on: bus.on,
+      off: bus.off,
+      exit: (code) => {
+        exitCodes.push(code);
+      },
+      logError: (...args) => {
+        logs.push(args.map(String).join(' '));
+      },
+    });
+
+    bus.emit('SIGTERM');
+    await Bun.sleep(50);
+
+    expect(exitCodes).toEqual([1]);
+    expect(logs.join(' ')).toContain('forcing exit');
+  });
+
+  it('clears the shutdown timeout timer when shutdown finishes in time', async () => {
+    const bus = createSignalBus();
+    const timers = createTimerSpy();
+    const exitCodes: number[] = [];
+
+    installGracefulShutdownHandlers({
+      getTarget: () => ({
+        shutdown: async () => {},
+      }),
+      timeoutMs: 5000,
+      on: bus.on,
+      off: bus.off,
+      exit: (code) => {
+        exitCodes.push(code);
+      },
+      setTimeoutImpl: timers.setTimeoutImpl,
+      clearTimeoutImpl: timers.clearTimeoutImpl,
+    });
+
+    bus.emit('SIGTERM');
+    await tick();
+
+    expect(exitCodes).toEqual([143]);
+    expect(timers.created).toEqual([5000]);
+    expect(timers.cleared).toHaveLength(1);
   });
 });

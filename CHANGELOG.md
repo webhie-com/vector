@@ -11,6 +11,11 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/);
 
 ### Changed
 
+_Breaking (CLI): `-h`, exit codes, and negated flags._
+
+- `-h` is now `--help` (short for `--host` moved to `-H`); `--version`/`-v` prints the installed package version. `--no-watch` and `--no-cors` are accepted (`allowNegative`), `--no-watch` also disables the dev supervisor (no reloading), and `--no-cors` sets `cors: false` **even when the config file defines `cors`** — the explicit CLI flag wins. `-p8080`, `--port=8080` and `-p 8080` all override the config `port` (explicit-flag detection moved to token-based `parseCliArgs` in `src/cli/option-resolution.ts` instead of string matching).
+- **Exit codes:** `--help` exits `0`; unknown flags, `-h <value>` (one-line `-h is now --help; use -H/--host` hint) and unknown commands print the error + usage to **stderr** and exit `2` (previously usage on stdout with exit `1`). A signal-initiated graceful shutdown now exits `128 + N` (`130` for SIGINT, `143` for SIGTERM, previously `0`); a second signal while a shutdown is still in flight exits `128 + N` immediately instead of being ignored; a shutdown that never finishes exits `1` after `timeoutMs` (default 10 s) with a logged forced-exit message.
+
 - **Breaking (types only):** `openapi.target` is narrowed to `'openapi-3.0' | 'draft-2020-12' | 'draft-07'` (previously any string); an unknown value now throws at server startup instead of silently emitting a `3.1.0` document.
 
 _Behavior change: middleware sees more responses._

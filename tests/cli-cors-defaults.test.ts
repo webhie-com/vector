@@ -32,7 +32,14 @@ describe('resolveCors', () => {
     expect(resolveCors(options, false)).toEqual(options);
   });
 
-  it('skips dev injection when --no-cors is passed', () => {
-    expect(resolveCors(undefined, true, false)).toBeUndefined();
+  it('disables CORS when --no-cors is passed, even without a config cors key', () => {
+    expect(resolveCors(undefined, true, false)).toBe(false);
+    expect(resolveCors(undefined, false, false)).toBe(false);
+  });
+
+  it('lets explicit --no-cors win over cors settings in the config file', () => {
+    expect(resolveCors({ origin: 'https://a.com' }, true, false)).toBe(false);
+    expect(resolveCors({ origin: 'https://a.com' }, false, false)).toBe(false);
+    expect(resolveCors(false, true, false)).toBe(false);
   });
 });

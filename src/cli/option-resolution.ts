@@ -1,4 +1,113 @@
+import { parseArgs } from 'node:util';
 import type { CorsOptions } from '../types';
+
+export interface CliOptionValues {
+  port: string;
+  host: string;
+  routes: string;
+  watch: boolean;
+  cors?: boolean;
+  config?: string;
+  help: boolean;
+  version: boolean;
+}
+
+export interface ParsedCliArgs {
+  values: CliOptionValues;
+  positionals: string[];
+  // Option names explicitly present on the command line (via tokens), so
+  // `-p8080`, `--port=8080` and `-p 8080` all count as an explicit `port`.
+  explicit: Set<string>;
+}
+
+export interface CliParseError {
+  code: string;
+  message: string;
+}
+
+export type ParseCliArgsResult = { ok: true; args: ParsedCliArgs } | { ok: false; error: CliParseError };
+
+export function parseCliArgs(argv: string[]): ParseCliArgsResult {
+  try {
+    const { values, positionals, tokens } = parseArgs({
+      args: argv,
+      options: {
+        port: {
+          type: 'string',
+          short: 'p',
+          default: '3000',
+        },
+        host: {
+          type: 'string',
+          short: 'H',
+          default: 'localhost',
+        },
+        routes: {
+          type: 'string',
+          short: 'r',
+          default: './routes',
+        },
+        watch: {
+          type: 'boolean',
+          short: 'w',
+          default: true,
+        },
+        cors: {
+          type: 'boolean',
+        },
+        config: {
+          type: 'string',
+          short: 'c',
+        },
+        help: {
+          type: 'boolean',
+          short: 'h',
+          default: false,
+        },
+        version: {
+          type: 'boolean',
+          short: 'v',
+          default: false,
+        },
+      },
+      allowNegative: true,
+      tokens: true,
+      strict: true,
+      allowPositionals: true,
+    });
+
+    const explicit = new Set(
+      tokens.filter((token) => token.kind === 'option').map((token) => (token as { name: string }).name)
+    );
+
+    return {
+      ok: true,
+      args: {
+        values: {
+          port: values.port as string,
+          host: values.host as string,
+          routes: values.routes as string,
+          watch: values.watch as boolean,
+          cors: values.cors as boolean | undefined,
+          config: values.config as string | undefined,
+          help: values.help as boolean,
+          version: values.version as boolean,
+        },
+        positionals,
+        explicit,
+      },
+    };
+  } catch (error) {
+    const code = (error as { code?: unknown })?.code;
+    return {
+      ok: false,
+      error: {
+        code: typeof code === 'string' ? code : 'ERR_PARSE_ARGS_INVALID_OPTION_VALUE',
+        message: error instanceof Error ? error.message : String(error),
+      },
+    };
+  }
+}
 
 export function resolveRoutesDir(
   configRoutesDir: string | null | undefined,
@@ -50,6 +159,13 @@ export function resolveCors(
   isDev: boolean,
   cliCors?: boolean
 ): CorsOptions | false | undefined {
+  // `--no-cors` is an explicit CLI decision: it wins over any `cors` entry in
+  // the config file, so `vector dev --no-cors` never emits Access-Control-*
+  // headers (documented in the usage text).
+  if (cliCors === false) {
+    return false;
+  }
+
   if (configCors !== undefined) {
     return configCors;
   }
@@ -57,10 +173,6 @@ export function resolveCors(
   // `vector start` never injects CORS: without an explicit config entry,
   // responses carry no Access-Control-* headers.
   if (!isDev) {
-    return undefined;
-  }
-
-  if (cliCors === false) {
     return undefined;
   }
 
