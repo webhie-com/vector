@@ -96,6 +96,10 @@ Every user-visible change gets one bullet under `## Unreleased` in [`CHANGELOG.m
 
 Do not create version headings (`## 1.4.0`) — maintainers cut releases from `## Unreleased`.
 
+## Releases
+
+`npm publish` from laptops is unsupported — the `release.yml` workflow is the gate (verify → publish → tag + GitHub Release; see its `workflow_dispatch` inputs).
+
 ## Reporting bugs and requesting features
 
 Use the [issue templates](https://github.com/webhie-com/vector/issues/new/choose): a bug report needs a minimal reproduction and version info. To report a **security** vulnerability, follow [SECURITY.md](SECURITY.md) instead of opening a public issue.
