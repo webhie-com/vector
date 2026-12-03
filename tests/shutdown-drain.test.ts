@@ -27,15 +27,16 @@ describe('Vector.shutdown drain ordering', () => {
     const port = server.port;
     expect(port).toBeGreaterThan(0);
 
-    // Poll until the listener accepts connections (macOS CI has been observed
-    // to return the port from `startServer` a moment before the socket binds,
-    // which raced the in-flight fetch with ECONNREFUSED).
+    // Poll until the listener accepts connections (CI has been observed to
+    // return the port from `startServer` a moment before the socket binds,
+    // which raced the in-flight fetch with ECONNREFUSED). `localhost` keeps the
+    // same dual-stack address the server defaults to (`::1` on CI runners).
     const deadline = Date.now() + 20_000;
     for (;;) {
       try {
         // Unmatched path: answers 404 without running the slow handler, so the
         // probe never pollutes the handler/hook timeline.
-        const probe = await fetch(`http://127.0.0.1:${port}/__ready__`);
+        const probe = await fetch(`http://localhost:${port}/__ready__`);
         await probe.body?.cancel();
         break;
       } catch {
@@ -46,7 +47,7 @@ describe('Vector.shutdown drain ordering', () => {
       }
     }
 
-    const inFlight = fetch(`http://127.0.0.1:${port}/slow`);
+    const inFlight = fetch(`http://localhost:${port}/slow`);
     // Let the handler start before shutdown begins.
     await Bun.sleep(30);
     await vector.shutdown();
