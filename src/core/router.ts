@@ -1,12 +1,5 @@
 import type { AuthManager } from '../auth/protected';
-import {
-  type CachedResponseEnvelope,
-  envelopeToResponse,
-  isCacheableResponse,
-  responseToEnvelope,
-  UncacheableResult,
-} from '../cache/envelope';
-import { type CacheManager } from '../cache/manager';
+import type { CacheManager } from '../cache/manager';
 import type { CheckpointGateway } from '../checkpoint/gateway';
 import { STATIC_RESPONSES } from '../constants';
 import { APIError } from '../http';
@@ -21,29 +14,12 @@ import {
   type RouteHandler,
   type RouteOptions,
   type RouteSchemaDefinition,
-  type VectorContext,
-  type VectorRequest,
   type VectorTypes,
 } from '../types';
 import { resolveDevelopmentMode } from '../utils/environment';
-import { logger } from '../utils/logger';
-import { buildRouteRegex } from '../utils/path';
-import { buildCheckpointContextPayload, getRequestedCheckpointVersion } from './checkpoint-bridge';
 import { applyCors, type CorsRuntimeState } from './cors-runtime';
-import { validateInputSchema } from './input-validation';
-import {
-  getRequestCookies,
-  getRequestParams,
-  getRequestQuery,
-  hasNativeParams,
-  isLikelyStreamingBodyRequest,
-  parseRequestBodyForContext,
-  type RequestInputs,
-  resolveFallbackParams,
-  setContextField,
-} from './request-input';
-import { buildRouteCacheKey, type RouteCacheDeps, warnIfCacheIgnored } from './route-cache';
-import { errorToResponse, resultToResponse } from './route-response';
+import { createRequestHandler, finalizeUnmatched, type RequestHandlerDeps } from './request-pipeline';
+import { type RouteCacheDeps, warnIfCacheIgnored } from './route-cache';
 import { type RegisteredRouteDefinition, RouteTable } from './route-table';
 
 const AUTH_KIND_VALUES = new Set<string>(Object.values(AuthKind));
@@ -54,10 +30,13 @@ function isAuthKindValue(value: unknown): value is AuthKind {
 
 export type { RegisteredRouteDefinition } from './route-table';
 
+/**
+ * The router facade: public registration/lifecycle API, owning the route table and the
+ * request-pipeline/caches/checkpoint modules. `routeMatchers` stays an instance member
+ * (flat, specificity-sorted) because tests assert it directly.
+ */
 export class VectorRouter<TTypes extends VectorTypes = DefaultVectorTypes> {
   private middlewareManager: MiddlewareManager<TTypes>;
-  private authManager: AuthManager<TTypes>;
-  private cacheManager: CacheManager<TTypes>;
   private routeBooleanDefaults: RouteBooleanDefaults = {};
   private developmentMode: boolean | undefined = undefined;
   private routeDefinitions: RegisteredRouteDefinition<TTypes>[] = [];
@@ -73,6 +52,7 @@ export class VectorRouter<TTypes extends VectorTypes = DefaultVectorTypes> {
     getCacheIdentityResolver: () => this.cacheIdentityResolver,
     identityWarningRoutes: this.cacheIdentityWarningRoutes,
   };
+  private requestHandlerDeps: RequestHandlerDeps<TTypes>;
 
   /** The flat, specificity-sorted matcher list; kept as a router instance member for tests. */
   get routeMatchers(): { path: string; regex: RegExp; specificity: number }[] {
@@ -85,8 +65,16 @@ export class VectorRouter<TTypes extends VectorTypes = DefaultVectorTypes> {
     cacheManager: CacheManager<TTypes>
   ) {
     this.middlewareManager = middlewareManager;
-    this.authManager = authManager;
-    this.cacheManager = cacheManager;
+    this.requestHandlerDeps = {
+      middlewareManager,
+      authManager,
+      cacheManager,
+      getCorsState: () => this.corsState,
+      getCheckpointGateway: () => this.checkpointGateway,
+      isDevelopmentMode: () => this.isDevelopmentMode(),
+      getDevelopmentMode: () => this.developmentMode,
+      routeCacheDeps: this.routeCacheDeps,
+    };
   }
 
   setCorsHeaders(entries: [string, string][] | null): void {
@@ -157,7 +145,7 @@ export class VectorRouter<TTypes extends VectorTypes = DefaultVectorTypes> {
     const method = resolvedOptions.method.toUpperCase();
     const path = resolvedOptions.path;
     warnIfCacheIgnored(method, path, resolvedOptions.cache);
-    const wrappedHandler = this.wrapHandler(resolvedOptions, handler);
+    const wrappedHandler = createRequestHandler(resolvedOptions, handler, this.requestHandlerDeps);
     this.routeTable.markNativeEligible(wrappedHandler);
     const methodMap = this.routeTable.getOrCreateMethodMap(path);
     methodMap[method] = wrappedHandler;
@@ -276,258 +264,30 @@ export class VectorRouter<TTypes extends VectorTypes = DefaultVectorTypes> {
 
     // Miss path only (the hot path above is unchanged): a path that matched a route but not its
     // method is 405 with Allow, and OPTIONS to a known path is 204 + Allow.
-    const allowedMethods = this.collectAllowedMethods(pathname, request.method);
+    const allowedMethods = this.routeTable.collectAllowedMethods(pathname, request.method);
     if (allowedMethods) {
       const allow = allowedMethods.join(', ');
       if (request.method === 'OPTIONS') {
-        return await this.finalizeUnmatched(new Response(null, { status: 204, headers: { Allow: allow } }), request);
+        return await finalizeUnmatched(
+          this.middlewareManager,
+          new Response(null, { status: 204, headers: { Allow: allow } }),
+          request,
+          this.corsState
+        );
       }
       const methodNotAllowed = APIError.methodNotAllowed();
       methodNotAllowed.headers.set('Allow', allow);
-      return await this.finalizeUnmatched(methodNotAllowed, request);
+      return await finalizeUnmatched(this.middlewareManager, methodNotAllowed, request, this.corsState);
     }
 
     // STATIC_RESPONSES are shared singletons; clone before per-request header mutation.
     // VEC-14: unmatched requests run global `finally` (logging/metrics) before CORS.
-    return await this.finalizeUnmatched(STATIC_RESPONSES.NOT_FOUND.clone() as unknown as Response, request);
-  }
-
-  private collectAllowedMethods(pathname: string, requestMethod: string): string[] | null {
-    return this.routeTable.collectAllowedMethods(pathname, requestMethod);
-  }
-
-  /**
-   * Runs the global `finally` middleware for a response with no matched route (404; VEC-15 will
-   * reuse for 405), then applies CORS. Context is minimal (`createContext(request, {})`): no
-   * params/query/cookies parsing, no `authUser`, no route `metadata`.
-   */
-  private async finalizeUnmatched(response: Response, request: Request): Promise<Response> {
-    const context = this.createContext(request as unknown as VectorRequest<TTypes>, {});
-    const finalized = await this.middlewareManager.executeFinally(response, context);
-    return this.applyCorsResponse(finalized, request);
-  }
-
-  private cloneMetadata<T>(value: T): T {
-    if (Array.isArray(value)) {
-      return [...value] as unknown as T;
-    }
-
-    if (value && typeof value === 'object') {
-      return { ...(value as Record<string, unknown>) } as unknown as T;
-    }
-
-    return value;
-  }
-
-  private createContext(
-    request: VectorRequest<TTypes>,
-    options?: {
-      metadata?: any;
-      params?: Record<string, string>;
-      query?: Record<string, string | string[]>;
-      cookies?: Record<string, string>;
-    }
-  ): VectorContext<TTypes> {
-    const context = {
+    return await finalizeUnmatched(
+      this.middlewareManager,
+      STATIC_RESPONSES.NOT_FOUND.clone() as unknown as Response,
       request,
-    } as VectorContext<TTypes>;
-
-    setContextField(
-      context,
-      'metadata',
-      options?.metadata !== undefined ? this.cloneMetadata(options.metadata) : ({} as any)
+      this.corsState
     );
-    setContextField(context, 'params', options?.params ?? {});
-    setContextField(context, 'query', options?.query ?? {});
-    setContextField(context, 'cookies', options?.cookies ?? {});
-
-    return context;
-  }
-
-  private wrapHandler(options: RouteOptions<TTypes>, handler: RouteHandler<TTypes>) {
-    const routePath = options.path;
-    const routeMatcher = routePath.includes(':') ? buildRouteRegex(routePath) : null;
-
-    return async (request: Request) => {
-      const vectorRequest = request as unknown as VectorRequest<TTypes>;
-      // Bun's native router sets request.params; only requests routed in JS need the regex.
-      let fallbackParams: Record<string, string> | undefined;
-      if (routeMatcher && !hasNativeParams(request)) {
-        let pathname = '';
-        try {
-          pathname = new URL(request.url).pathname;
-        } catch {
-          // Ignore malformed URLs here; router.handle() already guards route matching.
-        }
-        fallbackParams = resolveFallbackParams(pathname, routeMatcher);
-      }
-      // Parsed once per request and shared by the context and input validation.
-      const requestInputs: RequestInputs = {
-        params: getRequestParams(request, fallbackParams),
-        query: getRequestQuery(request),
-        cookies: getRequestCookies(request),
-      };
-      const context = this.createContext(vectorRequest, {
-        metadata: options.metadata,
-        params: requestInputs.params,
-        query: requestInputs.query,
-        cookies: requestInputs.cookies,
-      });
-      const finalizeResponse = async (response: Response): Promise<Response> => {
-        const finalized = await this.middlewareManager.executeFinally(response, context);
-        return this.applyCorsResponse(finalized, context.request as unknown as Request);
-      };
-
-      try {
-        if (options.expose === false) {
-          // VEC-14: short-circuit responses run `finally` too; `context.authUser` stays unset.
-          return await finalizeResponse(APIError.forbidden('Forbidden'));
-        }
-
-        const beforeResponse = await this.middlewareManager.executeBefore(context);
-        if (beforeResponse instanceof Response) {
-          // VEC-14: before short-circuits run `finally` too; `context.authUser` stays unset.
-          return await finalizeResponse(beforeResponse);
-        }
-
-        if (options.auth) {
-          try {
-            await this.authManager.authenticate(context);
-          } catch (error) {
-            // VEC-14: auth failures run `finally` too; `context.authUser` stays unset.
-            return await finalizeResponse(
-              APIError.unauthorized(
-                this.isDevelopmentMode()
-                  ? error instanceof Error
-                    ? error.message
-                    : 'Authentication failed'
-                  : 'Unauthorized',
-                options.responseContentType
-              )
-            );
-          }
-        }
-
-        const req = context.request;
-        const requestForRoute = req as unknown as Request;
-        const checkpointRequested = getRequestedCheckpointVersion(this.checkpointGateway, requestForRoute) !== null;
-        // Library-wide behavior: applies to any streaming request with input schema validation enabled,
-        // regardless of whether checkpoint routing is in play.
-        const shouldDeferStreamingValidation =
-          isLikelyStreamingBodyRequest(requestForRoute) &&
-          options.schema?.input !== undefined &&
-          options.validate !== false;
-
-        // Body parsing and input validation run before the cache lookup so validation failures are
-        // never cached and `ctx.content` is available while building function-based cache keys.
-        const bodyParseOptions = {
-          bodyLimit: options.bodyLimit,
-          responseContentType: options.responseContentType,
-        };
-        if (!options.rawRequest && req.method !== 'GET' && req.method !== 'HEAD' && !shouldDeferStreamingValidation) {
-          await parseRequestBodyForContext(context, requestForRoute, checkpointRequested, bodyParseOptions);
-        }
-
-        if (shouldDeferStreamingValidation) {
-          const validationWithoutBody = await validateInputSchema(
-            context,
-            options,
-            requestInputs,
-            this.isDevelopmentMode(),
-            {
-              includeBody: false,
-              allowBodyDeferral: true,
-            }
-          );
-          if (validationWithoutBody.response) {
-            return await finalizeResponse(validationWithoutBody.response);
-          }
-
-          if (validationWithoutBody.requiresBody) {
-            if (!options.rawRequest && req.method !== 'GET' && req.method !== 'HEAD') {
-              await parseRequestBodyForContext(context, requestForRoute, checkpointRequested, bodyParseOptions);
-            }
-
-            const fullValidation = await validateInputSchema(context, options, requestInputs, this.isDevelopmentMode());
-            if (fullValidation.response) {
-              return await finalizeResponse(fullValidation.response);
-            }
-          }
-        } else {
-          const inputValidation = await validateInputSchema(context, options, requestInputs, this.isDevelopmentMode());
-          if (inputValidation.response) {
-            return await finalizeResponse(inputValidation.response);
-          }
-        }
-
-        // Only the checkpoint gateway call and the handler stay behind the cache boundary.
-        const executeRoute = async (): Promise<unknown> => {
-          if (this.checkpointGateway) {
-            const checkpointResponse = await this.checkpointGateway.handle(
-              requestForRoute,
-              buildCheckpointContextPayload(context)
-            );
-            if (checkpointResponse) {
-              return checkpointResponse;
-            }
-          }
-
-          return await handler(context as any);
-        };
-
-        const toResponse = (value: unknown): Response => resultToResponse(value, options);
-
-        let response: Response;
-        const cacheOptions = options.cache;
-        const cacheTtl = typeof cacheOptions === 'number' ? cacheOptions : cacheOptions?.ttl;
-
-        if (cacheOptions && cacheTtl) {
-          const cacheKey = buildRouteCacheKey(options, context, requestForRoute, this.routeCacheDeps);
-          if (cacheKey === null) {
-            response = toResponse(await executeRoute());
-          } else {
-            // The factory stores a serializable envelope (never a Response or raw value);
-            // hits rebuild a NEW Response, and non-cacheable results signal via UncacheableResult.
-            let envelope: CachedResponseEnvelope;
-            try {
-              envelope = await this.cacheManager.get<CachedResponseEnvelope>(
-                cacheKey,
-                async () => {
-                  const routeResponse = toResponse(await executeRoute());
-                  if (!isCacheableResponse(routeResponse)) {
-                    throw new UncacheableResult(await responseToEnvelope(routeResponse));
-                  }
-                  return await responseToEnvelope(routeResponse);
-                },
-                cacheTtl
-              );
-            } catch (error) {
-              if (!(error instanceof UncacheableResult)) {
-                throw error;
-              }
-              envelope = error.envelope;
-            }
-            response = envelopeToResponse(envelope);
-          }
-        } else {
-          response = toResponse(await executeRoute());
-        }
-
-        return await finalizeResponse(response);
-      } catch (error) {
-        if (error instanceof Response) {
-          return await finalizeResponse(error);
-        }
-
-        logger.error('Route handler error:', error);
-        return await finalizeResponse(
-          errorToResponse(error, {
-            development: this.developmentMode,
-            responseContentType: options.responseContentType,
-          })
-        );
-      }
-    };
   }
 
   private isDevelopmentMode(): boolean {
