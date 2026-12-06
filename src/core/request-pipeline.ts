@@ -3,11 +3,13 @@ import {
   type CachedResponseEnvelope,
   envelopeToResponse,
   isCacheableResponse,
+  isCachedResponseEnvelope,
   responseToEnvelope,
   UncacheableResult,
 } from '../cache/envelope';
 import type { CacheManager } from '../cache/manager';
 import type { CheckpointGateway } from '../checkpoint/gateway';
+import { isVectorError } from '../errors';
 import { APIError } from '../http';
 import type { MiddlewareManager } from '../middleware/manager';
 import {
@@ -20,6 +22,7 @@ import {
 } from '../types';
 import { logger } from '../utils/logger';
 import { buildRouteRegex } from '../utils/path';
+import { assertContentLengthWithinLimit, createBoundedRequest, hasBodyLimit } from '../utils/request-input';
 import { parseUrl } from '../utils/url-parse';
 import { buildCheckpointContextPayload, getRequestedCheckpointVersion } from './checkpoint-bridge';
 import { VectorRequestContext } from './context';
@@ -72,6 +75,23 @@ export function createContext<TTypes extends VectorTypes = DefaultVectorTypes>(
 }
 
 /**
+ * Strips any response body for `HEAD` requests (RFC 9110 §9.3.2) while preserving
+ * status, statusText, and headers so neither `finally` middleware nor `router.handle()`
+ * callers receive a non-null body on `HEAD`.
+ */
+function stripBodyForHead(response: Response, method: string): Response {
+  if (method !== 'HEAD' || response.body === null) {
+    return response;
+  }
+  void response.body.cancel().catch(() => {});
+  return new Response(null, {
+    status: response.status,
+    statusText: response.statusText,
+    headers: response.headers,
+  });
+}
+
+/**
  * Runs the global `finally` middleware for a response with no matched route (404; VEC-15 will
  * reuse for 405), then applies CORS. Context is minimal (`createContext(request, {})`): no
  * params/query/cookies parsing, no `authUser`, no route `metadata`.
@@ -83,7 +103,7 @@ export async function finalizeUnmatched<TTypes extends VectorTypes = DefaultVect
   corsState: CorsRuntimeState
 ): Promise<Response> {
   const context = createContext(request as unknown as VectorRequest<TTypes>, {});
-  const finalized = await middlewareManager.executeFinally(response, context);
+  const finalized = await middlewareManager.executeFinally(stripBodyForHead(response, request.method), context);
   return applyCors(finalized, request, corsState);
 }
 
@@ -96,8 +116,9 @@ async function finalizeResponse<TTypes extends VectorTypes = DefaultVectorTypes>
   response: Response,
   context: VectorRequestContext<TTypes>
 ): Promise<Response> {
-  const finalized = await deps.middlewareManager.executeFinally(response, context);
-  return applyCors(finalized, context.request as unknown as Request, deps.getCorsState());
+  const request = context.request as unknown as Request;
+  const finalized = await deps.middlewareManager.executeFinally(stripBodyForHead(response, request.method), context);
+  return applyCors(finalized, request, deps.getCorsState());
 }
 
 /**
@@ -167,6 +188,19 @@ export function createRequestHandler<TTypes extends VectorTypes = DefaultVectorT
           await deps.authManager.authenticate(context);
         } catch (error) {
           // VEC-14: auth failures run `finally` too; `context.authUser` stays unset.
+          if (error instanceof Response) {
+            return await finalizeResponse(deps, error, context);
+          }
+          if (isVectorError(error)) {
+            return await finalizeResponse(
+              deps,
+              errorToResponse(error, {
+                development: deps.getDevelopmentMode(),
+                responseContentType: options.responseContentType,
+              }),
+              context
+            );
+          }
           return await finalizeResponse(
             deps,
             APIError.unauthorized(
@@ -183,7 +217,7 @@ export function createRequestHandler<TTypes extends VectorTypes = DefaultVectorT
       }
 
       const req = context.request;
-      const requestForRoute = req as unknown as Request;
+      let requestForRoute = req as unknown as Request;
       const checkpointRequested = getRequestedCheckpointVersion(deps.getCheckpointGateway(), requestForRoute) !== null;
       // Library-wide behavior: applies to any streaming request with input schema validation enabled,
       // regardless of whether checkpoint routing is in play.
@@ -191,6 +225,14 @@ export function createRequestHandler<TTypes extends VectorTypes = DefaultVectorT
         isLikelyStreamingBodyRequest(requestForRoute) &&
         options.schema?.input !== undefined &&
         options.validate !== false;
+
+      if (req.method !== 'GET' && req.method !== 'HEAD' && hasBodyLimit(options.bodyLimit)) {
+        assertContentLengthWithinLimit(requestForRoute, options.bodyLimit, options.responseContentType);
+        if (options.rawRequest && requestForRoute.body !== null && !requestForRoute.bodyUsed) {
+          requestForRoute = createBoundedRequest(requestForRoute, options.bodyLimit, options.responseContentType);
+          context.request = requestForRoute as unknown as VectorRequest<TTypes>;
+        }
+      }
 
       // Body parsing and input validation run before the cache lookup so validation failures are
       // never cached and `ctx.content` is available while building function-based cache keys.
@@ -234,6 +276,18 @@ export function createRequestHandler<TTypes extends VectorTypes = DefaultVectorT
         }
       }
 
+      if (
+        !options.rawRequest &&
+        req.method !== 'GET' &&
+        req.method !== 'HEAD' &&
+        hasBodyLimit(options.bodyLimit) &&
+        requestForRoute.body !== null &&
+        !requestForRoute.bodyUsed
+      ) {
+        requestForRoute = createBoundedRequest(requestForRoute, options.bodyLimit, options.responseContentType);
+        context.request = requestForRoute as unknown as VectorRequest<TTypes>;
+      }
+
       // Only the checkpoint gateway call and the handler stay behind the cache boundary.
       const executeRoute = async (): Promise<unknown> => {
         const checkpointGateway = deps.getCheckpointGateway();
@@ -256,33 +310,52 @@ export function createRequestHandler<TTypes extends VectorTypes = DefaultVectorT
       const cacheOptions = options.cache;
       const cacheTtl = typeof cacheOptions === 'number' ? cacheOptions : cacheOptions?.ttl;
 
-      if (cacheOptions && cacheTtl) {
+      if (cacheOptions && typeof cacheTtl === 'number' && Number.isFinite(cacheTtl) && cacheTtl > 0) {
         const cacheKey = buildRouteCacheKey(options, context, requestForRoute, deps.routeCacheDeps, routing);
         if (cacheKey === null) {
           response = toResponse(await executeRoute());
         } else {
           // The factory stores a serializable envelope (never a Response or raw value);
-          // hits rebuild a NEW Response, and non-cacheable results signal via UncacheableResult.
-          let envelope: CachedResponseEnvelope;
+          // hits rebuild a NEW Response, and non-cacheable results signal via UncacheableResult
+          // with a per-invocation token so coalesced waiters never receive another caller's response.
+          const invocationToken = Symbol('uncacheable');
+          let cachedEnvelope: CachedResponseEnvelope | undefined;
+          let uncacheableResponse: Response | undefined;
           try {
-            envelope = await deps.cacheManager.get<CachedResponseEnvelope>(
+            const cached = await deps.cacheManager.get<CachedResponseEnvelope>(
               cacheKey,
               async () => {
                 const routeResponse = toResponse(await executeRoute());
                 if (!isCacheableResponse(routeResponse)) {
-                  throw new UncacheableResult(await responseToEnvelope(routeResponse));
+                  throw new UncacheableResult(routeResponse, invocationToken);
                 }
                 return await responseToEnvelope(routeResponse);
               },
               cacheTtl
             );
+            if (isCachedResponseEnvelope(cached)) {
+              cachedEnvelope = cached;
+            }
           } catch (error) {
             if (!(error instanceof UncacheableResult)) {
               throw error;
             }
-            envelope = error.envelope;
+            if (error.owner === invocationToken) {
+              uncacheableResponse = error.response ?? (error.envelope ? envelopeToResponse(error.envelope) : undefined);
+            }
           }
-          response = envelopeToResponse(envelope);
+
+          if (uncacheableResponse) {
+            response = uncacheableResponse;
+          } else if (cachedEnvelope) {
+            try {
+              response = envelopeToResponse(cachedEnvelope);
+            } catch {
+              response = toResponse(await executeRoute());
+            }
+          } else {
+            response = toResponse(await executeRoute());
+          }
         }
       } else {
         response = toResponse(await executeRoute());

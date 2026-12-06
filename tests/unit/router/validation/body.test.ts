@@ -369,6 +369,256 @@ describe('Router — schema validation', () => {
     expect(response.status).toBe(413);
     expect(handlerRan).toBe(false);
   });
+
+  it('returns 413 for chunked multipart/form-data exceeding route bodyLimit and 400 for malformed multipart', async () => {
+    expect.hasAssertions();
+    const { router } = makeRouter();
+    let handlerRan = false;
+    router.route({ method: 'POST', path: '/upload', expose: true, bodyLimit: 100 }, async () => {
+      handlerRan = true;
+      return { ok: true };
+    });
+
+    const boundary = '----RouteBoundary';
+    const overLimit = await router.handle(
+      new Request('http://localhost/upload', {
+        method: 'POST',
+        headers: {
+          'content-type': `multipart/form-data; boundary=${boundary}`,
+          'transfer-encoding': 'chunked',
+        },
+        body: chunkedBody([
+          `--${boundary}\r\nContent-Disposition: form-data; name="data"\r\n\r\n${'x'.repeat(80)}`,
+          `${'y'.repeat(80)}\r\n--${boundary}--\r\n`,
+        ]),
+        duplex: 'half',
+      } as any)
+    );
+    expect(overLimit.status).toBe(413);
+    expect(handlerRan).toBe(false);
+
+    const malformed = await router.handle(
+      new Request('http://localhost/upload', {
+        method: 'POST',
+        headers: { 'content-type': 'multipart/form-data' },
+        body: 'bad-multipart',
+      })
+    );
+    expect(malformed.status).toBe(400);
+    expect(handlerRan).toBe(false);
+  });
+
+  it('enforces bodyLimit on rawRequest: true routes for Content-Length and chunked streams', async () => {
+    expect.hasAssertions();
+    const { router } = makeRouter();
+    let handlerRan = false;
+    let sawInstanceOfRequest = false;
+    let receivedText = '';
+
+    router.route(
+      {
+        method: 'POST',
+        path: '/raw-limited',
+        expose: true,
+        rawRequest: true,
+        bodyLimit: 100,
+        responseContentType: 'text/plain',
+      },
+      async (ctx) => {
+        handlerRan = true;
+        sawInstanceOfRequest = ctx.request instanceof Request;
+        receivedText = await ctx.request.text();
+        return 'ok';
+      }
+    );
+
+    // 1. Content-Length over limit rejects BEFORE handler runs
+    const overContentLength = await router.handle(
+      new Request('http://localhost/raw-limited', {
+        method: 'POST',
+        headers: { 'content-type': 'application/octet-stream', 'content-length': '200' },
+        body: 'x'.repeat(200),
+      })
+    );
+    expect(overContentLength.status).toBe(413);
+    expect(overContentLength.headers.get('content-type')).toBe('text/plain');
+    expect(handlerRan).toBe(false);
+
+    // 2. Chunked stream without Content-Length exceeding limit aborts with 413 when read
+    const overChunked = await router.handle(
+      new Request('http://localhost/raw-limited', {
+        method: 'POST',
+        headers: { 'content-type': 'application/octet-stream', 'transfer-encoding': 'chunked' },
+        body: chunkedBody(['a'.repeat(60), 'b'.repeat(60)]),
+        duplex: 'half',
+      } as any)
+    );
+    expect(overChunked.status).toBe(413);
+    expect(overChunked.headers.get('content-type')).toBe('text/plain');
+
+    // 3. Chunked stream under limit streams cleanly and preserves Request instance
+    const underLimit = await router.handle(
+      new Request('http://localhost/raw-limited', {
+        method: 'POST',
+        headers: { 'content-type': 'text/plain', 'transfer-encoding': 'chunked' },
+        body: chunkedBody(['hello ', 'stream']),
+        duplex: 'half',
+      } as any)
+    );
+    expect(underLimit.status).toBe(200);
+    expect(sawInstanceOfRequest).toBe(true);
+    expect(receivedText).toBe('hello stream');
+  });
+
+  it('propagates responseContentType on 413 for rawRequest routes with schema.input', async () => {
+    expect.hasAssertions();
+    const { router } = makeRouter();
+    let handlerRan = false;
+    const input = standardSchema((value) => ({ value }));
+
+    router.route(
+      {
+        method: 'POST',
+        path: '/raw-schema-limit',
+        expose: true,
+        rawRequest: true,
+        bodyLimit: 50,
+        responseContentType: 'text/plain',
+        schema: { input },
+      },
+      async () => {
+        handlerRan = true;
+        return 'ok';
+      }
+    );
+
+    const res = await router.handle(
+      new Request('http://localhost/raw-schema-limit', {
+        method: 'POST',
+        headers: { 'content-type': 'text/plain', 'transfer-encoding': 'chunked' },
+        body: chunkedBody(['x'.repeat(40), 'y'.repeat(40)]),
+        duplex: 'half',
+      } as any)
+    );
+    expect(res.status).toBe(413);
+    expect(res.headers.get('content-type')).toBe('text/plain');
+    expect(handlerRan).toBe(false);
+  });
+
+  it('preserves request.signal (live and pre-aborted) when wrapping with bodyLimit', async () => {
+    expect.hasAssertions();
+    const { router } = makeRouter();
+    let liveAbortedInHandler = false;
+    let liveAbortReason: unknown;
+    let preAbortedInHandler = false;
+    let preAbortReason: unknown;
+
+    let notifyLiveEntered!: () => void;
+    const liveEntered = new Promise<void>((resolve) => {
+      notifyLiveEntered = resolve;
+    });
+
+    router.route(
+      { method: 'POST', path: '/signal-live', expose: true, rawRequest: true, bodyLimit: 100 },
+      async (ctx) => {
+        expect(ctx.request.signal.aborted).toBe(false);
+        const abortPromise = new Promise<void>((resolve) => {
+          ctx.request.signal.addEventListener('abort', () => {
+            liveAbortedInHandler = ctx.request.signal.aborted;
+            liveAbortReason = ctx.request.signal.reason;
+            resolve();
+          });
+        });
+        notifyLiveEntered();
+        await abortPromise;
+        return { ok: true };
+      }
+    );
+
+    router.route(
+      { method: 'POST', path: '/signal-pre', expose: true, rawRequest: true, bodyLimit: 100 },
+      async (ctx) => {
+        preAbortedInHandler = ctx.request.signal.aborted;
+        preAbortReason = ctx.request.signal.reason;
+        return { ok: true };
+      }
+    );
+
+    // Live abort propagated to ctx.request.signal
+    const liveController = new AbortController();
+    const liveReq = new Request('http://localhost/signal-live', {
+      method: 'POST',
+      headers: { 'content-type': 'text/plain', 'transfer-encoding': 'chunked' },
+      body: chunkedBody(['hello']),
+      signal: liveController.signal,
+      duplex: 'half',
+    } as any);
+    const livePromise = router.handle(liveReq);
+    await liveEntered;
+    liveController.abort('client-disconnected');
+    const liveRes = await livePromise;
+    expect(liveRes.status).toBe(200);
+    expect(liveAbortedInHandler).toBe(true);
+    expect(liveAbortReason).toBe('client-disconnected');
+
+    // Pre-aborted signal preserved on ctx.request.signal
+    const preController = new AbortController();
+    preController.abort('already-cancelled');
+    const preReq = new Request('http://localhost/signal-pre', {
+      method: 'POST',
+      headers: { 'content-type': 'text/plain', 'transfer-encoding': 'chunked' },
+      body: chunkedBody(['hello']),
+      signal: preController.signal,
+      duplex: 'half',
+    } as any);
+    const preRes = await router.handle(preReq);
+    expect(preRes.status).toBe(200);
+    expect(preAbortedInHandler).toBe(true);
+    expect(preAbortReason).toBe('already-cancelled');
+  });
+
+  it('enforces bodyLimit on non-rawRequest chunked binary (application/octet-stream) bodies', async () => {
+    expect.hasAssertions();
+    const { router } = makeRouter();
+    let receivedLength = 0;
+
+    router.route(
+      {
+        method: 'POST',
+        path: '/binary-limited',
+        expose: true,
+        bodyLimit: 100,
+        responseContentType: 'text/plain',
+      },
+      async (ctx) => {
+        const buf = await ctx.request.arrayBuffer();
+        receivedLength = buf.byteLength;
+        return 'ok';
+      }
+    );
+
+    const overLimit = await router.handle(
+      new Request('http://localhost/binary-limited', {
+        method: 'POST',
+        headers: { 'content-type': 'application/octet-stream', 'transfer-encoding': 'chunked' },
+        body: chunkedBody(['a'.repeat(60), 'b'.repeat(60)]),
+        duplex: 'half',
+      } as any)
+    );
+    expect(overLimit.status).toBe(413);
+    expect(overLimit.headers.get('content-type')).toBe('text/plain');
+
+    const underLimit = await router.handle(
+      new Request('http://localhost/binary-limited', {
+        method: 'POST',
+        headers: { 'content-type': 'application/octet-stream', 'transfer-encoding': 'chunked' },
+        body: chunkedBody(['a'.repeat(20), 'b'.repeat(30)]),
+        duplex: 'half',
+      } as any)
+    );
+    expect(underLimit.status).toBe(200);
+    expect(receivedLength).toBe(50);
+  });
   it('maps thrown validation issues to 422', async () => {
     expect.hasAssertions();
     const { router } = makeRouter();

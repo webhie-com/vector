@@ -59,7 +59,8 @@ export function buildRouteCacheKey<TTypes extends VectorTypes = DefaultVectorTyp
   const cache = options.cache;
   const cacheObject = typeof cache === 'object' && cache !== null ? cache : undefined;
   const key = cacheObject?.key;
-  const method = request.method;
+  const routeMethod = options.method.toUpperCase();
+  const method = request.method === 'HEAD' && routeMethod === 'GET' ? 'GET' : request.method;
   const routePath = options.path;
 
   if (method !== 'GET' && method !== 'HEAD' && typeof key !== 'function') {

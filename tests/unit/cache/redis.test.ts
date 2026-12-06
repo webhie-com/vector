@@ -177,14 +177,139 @@ describe('createRedisCache', () => {
     expect(errors).toEqual([failure]);
   });
 
-  it('bypasses Redis entirely for non-positive TTLs', async () => {
+  it('bypasses Redis entirely for non-positive and non-finite TTLs', async () => {
     const client = createMockClient();
     const handler = createRedisCache({ client: asClient(client) });
 
-    const value = await handler('route-key', async () => envelope, 0);
+    for (const badTtl of [0, -1, Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY]) {
+      const value = await handler('route-key', async () => envelope, badTtl);
+      expect(value).toEqual(envelope);
+    }
 
-    expect(value).toEqual(envelope);
     expect(client.getCalls).toEqual([]);
     expect(client.setCalls).toEqual([]);
+  });
+
+  it('clones inflight results so concurrent waiters do not share mutable references', async () => {
+    let releaseGet!: (value: string | null) => void;
+    const client: MockRedisClient = {
+      getCalls: [],
+      setCalls: [],
+      get: (key: string) => {
+        client.getCalls.push(key);
+        return new Promise<string | null>((resolve) => {
+          releaseGet = resolve;
+        });
+      },
+      set: async (key: string, value: string, ...args: Array<string | number>) => {
+        client.setCalls.push({ key, value, flags: args });
+        return 'OK';
+      },
+    };
+
+    const handler = createRedisCache({ client: asClient(client) });
+    const factory = async () => ({ items: [1, 2] });
+
+    const p1 = handler('mutable-key', factory, 60);
+    const p2 = handler('mutable-key', factory, 60);
+    releaseGet(null);
+
+    const first = (await p1) as { items: number[] };
+    first.items.push(99);
+    const second = (await p2) as { items: number[] };
+
+    expect(second).toEqual({ items: [1, 2] });
+  });
+
+  it('exposes set() for direct writes and close() as a safe no-op for caller-owned clients', async () => {
+    let closeCalled = false;
+    const client = {
+      ...createMockClient(),
+      close() {
+        closeCalled = true;
+      },
+    };
+    const handler = createRedisCache({ client: asClient(client), keyPrefix: 'app:' });
+
+    await handler.set('k1', envelope, 30);
+    expect(client.setCalls).toEqual([{ key: 'app:k1', value: JSON.stringify(envelope), flags: ['EX', 30] }]);
+
+    // Invalid TTLs are ignored by set()
+    await handler.set('k2', envelope, Number.NaN);
+    await handler.set('k3', envelope, Number.POSITIVE_INFINITY);
+    await handler.set('k4', envelope, 0);
+    expect(client.setCalls).toHaveLength(1);
+
+    // Externally provided client is not closed by handler.close()
+    await handler.close();
+    expect(closeCalled).toBe(false);
+  });
+
+  it('closes a lazily created owned RedisClient via handler.close()', async () => {
+    const errors: unknown[] = [];
+    const handler = createRedisCache({
+      url: 'redis://127.0.0.1:1',
+      options: { connectionTimeout: 50, autoReconnect: false, maxRetries: 0 },
+      onError: (err) => errors.push(err),
+    });
+
+    // Trigger lazy construction of the owned RedisClient (fails open when unreachable)
+    const value = await handler('lazy-close-key', async () => envelope, 60);
+    expect(value).toEqual(envelope);
+    expect(errors.length).toBeGreaterThan(0);
+
+    // Calling close() cleans up the owned client and is safely idempotent
+    await handler.close();
+    await handler.close();
+  });
+
+  it('does not let a stale in-flight factory overwrite a concurrent handler.set() write', async () => {
+    const store = new Map<string, string>();
+    const client: MockRedisClient = {
+      getCalls: [],
+      setCalls: [],
+      async get(key: string): Promise<string | null> {
+        client.getCalls.push(key);
+        return store.get(key) ?? null;
+      },
+      async set(key: string, value: string, ...args: Array<string | number>): Promise<'OK'> {
+        client.setCalls.push({ key, value, flags: args });
+        store.set(key, value);
+        return 'OK';
+      },
+    };
+
+    const handler = createRedisCache({ client: asClient(client), keyPrefix: 'race:' });
+
+    let notifyFactoryStarted!: () => void;
+    const factoryStarted = new Promise<void>((resolve) => {
+      notifyFactoryStarted = resolve;
+    });
+    let resolveSlowFactory!: (value: { version: string }) => void;
+
+    const staleLookup = handler(
+      'item',
+      () => {
+        notifyFactoryStarted();
+        return new Promise<{ version: string }>((resolve) => {
+          resolveSlowFactory = resolve;
+        });
+      },
+      60
+    );
+
+    await factoryStarted;
+
+    // Concurrent direct write while factory is in flight
+    await handler.set('item', { version: 'fresh' }, 60);
+
+    // Slow factory finishes afterwards — must NOT overwrite 'fresh' in Redis
+    resolveSlowFactory({ version: 'stale' });
+    expect(await staleLookup).toEqual({ version: 'stale' });
+
+    // Stored value remains 'fresh' and subsequent lookups serve it
+    expect(store.get('race:item')).toBe(JSON.stringify({ version: 'fresh' }));
+    expect(client.setCalls).toHaveLength(1);
+    expect(await handler('item', async () => ({ version: 'recomputed' }), 60)).toEqual({ version: 'fresh' });
   });
 });

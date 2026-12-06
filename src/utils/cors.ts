@@ -9,7 +9,7 @@ export interface CorsConfig {
 
 function getAllowedOrigin(origin: string | undefined, config: CorsConfig): string | null {
   if (!origin) {
-    if (typeof config.origin === 'string') {
+    if (typeof config.origin === 'string' && config.origin.length > 0) {
       return config.origin;
     }
     return null;
@@ -18,6 +18,9 @@ function getAllowedOrigin(origin: string | undefined, config: CorsConfig): strin
   if (typeof config.origin === 'string') {
     if (config.origin === '*') {
       return '*';
+    }
+    if (config.origin.length === 0) {
+      return null;
     }
     return config.origin === origin ? origin : null;
   }
@@ -31,7 +34,7 @@ function getAllowedOrigin(origin: string | undefined, config: CorsConfig): strin
 }
 
 function shouldVaryByOrigin(config: CorsConfig): boolean {
-  return Array.isArray(config.origin) || typeof config.origin === 'function';
+  return config.origin !== '*';
 }
 
 function buildCorsHeaders(origin: string | null, config: CorsConfig, varyByOrigin: boolean): Record<string, string> {
@@ -45,14 +48,14 @@ function buildCorsHeaders(origin: string | null, config: CorsConfig, varyByOrigi
     if (config.credentials) {
       headers['access-control-allow-credentials'] = 'true';
     }
-    if (varyByOrigin) {
-      headers.vary = 'Origin';
-    }
+  }
+  if (varyByOrigin) {
+    headers.vary = 'Origin';
   }
   return headers;
 }
 
-function mergeVary(existing: string | null, nextValue: string): string {
+export function mergeVary(existing: string | null, nextValue: string): string {
   if (!existing) return nextValue;
   const parts = existing
     .split(',')
@@ -63,6 +66,29 @@ function mergeVary(existing: string | null, nextValue: string): string {
     parts.push(nextValue);
   }
   return parts.join(', ');
+}
+
+/**
+ * Mutates `response.headers` in place when mutable, or clones the `Response` with a
+ * fresh mutable `Headers` copy when the response carries immutable headers (e.g. from
+ * `fetch()` or `Response.redirect()`).
+ */
+export function withMutableHeaders(response: Response, mutate: (headers: Headers) => void): Response {
+  try {
+    mutate(response.headers);
+    return response;
+  } catch (error) {
+    if (!(error instanceof TypeError)) {
+      throw error;
+    }
+    const headers = new Headers(response.headers);
+    mutate(headers);
+    return new Response(response.body, {
+      status: response.status,
+      statusText: response.statusText,
+      headers,
+    });
+  }
 }
 
 export function cors(config: CorsConfig) {
@@ -76,25 +102,28 @@ export function cors(config: CorsConfig) {
     preflight(request: Request): Response {
       const origin = request.headers.get('origin') ?? undefined;
       const allowed = getAllowedOrigin(origin, config);
-      const varyByOrigin = Boolean(origin && allowed && shouldVaryByOrigin(config));
       return new Response(null, {
         status: 204,
-        headers: buildCorsHeaders(allowed, config, varyByOrigin),
+        headers: buildCorsHeaders(allowed, config, varyByOriginConfig),
       });
     },
     corsify(response: Response, request: Request): Response {
       const origin = request.headers.get('origin') ?? undefined;
       const allowed = getAllowedOrigin(origin, config);
-      if (!allowed) return response;
-      const headers = response.headers;
-      headers.set('access-control-allow-origin', allowed);
-      for (const [name, value] of staticHeaderEntries) {
-        headers.set(name, value);
+      if (!allowed && !varyByOriginConfig) {
+        return response;
       }
-      if (origin && varyByOriginConfig) {
-        headers.set('vary', mergeVary(headers.get('vary'), 'Origin'));
-      }
-      return response;
+      return withMutableHeaders(response, (headers) => {
+        if (allowed) {
+          headers.set('access-control-allow-origin', allowed);
+          for (const [name, value] of staticHeaderEntries) {
+            headers.set(name, value);
+          }
+        }
+        if (varyByOriginConfig) {
+          headers.set('vary', mergeVary(headers.get('vary'), 'Origin'));
+        }
+      });
     },
   };
 }

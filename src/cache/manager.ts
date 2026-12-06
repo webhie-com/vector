@@ -7,8 +7,43 @@ import { isCachedResponseEnvelope } from './envelope';
 interface CacheEntry<T = unknown> {
   value: T;
   expires: number;
-  /** Approximate body bytes for envelope values; 0 for everything else. */
+  /** Estimated byte size of the cached entry (envelope body + headers, or serialized payload). */
   bytes: number;
+}
+
+interface InflightEntry {
+  promise: Promise<unknown>;
+  invalidated: boolean;
+}
+
+interface CacheHandlerWithSet extends CacheHandler {
+  set?: (key: string, value: unknown, ttl: number) => Promise<void> | void;
+}
+
+function isValidTtl(ttl: number): boolean {
+  return typeof ttl === 'number' && Number.isFinite(ttl) && ttl > 0;
+}
+
+function estimateEntryBytes(value: unknown): number {
+  if (isCachedResponseEnvelope(value)) {
+    let bytes = Buffer.byteLength(value.body, 'utf8');
+    for (const [name, headerValue] of value.headers) {
+      bytes += Buffer.byteLength(name, 'utf8') + Buffer.byteLength(headerValue, 'utf8');
+    }
+    return bytes;
+  }
+  if (typeof value === 'string') {
+    return Buffer.byteLength(value, 'utf8');
+  }
+  if (value instanceof ArrayBuffer || ArrayBuffer.isView(value)) {
+    return value.byteLength;
+  }
+  try {
+    const serialized = JSON.stringify(value);
+    return serialized ? Buffer.byteLength(serialized, 'utf8') : 0;
+  } catch {
+    return 0;
+  }
 }
 
 /**
@@ -38,15 +73,22 @@ export class CacheManager<TTypes extends VectorTypes = DefaultVectorTypes> {
   private cacheHandler: CacheHandler | null = null;
   private memoryCache: Map<string, CacheEntry> = new Map();
   private cleanupInterval: Timer | null = null;
-  private inflight: Map<string, Promise<unknown>> = new Map();
+  private inflight: Map<string, InflightEntry> = new Map();
+  private clearGeneration = 0;
   private maxEntries: number;
   private maxBytes: number | null;
   private totalBytes = 0;
   private cloneWarned = false;
 
   constructor(options: MemoryCacheOptions = {}) {
-    this.maxEntries = Math.max(1, Math.floor(options.maxEntries ?? DEFAULT_CONFIG.CACHE_MAX_ENTRIES));
-    this.maxBytes = options.maxBytes !== undefined && options.maxBytes > 0 ? Math.floor(options.maxBytes) : null;
+    this.maxEntries =
+      typeof options.maxEntries === 'number' && Number.isFinite(options.maxEntries)
+        ? Math.max(1, Math.floor(options.maxEntries))
+        : DEFAULT_CONFIG.CACHE_MAX_ENTRIES;
+    this.maxBytes =
+      typeof options.maxBytes === 'number' && Number.isFinite(options.maxBytes) && options.maxBytes > 0
+        ? Math.max(1, Math.floor(options.maxBytes))
+        : null;
   }
 
   /** Applies memory-cache limits from loaded config; evicts immediately when bounds shrink. */
@@ -54,11 +96,11 @@ export class CacheManager<TTypes extends VectorTypes = DefaultVectorTypes> {
     if (!options) {
       return;
     }
-    if (options.maxEntries !== undefined) {
+    if (typeof options.maxEntries === 'number' && Number.isFinite(options.maxEntries)) {
       this.maxEntries = Math.max(1, Math.floor(options.maxEntries));
     }
-    if (options.maxBytes !== undefined) {
-      this.maxBytes = options.maxBytes > 0 ? Math.floor(options.maxBytes) : null;
+    if (options.maxBytes !== undefined && typeof options.maxBytes === 'number' && Number.isFinite(options.maxBytes)) {
+      this.maxBytes = options.maxBytes > 0 ? Math.max(1, Math.floor(options.maxBytes)) : null;
     }
     this.evict();
   }
@@ -81,7 +123,7 @@ export class CacheManager<TTypes extends VectorTypes = DefaultVectorTypes> {
     factory: () => Promise<T>,
     ttl: number = DEFAULT_CONFIG.CACHE_TTL
   ): Promise<T> {
-    if (ttl <= 0) {
+    if (!isValidTtl(ttl)) {
       return factory();
     }
 
@@ -102,22 +144,34 @@ export class CacheManager<TTypes extends VectorTypes = DefaultVectorTypes> {
     }
 
     // Deduplicate concurrent requests for the same key (cache stampede prevention)
-    if (this.inflight.has(key)) {
-      const inflightValue = (await this.inflight.get(key)!) as T;
+    const existingInflight = this.inflight.get(key);
+    if (existingInflight) {
+      const inflightValue = (await existingInflight.promise) as T;
       return this.cloneCachedValue(inflightValue);
     }
 
+    const generation = this.clearGeneration;
+    const inflightEntry: InflightEntry = {
+      promise: undefined as unknown as Promise<unknown>,
+      invalidated: false,
+    };
+
     const promise = (async () => {
       const value = await factory();
-      this.setInMemoryCache(key, value, ttl);
+      if (!inflightEntry.invalidated && this.clearGeneration === generation) {
+        this.setInMemoryCache(key, value, ttl);
+      }
       return value;
     })();
 
-    this.inflight.set(key, promise);
+    inflightEntry.promise = promise;
+    this.inflight.set(key, inflightEntry);
     try {
-      return await promise;
+      return this.cloneCachedValue(await promise);
     } finally {
-      this.inflight.delete(key);
+      if (this.inflight.get(key) === inflightEntry) {
+        this.inflight.delete(key);
+      }
     }
   }
 
@@ -136,14 +190,23 @@ export class CacheManager<TTypes extends VectorTypes = DefaultVectorTypes> {
   }
 
   private setInMemoryCache(key: string, value: unknown, ttl: number): void {
+    if (!isValidTtl(ttl)) {
+      return;
+    }
+
+    const bytes = estimateEntryBytes(value);
     const previous = this.memoryCache.get(key);
     if (previous) {
       this.totalBytes -= previous.bytes;
       this.memoryCache.delete(key);
     }
 
+    // Skip storing an entry that by itself exceeds `maxBytes` so it never wipes existing entries.
+    if (this.maxBytes !== null && bytes > this.maxBytes) {
+      return;
+    }
+
     const expires = Date.now() + ttl * 1000;
-    const bytes = isCachedResponseEnvelope(value) ? value.body.length : 0;
     this.memoryCache.set(key, { value: this.cloneForStore(value), expires, bytes });
     this.totalBytes += bytes;
 
@@ -166,7 +229,7 @@ export class CacheManager<TTypes extends VectorTypes = DefaultVectorTypes> {
     }
 
     if (this.maxBytes !== null) {
-      while (this.memoryCache.size > 1 && this.totalBytes > this.maxBytes) {
+      while (this.memoryCache.size > 0 && this.totalBytes > this.maxBytes) {
         const oldest = this.memoryCache.keys().next();
         if (oldest.done) {
           return;
@@ -235,6 +298,11 @@ export class CacheManager<TTypes extends VectorTypes = DefaultVectorTypes> {
   }
 
   clear(): void {
+    this.clearGeneration += 1;
+    for (const entry of this.inflight.values()) {
+      entry.invalidated = true;
+    }
+    this.inflight.clear();
     this.memoryCache.clear();
     this.totalBytes = 0;
     if (this.cleanupInterval) {
@@ -244,20 +312,52 @@ export class CacheManager<TTypes extends VectorTypes = DefaultVectorTypes> {
   }
 
   async set<T = GetCacheType<TTypes>>(key: string, value: T, ttl: number = DEFAULT_CONFIG.CACHE_TTL): Promise<void> {
-    if (ttl <= 0) {
+    if (!isValidTtl(ttl)) {
       return;
     }
 
     if (this.cacheHandler) {
-      // Custom cache handler can implement its own set logic
-      await this.cacheHandler(key, async () => value, ttl);
+      const handlerWithSet = this.cacheHandler as CacheHandlerWithSet;
+      if (typeof handlerWithSet.set === 'function') {
+        await handlerWithSet.set(key, value, ttl);
+        return;
+      }
+
+      // A plain CacheHandler only exposes get-or-compute semantics: if `key` is already
+      // cached externally, the handler returns the existing entry without calling `factory`.
+      let factoryInvoked = false;
+      await this.cacheHandler(
+        key,
+        async () => {
+          factoryInvoked = true;
+          return value;
+        },
+        ttl
+      );
+      if (!factoryInvoked) {
+        logger.warn(
+          `[vector] CacheManager.set("${key}") did not overwrite an existing entry because the custom cacheHandler only implements get-or-compute; attach a .set(key, value, ttl) method to support direct writes`
+        );
+      }
       return;
+    }
+
+    const inflightEntry = this.inflight.get(key);
+    if (inflightEntry) {
+      inflightEntry.invalidated = true;
+      this.inflight.delete(key);
     }
 
     this.setInMemoryCache(key, value, ttl);
   }
 
   delete(key: string): boolean {
+    const inflightEntry = this.inflight.get(key);
+    if (inflightEntry) {
+      inflightEntry.invalidated = true;
+      this.inflight.delete(key);
+    }
+
     const entry = this.memoryCache.get(key);
     if (!entry) {
       return false;

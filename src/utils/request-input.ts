@@ -53,11 +53,100 @@ export function isJsonMediaType(mediaType: string): boolean {
   return mediaType === 'application/json' || mediaType.endsWith('+json');
 }
 
+export function hasBodyLimit(bodyLimit: number | undefined): bodyLimit is number {
+  return typeof bodyLimit === 'number' && Number.isFinite(bodyLimit) && bodyLimit >= 0;
+}
+
+export function assertContentLengthWithinLimit(
+  request: Request,
+  bodyLimit?: number,
+  responseContentType?: string
+): void {
+  const contentLength = getContentLength(request);
+  if (contentLength !== null && isOverBodyLimit(bodyLimit, contentLength)) {
+    throw APIError.payloadTooLarge(undefined, responseContentType);
+  }
+}
+
+/**
+ * Wraps a request's body stream so reading more than `bodyLimit` bytes cancels the
+ * upstream reader and errors the stream with a 413 `APIError.payloadTooLarge` Response.
+ * Preserves streaming without upfront buffering.
+ */
+export function createBoundedRequest(request: Request, bodyLimit: number, responseContentType?: string): Request {
+  const sourceBody = request.body;
+  if (!sourceBody) {
+    return request;
+  }
+
+  let reader: {
+    read(): Promise<{ done: boolean; value?: Uint8Array }>;
+    cancel(reason?: unknown): Promise<void>;
+    releaseLock(): void;
+  } | null = null;
+  let total = 0;
+
+  const boundedBody = new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      const activeReader = reader ?? (reader = sourceBody.getReader());
+      while (true) {
+        const { done, value } = await activeReader.read();
+        if (done) {
+          activeReader.releaseLock();
+          reader = null;
+          controller.close();
+          return;
+        }
+        if (!value || value.byteLength === 0) {
+          continue;
+        }
+        total += value.byteLength;
+        if (total > bodyLimit) {
+          await activeReader.cancel().catch(() => {});
+          try {
+            activeReader.releaseLock();
+          } catch {
+            // Reader was already released after cancellation.
+          }
+          reader = null;
+          controller.error(APIError.payloadTooLarge(undefined, responseContentType));
+          return;
+        }
+        controller.enqueue(value);
+        return;
+      }
+    },
+    async cancel(reason) {
+      if (reader) {
+        const activeReader = reader;
+        reader = null;
+        await activeReader.cancel(reason).catch(() => {});
+        try {
+          activeReader.releaseLock();
+        } catch {
+          // Reader was already released after cancellation.
+        }
+      } else {
+        await sourceBody.cancel(reason).catch(() => {});
+      }
+    },
+  });
+
+  const init: RequestInit & { duplex?: 'half' } = {
+    method: request.method,
+    headers: request.headers,
+    body: boundedBody,
+    duplex: 'half',
+    signal: request.signal,
+  };
+  return new Request(request.url, init);
+}
+
 /**
  * Reads and parses a request body by media type:
  * - JSON (`application/json` or `+json`): empty body → `undefined`; malformed → `400`.
  * - `application/x-www-form-urlencoded`: repeated fields accumulate into arrays.
- * - `multipart/form-data`: native `FormData`.
+ * - `multipart/form-data`: native `FormData` (bounded by `bodyLimit`; malformed → `400`).
  * - `text/*` or missing content type: `text()`.
  * - Any other type (e.g. `application/octet-stream`, `image/*`): the stream stays UNREAD and
  *   `undefined` is returned so the handler can consume `ctx.request` itself (binary safe).
@@ -69,23 +158,36 @@ export function isJsonMediaType(mediaType: string): boolean {
 export async function parseBody(request: Request, options: ParseBodyOptions): Promise<unknown> {
   const { mode, bodyLimit, responseContentType } = options;
 
-  const contentLength = getContentLength(request);
-  if (contentLength !== null && isOverBodyLimit(bodyLimit, contentLength)) {
-    throw APIError.payloadTooLarge();
-  }
+  assertContentLengthWithinLimit(request, bodyLimit, responseContentType);
 
   if (mode === 'raw') {
-    return await readBodyText(request, bodyLimit);
+    return await readBodyText(request, bodyLimit, responseContentType);
   }
 
-  const mediaType = getMediaType(request.headers.get('content-type'));
+  const rawContentType = request.headers.get('content-type');
+  const mediaType = getMediaType(rawContentType);
 
   if (mediaType === 'multipart/form-data') {
-    return await request.formData();
+    if (hasBodyLimit(bodyLimit)) {
+      const bytes = await readBodyBytes(request, bodyLimit, responseContentType);
+      try {
+        return await new Response(bytes, {
+          headers: rawContentType ? { 'content-type': rawContentType } : request.headers,
+        }).formData();
+      } catch {
+        throw APIError.badRequest('Malformed multipart/form-data body', responseContentType);
+      }
+    }
+
+    try {
+      return await request.formData();
+    } catch {
+      throw APIError.badRequest('Malformed multipart/form-data body', responseContentType);
+    }
   }
 
   if (isJsonMediaType(mediaType)) {
-    const text = await readBodyText(request, bodyLimit);
+    const text = await readBodyText(request, bodyLimit, responseContentType);
     if (text.length === 0) {
       return undefined;
     }
@@ -97,11 +199,11 @@ export async function parseBody(request: Request, options: ParseBodyOptions): Pr
   }
 
   if (mediaType === 'application/x-www-form-urlencoded') {
-    return collectSearchParams(new URLSearchParams(await readBodyText(request, bodyLimit)));
+    return collectSearchParams(new URLSearchParams(await readBodyText(request, bodyLimit, responseContentType)));
   }
 
   if (mediaType === '' || mediaType.startsWith('text/')) {
-    return await readBodyText(request, bodyLimit);
+    return await readBodyText(request, bodyLimit, responseContentType);
   }
 
   return undefined;
@@ -132,10 +234,10 @@ function getContentLength(request: Request): number | null {
 }
 
 function isOverBodyLimit(bodyLimit: number | undefined, byteLength: number): boolean {
-  return bodyLimit !== undefined && bodyLimit > 0 && byteLength > bodyLimit;
+  return hasBodyLimit(bodyLimit) && byteLength > bodyLimit;
 }
 
-async function readBodyBytes(request: Request, bodyLimit?: number): Promise<Uint8Array> {
+async function readBodyBytes(request: Request, bodyLimit?: number, responseContentType?: string): Promise<Uint8Array> {
   const body = request.body;
   if (!body) {
     return new Uint8Array(0);
@@ -157,7 +259,7 @@ async function readBodyBytes(request: Request, bodyLimit?: number): Promise<Uint
       total += value.byteLength;
       if (isOverBodyLimit(bodyLimit, total)) {
         await reader.cancel().catch(() => {});
-        throw APIError.payloadTooLarge();
+        throw APIError.payloadTooLarge(undefined, responseContentType);
       }
       chunks.push(value);
     }
@@ -178,6 +280,6 @@ async function readBodyBytes(request: Request, bodyLimit?: number): Promise<Uint
   return merged;
 }
 
-async function readBodyText(request: Request, bodyLimit?: number): Promise<string> {
-  return new TextDecoder().decode(await readBodyBytes(request, bodyLimit));
+async function readBodyText(request: Request, bodyLimit?: number, responseContentType?: string): Promise<string> {
+  return new TextDecoder().decode(await readBodyBytes(request, bodyLimit, responseContentType));
 }

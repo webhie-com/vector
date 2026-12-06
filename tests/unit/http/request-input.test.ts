@@ -244,4 +244,96 @@ describe('parseBody', () => {
     });
     expect(await parseBody(request, { mode: 'content', bodyLimit: 1024 })).toEqual({ ok: true });
   });
+
+  it('enforces bodyLimit on chunked multipart/form-data bodies', async () => {
+    const boundary = '----TestBoundary123';
+    const part1 = `--${boundary}\r\nContent-Disposition: form-data; name="big"\r\n\r\n${'a'.repeat(120)}`;
+    const part2 = `${'b'.repeat(120)}\r\n--${boundary}--\r\n`;
+    const request = streamRequest('http://localhost/', chunkedStream([part1, part2]), {
+      'content-type': `multipart/form-data; boundary=${boundary}`,
+      'transfer-encoding': 'chunked',
+    });
+
+    const error = await parseBody(request, {
+      mode: 'content',
+      bodyLimit: 100,
+      responseContentType: 'text/plain',
+    }).catch((caught) => caught);
+    expect(error).toBeInstanceOf(Response);
+    expect((error as Response).status).toBe(413);
+    expect((error as Response).headers.get('content-type')).toBe('text/plain');
+  });
+
+  it('parses chunked multipart/form-data within bodyLimit', async () => {
+    const boundary = '----TestBoundary456';
+    const part1 = `--${boundary}\r\nContent-Disposition: form-data; name="field"\r\n\r\nhello`;
+    const part2 = `\r\n--${boundary}--\r\n`;
+    const request = streamRequest('http://localhost/', chunkedStream([part1, part2]), {
+      'content-type': `multipart/form-data; boundary=${boundary}`,
+      'transfer-encoding': 'chunked',
+    });
+
+    const parsed = await parseBody(request, { mode: 'content', bodyLimit: 1024 });
+    expect(parsed).toBeInstanceOf(FormData);
+    expect((parsed as FormData).get('field')).toBe('hello');
+  });
+
+  it('returns 400 for malformed multipart/form-data bodies with and without bodyLimit', async () => {
+    for (const bodyLimit of [undefined, 1024]) {
+      const missingBoundary = new Request('http://localhost/', {
+        method: 'POST',
+        headers: { 'content-type': 'multipart/form-data' },
+        body: 'not-multipart',
+      });
+      const err1 = await parseBody(missingBoundary, {
+        mode: 'content',
+        bodyLimit,
+        responseContentType: 'text/plain',
+      }).catch((caught) => caught);
+      expect(err1).toBeInstanceOf(Response);
+      expect((err1 as Response).status).toBe(400);
+      expect((err1 as Response).headers.get('content-type')).toBe('text/plain');
+      expect(await (err1 as Response).text()).toContain('Malformed multipart/form-data body');
+
+      const truncated = new Request('http://localhost/', {
+        method: 'POST',
+        headers: { 'content-type': 'multipart/form-data; boundary=abc' },
+        body: '--abc\r\nContent-Disposition: form-data; name="a"\r\n\r\npartial',
+      });
+      const err2 = await parseBody(truncated, { mode: 'content', bodyLimit }).catch((caught) => caught);
+      expect(err2).toBeInstanceOf(Response);
+      expect((err2 as Response).status).toBe(400);
+      expect(await (err2 as Response).json()).toMatchObject({
+        message: 'Malformed multipart/form-data body',
+        statusCode: 400,
+      });
+    }
+  });
+
+  it('propagates responseContentType on 413 responses for Content-Length and chunked streams', async () => {
+    const lengthReq = new Request('http://localhost/', {
+      method: 'POST',
+      headers: { 'content-type': 'text/plain', 'content-length': '500' },
+      body: 'x'.repeat(500),
+    });
+    const lengthErr = await parseBody(lengthReq, {
+      mode: 'content',
+      bodyLimit: 100,
+      responseContentType: 'text/plain',
+    }).catch((caught) => caught);
+    expect((lengthErr as Response).status).toBe(413);
+    expect((lengthErr as Response).headers.get('content-type')).toBe('text/plain');
+
+    const chunkedReq = streamRequest('http://localhost/', chunkedStream(['a'.repeat(80), 'b'.repeat(80)]), {
+      'content-type': 'text/plain',
+      'transfer-encoding': 'chunked',
+    });
+    const chunkedErr = await parseBody(chunkedReq, {
+      mode: 'content',
+      bodyLimit: 100,
+      responseContentType: 'text/plain',
+    }).catch((caught) => caught);
+    expect((chunkedErr as Response).status).toBe(413);
+    expect((chunkedErr as Response).headers.get('content-type')).toBe('text/plain');
+  });
 });

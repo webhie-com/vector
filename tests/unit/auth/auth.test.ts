@@ -1,5 +1,7 @@
 import { beforeEach, describe, expect, it } from 'bun:test';
 import { AuthManager } from '../../../src/auth/protected';
+import { VectorError } from '../../../src/errors';
+import { APIError } from '../../../src/http';
 import type { VectorContext } from '../../../src/types';
 
 function makeContext(url = 'http://localhost/test'): VectorContext {
@@ -94,6 +96,32 @@ describe('AuthManager', () => {
 
       const result = await auth.authenticate(makeContext());
       expect((result as any).id).toBe('new');
+    });
+
+    it('throws when the protected handler returns null or undefined without setting context.authUser', async () => {
+      for (const returned of [null, undefined]) {
+        auth.setProtectedHandler(async () => returned as any);
+        const ctx = makeContext();
+
+        await expect(auth.authenticate(ctx)).rejects.toThrow('Authentication failed: no user returned');
+        expect(ctx.authUser).toBeUndefined();
+      }
+    });
+
+    it('rethrows thrown Response and VectorError untouched without wrapping', async () => {
+      const forbidden = APIError.forbidden('Missing admin role');
+      auth.setProtectedHandler(async () => {
+        throw forbidden;
+      });
+      const caughtResponse = await auth.authenticate(makeContext()).catch((err: unknown) => err);
+      expect(caughtResponse).toBe(forbidden);
+
+      const vectorErr = new VectorError('Rate limited', 'RATE_LIMIT', 429);
+      auth.setProtectedHandler(async () => {
+        throw vectorErr;
+      });
+      const caughtVectorErr = await auth.authenticate(makeContext()).catch((err: unknown) => err);
+      expect(caughtVectorErr).toBe(vectorErr);
     });
   });
 });

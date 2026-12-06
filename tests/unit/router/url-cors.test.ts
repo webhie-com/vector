@@ -5,9 +5,11 @@ import { AuthManager } from '../../../src/auth/protected';
 import { CacheManager } from '../../../src/cache/manager';
 import { STATIC_RESPONSES } from '../../../src/constants';
 import { ConfigLoader } from '../../../src/core/config-loader';
+import { applyCors, buildStaticCorsEntries, normalizeCorsOptions } from '../../../src/core/cors-runtime';
 import { VectorRouter } from '../../../src/core/router';
 import { VectorServer } from '../../../src/core/server';
 import { MiddlewareManager } from '../../../src/middleware/manager';
+import { cors } from '../../../src/utils/cors';
 
 let router: VectorRouter;
 let middlewareManager: MiddlewareManager;
@@ -435,5 +437,165 @@ describe('CORS behavior', () => {
     expect(response.status).toBe(400);
     expect(response.headers.get('access-control-allow-origin')).toBe('https://app.example.com');
     expect(response.headers.get('access-control-allow-credentials')).toBe('true');
+  });
+
+  it('sets Vary: Origin unconditionally on preflight and corsify whenever origin !== "*"', () => {
+    const origins: Array<string | string[] | ((origin: string) => boolean)> = [
+      'https://allowed.example',
+      ['https://allowed.example'],
+      (origin) => origin === 'https://allowed.example',
+    ];
+
+    for (const origin of origins) {
+      const cfg = normalizeCorsOptions({ origin });
+      const { preflight, corsify } = cors(cfg);
+
+      // Disallowed Origin -> no ACAO, but Vary: Origin MUST still be set
+      const rejectedReq = new Request('http://localhost/r', {
+        method: 'OPTIONS',
+        headers: { origin: 'https://evil.example', 'access-control-request-method': 'GET' },
+      });
+      const rejectedPreflight = preflight(rejectedReq);
+      expect(rejectedPreflight.headers.get('access-control-allow-origin')).toBeNull();
+      expect(rejectedPreflight.headers.get('vary')).toBe('Origin');
+
+      const rejectedCors = corsify(new Response('ok', { headers: { vary: 'Accept-Encoding' } }), rejectedReq);
+      expect(rejectedCors.headers.get('access-control-allow-origin')).toBeNull();
+      expect(rejectedCors.headers.get('vary')).toBe('Accept-Encoding, Origin');
+
+      // Missing Origin header -> Vary: Origin MUST still be set
+      const noOriginReq = new Request('http://localhost/r');
+      const noOriginPreflight = preflight(noOriginReq);
+      expect(noOriginPreflight.headers.get('vary')).toBe('Origin');
+
+      const noOriginCors = corsify(new Response('ok'), noOriginReq);
+      expect(noOriginCors.headers.get('vary')).toBe('Origin');
+    }
+
+    // Wildcard origin '*' must NOT add Vary: Origin
+    const wildcard = cors(normalizeCorsOptions({ origin: '*' }));
+    const wildcardPreflight = wildcard.preflight(
+      new Request('http://localhost/r', { headers: { origin: 'https://any.example' } })
+    );
+    expect(wildcardPreflight.headers.get('vary')).toBeNull();
+    const wildcardCors = wildcard.corsify(
+      new Response('ok'),
+      new Request('http://localhost/r', { headers: { origin: 'https://any.example' } })
+    );
+    expect(wildcardCors.headers.get('vary')).toBeNull();
+  });
+
+  it('merges Vary: Origin on static CORS entries without overwriting existing Vary headers', () => {
+    const cfg = normalizeCorsOptions({ origin: 'https://single.example' });
+    const entries = buildStaticCorsEntries(cfg);
+    expect(entries).not.toBeNull();
+
+    const response = applyCors(new Response('ok', { headers: { vary: 'Accept-Encoding' } }), undefined, {
+      entries,
+      handler: null,
+    });
+    expect(response.headers.get('access-control-allow-origin')).toBe('https://single.example');
+    expect(response.headers.get('vary')).toBe('Accept-Encoding, Origin');
+  });
+
+  it('handles immutable response headers in both corsify() and applyCors()', async () => {
+    function makeImmutableResponse(body: string, status = 200): Response {
+      const base = new Response(body, {
+        status,
+        statusText: 'OK',
+        headers: { 'x-existing': 'kept', vary: 'Accept-Encoding' },
+      });
+      const immutableHeaders = new Proxy(base.headers, {
+        get(target, prop) {
+          if (prop === 'set' || prop === 'append' || prop === 'delete') {
+            return () => {
+              throw new TypeError('Headers are immutable');
+            };
+          }
+          const value = Reflect.get(target, prop, target);
+          return typeof value === 'function' ? value.bind(target) : value;
+        },
+      });
+      Object.defineProperty(base, 'headers', { value: immutableHeaders, configurable: true });
+      return base;
+    }
+
+    // Dynamic corsify() with immutable headers
+    const dynamic = cors(normalizeCorsOptions({ origin: ['https://app.example.com'], credentials: true }));
+    const dynamicRes = dynamic.corsify(
+      makeImmutableResponse('hello-dynamic'),
+      new Request('http://localhost/p', { headers: { origin: 'https://app.example.com' } })
+    );
+    expect(dynamicRes.headers.get('access-control-allow-origin')).toBe('https://app.example.com');
+    expect(dynamicRes.headers.get('access-control-allow-credentials')).toBe('true');
+    expect(dynamicRes.headers.get('vary')).toBe('Accept-Encoding, Origin');
+    expect(dynamicRes.headers.get('x-existing')).toBe('kept');
+    expect(await dynamicRes.text()).toBe('hello-dynamic');
+
+    // Static applyCors() with immutable headers
+    const staticEntries = buildStaticCorsEntries(normalizeCorsOptions({ origin: 'https://app.example.com' }));
+    const staticRes = applyCors(makeImmutableResponse('hello-static'), undefined, {
+      entries: staticEntries,
+      handler: null,
+    });
+    expect(staticRes.headers.get('access-control-allow-origin')).toBe('https://app.example.com');
+    expect(staticRes.headers.get('vary')).toBe('Accept-Encoding, Origin');
+    expect(staticRes.headers.get('x-existing')).toBe('kept');
+    expect(await staticRes.text()).toBe('hello-static');
+  });
+
+  it('respects falsy explicit values in normalizeCorsOptions (maxAge: 0, empty strings)', async () => {
+    const normalized = normalizeCorsOptions({
+      origin: '',
+      maxAge: 0,
+      allowHeaders: '',
+      allowMethods: '',
+      exposeHeaders: '',
+    });
+
+    expect(normalized.origin).toBe('');
+    expect(normalized.maxAge).toBe(0);
+    expect(normalized.allowHeaders).toBe('');
+    expect(normalized.allowMethods).toBe('');
+    expect(normalized.exposeHeaders).toBe('');
+
+    // Empty string origin must NOT build static entries and must allow NO origins
+    expect(buildStaticCorsEntries(normalized)).toBeNull();
+
+    router.route({ method: 'GET', path: '/empty-origin', expose: true }, async () => ({ ok: true }));
+    new VectorServer(router, {
+      cors: {
+        origin: '',
+        maxAge: 0,
+        exposeHeaders: '',
+      },
+    });
+
+    const response = await router.handle(
+      new Request('http://localhost/empty-origin', { headers: { origin: 'https://any.example' } })
+    );
+    expect(response.headers.get('access-control-allow-origin')).toBeNull();
+    expect(response.headers.get('vary')).toBe('Origin');
+
+    // maxAge: 0 and explicit empty exposeHeaders/allowHeaders/allowMethods are preserved on allowed origin
+    const zeroMaxAge = cors(
+      normalizeCorsOptions({
+        origin: 'https://app.example',
+        maxAge: 0,
+        exposeHeaders: '',
+        allowHeaders: '',
+        allowMethods: '',
+      })
+    );
+    const preflightRes = zeroMaxAge.preflight(
+      new Request('http://localhost/x', {
+        method: 'OPTIONS',
+        headers: { origin: 'https://app.example', 'access-control-request-method': 'GET' },
+      })
+    );
+    expect(preflightRes.headers.get('access-control-max-age')).toBe('0');
+    expect(preflightRes.headers.get('access-control-expose-headers')).toBe('');
+    expect(preflightRes.headers.get('access-control-allow-headers')).toBe('');
+    expect(preflightRes.headers.get('access-control-allow-methods')).toBe('');
   });
 });

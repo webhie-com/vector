@@ -21,12 +21,27 @@ export interface CachedResponseEnvelope {
 /**
  * Thrown from the route-cache factory when a response must be served but never stored
  * (non-2xx, `Set-Cookie`, or `cache-control: no-store`/`private`). The router catches it
- * and serves `envelope`; cache handlers see a rejected factory promise and store nothing.
+ * and serves the raw `response` (or `envelope` if constructed with one) only to the
+ * invocation matching `owner`; coalesced waiters re-execute for their own request context,
+ * and cache handlers see a rejected factory promise and store nothing.
  */
 export class UncacheableResult extends Error {
-  constructor(public envelope: CachedResponseEnvelope) {
+  /** Buffered envelope when constructed with a {@link CachedResponseEnvelope}. */
+  public envelope?: CachedResponseEnvelope;
+  /** Raw unbuffered `Response` when constructed with a live `Response` (preserves streams). */
+  public response?: Response;
+  /** Per-request invocation token preventing cross-user leaks across coalesced waiters. */
+  public readonly owner?: symbol;
+
+  constructor(result: CachedResponseEnvelope | Response, owner?: symbol) {
     super('Response is not cacheable');
     this.name = 'UncacheableResult';
+    this.owner = owner;
+    if (result instanceof Response) {
+      this.response = result;
+    } else {
+      this.envelope = result;
+    }
   }
 }
 
@@ -34,6 +49,44 @@ const TEXTUAL_CONTENT_TYPE =
   /^(text\/|application\/(json|xml|xhtml\+xml|javascript|ecmascript|x-www-form-urlencoded|sql|rtf)|[\w.+-]+\/[\w.+-]*\+(json|xml))/i;
 
 const NULL_BODY_STATUSES = new Set([101, 204, 205, 304]);
+
+const UTF8_FATAL_DECODER = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
+
+function hasNonIdentityContentEncoding(contentEncoding: string | null): boolean {
+  if (!contentEncoding) {
+    return false;
+  }
+  return contentEncoding
+    .split(',')
+    .map((part) => part.trim().toLowerCase())
+    .some((part) => part.length > 0 && part !== 'identity');
+}
+
+function hasNonUtf8Charset(contentType: string | null): boolean {
+  if (!contentType) {
+    return false;
+  }
+  const params = contentType.split(';').slice(1);
+  for (const param of params) {
+    const eqIndex = param.indexOf('=');
+    if (eqIndex === -1) {
+      continue;
+    }
+    const name = param.slice(0, eqIndex).trim().toLowerCase();
+    if (name !== 'charset') {
+      continue;
+    }
+    let value = param.slice(eqIndex + 1).trim();
+    if (value.length >= 2 && value.startsWith('"') && value.endsWith('"')) {
+      value = value.slice(1, -1).trim();
+    }
+    const normalized = value.toLowerCase();
+    if (normalized !== 'utf-8' && normalized !== 'utf8') {
+      return true;
+    }
+  }
+  return false;
+}
 
 /** True when a content type carries text that survives a UTF-8 round-trip. */
 export function isTextualContentType(contentType: string | null): boolean {
@@ -53,8 +106,17 @@ export function isCachedResponseEnvelope(value: unknown): value is CachedRespons
   return (
     candidate.v === 1 &&
     typeof candidate.status === 'number' &&
+    Number.isInteger(candidate.status) &&
+    candidate.status >= 100 &&
+    candidate.status <= 599 &&
+    typeof candidate.statusText === 'string' &&
     typeof candidate.body === 'string' &&
-    Array.isArray(candidate.headers)
+    (candidate.bodyEncoding === 'utf8' || candidate.bodyEncoding === 'base64') &&
+    Array.isArray(candidate.headers) &&
+    candidate.headers.every(
+      (entry) =>
+        Array.isArray(entry) && entry.length === 2 && typeof entry[0] === 'string' && typeof entry[1] === 'string'
+    )
   );
 }
 
@@ -80,16 +142,27 @@ export function isCacheableResponse(response: Response): boolean {
 export async function responseToEnvelope(response: Response): Promise<CachedResponseEnvelope> {
   const headers: [string, string][] = [...response.headers.entries()];
   const bytes = new Uint8Array(await response.arrayBuffer());
+  const contentType = response.headers.get('content-type');
+  const contentEncoding = response.headers.get('content-encoding');
 
-  if (isTextualContentType(response.headers.get('content-type'))) {
-    return {
-      v: 1,
-      status: response.status,
-      statusText: response.statusText,
-      headers,
-      body: new TextDecoder().decode(bytes),
-      bodyEncoding: 'utf8',
-    };
+  if (
+    !hasNonIdentityContentEncoding(contentEncoding) &&
+    !hasNonUtf8Charset(contentType) &&
+    isTextualContentType(contentType)
+  ) {
+    try {
+      return {
+        v: 1,
+        status: response.status,
+        statusText: response.statusText,
+        headers,
+        body: UTF8_FATAL_DECODER.decode(bytes),
+        bodyEncoding: 'utf8',
+      };
+    } catch {
+      // Invalid UTF-8 byte sequence (e.g. binary payload without a Content-Type header):
+      // fall through to lossless base64 encoding.
+    }
   }
 
   return {
