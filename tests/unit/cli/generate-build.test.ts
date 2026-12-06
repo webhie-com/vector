@@ -1,0 +1,251 @@
+import { describe, expect, it } from 'bun:test';
+import { existsSync } from 'node:fs';
+import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import { parseBuildCliArgs, runBuildCli, runGenerateCli } from '../../../src/cli/generate-build';
+import { main } from '../../../src/cli/main';
+import {
+  extractStaticConfigMetadata,
+  extractStaticRouteExcludePatterns,
+  extractStaticRoutesDir,
+  readStaticConfigMetadata,
+} from '../../../src/cli/static-config-extract';
+import { makeTempDir } from '../../helpers/tmp';
+
+describe('static-config-extract', () => {
+  it('extracts static routesDir and routeExcludePatterns without executing config code', () => {
+    const source = `
+      throw new Error('must never run');
+      // routesDir: './commented'
+      /* routeExcludePatterns: ['*.commented.ts'] */
+      export default {
+        routesDir: './src/controllers',
+        routeExcludePatterns: ['*.spec.ts', "*.skip.ts", \`**/fixtures/**\`,],
+      };
+    `;
+
+    expect(extractStaticRoutesDir(source)).toBe('./src/controllers');
+    expect(extractStaticRouteExcludePatterns(source)).toEqual(['*.spec.ts', '*.skip.ts', '**/fixtures/**']);
+    expect(extractStaticConfigMetadata(source)).toEqual({
+      routesDir: './src/controllers',
+      routesDirDynamic: false,
+      routeExcludePatterns: ['*.spec.ts', '*.skip.ts', '**/fixtures/**'],
+      routeExcludePatternsDynamic: false,
+    });
+  });
+
+  it('marks dynamic expressions as dynamic instead of returning bogus values', () => {
+    const dynamicSource = `
+      const dir = './dynamic';
+      export default {
+        routesDir: dir,
+        routeExcludePatterns: [...extraPatterns],
+      };
+    `;
+    expect(extractStaticConfigMetadata(dynamicSource)).toEqual({
+      routesDir: undefined,
+      routesDirDynamic: true,
+      routeExcludePatterns: undefined,
+      routeExcludePatternsDynamic: true,
+    });
+  });
+
+  it('reads JSON configs and missing files cleanly', async () => {
+    const dir = await makeTempDir('vec-static-extract-');
+    const jsonPath = join(dir, 'vector.config.json');
+    await writeFile(jsonPath, JSON.stringify({ routesDir: './api', routeExcludePatterns: ['*.draft.ts'] }));
+
+    expect(readStaticConfigMetadata(jsonPath, dir)).toMatchObject({
+      exists: true,
+      routesDir: './api',
+      routeExcludePatterns: ['*.draft.ts'],
+      routesDirDynamic: false,
+      routeExcludePatternsDynamic: false,
+    });
+    const missing = readStaticConfigMetadata(join(dir, 'missing.ts'), dir);
+    expect(missing.exists).toBe(false);
+    expect(missing.routesDir).toBeUndefined();
+    expect(missing.routeExcludePatterns).toBeUndefined();
+  });
+});
+
+describe('vector generate CLI', () => {
+  it('reads routesDir and routeExcludePatterns statically without requiring runtime env vars', async () => {
+    const root = await makeTempDir('vec-cli-gen-');
+    await mkdir(join(root, 'src', 'controllers'), { recursive: true });
+    await writeFile(
+      join(root, 'vector.config.ts'),
+      `
+      if (!process.env.DATABASE_URL) {
+        throw new Error('DATABASE_URL must not be required during vector generate');
+      }
+      export default {
+        routesDir: './src/controllers',
+        routeExcludePatterns: ['*.pause.ts'],
+      };
+      `
+    );
+    await writeFile(
+      join(root, 'src', 'controllers', 'health.ts'),
+      `if (!process.env.REDIS_HOST) { throw new Error('REDIS_HOST'); }\nexport default () => 'ok';\n`
+    );
+    await writeFile(join(root, 'src', 'controllers', 'ignored.pause.ts'), `export default () => 'no';\n`);
+    await writeFile(join(root, 'src', 'controllers', 'cli-excluded.draft.ts'), `export default () => 'no';\n`);
+
+    const logs: Array<{ message: string; level: string }> = [];
+    const exitCode = await main(
+      ['generate', '--exclude', '*.draft.ts', '--out', '.vector/routes.generated.ts', '--entry'],
+      {
+        cwd: root,
+        log: (message, level = 'info') => {
+          logs.push({ message, level });
+        },
+      }
+    );
+
+    expect(exitCode).toBe(0);
+    const routesOut = await readFile(join(root, '.vector', 'routes.generated.ts'), 'utf8');
+    expect(routesOut).toContain('src/controllers/health');
+    expect(routesOut).not.toContain('ignored.pause');
+    expect(routesOut).not.toContain('cli-excluded.draft');
+    expect(existsSync(join(root, '.vector', 'entry.generated.ts'))).toBe(true);
+    expect(logs.some((l) => l.message.includes('1 route module'))).toBe(true);
+  });
+
+  it('supports --help, --entry <path>, --routes override, and rejects invalid flags with exit 2', async () => {
+    const root = await makeTempDir('vec-cli-gen-opts-');
+    await mkdir(join(root, 'custom-routes'), { recursive: true });
+    await writeFile(join(root, 'custom-routes', 'ping.ts'), `export default () => 'pong';\n`);
+
+    const helpLogs: string[] = [];
+    expect(await runGenerateCli(['--help'], { cwd: root, log: (m) => helpLogs.push(m) })).toBe(0);
+    expect(helpLogs.join('\n')).toContain('Usage: vector generate');
+
+    expect(await runGenerateCli(['--bogus'], { cwd: root, log: () => {} })).toBe(2);
+    expect(await runGenerateCli(['unexpected-positional'], { cwd: root, log: () => {} })).toBe(2);
+
+    const code = await runGenerateCli(
+      ['--routes', './custom-routes', '--out', '.vector/custom.routes.ts', '--entry', '.vector/custom.entry.ts'],
+      { cwd: root, log: () => {} }
+    );
+    expect(code).toBe(0);
+    expect(existsSync(join(root, '.vector', 'custom.routes.ts'))).toBe(true);
+    expect(existsSync(join(root, '.vector', 'custom.entry.ts'))).toBe(true);
+  });
+
+  it('falls back to dynamic config loading only when routesDir or routeExcludePatterns is a dynamic expression', async () => {
+    const root = await makeTempDir('vec-cli-gen-dyn-');
+    await mkdir(join(root, 'dyn-routes'), { recursive: true });
+    await writeFile(join(root, 'dyn-routes', 'a.ts'), `export default () => 'a';\n`);
+    await writeFile(join(root, 'dyn-routes', 'b.skip.ts'), `export default () => 'b';\n`);
+    await writeFile(
+      join(root, 'vector.config.mjs'),
+      `const dir = './dyn-routes'; const ex = ['*.skip.ts']; export default { routesDir: dir, routeExcludePatterns: ex };\n`
+    );
+
+    const code = await runGenerateCli(['--config', 'vector.config.mjs'], { cwd: root, log: () => {} });
+    expect(code).toBe(0);
+    const content = await readFile(join(root, '.vector', 'routes.generated.ts'), 'utf8');
+    expect(content).toContain('dyn-routes/a');
+    expect(content).not.toContain('b.skip');
+  });
+});
+
+describe('vector build CLI', () => {
+  it('generates manifest + entrypoint and invokes bun build --compile with forwarded flags', async () => {
+    const root = await makeTempDir('vec-cli-build-');
+    await mkdir(join(root, 'routes'), { recursive: true });
+    await writeFile(join(root, 'vector.config.ts'), `export default { port: 3000 };\n`);
+    await writeFile(join(root, 'routes', 'hello.ts'), `export default () => 'hi';\n`);
+
+    const spawned: Array<{ cmd: string[]; cwd: string }> = [];
+    const code = await main(
+      [
+        'build',
+        '--aot',
+        '--trim',
+        '--disallow-code-generation-from-strings',
+        '--outfile',
+        'dist/my-api',
+        '--external',
+        'sharp',
+        '--aot-allow-code-from-disk',
+        '--asset',
+        './public',
+      ],
+      {
+        cwd: root,
+        log: () => {},
+        spawn: (cmd, options) => {
+          spawned.push({ cmd, cwd: options.cwd });
+          return { exitCode: 0 };
+        },
+      }
+    );
+
+    expect(code).toBe(0);
+    expect(existsSync(join(root, '.vector', 'routes.generated.ts'))).toBe(true);
+    expect(existsSync(join(root, '.vector', 'entry.generated.ts'))).toBe(true);
+    expect(spawned).toHaveLength(1);
+    expect(spawned[0]!.cmd).toEqual([
+      process.execPath,
+      'build',
+      '--compile',
+      '--aot',
+      '--trim',
+      '--disallow-code-generation-from-strings',
+      '--outfile',
+      'dist/my-api',
+      '--external',
+      'sharp',
+      '--aot-allow-code-from-disk',
+      '--asset',
+      './public',
+      join(root, '.vector', 'entry.generated.ts'),
+    ]);
+  });
+
+  it('supports custom user entrypoint (e.g. ./src/api.ts) without overwriting entry.generated.ts', async () => {
+    const root = await makeTempDir('vec-cli-build-custom-');
+    await mkdir(join(root, 'src'), { recursive: true });
+    await mkdir(join(root, 'routes'), { recursive: true });
+    await writeFile(join(root, 'src', 'api.ts'), `console.log('custom');\n`);
+    await writeFile(join(root, 'routes', 'hello.ts'), `export default () => 'hi';\n`);
+
+    const spawned: string[][] = [];
+    const code = await runBuildCli(['./src/api.ts', '--no-compile', '--outfile', 'dist/api.js', '--', '--minify'], {
+      cwd: root,
+      log: () => {},
+      spawn: (cmd) => {
+        spawned.push(cmd);
+        return { exitCode: 0 };
+      },
+    });
+
+    expect(code).toBe(0);
+    expect(existsSync(join(root, '.vector', 'routes.generated.ts'))).toBe(true);
+    expect(existsSync(join(root, '.vector', 'entry.generated.ts'))).toBe(false);
+    expect(spawned[0]).toEqual([
+      process.execPath,
+      'build',
+      '--target',
+      'bun',
+      '--outfile',
+      'dist/api.js',
+      '--minify',
+      './src/api.ts',
+    ]);
+  });
+
+  it('returns clear exit codes for --help, missing option value, and missing custom entry', async () => {
+    const root = await makeTempDir('vec-cli-build-err-');
+    const logs: string[] = [];
+
+    expect(await runBuildCli(['--help'], { cwd: root, log: (m) => logs.push(m) })).toBe(0);
+    expect(logs.join('\n')).toContain('Usage: vector build');
+
+    expect(parseBuildCliArgs(['--outfile'])).toEqual({ ok: false, message: "Option '--outfile' requires a value" });
+    expect(await runBuildCli(['--outfile'], { cwd: root, log: () => {} })).toBe(2);
+    expect(await runBuildCli(['./does-not-exist.ts'], { cwd: root, log: () => {} })).toBe(1);
+  });
+});

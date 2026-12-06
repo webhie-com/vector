@@ -2,7 +2,6 @@ import { existsSync } from 'node:fs';
 import { isAbsolute, resolve } from 'node:path';
 import type {
   CacheHandler,
-  CorsOptions,
   DefaultVectorTypes,
   ProtectedHandler,
   VectorConfig,
@@ -11,6 +10,7 @@ import type {
 } from '../types';
 import { logger } from '../utils/logger';
 import { toFileUrl } from '../utils/path';
+import { extractAuthHandler, extractCacheHandler, normalizeVectorConfig } from './config-normalizer';
 
 export class ConfigLoader<TTypes extends VectorTypes = DefaultVectorTypes> {
   private configPath: string;
@@ -55,89 +55,23 @@ export class ConfigLoader<TTypes extends VectorTypes = DefaultVectorTypes> {
   }
 
   private buildLegacyConfig(): VectorConfig<TTypes> {
-    const config: VectorConfig<TTypes> = {};
+    const config = normalizeVectorConfig<TTypes>(this.config);
 
-    // Direct mapping - schemas are now the same (flat)
-    if (this.config) {
-      config.port = this.normalizePort(this.config.port);
-      config.hostname = this.config.hostname;
-      config.reusePort = this.config.reusePort;
-      config.development = this.config.development;
-      config.routesDir = this.config.routesDir || './routes';
-      config.routeExcludePatterns = this.config.routeExcludePatterns;
-      config.strictRouteLoading = this.config.strictRouteLoading;
-      config.idleTimeout = this.config.idleTimeout;
-      config.maxRequestBodySize = this.config.maxRequestBodySize;
-      config.defaults = this.config.defaults;
-      config.cacheIdentity = this.config.cacheIdentity;
-      config.memoryCache = this.config.memoryCache;
-      config.openapi = this.config.openapi;
-      config.startup = this.config.startup;
-      config.shutdown = this.config.shutdown;
-      config.checkpoint = this.config.checkpoint;
-    }
-
-    // Always auto-discover routes
-    config.autoDiscover = true;
-
-    // CORS configuration
-    if (this.config?.cors !== undefined) {
-      if (typeof this.config.cors === 'boolean') {
-        config.cors = this.config.cors
-          ? {
-              origin: '*',
-              credentials: false,
-              allowHeaders: 'Content-Type, Authorization',
-              allowMethods: 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
-              exposeHeaders: 'Authorization',
-              maxAge: 86400,
-            }
-          : false;
-      } else {
-        config.cors = this.config.cors as CorsOptions;
-      }
-    }
-
-    // Middleware mapping (VectorConfig uses 'finally' instead of 'after')
-    if (this.config?.before) {
-      config.before = this.config.before;
-    }
-
-    if (this.config?.after) {
-      config.finally = this.config.after;
+    // ConfigLoader always defaults routesDir and autoDiscover unless explicitly configured
+    config.routesDir = config.routesDir || './routes';
+    if (config.autoDiscover === undefined) {
+      config.autoDiscover = true;
     }
 
     return config;
   }
 
-  private normalizePort(port: number | string | undefined): number | undefined {
-    if (port === undefined || port === null) {
-      return undefined;
-    }
-    let normalized: number;
-    if (typeof port === 'string') {
-      const trimmed = port.trim();
-      if (!/^\d+$/.test(trimmed)) {
-        throw new Error(`Invalid port: ${port}. Port must be an integer between 0 and 65535.`);
-      }
-      normalized = Number(trimmed);
-    } else if (typeof port === 'number') {
-      normalized = port;
-    } else {
-      throw new Error(`Invalid port: ${String(port)}. Port must be an integer between 0 and 65535.`);
-    }
-    if (!Number.isInteger(normalized) || normalized < 0 || normalized > 65535) {
-      throw new Error(`Invalid port: ${String(port)}. Port must be an integer between 0 and 65535.`);
-    }
-    return normalized;
-  }
-
   loadAuthHandler(): ProtectedHandler<TTypes> | null {
-    return this.config?.auth || null;
+    return extractAuthHandler<TTypes>(this.config) ?? null;
   }
 
   loadCacheHandler(): CacheHandler | null {
-    return this.config?.cache || null;
+    return extractCacheHandler<TTypes>(this.config) ?? null;
   }
 
   getConfig(): VectorConfigSchema<TTypes> | null {

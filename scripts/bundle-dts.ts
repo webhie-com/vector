@@ -6,6 +6,7 @@ const dtsBin = resolve('node_modules/dts-bundle-generator/dist/bin/dts-bundle-ge
 
 const entries: ReadonlyArray<readonly [string, string]> = [
   ['src/index.ts', 'dist/index.d.ts'],
+  ['src/static.ts', 'dist/static.d.ts'],
   ['src/errors/index.ts', 'dist/errors/index.d.ts'],
   ['src/types/index.ts', 'dist/types/index.d.ts'],
   ['src/cache/redis.ts', 'dist/cache/redis.d.ts'],

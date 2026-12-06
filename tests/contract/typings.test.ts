@@ -6,7 +6,8 @@ import { getConsumer, peekConsumer, releaseConsumer } from './setup';
 const BUNDLER_CONSUMER_TS = `
 import { APIError, createResponse, depRoute, startVector } from 'vector-framework';
 import { isVectorError, VectorError } from 'vector-framework/errors';
-import type { RouteDefinition, VectorContext } from 'vector-framework/types';
+import { route as staticRoute, startVector as startStaticVector } from 'vector-framework/static';
+import type { RouteDefinition, StaticRouteInput, VectorConfigSchema, VectorContext } from 'vector-framework/types';
 
 const definition: RouteDefinition = {
   options: { method: 'GET', path: '/contract' },
@@ -21,13 +22,23 @@ const deprecated: RouteDefinition = {
 };
 
 const error: VectorError = new VectorError('boom', 'CONTRACT_BOOM', 500);
+const staticDef = staticRoute({ method: 'GET', path: '/static' }, () => ({ ok: true }));
+const staticConfig: VectorConfigSchema = {
+  port: '3000',
+  cors: true,
+  after: [(res) => res],
+  auth: async () => ({ id: 'u1' }),
+};
+const staticRoutes: readonly StaticRouteInput[] = [staticDef, { defaultPath: '/p', module: { staticDef } }];
+const startStatic = () => startStaticVector({ config: staticConfig, routes: staticRoutes });
 
-export { definition, deprecated, error, isVectorError, startVector };
+export { definition, deprecated, error, isVectorError, startStatic, startVector };
 `;
 
 const NODE16_MTS = `
 import { createResponse } from 'vector-framework';
 import { isVectorError } from 'vector-framework/errors';
+import { startVector as startStaticVector } from 'vector-framework/static';
 import type { RouteDefinition, VectorContext } from 'vector-framework/types';
 
 export const definition: RouteDefinition = {
@@ -35,11 +46,13 @@ export const definition: RouteDefinition = {
   handler: (context: VectorContext) => createResponse(200, { method: context.request.method }),
 };
 export const checked = isVectorError(new Error('x'));
+export { startStaticVector };
 `;
 
 const NODE16_CTS = `
 import { APIError, createResponse, startVector } from 'vector-framework';
 import { VectorError } from 'vector-framework/errors';
+import { startVector as startStaticVector } from 'vector-framework/static';
 import type { RouteDefinition } from 'vector-framework/types';
 
 const definition: RouteDefinition = {
@@ -49,7 +62,7 @@ const definition: RouteDefinition = {
 const apiError: Response = APIError.notFound('nope');
 const vectorError: VectorError = new VectorError('boom', 'CONTRACT_BOOM', 500);
 
-export { apiError, definition, startVector, vectorError };
+export { apiError, definition, startStaticVector, startVector, vectorError };
 `;
 
 const DECLARATION_CONSUMER_TS = `
@@ -68,6 +81,7 @@ import {
   type ResponseHeadersInit,
   route,
   startVector,
+  type StaticRouteInput,
   UncacheableResult,
   type VectorConfig,
   type VectorConfigSchema,
@@ -76,6 +90,7 @@ import {
 } from 'vector-framework';
 import { createRedisCache } from 'vector-framework/cache/redis';
 import { isVectorError, mapErrorToResponse, VectorError } from 'vector-framework/errors';
+import { startVector as startStaticVector } from 'vector-framework/static';
 import type { CheckpointConfig as SubpathCheckpointConfig } from 'vector-framework/types';
 
 export interface AppTypes extends VectorTypes {
@@ -143,6 +158,12 @@ export const vectorConfig: VectorConfig<AppTypes> = { checkpoint: checkpointConf
 export const vectorConfigSchema: VectorConfigSchema<AppTypes> = { checkpoint: checkpointConfig };
 
 export const startApp = () => startVector<AppTypes>({ config: vectorConfig });
+export const staticRouteList: readonly StaticRouteInput<AppTypes>[] = [
+  typedRoute,
+  { defaultPath: '/typed', module: { typedRoute } },
+];
+export const startStaticApp = () =>
+  startStaticVector<AppTypes>({ config: vectorConfigSchema, routes: staticRouteList });
 export const getRouteOptions = () => typedRoute.options;
 export const getCheckpointConfig = () => vectorConfig.checkpoint;
 export const getCookieSameSite = () => cookie.sameSite;
