@@ -1,3 +1,4 @@
+import { isVectorError } from '../errors';
 import type { DefaultVectorTypes, GetAuthType, ProtectedHandler, VectorContext, VectorTypes } from '../types';
 
 export class AuthManager<TTypes extends VectorTypes = DefaultVectorTypes> {
@@ -15,7 +16,7 @@ export class AuthManager<TTypes extends VectorTypes = DefaultVectorTypes> {
     return this.protectedHandler !== null;
   }
 
-  async authenticate(context: VectorContext<TTypes>): Promise<GetAuthType<TTypes> | null> {
+  async authenticate(context: VectorContext<TTypes>): Promise<GetAuthType<TTypes>> {
     if (!this.protectedHandler) {
       throw new Error('Protected handler not configured. Set the "auth" option in vector.config.ts.');
     }
@@ -23,12 +24,21 @@ export class AuthManager<TTypes extends VectorTypes = DefaultVectorTypes> {
       throw new Error('Authentication context is invalid: missing request');
     }
 
+    let authUser: GetAuthType<TTypes>;
     try {
-      const authUser = await this.protectedHandler(context);
-      context.authUser = authUser;
-      return authUser;
+      authUser = await this.protectedHandler(context);
     } catch (error) {
+      if (error instanceof Response || isVectorError(error)) {
+        throw error;
+      }
       throw new Error(`Authentication failed: ${error instanceof Error ? error.message : String(error)}`);
     }
+
+    if (authUser === null || authUser === undefined) {
+      throw new Error('Authentication failed: no user returned');
+    }
+
+    context.authUser = authUser;
+    return authUser;
   }
 }

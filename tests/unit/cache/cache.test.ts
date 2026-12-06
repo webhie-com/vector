@@ -545,4 +545,207 @@ describe('CacheManager', () => {
       expect(cacheManager.has('inflight-reject')).toBe(false);
     });
   });
+
+  describe('Edge-case Hardening (VEC-77)', () => {
+    it('skips storing an oversized entry exceeding maxBytes without wiping existing entries', async () => {
+      const lru = new CacheManager({ maxBytes: 100 });
+      const small = { v: 1, status: 200, statusText: '', headers: [], body: 'a'.repeat(50), bodyEncoding: 'utf8' };
+      const hugeBody = { v: 1, status: 200, statusText: '', headers: [], body: 'b'.repeat(200), bodyEncoding: 'utf8' };
+      const hugeHeaders = {
+        v: 1,
+        status: 200,
+        statusText: '',
+        headers: [['x-huge', 'h'.repeat(150)]],
+        body: '',
+        bodyEncoding: 'utf8',
+      };
+      const multibyteBody = {
+        v: 1,
+        status: 200,
+        statusText: '',
+        headers: [],
+        body: '€'.repeat(40), // 120 UTF-8 bytes despite length 40
+        bodyEncoding: 'utf8',
+      };
+
+      await lru.set('small', small, 60);
+      await lru.set('huge-body', hugeBody, 60);
+      await lru.set('huge-headers', hugeHeaders, 60);
+      await lru.set('multibyte', multibyteBody, 60);
+      await lru.set('huge-object', { payload: 'z'.repeat(150) }, 60);
+      await lru.set('huge-bytes', new Uint8Array(150), 60);
+
+      expect(lru.has('small')).toBe(true);
+      expect(lru.has('huge-body')).toBe(false);
+      expect(lru.has('huge-headers')).toBe(false);
+      expect(lru.has('multibyte')).toBe(false);
+      expect(lru.has('huge-object')).toBe(false);
+      expect(lru.has('huge-bytes')).toBe(false);
+      expect(lru.size).toBe(1);
+    });
+
+    it('evicts even the sole remaining entry when configure() shrinks maxBytes below its size', async () => {
+      const lru = new CacheManager({ maxBytes: 200 });
+      await lru.set(
+        'only',
+        { v: 1, status: 200, statusText: '', headers: [], body: 'a'.repeat(100), bodyEncoding: 'utf8' },
+        60
+      );
+      expect(lru.has('only')).toBe(true);
+
+      lru.configure({ maxBytes: 50 });
+      expect(lru.has('only')).toBe(false);
+      expect(lru.size).toBe(0);
+    });
+
+    it('treats non-finite and non-positive TTLs (NaN, Infinity, -Infinity, <= 0) as non-cacheable', async () => {
+      let calls = 0;
+      for (const badTtl of [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY, 0, -5]) {
+        const key = `bad-ttl-${String(badTtl)}`;
+        await cacheManager.set(key, { ok: true }, badTtl);
+        expect(cacheManager.has(key)).toBe(false);
+
+        const value = await cacheManager.get(
+          key,
+          async () => {
+            calls += 1;
+            return { call: calls };
+          },
+          badTtl
+        );
+        expect(value).toEqual({ call: calls });
+        expect(cacheManager.has(key)).toBe(false);
+      }
+    });
+
+    it('ignores non-finite maxEntries and maxBytes in constructor and configure()', async () => {
+      const lru = new CacheManager({ maxEntries: Number.NaN, maxBytes: Number.POSITIVE_INFINITY });
+      lru.configure({ maxEntries: 2, maxBytes: 100 });
+      // Non-finite updates must not wipe valid bounds
+      lru.configure({ maxEntries: Number.NaN, maxBytes: Number.NaN });
+      lru.configure({ maxEntries: Number.POSITIVE_INFINITY, maxBytes: Number.POSITIVE_INFINITY });
+
+      await lru.set('a', 'x'.repeat(40), 60);
+      await lru.set('b', 'y'.repeat(40), 60);
+      await lru.set('c', 'z'.repeat(40), 60);
+
+      expect(lru.size).toBe(2);
+      expect(lru.has('a')).toBe(false);
+      expect(lru.has('b')).toBe(true);
+      expect(lru.has('c')).toBe(true);
+    });
+
+    it('does not write stale in-flight factory results into memoryCache after clear()', async () => {
+      let resolveFactory!: (value: { v: string }) => void;
+      const inflightPromise = cacheManager.get(
+        'race-clear',
+        () =>
+          new Promise<{ v: string }>((resolve) => {
+            resolveFactory = resolve;
+          }),
+        60
+      );
+
+      cacheManager.clear();
+      resolveFactory({ v: 'stale' });
+
+      const result = await inflightPromise;
+      expect(result).toEqual({ v: 'stale' });
+      expect(cacheManager.has('race-clear')).toBe(false);
+    });
+
+    it('does not overwrite newer entries when an in-flight factory finishes after delete()', async () => {
+      let resolveSlow!: (value: { v: string }) => void;
+      const slowPromise = cacheManager.get(
+        'race-delete',
+        () =>
+          new Promise<{ v: string }>((resolve) => {
+            resolveSlow = resolve;
+          }),
+        60
+      );
+
+      cacheManager.delete('race-delete');
+
+      const fastResult = await cacheManager.get('race-delete', async () => ({ v: 'fresh' }), 60);
+      expect(fastResult).toEqual({ v: 'fresh' });
+
+      resolveSlow({ v: 'stale' });
+      expect(await slowPromise).toEqual({ v: 'stale' });
+
+      const cached = await cacheManager.get('race-delete', async () => ({ v: 'recomputed' }), 60);
+      expect(cached).toEqual({ v: 'fresh' });
+    });
+
+    it('isolates leader and concurrent waiter from mutating each other inflight objects', async () => {
+      let release!: () => void;
+      const gate = new Promise<void>((resolve) => {
+        release = resolve;
+      });
+      const factory = async () => {
+        await gate;
+        return { items: [1] };
+      };
+
+      const p1 = cacheManager.get<{ items: number[] }>('concurrent-iso', factory, 60);
+      const p2 = cacheManager.get<{ items: number[] }>('concurrent-iso', factory, 60);
+      release();
+
+      const first = await p1;
+      first.items.push(99);
+      const second = await p2;
+
+      expect(second).toEqual({ items: [1] });
+    });
+
+    it('uses optional .set() on a custom cacheHandler and warns when plain handler skips write', async () => {
+      const store = new Map<string, unknown>();
+      const handlerWithSet = Object.assign(
+        async (key: string, factory: () => Promise<unknown>) => {
+          if (store.has(key)) return store.get(key);
+          const v = await factory();
+          store.set(key, v);
+          return v;
+        },
+        {
+          async set(key: string, value: unknown) {
+            store.set(key, value);
+          },
+        }
+      );
+
+      cacheManager.setCacheHandler(handlerWithSet);
+      await cacheManager.set('k', { v: 1 }, 60);
+      await cacheManager.set('k', { v: 2 }, 60);
+      expect(await cacheManager.get('k', async () => ({ v: 3 }), 60)).toEqual({ v: 2 });
+
+      // Plain CacheHandler without .set() warns when an existing key is not overwritten
+      const warnings: string[] = [];
+      const previousLevel = process.env.VECTOR_LOG_LEVEL;
+      process.env.VECTOR_LOG_LEVEL = 'warn';
+      setLogSink({
+        debug: () => {},
+        info: () => {},
+        warn: (message) => warnings.push(message),
+        error: () => {},
+      });
+      try {
+        cacheManager.setCacheHandler(async (key, factory) => {
+          if (store.has(key)) return store.get(key);
+          const v = await factory();
+          store.set(key, v);
+          return v;
+        });
+        await cacheManager.set('k', { v: 999 }, 60);
+        expect(warnings.some((w) => w.includes('CacheManager.set("k") did not overwrite'))).toBe(true);
+      } finally {
+        setLogSink(null);
+        if (previousLevel === undefined) {
+          delete process.env.VECTOR_LOG_LEVEL;
+        } else {
+          process.env.VECTOR_LOG_LEVEL = previousLevel;
+        }
+      }
+    });
+  });
 });

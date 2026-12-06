@@ -90,6 +90,7 @@ export async function buildInputValidationPayload<TTypes extends VectorTypes = D
       body = await parseBody((request as unknown as Request).clone() as unknown as Request, {
         mode: 'raw',
         bodyLimit: options.bodyLimit,
+        responseContentType: options.responseContentType,
       });
     } catch (error) {
       if (error instanceof Response) {

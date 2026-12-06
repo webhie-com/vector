@@ -1,5 +1,5 @@
 import type { CorsOptions } from '../types';
-import { type CorsConfig } from '../utils/cors';
+import { type CorsConfig, mergeVary, withMutableHeaders } from '../utils/cors';
 
 /**
  * Shared CORS application state: either pre-computed static header entries (fixed string
@@ -12,7 +12,7 @@ export interface CorsRuntimeState {
 }
 
 export function normalizeCorsOptions(options: CorsOptions): CorsConfig {
-  const origin = options.origin || '*';
+  const origin = options.origin ?? '*';
   const credentials = options.credentials === true;
 
   if (origin === '*' && credentials) {
@@ -26,24 +26,25 @@ export function normalizeCorsOptions(options: CorsOptions): CorsConfig {
     credentials,
     allowHeaders: Array.isArray(options.allowHeaders)
       ? options.allowHeaders.join(', ')
-      : options.allowHeaders || 'Content-Type, Authorization',
+      : (options.allowHeaders ?? 'Content-Type, Authorization'),
     allowMethods: Array.isArray(options.allowMethods)
       ? options.allowMethods.join(', ')
-      : options.allowMethods || 'GET, POST, PUT, PATCH, DELETE, OPTIONS',
+      : (options.allowMethods ?? 'GET, POST, PUT, PATCH, DELETE, OPTIONS'),
     exposeHeaders: Array.isArray(options.exposeHeaders)
       ? options.exposeHeaders.join(', ')
-      : options.exposeHeaders || 'Authorization',
-    maxAge: options.maxAge || 86400,
+      : (options.exposeHeaders ?? 'Authorization'),
+    maxAge: options.maxAge ?? 86400,
   };
 }
 
 /**
  * Pre-build static CORS headers when origin does not require per-request reflection.
- * `origin: "*"` + `credentials: true` throws in normalizeCorsOptions, so any
- * string origin (including "*") is safe to emit as a static header.
+ * `origin: "*"` + `credentials: true` throws in normalizeCorsOptions, so any non-empty
+ * string origin (including "*") is safe to emit as a static header. An empty string
+ * origin (`""`) allows no origins and must go through the dynamic handler instead.
  */
 export function buildStaticCorsEntries(opts: CorsConfig): [string, string][] | null {
-  if (typeof opts.origin !== 'string') {
+  if (typeof opts.origin !== 'string' || opts.origin.length === 0) {
     return null;
   }
 
@@ -57,6 +58,9 @@ export function buildStaticCorsEntries(opts: CorsConfig): [string, string][] | n
   if (opts.credentials) {
     corsHeaders['access-control-allow-credentials'] = 'true';
   }
+  if (opts.origin !== '*') {
+    corsHeaders.vary = 'Origin';
+  }
 
   return Object.entries(corsHeaders);
 }
@@ -64,10 +68,15 @@ export function buildStaticCorsEntries(opts: CorsConfig): [string, string][] | n
 export function applyCors(response: Response, request: Request | undefined, state: CorsRuntimeState): Response {
   const entries = state.entries;
   if (entries) {
-    for (const [k, v] of entries) {
-      response.headers.set(k, v);
-    }
-    return response;
+    return withMutableHeaders(response, (headers) => {
+      for (const [k, v] of entries) {
+        if (k === 'vary') {
+          headers.set('vary', mergeVary(headers.get('vary'), v));
+        } else {
+          headers.set(k, v);
+        }
+      }
+    });
   }
 
   const dynamicCors = state.handler;

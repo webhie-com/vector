@@ -19,6 +19,30 @@ export interface RedisCacheOptions {
   onError?: (error: unknown) => void;
 }
 
+export interface RedisCacheHandler extends CacheHandler {
+  /** Directly writes a value to Redis with the configured `keyPrefix` and TTL (used by `CacheManager.set()`). */
+  set(key: string, value: unknown, ttl: number): Promise<void>;
+  /** Closes the lazily created `RedisClient` if owned by this adapter; no-op for an external `client` or `Bun.redis`. */
+  close(): Promise<void>;
+}
+
+interface InflightEntry {
+  promise: Promise<unknown>;
+  invalidated: boolean;
+}
+
+function isValidTtl(ttl: number): boolean {
+  return typeof ttl === 'number' && Number.isFinite(ttl) && ttl > 0;
+}
+
+function cloneInflightValue<T>(value: T): T {
+  try {
+    return structuredClone(value);
+  } catch {
+    return value;
+  }
+}
+
 /**
  * Zero-dependency `CacheHandler` backed by Bun's native `Bun.redis` / `RedisClient`.
  *
@@ -29,20 +53,24 @@ export interface RedisCacheOptions {
  *
  * No Redis connection is created at import time: the default `Bun.redis` client (or a
  * `new RedisClient(url, options)`) is instantiated on first use, so the module
- * tree-shakes cleanly when the subpath export is unused.
+ * tree-shakes cleanly when the subpath export is unused. Call `handler.close()` to
+ * close a lazily created client on shutdown.
  */
-export function createRedisCache(options: RedisCacheOptions = {}): CacheHandler {
+export function createRedisCache(options: RedisCacheOptions = {}): RedisCacheHandler {
   const keyPrefix = options.keyPrefix ?? '';
   const onError = options.onError;
-  const inflight = new Map<string, Promise<unknown>>();
+  const inflight = new Map<string, InflightEntry>();
 
   let client: RedisClient | null = options.client ?? null;
+  let ownsClient = false;
   const getClient = (): RedisClient => {
     if (!client) {
-      client =
-        options.url !== undefined || options.options !== undefined
-          ? new RedisClient(options.url, options.options)
-          : (Bun as unknown as BunWithRedis).redis;
+      if (options.url !== undefined || options.options !== undefined) {
+        client = new RedisClient(options.url, options.options);
+        ownsClient = true;
+      } else {
+        client = (Bun as unknown as BunWithRedis).redis;
+      }
     }
     return client;
   };
@@ -67,8 +95,8 @@ export function createRedisCache(options: RedisCacheOptions = {}): CacheHandler 
     await getClient().set(redisKey, JSON.stringify(value), 'PX', expiryMs);
   };
 
-  return async (key, factory, ttl) => {
-    if (ttl <= 0) {
+  const lookup: CacheHandler = async (key, factory, ttl) => {
+    if (!isValidTtl(ttl)) {
       return factory();
     }
 
@@ -76,8 +104,13 @@ export function createRedisCache(options: RedisCacheOptions = {}): CacheHandler 
 
     const existing = inflight.get(redisKey);
     if (existing) {
-      return existing;
+      return cloneInflightValue(await existing.promise);
     }
+
+    const entry: InflightEntry = {
+      promise: undefined as unknown as Promise<unknown>,
+      invalidated: false,
+    };
 
     const promise = (async (): Promise<unknown> => {
       let cached: unknown;
@@ -94,19 +127,53 @@ export function createRedisCache(options: RedisCacheOptions = {}): CacheHandler 
       // `UncacheableResult` and other factory errors propagate untouched: nothing is stored.
       const value = await factory();
 
+      if (!entry.invalidated) {
+        try {
+          await writeValue(redisKey, value, ttl);
+        } catch (error) {
+          reportError(error);
+        }
+      }
+      return value;
+    })();
+
+    entry.promise = promise;
+    inflight.set(redisKey, entry);
+    try {
+      return cloneInflightValue(await promise);
+    } finally {
+      if (inflight.get(redisKey) === entry) {
+        inflight.delete(redisKey);
+      }
+    }
+  };
+
+  const handler: RedisCacheHandler = Object.assign(lookup, {
+    async set(key: string, value: unknown, ttl: number): Promise<void> {
+      if (!isValidTtl(ttl)) {
+        return;
+      }
+      const redisKey = keyPrefix + key;
+      const existing = inflight.get(redisKey);
+      if (existing) {
+        existing.invalidated = true;
+        inflight.delete(redisKey);
+      }
       try {
         await writeValue(redisKey, value, ttl);
       } catch (error) {
         reportError(error);
       }
-      return value;
-    })();
+    },
+    async close(): Promise<void> {
+      if (ownsClient && client) {
+        const owned = client;
+        client = null;
+        ownsClient = false;
+        await owned.close();
+      }
+    },
+  });
 
-    inflight.set(redisKey, promise);
-    try {
-      return await promise;
-    } finally {
-      inflight.delete(redisKey);
-    }
-  };
+  return handler;
 }

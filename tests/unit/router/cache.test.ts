@@ -527,4 +527,302 @@ describe('Router — caching integration', () => {
     expect(await cached.json()).toEqual({ ok: true });
     expect(gatewayCalls).toBe(before);
   });
+
+  describe('Security & Edge Cases (VEC-77)', () => {
+    it('does not leak leader Set-Cookie or private response to concurrent coalesced waiters', async () => {
+      expect.hasAssertions();
+      const { router } = makeRouter();
+      let releaseFirst!: () => void;
+      let notifyFirstEntered!: () => void;
+      const leaderEntered = new Promise<void>((resolve) => {
+        notifyFirstEntered = resolve;
+      });
+      const leaderGate = new Promise<void>((resolve) => {
+        releaseFirst = resolve;
+      });
+
+      let calls = 0;
+      router.route({ method: 'GET', path: '/concurrent-session', expose: true, cache: 60 }, async (ctx) => {
+        calls += 1;
+        const user = ctx.request.headers.get('x-user') ?? 'unknown';
+        if (calls === 1) {
+          notifyFirstEntered();
+          await leaderGate;
+        }
+        return createResponse(
+          200,
+          { user, call: calls },
+          {
+            cookies: [{ name: 'sid', value: `session-${user}` }],
+          }
+        );
+      });
+
+      const aliceReq = router.handle(
+        new Request('http://localhost/concurrent-session', { headers: { 'x-user': 'alice' } })
+      );
+      await leaderEntered;
+      const bobReq = router.handle(
+        new Request('http://localhost/concurrent-session', { headers: { 'x-user': 'bob' } })
+      );
+      releaseFirst();
+
+      const [aliceRes, bobRes] = await Promise.all([aliceReq, bobReq]);
+
+      expect(calls).toBe(2);
+      expect(aliceRes.headers.get('set-cookie')).toContain('sid=session-alice');
+      expect(await aliceRes.json()).toMatchObject({ user: 'alice' });
+      expect(bobRes.headers.get('set-cookie')).toContain('sid=session-bob');
+      expect(bobRes.headers.get('set-cookie')).not.toContain('alice');
+      expect(await bobRes.json()).toMatchObject({ user: 'bob' });
+    });
+
+    it('does not leak Cache-Control: private responses to concurrent waiters via createRedisCache', async () => {
+      expect.hasAssertions();
+      const { createRedisCache } = await import('../../../src/cache/redis');
+      const { router, cache } = makeRouter();
+      const redisErrors: unknown[] = [];
+      const setCalls: string[] = [];
+
+      const mockRedis = {
+        get: async () => null,
+        set: async (key: string) => {
+          setCalls.push(key);
+          return 'OK';
+        },
+      };
+      cache.setCacheHandler(
+        createRedisCache({
+          client: mockRedis as any,
+          onError: (err) => redisErrors.push(err),
+        })
+      );
+
+      let notifyLeader!: () => void;
+      const leaderEntered = new Promise<void>((resolve) => {
+        notifyLeader = resolve;
+      });
+      let releaseLeader!: () => void;
+      const leaderGate = new Promise<void>((resolve) => {
+        releaseLeader = resolve;
+      });
+
+      let calls = 0;
+      router.route({ method: 'GET', path: '/concurrent-private', expose: true, cache: 60 }, async (ctx) => {
+        calls += 1;
+        const user = ctx.request.headers.get('x-user') ?? 'unknown';
+        if (calls === 1) {
+          notifyLeader();
+          await leaderGate;
+        }
+        return new Response(JSON.stringify({ secretFor: user }), {
+          status: 200,
+          headers: { 'content-type': 'application/json', 'cache-control': 'private' },
+        });
+      });
+
+      const aliceReq = router.handle(
+        new Request('http://localhost/concurrent-private', { headers: { 'x-user': 'alice' } })
+      );
+      await leaderEntered;
+      const bobReq = router.handle(
+        new Request('http://localhost/concurrent-private', { headers: { 'x-user': 'bob' } })
+      );
+      releaseLeader();
+
+      const [aliceRes, bobRes] = await Promise.all([aliceReq, bobReq]);
+
+      expect(calls).toBe(2);
+      expect(await aliceRes.json()).toEqual({ secretFor: 'alice' });
+      expect(await bobRes.json()).toEqual({ secretFor: 'bob' });
+      expect(setCalls).toEqual([]);
+      expect(redisErrors).toEqual([]);
+    });
+
+    it('re-executes coalesced waiters on non-2xx uncacheable leader responses instead of leaking leader errors', async () => {
+      expect.hasAssertions();
+      const { router } = makeRouter();
+      let notifyLeader!: () => void;
+      const leaderEntered = new Promise<void>((resolve) => {
+        notifyLeader = resolve;
+      });
+      let releaseLeader!: () => void;
+      const leaderGate = new Promise<void>((resolve) => {
+        releaseLeader = resolve;
+      });
+
+      let calls = 0;
+      router.route({ method: 'GET', path: '/concurrent-non2xx', expose: true, cache: 60 }, async (ctx) => {
+        calls += 1;
+        const user = ctx.request.headers.get('x-user') ?? 'unknown';
+        if (calls === 1) {
+          notifyLeader();
+          await leaderGate;
+          return createResponse(403, { deniedFor: user });
+        }
+        return createResponse(200, { allowedFor: user });
+      });
+
+      const aliceReq = router.handle(
+        new Request('http://localhost/concurrent-non2xx', { headers: { 'x-user': 'alice' } })
+      );
+      await leaderEntered;
+      const bobReq = router.handle(new Request('http://localhost/concurrent-non2xx', { headers: { 'x-user': 'bob' } }));
+      releaseLeader();
+
+      const [aliceRes, bobRes] = await Promise.all([aliceReq, bobReq]);
+      expect(calls).toBe(2);
+      expect(aliceRes.status).toBe(403);
+      expect(await aliceRes.json()).toEqual({ deniedFor: 'alice' });
+      expect(bobRes.status).toBe(200);
+      expect(await bobRes.json()).toEqual({ allowedFor: 'bob' });
+    });
+
+    it('streams uncacheable no-store SSE responses without buffering or hanging', async () => {
+      expect.hasAssertions();
+      const { router } = makeRouter();
+      let streamController!: ReadableStreamDefaultController<Uint8Array>;
+
+      router.route({ method: 'GET', path: '/sse', expose: true, cache: 60 }, async () => {
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            streamController = controller;
+            controller.enqueue(new TextEncoder().encode('data: hello\n\n'));
+          },
+        });
+        return new Response(stream, {
+          status: 200,
+          headers: {
+            'content-type': 'text/event-stream',
+            'cache-control': 'no-store',
+          },
+        });
+      });
+
+      // Must resolve immediately even though the stream is still open (never closed)
+      const response = await router.handle(new Request('http://localhost/sse'));
+      expect(response.status).toBe(200);
+      expect(response.headers.get('content-type')).toBe('text/event-stream');
+
+      const reader = response.body!.getReader();
+      const firstChunk = await reader.read();
+      expect(new TextDecoder().decode(firstChunk.value)).toBe('data: hello\n\n');
+
+      // Cleanly close stream
+      streamController.close();
+      await reader.cancel();
+    });
+
+    it('bypasses cache wrapper when cache TTL is negative, NaN, or Infinity', async () => {
+      const { router } = makeRouter();
+      let calls = 0;
+
+      for (const [slug, cacheVal] of [
+        ['neg', -10],
+        ['nan', Number.NaN],
+        ['inf', Number.POSITIVE_INFINITY],
+        ['obj-neg', { ttl: -1 }],
+      ] as const) {
+        router.route({ method: 'GET', path: `/bad-ttl/${slug}`, expose: true, cache: cacheVal }, async () => {
+          calls += 1;
+          return { calls };
+        });
+
+        const first = await router.handle(new Request(`http://localhost/bad-ttl/${slug}`));
+        const second = await router.handle(new Request(`http://localhost/bad-ttl/${slug}`));
+        expect((await first.json()) as { calls: number }).not.toEqual((await second.json()) as { calls: number });
+      }
+      expect(calls).toBe(8);
+    });
+
+    it('recomputes cleanly instead of throwing 500 when custom cache returns malformed values', async () => {
+      const { router, cache } = makeRouter();
+      const badValues: unknown[] = [
+        null,
+        undefined,
+        'legacy-string',
+        { legacy: true },
+        { v: 1, status: 999, statusText: '', headers: [], body: '', bodyEncoding: 'utf8' },
+        { v: 1, status: 200, statusText: '', headers: ['not-a-tuple'], body: '', bodyEncoding: 'utf8' },
+        { v: 1, status: 200, statusText: 'OK', headers: [['bad\nheader', 'v']], body: '{}', bodyEncoding: 'utf8' },
+        { v: 1, status: 199, statusText: '', headers: [], body: '', bodyEncoding: 'utf8' },
+      ];
+      let index = 0;
+      let handlerCalls = 0;
+
+      cache.setCacheHandler(async () => badValues[index++]);
+      router.route({ method: 'GET', path: '/corrupt-cache', expose: true, cache: 60 }, async () => {
+        handlerCalls += 1;
+        return { fresh: handlerCalls };
+      });
+
+      for (let i = 0; i < badValues.length; i += 1) {
+        const res = await router.handle(new Request('http://localhost/corrupt-cache'));
+        expect(res.status).toBe(200);
+        expect(await res.json()).toEqual({ fresh: i + 1 });
+      }
+      expect(handlerCalls).toBe(badValues.length);
+    });
+
+    it('shares GET cache entries with HEAD fallback and strips body before finally middleware', async () => {
+      expect.hasAssertions();
+      const { router, middleware } = makeRouter();
+      let callCount = 0;
+      const finallyBodyNullFlags: boolean[] = [];
+
+      middleware.addFinally((response) => {
+        finallyBodyNullFlags.push(response.body === null);
+        return response;
+      });
+
+      router.route({ method: 'GET', path: '/head-cached', expose: true, cache: 60 }, async () => {
+        callCount += 1;
+        return createResponse(200, { value: callCount }, { headers: { 'x-item': 'yes' } });
+      });
+
+      // Warm cache via HEAD first, then hit via GET, then hit via HEAD again
+      const head1 = await router.handle(new Request('http://localhost/head-cached', { method: 'HEAD' }));
+      expect(head1.status).toBe(200);
+      expect(head1.headers.get('x-item')).toBe('yes');
+      expect(head1.headers.get('content-type')).toBe('application/json');
+      expect(head1.body).toBeNull();
+
+      const get1 = await router.handle(new Request('http://localhost/head-cached', { method: 'GET' }));
+      expect(get1.status).toBe(200);
+      expect(await get1.json()).toEqual({ value: 1 });
+
+      const head2 = await router.handle(new Request('http://localhost/head-cached', { method: 'HEAD' }));
+      expect(head2.status).toBe(200);
+      expect(head2.headers.get('x-item')).toBe('yes');
+      expect(head2.body).toBeNull();
+
+      expect(callCount).toBe(1);
+      // HEAD1 -> null body in finally, GET1 -> non-null body, HEAD2 -> null body
+      expect(finallyBodyNullFlags).toEqual([true, false, true]);
+    });
+
+    it('keeps explicit HEAD route cache keys separate from GET routes on the same path', async () => {
+      const { router } = makeRouter();
+      let getCalls = 0;
+      let headCalls = 0;
+
+      router.route({ method: 'GET', path: '/split-head', expose: true, cache: 60 }, async () => {
+        getCalls += 1;
+        return { from: 'get' };
+      });
+      router.route({ method: 'HEAD', path: '/split-head', expose: true, cache: 60 }, async () => {
+        headCalls += 1;
+        return new Response(null, { status: 200, headers: { 'x-from': 'explicit-head' } });
+      });
+
+      const headRes = await router.handle(new Request('http://localhost/split-head', { method: 'HEAD' }));
+      expect(headRes.headers.get('x-from')).toBe('explicit-head');
+      expect(headRes.body).toBeNull();
+
+      const getRes = await router.handle(new Request('http://localhost/split-head', { method: 'GET' }));
+      expect(await getRes.json()).toEqual({ from: 'get' });
+      expect(getCalls).toBe(1);
+      expect(headCalls).toBe(1);
+    });
+  });
 });

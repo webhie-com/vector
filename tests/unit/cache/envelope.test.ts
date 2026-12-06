@@ -94,6 +94,102 @@ describe('responseToEnvelope / envelopeToResponse', () => {
     expect(rebuilt.status).toBe(204);
     expect(rebuilt.body).toBeNull();
   });
+
+  it('base64-encodes non-identity Content-Encoding responses even for JSON/text types', async () => {
+    const originalJson = JSON.stringify({ message: 'compressed payload', count: 42 });
+    const gzipped = Bun.gzipSync(Buffer.from(originalJson, 'utf8'));
+    const make = () =>
+      new Response(gzipped, {
+        status: 200,
+        headers: {
+          'content-type': 'application/json',
+          'content-encoding': 'gzip',
+        },
+      });
+
+    const envelope = await responseToEnvelope(make());
+    expect(envelope.bodyEncoding).toBe('base64');
+
+    const rebuilt = await roundTrip(make);
+    expect(rebuilt.headers.get('content-encoding')).toBe('gzip');
+    const rebuiltBytes = new Uint8Array(await rebuilt.arrayBuffer());
+    expect(Array.from(rebuiltBytes)).toEqual(Array.from(gzipped));
+    expect(new TextDecoder().decode(Bun.gunzipSync(rebuiltBytes))).toBe(originalJson);
+  });
+
+  it('base64-encodes br, deflate, zstd, and multi-coding Content-Encoding but keeps identity utf8', async () => {
+    const binaryBytes = new Uint8Array([0x1f, 0x8b, 0xff, 0xfe, 0x00, 0x80]);
+
+    for (const encoding of ['br', 'deflate', 'zstd', 'identity, gzip']) {
+      const make = () =>
+        new Response(binaryBytes, {
+          status: 200,
+          headers: {
+            'content-type': 'text/plain; charset=utf-8',
+            'content-encoding': encoding,
+          },
+        });
+      const envelope = await responseToEnvelope(make());
+      expect(envelope.bodyEncoding).toBe('base64');
+      const rebuilt = await roundTrip(make);
+      expect(Array.from(new Uint8Array(await rebuilt.arrayBuffer()))).toEqual(Array.from(binaryBytes));
+    }
+
+    const identityEnvelope = await responseToEnvelope(
+      new Response('plain text', {
+        status: 200,
+        headers: { 'content-type': 'text/plain', 'content-encoding': 'identity' },
+      })
+    );
+    expect(identityEnvelope.bodyEncoding).toBe('utf8');
+    expect(identityEnvelope.body).toBe('plain text');
+  });
+
+  it('base64-encodes binary responses that omit Content-Type without corrupting bytes', async () => {
+    const pngLike = new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0xff, 0xfe]);
+    const make = () => new Response(pngLike, { status: 200 });
+
+    const envelope = await responseToEnvelope(make());
+    expect(envelope.bodyEncoding).toBe('base64');
+
+    const rebuilt = await roundTrip(make);
+    expect(Array.from(new Uint8Array(await rebuilt.arrayBuffer()))).toEqual(Array.from(pngLike));
+  });
+
+  it('base64-encodes textual responses with explicit non-UTF-8 charsets losslessly', async () => {
+    // "café" in ISO-8859-1 (0xe9 is invalid UTF-8)
+    const latin1Bytes = new Uint8Array([0x63, 0x61, 0x66, 0xe9]);
+    for (const contentType of [
+      'text/plain; charset=iso-8859-1',
+      'text/plain; charset="ISO-8859-1"',
+      'text/html; format=flowed; charset=utf-16le',
+    ]) {
+      const make = () =>
+        new Response(latin1Bytes, {
+          status: 200,
+          headers: { 'content-type': contentType },
+        });
+      const envelope = await responseToEnvelope(make());
+      expect(envelope.bodyEncoding).toBe('base64');
+
+      const rebuilt = await roundTrip(make);
+      expect(Array.from(new Uint8Array(await rebuilt.arrayBuffer()))).toEqual(Array.from(latin1Bytes));
+    }
+
+    const utf8Envelope = await responseToEnvelope(
+      new Response('café', { headers: { 'content-type': 'text/plain; charset="UTF-8"' } })
+    );
+    expect(utf8Envelope.bodyEncoding).toBe('utf8');
+    expect(utf8Envelope.body).toBe('café');
+  });
+
+  it('preserves a leading UTF-8 BOM without stripping bytes', async () => {
+    const withBom = new Uint8Array([0xef, 0xbb, 0xbf, 0x68, 0x69]);
+    const make = () => new Response(withBom, { headers: { 'content-type': 'text/plain; charset=utf-8' } });
+
+    const rebuilt = await roundTrip(make);
+    expect(Array.from(new Uint8Array(await rebuilt.arrayBuffer()))).toEqual(Array.from(withBom));
+  });
 });
 
 describe('isCacheableResponse', () => {
@@ -140,11 +236,20 @@ describe('helpers', () => {
     expect(isTextualContentType('application/octet-stream')).toBe(false);
   });
 
-  it('detects envelopes', () => {
+  it('detects envelopes and rejects malformed shapes', () => {
     expect(
       isCachedResponseEnvelope({ v: 1, status: 200, statusText: '', headers: [], body: '', bodyEncoding: 'utf8' })
     ).toBe(true);
     expect(isCachedResponseEnvelope({ v: 2, status: 200, headers: [], body: '' })).toBe(false);
+    expect(
+      isCachedResponseEnvelope({ v: 1, status: 999, statusText: '', headers: [], body: '', bodyEncoding: 'utf8' })
+    ).toBe(false);
+    expect(
+      isCachedResponseEnvelope({ v: 1, status: 200, statusText: '', headers: [], body: '', bodyEncoding: 'latin1' })
+    ).toBe(false);
+    expect(
+      isCachedResponseEnvelope({ v: 1, status: 200, statusText: '', headers: ['bad'], body: '', bodyEncoding: 'utf8' })
+    ).toBe(false);
     expect(isCachedResponseEnvelope({ list: [1] })).toBe(false);
     expect(isCachedResponseEnvelope(null)).toBe(false);
   });
@@ -163,5 +268,19 @@ describe('helpers', () => {
     expect(error).toBeInstanceOf(Error);
     expect(error.name).toBe('UncacheableResult');
     expect(error.envelope).toBe(envelope);
+    expect(error.response).toBeUndefined();
+    expect(error.owner).toBeUndefined();
+  });
+
+  it('carries a raw Response and owner token on UncacheableResult without buffering', () => {
+    const response = new Response('private', { status: 200, headers: { 'cache-control': 'no-store' } });
+    const owner = Symbol('req-1');
+    const error = new UncacheableResult(response, owner);
+
+    expect(error).toBeInstanceOf(Error);
+    expect(error.name).toBe('UncacheableResult');
+    expect(error.response).toBe(response);
+    expect(error.envelope).toBeUndefined();
+    expect(error.owner).toBe(owner);
   });
 });
