@@ -1,7 +1,7 @@
-import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, it, spyOn } from 'bun:test';
 import { existsSync, promises as fs } from 'node:fs';
 import { hostname } from 'node:os';
-import { extname, join } from 'node:path';
+import { dirname, extname, join } from 'node:path';
 import { sha256Hex } from '../../../src/checkpoint/artifacts/hasher';
 import { CheckpointArtifactMaterializer } from '../../../src/checkpoint/artifacts/materializer';
 import { CheckpointArtifactStore } from '../../../src/checkpoint/artifacts/store';
@@ -9,7 +9,7 @@ import { CheckpointWorkerDecompressor } from '../../../src/checkpoint/artifacts/
 import { AssetStore } from '../../../src/checkpoint/asset-store';
 import type { CheckpointManifest } from '../../../src/checkpoint/types';
 import { cleanupDir, createManifestFromAssets } from '../../helpers/checkpoint';
-import { withTempDir } from '../../helpers/tmp';
+import { makeTempDir, withTempDir } from '../../helpers/tmp';
 
 const TEST_STORAGE_DIR = await withTempDir('vec-test-materializer-');
 async function createManifest(version: string): Promise<CheckpointManifest> {
@@ -223,5 +223,253 @@ describe('CheckpointArtifactMaterializer', () => {
     const before = CheckpointWorkerDecompressor.created;
     await new CheckpointArtifactMaterializer().materialize(manifest, TEST_STORAGE_DIR);
     expect(CheckpointWorkerDecompressor.created).toBe(before + 1);
+  });
+
+  it('rejects path-traversal hashes and out-of-bounds source paths defensively (VEC-79)', async () => {
+    const outsideDir = await makeTempDir('vec-outside-secret-');
+    const outsideFile = join(outsideDir, 'secret.txt');
+    await fs.writeFile(outsideFile, 'top-secret', 'utf-8');
+    const validHash = sha256Hex(new TextEncoder().encode('top-secret'));
+
+    try {
+      const materializer = new CheckpointArtifactMaterializer();
+      await fs.mkdir(join(TEST_STORAGE_DIR, '5.0.0'), { recursive: true });
+
+      // Traversal in contentHash / hash
+      const badHashManifest = createManifestFromAssets('5.0.0', [
+        {
+          type: 'sidecar',
+          logicalPath: 'a.json',
+          storedPath: join(TEST_STORAGE_DIR, '_assets/blobs/fake'),
+          blobPath: '_assets/blobs/fake',
+          hash: '../../pwned',
+          contentHash: '../../pwned',
+          size: 10,
+          contentSize: 10,
+          codec: 'none',
+        },
+      ]);
+      await expect(materializer.materialize(badHashManifest, TEST_STORAGE_DIR)).rejects.toThrow(/SHA-256/);
+
+      // Traversal in blobHash
+      const badBlobHashManifest = createManifestFromAssets('5.0.0', [
+        {
+          type: 'sidecar',
+          logicalPath: 'a.json',
+          storedPath: join(TEST_STORAGE_DIR, '_assets/blobs/fake'),
+          blobPath: '_assets/blobs/fake',
+          hash: validHash,
+          contentHash: validHash,
+          blobHash: '../evil',
+          size: 10,
+          contentSize: 10,
+          codec: 'gzip',
+        },
+      ]);
+      await expect(materializer.materialize(badBlobHashManifest, TEST_STORAGE_DIR)).rejects.toThrow(/SHA-256/);
+
+      // Absolute path outside storageDir
+      const absEscapeManifest = createManifestFromAssets('5.0.0', [
+        {
+          type: 'sidecar',
+          logicalPath: 'secret.txt',
+          storedPath: outsideFile,
+          blobPath: outsideFile,
+          hash: validHash,
+          contentHash: validHash,
+          size: 10,
+          contentSize: 10,
+          codec: 'none',
+        },
+      ]);
+      await expect(materializer.materialize(absEscapeManifest, TEST_STORAGE_DIR)).rejects.toThrow(
+        /escapes storage directory/
+      );
+
+      // Relative `..` traversal escaping storageDir
+      const relEscapeManifest = createManifestFromAssets('5.0.0', [
+        {
+          type: 'sidecar',
+          logicalPath: 'secret.txt',
+          storedPath: join(TEST_STORAGE_DIR, '..', 'outside.txt'),
+          blobPath: '../outside.txt',
+          hash: validHash,
+          contentHash: validHash,
+          size: 10,
+          contentSize: 10,
+          codec: 'none',
+        },
+      ]);
+      await expect(materializer.materialize(relEscapeManifest, TEST_STORAGE_DIR)).rejects.toThrow(
+        /escapes storage directory/
+      );
+
+      // Sibling prefix bypass (`<storageDir>-evil/...`)
+      const siblingPath = `${TEST_STORAGE_DIR}-evil/secret.txt`;
+      const siblingEscapeManifest = createManifestFromAssets('5.0.0', [
+        {
+          type: 'sidecar',
+          logicalPath: 'secret.txt',
+          storedPath: siblingPath,
+          blobPath: siblingPath,
+          hash: validHash,
+          contentHash: validHash,
+          size: 10,
+          contentSize: 10,
+          codec: 'none',
+        },
+      ]);
+      await expect(materializer.materialize(siblingEscapeManifest, TEST_STORAGE_DIR)).rejects.toThrow(
+        /escapes storage directory/
+      );
+    } finally {
+      await fs.rm(outsideDir, { recursive: true, force: true });
+    }
+  });
+
+  it('normalizes traversal logicalPath before deriving cache extension and keeps cache inside _assets/cache (VEC-79)', async () => {
+    const fixtureDir = join(TEST_STORAGE_DIR, 'fixtures');
+    await fs.mkdir(fixtureDir, { recursive: true });
+    const src = join(fixtureDir, 'payload.txt');
+    await fs.writeFile(src, 'safe-payload', 'utf-8');
+
+    const store = new AssetStore(TEST_STORAGE_DIR);
+    const asset = await store.addSidecar('payload.txt', src);
+    // Craft a manifest with a traversal logicalPath containing a misleading extension before `..`.
+    asset.logicalPath = 'fake.json/../../etc/passwd';
+    const manifest = createManifestFromAssets('5.1.0', [asset]);
+    await fs.mkdir(join(TEST_STORAGE_DIR, '5.1.0'), { recursive: true });
+
+    await new CheckpointArtifactMaterializer().materialize(manifest, TEST_STORAGE_DIR);
+
+    const expectedCacheFile = join(TEST_STORAGE_DIR, '_assets', 'cache', `${asset.contentHash}.bin`);
+    expect(existsSync(expectedCacheFile)).toBe(true);
+    expect(existsSync(join(TEST_STORAGE_DIR, '5.1.0', '_materialized', 'fake.json', 'etc', 'passwd'))).toBe(true);
+  });
+
+  it('detects and repairs same-size silent corruption in decompressed cache when verifyChecksums is true (VEC-79)', async () => {
+    const manifest = await createManifest('5.2.0');
+    const materializer = new CheckpointArtifactMaterializer({ verifyChecksums: true });
+    await materializer.materialize(manifest, TEST_STORAGE_DIR);
+
+    const asset = manifest.assets[0]!;
+    const cachePath = join(TEST_STORAGE_DIR, '_assets/cache', `${asset.contentHash}.json`);
+    const original = await fs.readFile(cachePath, 'utf-8');
+    // Corrupt with the EXACT same byte length!
+    const corruptedSameSize = original.replace('true', 'NOPE');
+    expect(Buffer.byteLength(corruptedSameSize)).toBe(Buffer.byteLength(original));
+
+    await fs.chmod(cachePath, 0o644);
+    await fs.writeFile(cachePath, corruptedSameSize, 'utf-8');
+    await fs.rm(join(TEST_STORAGE_DIR, '5.2.0', '.assets.ready.json'), { force: true });
+    await fs.rm(join(TEST_STORAGE_DIR, '5.2.0', '_materialized'), { recursive: true, force: true });
+
+    await materializer.materialize(manifest, TEST_STORAGE_DIR);
+
+    const materializedPath = join(TEST_STORAGE_DIR, '5.2.0', '_materialized', asset.logicalPath);
+    expect(await fs.readFile(materializedPath, 'utf-8')).toBe(original);
+    expect(await fs.readFile(cachePath, 'utf-8')).toBe(original);
+  });
+
+  it('uses verified cache first without reading or decompressing the blob on cache hits (VEC-79)', async () => {
+    const manifest1 = await createManifest('5.3.0');
+    const asset = manifest1.assets[0]!;
+    const materializer = new CheckpointArtifactMaterializer({ verifyChecksums: true });
+    await materializer.materialize(manifest1, TEST_STORAGE_DIR);
+
+    // Delete the compressed blob completely: a cache-first hit must succeed without touching it!
+    const blobPath = join(TEST_STORAGE_DIR, asset.blobPath!);
+    await fs.rm(blobPath, { force: true });
+    expect(existsSync(blobPath)).toBe(false);
+
+    // Materialize a second version sharing the same asset (verifyChecksums: true).
+    const manifest2 = createManifestFromAssets('5.3.1', [{ ...asset }]);
+    await fs.mkdir(join(TEST_STORAGE_DIR, '5.3.1'), { recursive: true });
+    await materializer.materialize(manifest2, TEST_STORAGE_DIR);
+    const content2 = await fs.readFile(join(TEST_STORAGE_DIR, '5.3.1', '_materialized', asset.logicalPath), 'utf-8');
+    expect(content2).toContain('"ok":true');
+
+    // Also verify verifyChecksums: false reuses size-matched cache directly without touching the blob.
+    const manifest3 = createManifestFromAssets('5.3.2', [{ ...asset }]);
+    await fs.mkdir(join(TEST_STORAGE_DIR, '5.3.2'), { recursive: true });
+    await new CheckpointArtifactMaterializer({ verifyChecksums: false }).materialize(manifest3, TEST_STORAGE_DIR);
+    const content3 = await fs.readFile(join(TEST_STORAGE_DIR, '5.3.2', '_materialized', asset.logicalPath), 'utf-8');
+    expect(content3).toContain('"ok":true');
+  });
+
+  it('does not delete a rival reclaimed lock when our lock token no longer matches (VEC-79)', async () => {
+    const manifest = await createManifest('5.4.0');
+    const lockPath = join(TEST_STORAGE_DIR, '5.4.0', '.assets.lock');
+    const ownerPath = join(lockPath, 'owner.json');
+
+    // Simulate another process reclaiming the lock mid-materialization (changing owner.json token)
+    // right when the materializer writes the ready marker, just before `finally` runs releaseLock.
+    const realRename = fs.rename;
+    const renameSpy = spyOn(fs, 'rename').mockImplementation(async (oldPath, newPath) => {
+      const result = await realRename(oldPath, newPath);
+      if (String(newPath).endsWith('.assets.ready.json')) {
+        await fs.writeFile(
+          ownerPath,
+          JSON.stringify({
+            pid: process.pid,
+            hostname: hostname(),
+            createdAt: new Date().toISOString(),
+            token: 'rival-process-token-0000',
+          }),
+          'utf-8'
+        );
+      }
+      return result;
+    });
+
+    try {
+      await new CheckpointArtifactMaterializer().materialize(manifest, TEST_STORAGE_DIR);
+    } finally {
+      renameSpy.mockRestore();
+    }
+
+    // Rival's lock directory and owner.json must still be intact!
+    expect(existsSync(lockPath)).toBe(true);
+    const survivingOwner = JSON.parse(await fs.readFile(ownerPath, 'utf-8'));
+    expect(survivingOwner.token).toBe('rival-process-token-0000');
+  });
+
+  it('cleans up temp cache files on error and retries EPERM during atomic cache publish (VEC-79)', async () => {
+    const manifest1 = await createManifest('5.5.0');
+    const realRename = fs.rename;
+
+    // 1. Simulated EIO failure during cache rename must clean up temp file.
+    const failSpy = spyOn(fs, 'rename').mockImplementation(async (oldPath, newPath) => {
+      if (dirname(String(newPath)).endsWith(join('_assets', 'cache'))) {
+        throw Object.assign(new Error('simulated cache rename failure'), { code: 'EIO' });
+      }
+      return await realRename(oldPath, newPath);
+    });
+    try {
+      await expect(new CheckpointArtifactMaterializer().materialize(manifest1, TEST_STORAGE_DIR)).rejects.toThrow(
+        'simulated cache rename failure'
+      );
+    } finally {
+      failSpy.mockRestore();
+    }
+    const cacheEntriesAfterFail = await fs.readdir(join(TEST_STORAGE_DIR, '_assets', 'cache'));
+    expect(cacheEntriesAfterFail.filter((name) => name.includes('.tmp.'))).toEqual([]);
+
+    // 2. Simulated Windows-style EPERM on first rename succeeds on retry.
+    let epermInjected = false;
+    const epermSpy = spyOn(fs, 'rename').mockImplementation(async (oldPath, newPath) => {
+      if (!epermInjected && dirname(String(newPath)).endsWith(join('_assets', 'cache'))) {
+        epermInjected = true;
+        throw Object.assign(new Error('EPERM'), { code: 'EPERM' });
+      }
+      return await realRename(oldPath, newPath);
+    });
+    try {
+      await new CheckpointArtifactMaterializer().materialize(manifest1, TEST_STORAGE_DIR);
+    } finally {
+      epermSpy.mockRestore();
+    }
+    expect(epermInjected).toBe(true);
+    expect(existsSync(join(TEST_STORAGE_DIR, '5.5.0', '_materialized', manifest1.assets[0]!.logicalPath))).toBe(true);
   });
 });

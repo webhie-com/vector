@@ -49,4 +49,65 @@ describe('CheckpointPackager', () => {
     const bytes = readFileSync(archivePath);
     expect(bytes[0] === 0x1f && bytes[1] === 0x8b).toBe(false);
   });
+
+  it('rejects invalid and reserved version strings before touching the filesystem (VEC-79)', async () => {
+    const packager = new CheckpointPackager(TEST_STORAGE_DIR, 'gzip');
+
+    await expect(packager.packageVersion('../evil')).rejects.toThrow(/Invalid checkpoint version/);
+    await expect(packager.packageVersion('a/b')).rejects.toThrow(/Invalid checkpoint version/);
+    await expect(packager.packageVersion('active.json')).rejects.toThrow(/Invalid checkpoint version/);
+    await expect(packager.stageVersion('../evil')).rejects.toThrow(/Invalid checkpoint version/);
+  });
+
+  it('rejects packaging an empty directory (or manifest-only directory) consistently across Bun.Archive and tar (VEC-79)', async () => {
+    const emptyVersionDir = join(TEST_STORAGE_DIR, '2.0.0');
+    await fs.mkdir(emptyVersionDir, { recursive: true });
+    await fs.writeFile(join(emptyVersionDir, 'manifest.json'), '{}', 'utf-8');
+
+    const packager = new CheckpointPackager(TEST_STORAGE_DIR, 'gzip');
+    await expect(packager.packageVersion('2.0.0')).rejects.toThrow(/no files found/i);
+
+    const originalArchive = (Bun as any).Archive;
+    (Bun as any).Archive = undefined;
+    try {
+      await expect(packager.packageVersion('2.0.0')).rejects.toThrow(/no files found/i);
+    } finally {
+      (Bun as any).Archive = originalArchive;
+    }
+  });
+
+  it('guards tar operands with -- so dash-prefixed filenames are archived literally (VEC-79)', async () => {
+    const versionDir = join(TEST_STORAGE_DIR, '2.1.0');
+    await fs.mkdir(versionDir, { recursive: true });
+    await fs.writeFile(join(versionDir, 'checkpoint.js'), 'console.log("ok");', 'utf-8');
+    await fs.writeFile(join(versionDir, '-dash-file.js'), 'export const dash = true;', 'utf-8');
+
+    const originalArchive = (Bun as any).Archive;
+    (Bun as any).Archive = undefined;
+    try {
+      const packager = new CheckpointPackager(TEST_STORAGE_DIR, 'gzip');
+      const result = await packager.packageVersion('2.1.0');
+      const archivePath = join(TEST_STORAGE_DIR, result.archivePath);
+      expect(existsSync(archivePath)).toBe(true);
+
+      const listed = Bun.spawnSync(['tar', '-tzf', archivePath], { stdout: 'pipe', stderr: 'pipe' });
+      expect(listed.exitCode).toBe(0);
+      const entries = new TextDecoder().decode(listed.stdout).split('\n').filter(Boolean);
+      expect(entries).toContain('-dash-file.js');
+      expect(entries).toContain('checkpoint.js');
+    } finally {
+      (Bun as any).Archive = originalArchive;
+    }
+  });
+
+  it('stageVersion writes to a dot-prefixed temp file without modifying the final archive path (VEC-79)', async () => {
+    await writeVersionFixture('2.2.0');
+    const packager = new CheckpointPackager(TEST_STORAGE_DIR, 'gzip');
+    const staged = await packager.stageVersion('2.2.0');
+
+    expect(existsSync(staged.stagedPath)).toBe(true);
+    expect(existsSync(staged.finalPath)).toBe(false);
+    expect(staged.stagedPath).toContain('.tmp');
+    await fs.rm(staged.stagedPath, { force: true });
+  });
 });

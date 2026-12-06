@@ -1,3 +1,4 @@
+import { randomBytes } from 'node:crypto';
 import { existsSync, promises as fs } from 'node:fs';
 import { join } from 'node:path';
 import type { CheckpointAssetRecord, CheckpointCompressionCodec } from '../types';
@@ -50,8 +51,18 @@ export class CheckpointArtifactStore {
 
     await fs.mkdir(join(this.storageDir, BLOB_DIR), { recursive: true });
     // Content-addressed name: an existing blob with this hash is the same bytes,
-    // so skip the re-read/re-hash (CKPT-24).
-    if (!existsSync(storedPath)) {
+    // so skip the re-read/re-hash (CKPT-24), but bump mtime so a concurrent
+    // gcAssets() never treats a freshly reused >1h-old blob as stale.
+    if (existsSync(storedPath)) {
+      const now = new Date();
+      try {
+        await fs.utimes(storedPath, now, now);
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
+          await this.writeAtomically(storedPath, compressed);
+        }
+      }
+    } else {
       await this.writeAtomically(storedPath, compressed);
     }
 
@@ -76,16 +87,21 @@ export class CheckpointArtifactStore {
   }
 
   private async writeAtomically(path: string, bytes: Uint8Array): Promise<void> {
-    const tempPath = `${path}.tmp.${process.pid}.${Date.now()}`;
-    await fs.writeFile(tempPath, bytes);
+    const tempPath = `${path}.tmp.${process.pid}.${randomBytes(6).toString('hex')}`;
     try {
-      await fs.rename(tempPath, path);
-    } catch (error) {
-      if (!isAlreadyExistsOrLocked(error)) {
-        throw error;
+      await fs.writeFile(tempPath, bytes);
+      try {
+        await fs.rename(tempPath, path);
+      } catch (error) {
+        if (!isAlreadyExistsOrLocked(error)) {
+          throw error;
+        }
+        await fs.rm(path, { force: true });
+        await fs.rename(tempPath, path);
       }
-      await fs.rm(path, { force: true });
-      await fs.rename(tempPath, path);
+    } catch (error) {
+      await fs.rm(tempPath, { force: true }).catch(() => {});
+      throw error;
     }
   }
 }

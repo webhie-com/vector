@@ -16,3 +16,8 @@ export interface CheckpointArtifactPackageRecord {
   archiveSize: number;
   codec: CheckpointCompressionCodec;
 }
+
+export interface StagedCheckpointArchive extends CheckpointArtifactPackageRecord {
+  stagedPath: string;
+  finalPath: string;
+}

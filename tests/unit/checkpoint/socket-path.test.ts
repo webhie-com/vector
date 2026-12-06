@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { chmod, mkdir, mkdtemp, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { resolveCheckpointSocketPath } from '../../../src/checkpoint/socket-path';
@@ -71,6 +71,73 @@ describe('resolveCheckpointSocketPath', () => {
       expect(socketPath).toBe(resolveCheckpointSocketPath(storageDir, '1.0.0', SPAWN_ID));
     } finally {
       await rm(overrideRoot, { recursive: true, force: true });
+    }
+  });
+
+  it('rejects Windows upfront even when the default socket path is short (VEC-79)', () => {
+    const originalDescriptor = Object.getOwnPropertyDescriptor(process, 'platform');
+    Object.defineProperty(process, 'platform', { value: 'win32', configurable: true });
+    try {
+      expect(() => resolveCheckpointSocketPath('/tmp/s', '1.0.0', SPAWN_ID)).toThrow(
+        'Checkpoints are not supported on Windows yet'
+      );
+    } finally {
+      if (originalDescriptor) {
+        Object.defineProperty(process, 'platform', originalDescriptor);
+      }
+    }
+  });
+
+  it('rejects a symlink socket root without clobbering the target directory permissions (VEC-79)', async () => {
+    const scratch = await mkdtemp(join(tmpdir(), 'vec-sock-sym-'));
+    const targetDir = join(scratch, 'target');
+    const symlinkRoot = join(scratch, 'link');
+    await mkdir(targetDir, { mode: 0o755 });
+    await chmod(targetDir, 0o755);
+    await symlink(targetDir, symlinkRoot);
+
+    const longDirName = 'a'.repeat(120);
+    const storageDir = join(scratch, longDirName, longDirName);
+
+    try {
+      // Test both exact symlink path and trailing-slash symlink path (POSIX lstat pitfall).
+      for (const override of [symlinkRoot, `${symlinkRoot}/`]) {
+        process.env.VECTOR_CHECKPOINT_SOCKET_DIR = override;
+        expect(() => resolveCheckpointSocketPath(storageDir, '1.0.0', SPAWN_ID)).toThrow(
+          /must be a real directory, not a symlink or file/
+        );
+        const targetStats = await stat(targetDir);
+        expect(targetStats.mode & 0o777).toBe(0o755);
+      }
+    } finally {
+      await rm(scratch, { recursive: true, force: true });
+    }
+  });
+
+  it('rejects a regular file or dangling symlink as the fallback socket root (VEC-79)', async () => {
+    const scratch = await mkdtemp(join(tmpdir(), 'vec-sock-file-'));
+    const regularFile = join(scratch, 'not-a-dir');
+    const danglingLink = join(scratch, 'dangling');
+    await writeFile(regularFile, 'hi', 'utf-8');
+    await chmod(regularFile, 0o644);
+    await symlink(join(scratch, 'missing-target'), danglingLink);
+
+    const longDirName = 'a'.repeat(120);
+    const storageDir = join(scratch, longDirName, longDirName);
+
+    try {
+      process.env.VECTOR_CHECKPOINT_SOCKET_DIR = regularFile;
+      expect(() => resolveCheckpointSocketPath(storageDir, '1.0.0', SPAWN_ID)).toThrow(
+        /must be a real directory, not a symlink or file/
+      );
+      expect((await stat(regularFile)).mode & 0o777).toBe(0o644);
+
+      process.env.VECTOR_CHECKPOINT_SOCKET_DIR = danglingLink;
+      expect(() => resolveCheckpointSocketPath(storageDir, '1.0.0', SPAWN_ID)).toThrow(
+        /must be a real directory, not a symlink or file/
+      );
+    } finally {
+      await rm(scratch, { recursive: true, force: true });
     }
   });
 });

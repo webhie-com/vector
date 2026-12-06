@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from 'node:crypto';
-import { chmodSync, mkdirSync, statSync } from 'node:fs';
+import { chmodSync, lstatSync, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { isAbsolute, join, resolve } from 'node:path';
 
@@ -7,7 +7,7 @@ const UNIX_SOCKET_PATH_MAX_BYTES = 103;
 const SOCKET_ROOT_MODE = 0o700;
 
 function toAbsolute(dir: string): string {
-  return isAbsolute(dir) ? dir : resolve(dir);
+  return resolve(dir);
 }
 
 function unixSocketWithinLimit(path: string): boolean {
@@ -23,14 +23,21 @@ export function createCheckpointSpawnId(): string {
   return `${process.pid}-${randomBytes(4).toString('hex')}`;
 }
 
-function socketFileName(storageDir: string, version: string, spawnId: string): string {
-  const digest = createHash('sha256').update(storageDir).update('\0').update(version).digest('hex').slice(0, 16);
-  // No version label: macOS `$TMPDIR/vector-<uid>` roots leave <103 bytes only
-  // without it; the digest already keys the path to `(storageDir, version)`.
-  return `vector-${digest}-${spawnId}.sock`;
+export function checkpointSocketDigest(storageDir: string, version: string): string {
+  return createHash('sha256').update(storageDir).update('\0').update(version).digest('hex').slice(0, 16);
 }
 
-function candidateSocketRoots(): string[] {
+export function checkpointSocketFallbackPrefix(storageDir: string, version: string): string {
+  return `vector-${checkpointSocketDigest(storageDir, version)}-`;
+}
+
+function socketFileName(storageDir: string, version: string, spawnId: string): string {
+  // No version label: macOS `$TMPDIR/vector-<uid>` roots leave <103 bytes only
+  // without it; the digest already keys the path to `(storageDir, version)`.
+  return `${checkpointSocketFallbackPrefix(storageDir, version)}${spawnId}.sock`;
+}
+
+export function getCandidateCheckpointSocketRoots(): string[] {
   const roots = new Set<string>();
   const override = process.env.VECTOR_CHECKPOINT_SOCKET_DIR?.trim();
   if (override) {
@@ -51,42 +58,64 @@ function candidateSocketRoots(): string[] {
 
 /**
  * Create (mode 0700) and verify ownership of a socket root directory.
- * A pre-existing root owned by another user or with looser permissions is a
- * security problem (foreign `AF_UNIX` paths can be hijacked), so throw.
+ * A pre-existing symlink, non-directory, foreign-owned root, or root with
+ * looser permissions is a security problem (foreign `AF_UNIX` paths can be
+ * hijacked or target permissions clobbered), so throw before `chmodSync`.
  */
 function ensureSocketRoot(root: string): void {
+  const targetRoot = resolve(root);
+
   try {
-    mkdirSync(root, { recursive: true, mode: SOCKET_ROOT_MODE });
+    mkdirSync(targetRoot, { recursive: true, mode: SOCKET_ROOT_MODE });
   } catch {
-    // EEXIST (already present) or permission issues surface via the stat below.
+    // EEXIST (already present) or permission issues surface via the lstat below.
   }
 
   let stat;
   try {
-    stat = statSync(root);
+    stat = lstatSync(targetRoot);
   } catch {
-    throw new Error(`Unable to access checkpoint socket directory "${root}"`);
+    throw new Error(`Unable to access checkpoint socket directory "${targetRoot}"`);
+  }
+
+  if (stat.isSymbolicLink() || !stat.isDirectory()) {
+    throw new Error(`Checkpoint socket directory "${targetRoot}" must be a real directory, not a symlink or file`);
   }
 
   if (typeof process.getuid === 'function' && stat.uid !== process.getuid()) {
     throw new Error(
-      `Checkpoint socket directory "${root}" is owned by uid ${stat.uid}, expected uid ${process.getuid()}`
+      `Checkpoint socket directory "${targetRoot}" is owned by uid ${stat.uid}, expected uid ${process.getuid()}`
     );
   }
 
   // `mkdir(mode: 0700)` is masked by the umask (0750 under macOS's default
-  // 022). Force the exact owner-only mode after the ownership check, then
-  // verify below.
+  // 022). Force the exact owner-only mode after the symlink & ownership checks,
+  // then re-verify below with lstatSync.
   try {
-    chmodSync(root, SOCKET_ROOT_MODE);
+    chmodSync(targetRoot, SOCKET_ROOT_MODE);
   } catch {
-    // Surface via the stat check below.
+    // Surface via the lstat check below.
   }
 
-  stat = statSync(root);
+  try {
+    stat = lstatSync(targetRoot);
+  } catch {
+    throw new Error(`Unable to access checkpoint socket directory "${targetRoot}"`);
+  }
+
+  if (stat.isSymbolicLink() || !stat.isDirectory()) {
+    throw new Error(`Checkpoint socket directory "${targetRoot}" must be a real directory, not a symlink or file`);
+  }
+
+  if (typeof process.getuid === 'function' && stat.uid !== process.getuid()) {
+    throw new Error(
+      `Checkpoint socket directory "${targetRoot}" is owned by uid ${stat.uid}, expected uid ${process.getuid()}`
+    );
+  }
+
   const mode = stat.mode & 0o777;
   if (mode !== SOCKET_ROOT_MODE) {
-    throw new Error(`Checkpoint socket directory "${root}" must have mode 0700, found 0${mode.toString(8)}`);
+    throw new Error(`Checkpoint socket directory "${targetRoot}" must have mode 0700, found 0${mode.toString(8)}`);
   }
 }
 
@@ -104,22 +133,22 @@ export function resolveCheckpointSocketPath(
   version: string,
   spawnId = createCheckpointSpawnId()
 ): string {
+  if (process.platform === 'win32') {
+    throw new Error('Checkpoints are not supported on Windows yet');
+  }
+
   const defaultPath = join(storageDir, version, `run-${spawnId}.sock`);
   if (unixSocketWithinLimit(defaultPath)) {
     return defaultPath;
   }
 
   const fileName = socketFileName(storageDir, version, spawnId);
-  for (const root of candidateSocketRoots()) {
+  for (const root of getCandidateCheckpointSocketRoots()) {
     const candidate = join(root, fileName);
     if (unixSocketWithinLimit(candidate)) {
       ensureSocketRoot(root);
       return candidate;
     }
-  }
-
-  if (process.platform === 'win32') {
-    throw new Error('Checkpoints are not supported on Windows yet');
   }
 
   throw new Error(

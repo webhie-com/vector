@@ -1,6 +1,7 @@
 import { existsSync, promises as fs } from 'node:fs';
 import { join, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { compileExcludePatterns, toRegExp } from '../utils/glob-matcher';
 import { logger } from '../utils/logger';
 import { collectDeclaredRoutes } from './child-runtime';
 import type { CheckpointRouteRecord } from './types';
@@ -10,6 +11,11 @@ export interface EntrypointGeneratorOptions {
   outputDir: string;
   routesDir: string;
   socketPath: string;
+  routeExcludePatterns?: string[];
+}
+
+function compareCodePoints(a: string, b: string): number {
+  return a < b ? -1 : a > b ? 1 : 0;
 }
 
 /**
@@ -32,7 +38,8 @@ export class CheckpointEntrypointGenerator {
   private discoveredRoutes: CheckpointRouteRecord[] = [];
 
   async generate(options: EntrypointGeneratorOptions): Promise<string> {
-    const routeFiles = await this.scanRouteFiles(options.routesDir);
+    const excludeRegexps = compileExcludePatterns(options.routeExcludePatterns).map(toRegExp);
+    const routeFiles = await this.scanRouteFiles(options.routesDir, excludeRegexps);
     const source = await this.buildSource(routeFiles, options);
 
     const outputPath = join(options.outputDir, 'entrypoint.ts');
@@ -44,33 +51,87 @@ export class CheckpointEntrypointGenerator {
     return this.discoveredRoutes;
   }
 
-  private async scanRouteFiles(routesDir: string): Promise<string[]> {
+  private async scanRouteFiles(routesDir: string, excludeRegexps: RegExp[]): Promise<string[]> {
     if (!existsSync(routesDir)) {
       return [];
     }
 
+    let rootRealPath: string;
+    try {
+      rootRealPath = await fs.realpath(routesDir);
+    } catch {
+      return [];
+    }
+
     const files: string[] = [];
-    await this.walkDir(routesDir, files);
+    // Seed the visited set with the scan root so a symlink back into the tree
+    // (root/link -> root) terminates instead of recursing forever or hitting ELOOP.
+    await this.walkDir(routesDir, routesDir, files, new Set([rootRealPath]), excludeRegexps);
     return files;
   }
 
-  private async walkDir(dir: string, files: string[]): Promise<void> {
-    const entries = await fs.readdir(dir);
+  private isExcluded(routesDir: string, filePath: string, excludeRegexps: RegExp[]): boolean {
+    const relativePath = relative(routesDir, filePath).split(sep).join('/');
+    const filename = relativePath.split('/').pop() || '';
+
+    // Test every ancestor directory prefix (`__tests__`, `a/__tests__`, ...) alongside
+    // the full relative path and filename, matching RouteScanner's exclusion semantics.
+    const segments = relativePath.split('/');
+    const candidates: string[] = [relativePath, filename];
+    let prefix = '';
+    for (const segment of segments) {
+      prefix = prefix ? `${prefix}/${segment}` : segment;
+      candidates.push(prefix);
+    }
+
+    return excludeRegexps.some((regex) => candidates.some((candidate) => regex.test(candidate)));
+  }
+
+  private async walkDir(
+    routesDir: string,
+    dir: string,
+    files: string[],
+    seen: Set<string>,
+    excludeRegexps: RegExp[]
+  ): Promise<void> {
+    const entries = (await fs.readdir(dir)).sort(compareCodePoints);
 
     for (const entry of entries) {
       const fullPath = join(dir, entry);
-      const stats = await fs.stat(fullPath);
+      let stats;
+      try {
+        stats = await fs.stat(fullPath);
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException).code;
+        if (code === 'ENOENT' || code === 'ELOOP') {
+          continue;
+        }
+        throw error;
+      }
 
       if (stats.isDirectory()) {
-        await this.walkDir(fullPath, files);
-      } else if (
-        (entry.endsWith('.ts') || entry.endsWith('.js')) &&
-        !entry.endsWith('.test.ts') &&
-        !entry.endsWith('.test.js') &&
-        !entry.endsWith('.spec.ts') &&
-        !entry.endsWith('.spec.js') &&
-        !entry.endsWith('.d.ts')
-      ) {
+        if (this.isExcluded(routesDir, fullPath, excludeRegexps)) {
+          continue;
+        }
+        let real: string;
+        try {
+          real = await fs.realpath(fullPath);
+        } catch (error) {
+          const code = (error as NodeJS.ErrnoException).code;
+          if (code === 'ENOENT' || code === 'ELOOP') {
+            continue;
+          }
+          throw error;
+        }
+        if (seen.has(real)) {
+          continue;
+        }
+        seen.add(real);
+        await this.walkDir(routesDir, fullPath, files, seen, excludeRegexps);
+      } else if (entry.endsWith('.ts') || entry.endsWith('.js')) {
+        if (this.isExcluded(routesDir, fullPath, excludeRegexps)) {
+          continue;
+        }
         files.push(fullPath);
       }
     }
@@ -89,24 +150,15 @@ export class CheckpointEntrypointGenerator {
       imports.push(`import * as ${varName} from ${JSON.stringify(importSpecifier)};`);
       registrations.push(`registerCheckpointModule(routeTable, ${varName});`);
 
-      // Record the declared route for the manifest by importing the module (the same way
-      // route-scanner.ts does); fall back to the filename-derived record on import failure.
-      const fileRoutePath = `/${relative(options.routesDir, file)
-        .replace(/\.(ts|js)$/, '')
-        .split(sep)
-        .join('/')}`;
-
+      // Record only the declared routes that `registerCheckpointModule()` actually registers
+      // (default-export functions and helper modules are skipped by the child runtime).
       try {
         // Convert Windows paths to URLs for import (same handling as route-scanner.ts).
         const modulePath = process.platform === 'win32' ? `file:///${file.replace(/\\/g, '/')}` : file;
         const module = await import(modulePath);
         const declared = collectDeclaredRoutes(module);
-        if (declared.length > 0) {
-          for (const route of declared) {
-            this.discoveredRoutes.push({ method: route.method, path: route.path });
-          }
-        } else {
-          this.discoveredRoutes.push({ method: '*', path: fileRoutePath });
+        for (const route of declared) {
+          this.discoveredRoutes.push({ method: route.method.toUpperCase(), path: route.path });
         }
       } catch (error) {
         logger.warn(
@@ -114,7 +166,6 @@ export class CheckpointEntrypointGenerator {
             error instanceof Error ? error.message : String(error)
           }`
         );
-        this.discoveredRoutes.push({ method: '*', path: fileRoutePath });
       }
     }
 

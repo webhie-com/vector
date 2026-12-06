@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
 import { existsSync, promises as fs } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { sha256Hex } from '../../../src/checkpoint/artifacts/hasher';
-import { CheckpointManager } from '../../../src/checkpoint/manager';
+import { CheckpointManager, parseManifest } from '../../../src/checkpoint/manager';
 import { resolveCheckpointSocketPath } from '../../../src/checkpoint/socket-path';
 import { cleanupDir, createFakeCheckpoint } from '../../helpers/checkpoint';
 import { withTempDir } from '../../helpers/tmp';
@@ -137,6 +137,7 @@ describe('CheckpointManager', () => {
       const manager = createManager();
       const versionDir = manager.versionDir('legacy-codec-gzip');
       await fs.mkdir(versionDir, { recursive: true });
+      const validHash = 'a'.repeat(64);
       await fs.writeFile(
         join(versionDir, 'manifest.json'),
         JSON.stringify(
@@ -149,8 +150,8 @@ describe('CheckpointManager', () => {
               {
                 type: 'embedded',
                 logicalPath: 'fixtures/test.json',
-                storedPath: '/tmp/blobs/abc123.gz',
-                hash: 'abc123',
+                storedPath: `/tmp/blobs/${validHash}.gz`,
+                hash: validHash,
                 size: 123,
               },
             ],
@@ -170,6 +171,7 @@ describe('CheckpointManager', () => {
       const manager = createManager();
       const versionDir = manager.versionDir('legacy-codec-none');
       await fs.mkdir(versionDir, { recursive: true });
+      const validHash = 'b'.repeat(64);
       await fs.writeFile(
         join(versionDir, 'manifest.json'),
         JSON.stringify(
@@ -182,8 +184,8 @@ describe('CheckpointManager', () => {
               {
                 type: 'embedded',
                 logicalPath: 'fixtures/test.json',
-                storedPath: '/tmp/blobs/abc123',
-                hash: 'abc123',
+                storedPath: `/tmp/blobs/${validHash}`,
+                hash: validHash,
                 size: 123,
               },
             ],
@@ -198,6 +200,70 @@ describe('CheckpointManager', () => {
       const read = await manager.readManifest('legacy-codec-none');
       expect(read.assets).toHaveLength(1);
       expect(read.assets[0]!.codec).toBe('none');
+    });
+    it('rejects manifests with invalid, traversal, or missing asset hashes (VEC-79)', () => {
+      const baseManifest = {
+        version: '1.0.0',
+        entrypoint: 'checkpoint.js',
+        bundleHash: FAKE_BUNDLE_HASH,
+      };
+      const validHash = 'c'.repeat(64);
+
+      expect(() =>
+        parseManifest({
+          ...baseManifest,
+          assets: [{ type: 'sidecar', logicalPath: 'a.json', storedPath: '_assets/blobs/x', size: 1 }],
+        })
+      ).toThrow(/SHA-256/);
+
+      for (const badHash of ['../evil', 'a/b', 'a\\b', 'abc123', 'A'.repeat(64), 'g'.repeat(64), '']) {
+        expect(() =>
+          parseManifest({
+            ...baseManifest,
+            assets: [{ type: 'sidecar', logicalPath: 'a.json', storedPath: '_assets/blobs/x', hash: badHash, size: 1 }],
+          })
+        ).toThrow(/SHA-256/);
+
+        expect(() =>
+          parseManifest({
+            ...baseManifest,
+            assets: [
+              {
+                type: 'sidecar',
+                logicalPath: 'a.json',
+                storedPath: '_assets/blobs/x',
+                hash: validHash,
+                contentHash: badHash,
+                size: 1,
+              },
+            ],
+          })
+        ).toThrow(/SHA-256/);
+
+        expect(() =>
+          parseManifest({
+            ...baseManifest,
+            assets: [
+              {
+                type: 'sidecar',
+                logicalPath: 'a.json',
+                storedPath: '_assets/blobs/x',
+                hash: validHash,
+                blobHash: badHash,
+                size: 1,
+              },
+            ],
+          })
+        ).toThrow(/SHA-256/);
+      }
+
+      expect(() =>
+        parseManifest({
+          ...baseManifest,
+          version: 'active.json',
+          assets: [],
+        })
+      ).toThrow(/Invalid checkpoint version/);
     });
   });
   describe('setActive / getActive', () => {

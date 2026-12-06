@@ -1,9 +1,11 @@
-import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, it, spyOn } from 'bun:test';
 import { existsSync, promises as fs, readFileSync, utimesSync } from 'node:fs';
 import { join } from 'node:path';
+import { AssetStore } from '../../../src/checkpoint/asset-store';
 import { CheckpointManager } from '../../../src/checkpoint/manager';
+import { checkpointSocketFallbackPrefix } from '../../../src/checkpoint/socket-path';
 import { cleanupDir, createFakeCheckpoint } from '../../helpers/checkpoint';
-import { withTempDir } from '../../helpers/tmp';
+import { makeTempDir, withTempDir } from '../../helpers/tmp';
 
 const TEST_STORAGE_DIR = await withTempDir('vec-test-checkpoints-');
 function createManager(config?: { maxCheckpoints?: number }) {
@@ -241,6 +243,213 @@ describe('CheckpointManager', () => {
       expect(existsSync(manager.versionDir('1.0.0'))).toBe(true);
       await manager.remove('1.0.0', { force: true });
       expect(existsSync(manager.versionDir('1.0.0'))).toBe(false);
+    });
+
+    it('detects live spawns in fallback socket roots during remove, pruneOld, and force publish (VEC-79)', async () => {
+      const originalSocketDir = process.env.VECTOR_CHECKPOINT_SOCKET_DIR;
+      const fallbackRoot = await makeTempDir('vec-fallback-live-');
+      process.env.VECTOR_CHECKPOINT_SOCKET_DIR = fallbackRoot;
+
+      try {
+        const longStorageDir = join(TEST_STORAGE_DIR, 'a'.repeat(80), 'b'.repeat(80));
+        const manager = new CheckpointManager({ storageDir: longStorageDir, maxCheckpoints: 1 });
+        await createFakeCheckpoint(manager, '1.0.0', { createdAt: '2024-01-01T00:00:00Z' });
+        await createFakeCheckpoint(manager, '2.0.0', { createdAt: '2024-02-01T00:00:00Z' });
+
+        const prefix = checkpointSocketFallbackPrefix(manager.getStorageDir(), '1.0.0');
+        const fallbackSock = join(fallbackRoot, `${prefix}${process.pid}-deadbeef.sock`);
+        await fs.writeFile(fallbackSock, '', 'utf-8');
+
+        // remove() without force must refuse while fallback socket has a live PID.
+        await expect(manager.remove('1.0.0')).rejects.toThrow(/running/i);
+        expect(existsSync(manager.versionDir('1.0.0'))).toBe(true);
+
+        // pruneOld() must protect the running version even beyond maxCheckpoints.
+        await manager.pruneOld();
+        expect(existsSync(manager.versionDir('1.0.0'))).toBe(true);
+
+        // publish({ force: true }) must refuse to overwrite a running version.
+        await expect(
+          manager.publish({ version: '1.0.0', routesDir: './tests/fixtures/routes', force: true })
+        ).rejects.toThrow(/Cannot overwrite running checkpoint version 1\.0\.0/);
+
+        // Removing the live socket unblocks remove().
+        await fs.rm(fallbackSock, { force: true });
+        await manager.remove('1.0.0');
+        expect(existsSync(manager.versionDir('1.0.0'))).toBe(false);
+      } finally {
+        if (originalSocketDir === undefined) {
+          delete process.env.VECTOR_CHECKPOINT_SOCKET_DIR;
+        } else {
+          process.env.VECTOR_CHECKPOINT_SOCKET_DIR = originalSocketDir;
+        }
+        await fs.rm(fallbackRoot, { recursive: true, force: true });
+      }
+    });
+
+    it('force publish restores previous versionDir and keeps previous archive intact if swap fails (VEC-79)', async () => {
+      const manager = createManager();
+      const firstManifest = await manager.publish({ version: '1.0.0', routesDir: './tests/fixtures/routes' });
+      const versionDir = manager.versionDir('1.0.0');
+      const archivePath = join(manager.getStorageDir(), firstManifest.checkpointArchivePath!);
+      const originalArchiveBytes = readFileSync(archivePath);
+      const sentinelFile = join(versionDir, 'original-sentinel.txt');
+      await fs.writeFile(sentinelFile, 'v1-intact', 'utf-8');
+
+      // Inject failure on the second rename (stagingDir -> versionDir) AFTER versionDir -> trashDir succeeded.
+      const realRename = fs.rename;
+      const renameSpy = spyOn(fs, 'rename').mockImplementation(async (oldPath, newPath) => {
+        if (String(oldPath).includes('.staging-') && String(newPath) === versionDir) {
+          throw Object.assign(new Error('simulated swap failure'), { code: 'EIO' });
+        }
+        return await realRename(oldPath, newPath);
+      });
+
+      try {
+        await expect(
+          manager.publish({ version: '1.0.0', routesDir: './tests/fixtures/routes', force: true })
+        ).rejects.toThrow('simulated swap failure');
+      } finally {
+        renameSpy.mockRestore();
+      }
+
+      // Previous versionDir was restored from trashDir and archive was never overwritten!
+      expect(existsSync(versionDir)).toBe(true);
+      expect(await fs.readFile(sentinelFile, 'utf-8')).toBe('v1-intact');
+      expect(readFileSync(archivePath)).toEqual(originalArchiveBytes);
+
+      // No leftover staging, trash, or temp archive files.
+      const rootEntries = await fs.readdir(manager.getStorageDir());
+      expect(rootEntries.filter((e) => e.startsWith('.staging-') || e.startsWith('.trash-'))).toEqual([]);
+      const archiveEntries = await fs.readdir(join(manager.getStorageDir(), '_archives'));
+      expect(archiveEntries.filter((e) => e.includes('.tmp'))).toEqual([]);
+    });
+
+    it('force publish rolls back versionDir if committing the staged archive fails (VEC-79)', async () => {
+      const manager = createManager();
+      const firstManifest = await manager.publish({ version: '1.0.0', routesDir: './tests/fixtures/routes' });
+      const versionDir = manager.versionDir('1.0.0');
+      const archivePath = join(manager.getStorageDir(), firstManifest.checkpointArchivePath!);
+      const originalArchiveBytes = readFileSync(archivePath);
+      const sentinelFile = join(versionDir, 'original-sentinel.txt');
+      await fs.writeFile(sentinelFile, 'v1-before-archive-fail', 'utf-8');
+
+      const realRename = fs.rename;
+      const renameSpy = spyOn(fs, 'rename').mockImplementation(async (oldPath, newPath) => {
+        if (String(newPath) === archivePath) {
+          throw Object.assign(new Error('simulated archive commit failure'), { code: 'EIO' });
+        }
+        return await realRename(oldPath, newPath);
+      });
+
+      try {
+        await expect(
+          manager.publish({ version: '1.0.0', routesDir: './tests/fixtures/routes', force: true })
+        ).rejects.toThrow('simulated archive commit failure');
+      } finally {
+        renameSpy.mockRestore();
+      }
+
+      expect(existsSync(versionDir)).toBe(true);
+      expect(await fs.readFile(sentinelFile, 'utf-8')).toBe('v1-before-archive-fail');
+      expect(readFileSync(archivePath)).toEqual(originalArchiveBytes);
+    });
+
+    it('force publish refuses to overwrite a version with a live run socket in versionDir (VEC-79)', async () => {
+      const manager = createManager();
+      await manager.publish({ version: '1.0.0', routesDir: './tests/fixtures/routes' });
+      const liveSocket = join(manager.versionDir('1.0.0'), `run-${process.pid}-abcdef01.sock`);
+      await fs.writeFile(liveSocket, '', 'utf-8');
+
+      await expect(
+        manager.publish({ version: '1.0.0', routesDir: './tests/fixtures/routes', force: true })
+      ).rejects.toThrow(/Cannot overwrite running checkpoint version 1\.0\.0/);
+    });
+
+    it('handles concurrent non-force publish race without overwriting the winner or its archive (VEC-79)', async () => {
+      const manager = createManager();
+      const results = await Promise.allSettled([
+        manager.publish({ version: '1.0.0', routesDir: './tests/fixtures/routes' }),
+        manager.publish({ version: '1.0.0', routesDir: './tests/fixtures/routes' }),
+      ]);
+
+      const fulfilled = results.filter((r) => r.status === 'fulfilled');
+      const rejected = results.filter((r) => r.status === 'rejected');
+      expect(fulfilled).toHaveLength(1);
+      expect(rejected).toHaveLength(1);
+      expect(String((rejected[0] as PromiseRejectedResult).reason)).toContain('already exists');
+
+      const winnerManifest = (fulfilled[0] as PromiseFulfilledResult<Awaited<ReturnType<typeof manager.publish>>>)
+        .value;
+      const diskManifest = await manager.readManifest('1.0.0');
+      expect(diskManifest.checkpointArchiveHash).toBe(winnerManifest.checkpointArchiveHash);
+      expect(existsSync(join(manager.getStorageDir(), winnerManifest.checkpointArchivePath!))).toBe(true);
+    });
+
+    it('writes manifest.json only once per publish (no redundant pre-package write) (VEC-79)', async () => {
+      const manager = createManager();
+      const realRename = fs.rename;
+      let manifestRenames = 0;
+      const renameSpy = spyOn(fs, 'rename').mockImplementation(async (oldPath, newPath) => {
+        if (String(newPath).endsWith('manifest.json')) {
+          manifestRenames += 1;
+        }
+        return await realRename(oldPath, newPath);
+      });
+
+      try {
+        await manager.publish({ version: '4.0.0', routesDir: './tests/fixtures/routes' });
+      } finally {
+        renameSpy.mockRestore();
+      }
+
+      expect(manifestRenames).toBe(1);
+    });
+
+    it('gcAssets protects blobs referenced by in-flight .staging-* manifests and freshly reused old blobs (VEC-79)', async () => {
+      const manager = createManager();
+      await manager.ensureStorageDir();
+      const fixtureDir = join(TEST_STORAGE_DIR, 'gc-fixtures');
+      await fs.mkdir(fixtureDir, { recursive: true });
+      const stagingFile = join(fixtureDir, 'staging.json');
+      const reusedFile = join(fixtureDir, 'reused.json');
+      await fs.writeFile(stagingFile, '{"staging":true}', 'utf-8');
+      await fs.writeFile(reusedFile, '{"reused":true}', 'utf-8');
+
+      const assetStore = new AssetStore(TEST_STORAGE_DIR);
+      const stagingAsset = await assetStore.addSidecar('staging.json', stagingFile);
+      const reusedAsset = await assetStore.addSidecar('reused.json', reusedFile);
+
+      // Backdate both blobs to 2 hours ago (past the 1h retention threshold).
+      const oldTime = new Date(Date.now() - 2 * 60 * 60 * 1000);
+      utimesSync(stagingAsset.storedPath, oldTime, oldTime);
+      utimesSync(reusedAsset.storedPath, oldTime, oldTime);
+
+      // Reference `stagingAsset` only from a `.staging-*` manifest (no published version yet).
+      const stagingDir = join(TEST_STORAGE_DIR, '.staging-inflight123');
+      await fs.mkdir(stagingDir, { recursive: true });
+      await fs.writeFile(
+        join(stagingDir, 'manifest.json'),
+        JSON.stringify({
+          formatVersion: 1,
+          version: '9.0.0',
+          createdAt: new Date().toISOString(),
+          entrypoint: 'checkpoint.js',
+          routes: [],
+          assets: [stagingAsset],
+          bundleHash: 'a'.repeat(64),
+          bundleSize: 10,
+        }),
+        'utf-8'
+      );
+
+      // Reuse `reusedAsset` via AssetStore (bumps mtime to now).
+      await assetStore.addSidecar('reused.json', reusedFile);
+
+      await manager.gcAssets();
+
+      expect(existsSync(stagingAsset.storedPath)).toBe(true);
+      expect(existsSync(reusedAsset.storedPath)).toBe(true);
     });
   });
 });

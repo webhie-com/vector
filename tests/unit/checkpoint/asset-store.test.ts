@@ -1,6 +1,7 @@
-import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
-import { existsSync, promises as fs } from 'node:fs';
+import { afterEach, beforeEach, describe, expect, it, spyOn } from 'bun:test';
+import { existsSync, promises as fs, utimesSync } from 'node:fs';
 import { join } from 'node:path';
+import { CheckpointArtifactStore } from '../../../src/checkpoint/artifacts/store';
 import { AssetStore } from '../../../src/checkpoint/asset-store';
 import { cleanupDir } from '../../helpers/checkpoint';
 import { withTempDir } from '../../helpers/tmp';
@@ -104,19 +105,43 @@ describe('AssetStore', () => {
       expect(existsSync(record.storedPath)).toBe(true);
     });
 
-    it('trusts an existing content-addressed blob without re-reading/re-hashing (CKPT-24)', async () => {
+    it('trusts an existing content-addressed blob without rewriting it and refreshes mtime for GC (CKPT-24 / VEC-79)', async () => {
       const filePath = await createFixture('data.json', '{"ok":true}');
       const first = await store.addSidecar('data/data.json', filePath);
 
+      const twoHoursAgo = new Date(Date.now() - 2 * 60 * 60 * 1000);
+      utimesSync(first.storedPath, twoHoursAgo, twoHoursAgo);
       const before = await fs.stat(first.storedPath);
+
       const second = await store.addSidecar('data/data.json', filePath);
 
-      // Same content-addressed name implies same bytes: the blob is not
-      // re-read/re-hashed nor rewritten, and the record matches the first.
+      // Same content-addressed name implies same bytes: the blob inode is kept
+      // untouched (not rewritten), while mtime is bumped so concurrent GC does
+      // not treat the freshly reused >1h-old blob as stale.
       const after = await fs.stat(second.storedPath);
       expect(second.storedPath).toBe(first.storedPath);
       expect(second.blobHash).toBe(first.blobHash);
-      expect(after.mtimeMs).toBe(before.mtimeMs);
+      expect(after.ino).toBe(before.ino);
+      expect(after.mtimeMs).toBeGreaterThan(before.mtimeMs);
+    });
+
+    it('cleans up temp blob files if atomic rename fails (VEC-79)', async () => {
+      const artifactStore = new CheckpointArtifactStore(TEST_DIR);
+      const filePath = await createFixture('fail-rename.json', '{"fail":true}');
+      const renameSpy = spyOn(fs, 'rename').mockRejectedValueOnce(
+        Object.assign(new Error('simulated rename I/O error'), { code: 'EIO' })
+      );
+
+      try {
+        await expect(artifactStore.addSidecar('data/fail-rename.json', filePath)).rejects.toThrow(
+          'simulated rename I/O error'
+        );
+      } finally {
+        renameSpy.mockRestore();
+      }
+
+      const blobEntries = await fs.readdir(join(TEST_DIR, '_assets', 'blobs'));
+      expect(blobEntries.filter((name) => name.includes('.tmp.'))).toEqual([]);
     });
   });
 
