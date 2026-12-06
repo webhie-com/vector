@@ -130,4 +130,40 @@ describe('CI, Dependabot, Docker, and tsconfig hygiene (VEC-83)', () => {
     expect(dockerSection).toContain('cache-from: type=gha,scope=vector-docker-example');
     expect(dockerSection).toContain('type=gha,mode=max,ignore-error=true,scope=vector-docker-example');
   });
+
+  test('docs.yml enforces SHA-pinned actions, minimal permissions, timeouts, and offline/online lychee link checks (VEC-59)', () => {
+    const content = readRepoFile('.github/workflows/docs.yml');
+
+    // Minimal least-privilege permissions and triggers
+    expect(content).toContain('permissions:\n  contents: read');
+    expect(content).toContain('- "**.md"');
+    expect(content).toContain('- "docs/**"');
+    expect(content).toContain('- ".github/workflows/docs.yml"');
+    expect(content).toContain('schedule:');
+    expect(content).toContain('workflow_dispatch:');
+
+    // Every `uses:` action must be pinned to a full 40-char lowercase commit SHA
+    const usesLines = [...content.matchAll(/uses:\s*([^\s#]+)/g)].map((match) => match[1] ?? '');
+    expect(usesLines.length).toBeGreaterThanOrEqual(5);
+    for (const actionRef of usesLines) {
+      expect(actionRef).toMatch(/^[^@]+@[0-9a-f]{40}$/);
+    }
+
+    // Both snippets and links jobs declare explicit timeout-minutes
+    const timeouts = content.match(/timeout-minutes:\s*\d+/g) ?? [];
+    expect(timeouts.length).toBeGreaterThanOrEqual(2);
+
+    // Offline blocking lychee pass and scheduled/manual non-blocking online pass
+    const linksSection = content.slice(content.indexOf('  links:'));
+    expect(linksSection).toContain('uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683');
+    expect(linksSection).toContain('uses: lycheeverse/lychee-action@e7477775783ea5526144ba13e8db5eec57747ce8');
+    expect(linksSection).toContain('--offline');
+    expect(linksSection).toContain('--no-progress');
+    expect(linksSection).toContain('--exclude-path node_modules');
+    expect(linksSection).toContain('--exclude-path dist');
+    expect(linksSection).toContain('--exclude-path vendor');
+    expect(linksSection).toContain("'./**/*.md'");
+    expect(linksSection).toContain("if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'");
+    expect(linksSection).toContain('continue-on-error: true');
+  });
 });

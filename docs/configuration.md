@@ -220,7 +220,7 @@ Example precedence:
 - Body parsing by media type: `application/json` and `*/*+json` parse as JSON (empty body → `content: undefined`, malformed → `400 "Malformed JSON body"`), urlencoded repeats become arrays, `multipart/form-data` stays a `FormData`, `text/*` or missing content types become text, and any other type (e.g. `application/octet-stream`) is left **unread** (`content: undefined`; read `context.request` in the handler) so binary data is never corrupted.
 - `maxRequestBodySize` (default 10 MB) rejects oversized requests with `413` before any handler runs; per-route `bodyLimit` adds a tighter cap (`Content-Length` is checked up front, chunked bodies while reading).
 - Do not mutate `context.request`; store per-request middleware values in `context.state` (for example, `context.state.startTime`), and reserve `context.metadata` for static route metadata declared in route options.
-- For checkpoint compatibility, avoid adding custom top-level fields on `context`; checkpoint forwarding preserves `metadata`, `content`, `validatedInput`, and `authUser`.
+- For checkpoint compatibility, avoid adding custom top-level fields on `context`; current checkpoint bundles (`readyProtocol >= 3`) forward `metadata`, `validatedInput`, and `authUser`, re-parse `params`/`query`/`cookies`/`content` in the child, and keep `state` in the parent (see [Checkpoints](./checkpoints.md#forwarded-context-fields)).
 
 ## Hook Execution Semantics
 
