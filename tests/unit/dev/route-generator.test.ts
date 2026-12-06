@@ -106,7 +106,7 @@ describe('RouteGenerator', () => {
     expect(withConfig.entryOutputPath).toBe(join(root, '.vector', 'entry.generated.ts'));
     const entrySource = await readFile(withConfig.entryOutputPath!, 'utf8');
     expect(entrySource).toContain('from "vector-framework/static"');
-    expect(entrySource).toContain('import userConfig from "../vector.config"');
+    expect(entrySource).toContain('import * as userConfigModule from "../vector.config"');
     expect(entrySource).toContain('import { routes } from "./routes.generated"');
     expect(entrySource).toContain('export function startCompiledVector(');
 
@@ -168,7 +168,7 @@ describe('RouteGenerator', () => {
     expect(content).not.toContain('entry.generated');
   });
 
-  it('emits entry.generated.ts that passes tsc --strict for custom VectorTypes and unannotated configs', async () => {
+  it('emits entry.generated.ts that passes tsc --strict --noUnusedLocals for custom VectorTypes, widened configs, named-export configs, and no-config projects', async () => {
     const root = await makeTempDir('vec-route-gen-tsc-');
     const repoRoot = join(import.meta.dir, '../../..');
     const staticEntry = join(repoRoot, 'src', 'static.ts');
@@ -176,7 +176,34 @@ describe('RouteGenerator', () => {
     await mkdir(join(root, 'routes'), { recursive: true });
     await writeFile(join(root, 'routes', 'ping.ts'), `export default () => ({ ok: true });\n`);
 
-    // Case 1: Custom VectorTypes config
+    await writeFile(
+      join(root, 'tsconfig.json'),
+      JSON.stringify({
+        compilerOptions: {
+          target: 'ES2022',
+          module: 'ESNext',
+          lib: ['ES2022'],
+          moduleResolution: 'bundler',
+          strict: true,
+          noUnusedLocals: true,
+          noEmit: true,
+          skipLibCheck: true,
+          allowImportingTsExtensions: true,
+          typeRoots: [join(repoRoot, 'node_modules', '@types')],
+          types: ['bun'],
+        },
+        include: ['.vector/entry.generated.ts'],
+      })
+    );
+
+    const tscBin = join(repoRoot, 'node_modules', 'typescript', 'bin', 'tsc');
+    const runTsc = () =>
+      Bun.spawnSync(['node', tscBin, '--project', join(root, 'tsconfig.json')], {
+        stdout: 'pipe',
+        stderr: 'pipe',
+      });
+
+    // Case 1: Custom VectorTypes default-export config
     await writeFile(
       join(root, 'vector.config.ts'),
       `
@@ -198,31 +225,7 @@ describe('RouteGenerator', () => {
       entryOutputPath: '.vector/entry.generated.ts',
       vectorImport: staticEntry,
     });
-
-    await writeFile(
-      join(root, 'tsconfig.json'),
-      JSON.stringify({
-        compilerOptions: {
-          target: 'ES2022',
-          module: 'ESNext',
-          lib: ['ES2022'],
-          moduleResolution: 'bundler',
-          strict: true,
-          noEmit: true,
-          skipLibCheck: true,
-          allowImportingTsExtensions: true,
-          typeRoots: [join(repoRoot, 'node_modules', '@types')],
-          types: ['bun'],
-        },
-        include: ['.vector/entry.generated.ts'],
-      })
-    );
-
-    const tscBin = join(repoRoot, 'node_modules', 'typescript', 'bin', 'tsc');
-    const customCheck = Bun.spawnSync(['node', tscBin, '--project', join(root, 'tsconfig.json')], {
-      stdout: 'pipe',
-      stderr: 'pipe',
-    });
+    const customCheck = runTsc();
     expect(customCheck.exitCode, customCheck.stdout.toString() + customCheck.stderr.toString()).toBe(0);
     expect(await readFile(customGen.entryOutputPath!, 'utf8')).toContain('InferConfigTypes');
 
@@ -237,11 +240,61 @@ describe('RouteGenerator', () => {
       entryOutputPath: '.vector/entry.generated.ts',
       vectorImport: staticEntry,
     });
+    const widenedCheck = runTsc();
+    expect(widenedCheck.exitCode, widenedCheck.stdout.toString() + widenedCheck.stderr.toString()).toBe(0);
 
-    const widenedCheck = Bun.spawnSync(['node', tscBin, '--project', join(root, 'tsconfig.json')], {
+    // Case 3: Named-exports-only config (no default export) passes both tsc and bun build
+    await writeFile(
+      join(root, 'vector.config.ts'),
+      `export const port = 3000;\nexport const routesDir = './routes';\n`
+    );
+    const namedGen = await generateStaticRouteManifest({
+      cwd: root,
+      routesDir: './routes',
+      entryOutputPath: '.vector/entry.generated.ts',
+      vectorImport: staticEntry,
+    });
+    const namedTsc = runTsc();
+    expect(namedTsc.exitCode, namedTsc.stdout.toString() + namedTsc.stderr.toString()).toBe(0);
+    const namedBundle = await Bun.build({
+      entrypoints: [namedGen.entryOutputPath!],
+      target: 'bun',
+    });
+    expect(namedBundle.success).toBe(true);
+
+    // Case 4: No config file on disk passes tsc --strict --noUnusedLocals (zero TS6133)
+    const noCfgRoot = await makeTempDir('vec-route-gen-nocfg-tsc-');
+    await mkdir(join(noCfgRoot, 'routes'), { recursive: true });
+    await writeFile(join(noCfgRoot, 'routes', 'ping.ts'), `export default () => ({ ok: true });\n`);
+    await generateStaticRouteManifest({
+      cwd: noCfgRoot,
+      routesDir: './routes',
+      entryOutputPath: '.vector/entry.generated.ts',
+      vectorImport: staticEntry,
+    });
+    await writeFile(
+      join(noCfgRoot, 'tsconfig.json'),
+      JSON.stringify({
+        compilerOptions: {
+          target: 'ES2022',
+          module: 'ESNext',
+          lib: ['ES2022'],
+          moduleResolution: 'bundler',
+          strict: true,
+          noUnusedLocals: true,
+          noEmit: true,
+          skipLibCheck: true,
+          allowImportingTsExtensions: true,
+          typeRoots: [join(repoRoot, 'node_modules', '@types')],
+          types: ['bun'],
+        },
+        include: ['.vector/entry.generated.ts'],
+      })
+    );
+    const noCfgCheck = Bun.spawnSync(['node', tscBin, '--project', join(noCfgRoot, 'tsconfig.json')], {
       stdout: 'pipe',
       stderr: 'pipe',
     });
-    expect(widenedCheck.exitCode, widenedCheck.stdout.toString() + widenedCheck.stderr.toString()).toBe(0);
+    expect(noCfgCheck.exitCode, noCfgCheck.stdout.toString() + noCfgCheck.stderr.toString()).toBe(0);
   });
 });

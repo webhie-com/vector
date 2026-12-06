@@ -1,4 +1,6 @@
 import { afterEach, describe, expect, it, spyOn } from 'bun:test';
+import { writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import { z } from 'zod';
 import { ConfigLoader } from '../../../src/core/config-loader';
 import {
@@ -21,6 +23,7 @@ import { createResponse, depRoute, route } from '../../../src/http';
 import { startVector } from '../../../src/start-vector';
 import { startVector as startStaticVector } from '../../../src/static';
 import { AuthKind, type LegacyRouteEntry, type VectorConfigSchema } from '../../../src/types';
+import { makeTempDir } from '../../helpers/tmp';
 
 afterEach(() => {
   Vector.resetInstance();
@@ -434,6 +437,34 @@ describe('startVector static config + static routes', () => {
       expect(app.config.autoDiscover).toBe(true);
       const base = `http://127.0.0.1:${app.config.port}`;
       expect((await fetch(`${base}/static-only`)).status).toBe(200);
+      expect((await fetch(`${base}/hello`)).status).toBe(200);
+    } finally {
+      await app.shutdown();
+    }
+  });
+
+  it('honors mutateConfig setting autoDiscover: true when static routes are declared inside the disk config file', async () => {
+    const dir = await makeTempDir('vec-disk-static-mutate-');
+    const cfgPath = join(dir, 'vector.config.mjs');
+    await writeFile(
+      cfgPath,
+      `export default {
+        routesDir: './tests/fixtures/routes',
+        routes: [{ entry: { method: 'GET', path: '/from-disk-cfg' }, options: { method: 'GET', path: '/from-disk-cfg' }, handler: () => ({ disk: true }) }],
+      };\n`
+    );
+
+    const app = await startVector({
+      configPath: cfgPath,
+      config: { port: 0, hostname: '127.0.0.1', openapi: false },
+      protectedHandler: async () => ({ id: 'u1' }),
+      mutateConfig: (cfg) => ({ ...cfg, autoDiscover: true }),
+    });
+
+    try {
+      expect(app.config.autoDiscover).toBe(true);
+      const base = `http://127.0.0.1:${app.config.port}`;
+      expect((await fetch(`${base}/from-disk-cfg`)).status).toBe(200);
       expect((await fetch(`${base}/hello`)).status).toBe(200);
     } finally {
       await app.shutdown();

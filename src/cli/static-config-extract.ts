@@ -392,48 +392,170 @@ function findMatchingClose(tokens: readonly StaticConfigToken[], openIndex: numb
 }
 
 /**
- * Unwraps parentheses and helper wrapper calls like `defineConfig({ ... })` or
- * `Object.freeze({ ... })` to locate a leading object literal `{`.
+ * Known single-argument pass-through wrappers that return their object literal
+ * unchanged (`defineConfig({ ... })`, `Object.freeze({ ... })`, `Object.seal({ ... })`).
  */
-function unwrapObjectLiteralStart(tokens: readonly StaticConfigToken[], startIndex: number): number {
+const SAFE_OBJECT_WRAPPERS = new Set(['defineConfig', 'Object.freeze', 'Object.seal']);
+
+function skipAngleTypeArguments(tokens: readonly StaticConfigToken[], startIndex: number): number {
+  if (!isPunct(tokens[startIndex], '<')) {
+    return startIndex;
+  }
+  let depth = 1;
+  let i = startIndex + 1;
+  while (i < tokens.length && depth > 0) {
+    if (isPunct(tokens[i], '<')) depth += 1;
+    else if (isPunct(tokens[i], '>')) depth -= 1;
+    i += 1;
+  }
+  return depth === 0 ? i : -1;
+}
+
+/**
+ * Unwraps parentheses, TS angle-bracket assertions (`<Type>{ ... }`), and known
+ * single-argument pass-through wrappers (`defineConfig`, `Object.freeze`, `Object.seal`)
+ * to locate a top-level object literal `{ ... }` while ensuring no trailing arguments
+ * or post-expression operators (like `Object.assign({}, a)` or `(() => ({}))()`) exist.
+ */
+function unwrapSafeObjectLiteral(
+  tokens: readonly StaticConfigToken[],
+  startIndex: number
+): { openIndex: number; endIndex: number } | null {
   let i = startIndex;
+  const wrapperCloseIndices: number[] = [];
+
   while (i < tokens.length) {
     if (isPunct(tokens[i], '(')) {
+      const closeParen = findMatchingClose(tokens, i);
+      if (closeParen === -1) {
+        return null;
+      }
+      wrapperCloseIndices.push(closeParen);
       i += 1;
       continue;
     }
-    if (isPunct(tokens[i], '{')) {
-      return i;
+
+    // Optional TS angle-bracket type assertion `<VectorConfigSchema>{ ... }`
+    if (isPunct(tokens[i], '<')) {
+      const afterAngle = skipAngleTypeArguments(tokens, i);
+      if (afterAngle === -1) {
+        return null;
+      }
+      i = afterAngle;
+      continue;
     }
-    // Unwrap `ident(` or `a.b(` helper calls around the config object literal.
-    if (tokens[i]?.kind === 'ident') {
+
+    if (isPunct(tokens[i], '{')) {
+      const closeBrace = findMatchingClose(tokens, i);
+      if (closeBrace === -1) {
+        return null;
+      }
+      let cursor = closeBrace + 1;
+      for (let w = wrapperCloseIndices.length - 1; w >= 0; w -= 1) {
+        const expectedClose = wrapperCloseIndices[w];
+        if (expectedClose === undefined) {
+          return null;
+        }
+        if (isPunct(tokens[cursor], ',')) {
+          cursor += 1;
+        }
+        if (cursor !== expectedClose) {
+          return null;
+        }
+        cursor = expectedClose + 1;
+      }
+      return { openIndex: i, endIndex: cursor };
+    }
+
+    const head = tokens[i];
+    if (head?.kind === 'ident') {
+      let name = head.value;
       let j = i + 1;
-      while (j + 1 < tokens.length && isPunct(tokens[j], '.') && tokens[j + 1]?.kind === 'ident') {
+      while (j + 1 < tokens.length && isPunct(tokens[j], '.')) {
+        const prop = tokens[j + 1];
+        if (prop?.kind !== 'ident') {
+          break;
+        }
+        name += `.${prop.value}`;
         j += 2;
       }
-      // Optional TS generic args `<AppTypes>` before `(`
+      if (!SAFE_OBJECT_WRAPPERS.has(name)) {
+        return null;
+      }
       if (isPunct(tokens[j], '<')) {
-        let angleDepth = 1;
-        j += 1;
-        while (j < tokens.length && angleDepth > 0) {
-          if (isPunct(tokens[j], '<')) angleDepth += 1;
-          else if (isPunct(tokens[j], '>')) angleDepth -= 1;
-          j += 1;
+        j = skipAngleTypeArguments(tokens, j);
+        if (j === -1) {
+          return null;
         }
       }
-      if (isPunct(tokens[j], '(')) {
-        i = j + 1;
-        continue;
+      if (!isPunct(tokens[j], '(')) {
+        return null;
       }
+      const closeParen = findMatchingClose(tokens, j);
+      if (closeParen === -1) {
+        return null;
+      }
+      wrapperCloseIndices.push(closeParen);
+      i = j + 1;
+      continue;
     }
-    return -1;
+
+    return null;
   }
-  return -1;
+
+  return null;
+}
+
+/**
+ * Unwraps parentheses / angle-bracket assertions around a bare identifier reference
+ * (e.g. `export default config;` or `export default (config);`).
+ */
+function unwrapSafeIdentifierRef(
+  tokens: readonly StaticConfigToken[],
+  startIndex: number
+): { name: string; endIndex: number } | null {
+  let i = startIndex;
+  const closeParens: number[] = [];
+
+  while (i < tokens.length) {
+    if (isPunct(tokens[i], '(')) {
+      const closeParen = findMatchingClose(tokens, i);
+      if (closeParen === -1) {
+        return null;
+      }
+      closeParens.push(closeParen);
+      i += 1;
+      continue;
+    }
+    if (isPunct(tokens[i], '<')) {
+      const afterAngle = skipAngleTypeArguments(tokens, i);
+      if (afterAngle === -1) {
+        return null;
+      }
+      i = afterAngle;
+      continue;
+    }
+    const ident = tokens[i];
+    if (ident?.kind === 'ident') {
+      let cursor = i + 1;
+      for (let w = closeParens.length - 1; w >= 0; w -= 1) {
+        const expectedClose = closeParens[w];
+        if (expectedClose === undefined || cursor !== expectedClose) {
+          return null;
+        }
+        cursor = expectedClose + 1;
+      }
+      return { name: ident.value, endIndex: cursor };
+    }
+    return null;
+  }
+
+  return null;
 }
 
 /**
  * Finds a top-level `const|let|var <name> [: Type] = <expr>` declaration and returns
- * the `{` token index if its initializer is an object literal (or helper-wrapped object literal).
+ * the `{` token index if its initializer is a safe object literal (or pass-through wrapper).
  */
 function findTopLevelVariableObjectLiteral(tokens: readonly StaticConfigToken[], varName: string): number {
   let braceDepth = 0;
@@ -473,7 +595,11 @@ function findTopLevelVariableObjectLiteral(tokens: readonly StaticConfigToken[],
         const cur = tokens[j];
         if (!cur) break;
         if (typeBrace === 0 && typeParen === 0 && typeBracket === 0 && typeAngle === 0 && isPunct(cur, '=')) {
-          return unwrapObjectLiteralStart(tokens, j + 1);
+          const unwrapped = unwrapSafeObjectLiteral(tokens, j + 1);
+          if (unwrapped && isValueTerminator(tokens[unwrapped.endIndex], STATEMENT_VALUE_TERMINATORS, true)) {
+            return unwrapped.openIndex;
+          }
+          return -1;
         }
         if (typeBrace === 0 && typeParen === 0 && typeBracket === 0 && typeAngle === 0 && isPunct(cur, ';')) {
           break;
@@ -515,7 +641,6 @@ function extractFromObjectLiteral(
   let routesDirDynamic = false;
   let routeExcludePatterns: string[] | undefined;
   let routeExcludePatternsDynamic = false;
-  let hasSpread = false;
 
   // Walk ONLY direct (depth-1) properties of `{ ... }`.
   let i = openBraceIndex + 1;
@@ -555,8 +680,13 @@ function extractFromObjectLiteral(
       return closeBraceIndex;
     };
 
+    // Spread evaluates in source order: it can override earlier static keys, while
+    // later static keys in the same object literal override the spread.
     if (isPunct(startTok, '...')) {
-      hasSpread = true;
+      routesDir = undefined;
+      routesDirDynamic = true;
+      routeExcludePatterns = undefined;
+      routeExcludePatternsDynamic = true;
       i = advanceToNextProperty(i + 1);
       continue;
     }
@@ -617,20 +747,42 @@ function extractFromObjectLiteral(
     i = advanceToNextProperty(i + 1);
   }
 
-  if (hasSpread) {
-    if (routesDir === undefined) {
-      routesDirDynamic = true;
-    }
-    if (routeExcludePatterns === undefined) {
-      routeExcludePatternsDynamic = true;
-    }
-  }
-
   return {
     routesDir,
     routesDirDynamic,
     routeExcludePatterns,
     routeExcludePatternsDynamic,
+  };
+}
+
+/**
+ * Extracts config metadata from an exported value expression (`export default <expr>` or
+ * `module.exports = <expr>`). Returns `null` only for `null`/`undefined` (so `export default null`
+ * falls through to named exports, matching `ConfigLoader`).
+ */
+function extractFromExportedExpression(
+  tokens: readonly StaticConfigToken[],
+  exprStart: number
+): StaticConfigExtractionResult | null {
+  const directObject = unwrapSafeObjectLiteral(tokens, exprStart);
+  if (directObject && isValueTerminator(tokens[directObject.endIndex], STATEMENT_VALUE_TERMINATORS, true)) {
+    return extractFromObjectLiteral(tokens, directObject.openIndex);
+  }
+
+  const identRef = unwrapSafeIdentifierRef(tokens, exprStart);
+  if (identRef && isValueTerminator(tokens[identRef.endIndex], STATEMENT_VALUE_TERMINATORS, true)) {
+    if (identRef.name === 'null' || identRef.name === 'undefined') {
+      return null;
+    }
+    const varObjIndex = findTopLevelVariableObjectLiteral(tokens, identRef.name);
+    if (varObjIndex !== -1) {
+      return extractFromObjectLiteral(tokens, varObjIndex);
+    }
+  }
+
+  return {
+    routesDirDynamic: true,
+    routeExcludePatternsDynamic: true,
   };
 }
 
@@ -672,53 +824,23 @@ export function extractStaticConfigMetadata(source: string): StaticConfigExtract
 
     // Handle `export default ...`
     if (isIdent(tok, 'export') && isIdent(tokens[i + 1], 'default')) {
-      const exprStart = i + 2;
-      const directObjectIndex = unwrapObjectLiteralStart(tokens, exprStart);
-      if (directObjectIndex !== -1) {
-        return extractFromObjectLiteral(tokens, directObjectIndex);
-      }
-
-      // Handle `const config = { ... }; export default config;`
-      const identTok = tokens[exprStart];
-      const afterIdent = tokens[exprStart + 1];
-      if (
-        identTok?.kind === 'ident' &&
-        (afterIdent === undefined ||
-          isPunct(afterIdent, ';') ||
-          isIdent(afterIdent, 'as') ||
-          isIdent(afterIdent, 'satisfies'))
-      ) {
-        const varObjIndex = findTopLevelVariableObjectLiteral(tokens, identTok.value);
-        if (varObjIndex !== -1) {
-          return extractFromObjectLiteral(tokens, varObjIndex);
-        }
-        // `export default null` falls back to named exports in ConfigLoader; other identifiers are dynamic.
-        if (identTok.value !== 'null' && identTok.value !== 'undefined') {
-          return {
-            routesDirDynamic: true,
-            routeExcludePatternsDynamic: true,
-          };
-        }
-      } else if (identTok?.kind === 'ident' && !isIdent(identTok, 'null') && !isIdent(identTok, 'undefined')) {
-        // Dynamic expression like `export default createConfig()`
-        return {
-          routesDirDynamic: true,
-          routeExcludePatternsDynamic: true,
-        };
+      const extracted = extractFromExportedExpression(tokens, i + 2);
+      if (extracted !== null) {
+        return extracted;
       }
       continue;
     }
 
-    // Handle CommonJS `module.exports = { ... }`
+    // Handle CommonJS `module.exports = ...`
     if (
       isIdent(tok, 'module') &&
       isPunct(tokens[i + 1], '.') &&
       isIdent(tokens[i + 2], 'exports') &&
       isPunct(tokens[i + 3], '=')
     ) {
-      const objIndex = unwrapObjectLiteralStart(tokens, i + 4);
-      if (objIndex !== -1) {
-        return extractFromObjectLiteral(tokens, objIndex);
+      const extracted = extractFromExportedExpression(tokens, i + 4);
+      if (extracted !== null) {
+        return extracted;
       }
       continue;
     }

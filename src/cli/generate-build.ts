@@ -66,11 +66,13 @@ are forwarded directly to \`bun build\`.
  */
 const BUN_BUILD_VALUE_FLAGS = new Set([
   '--external',
+  '--allow-unresolved',
   '--asset',
   '--outdir',
   '--target',
   '--format',
   '--root',
+  '--min-chunk-size',
   '--public-path',
   '--define',
   '--loader',
@@ -133,9 +135,8 @@ async function resolveRouteGenConfig(params: {
   cliRoutesDir?: string;
   cliExcludePatterns?: string[];
   cwd: string;
-  log: (message: string, level?: 'info' | 'error') => void;
 }): Promise<ResolvedRouteGenConfig> {
-  const { configPath, cliRoutesDir, cliExcludePatterns, cwd, log } = params;
+  const { configPath, cliRoutesDir, cliExcludePatterns, cwd } = params;
   const staticMeta = readStaticConfigMetadata(configPath, cwd);
 
   // If the user explicitly passed `--config <path>`, fail loudly when that file does not exist
@@ -153,22 +154,29 @@ async function resolveRouteGenConfig(params: {
   const needsDynamicExcludes = staticMeta.routeExcludePatternsDynamic;
 
   if (staticMeta.exists && (needsDynamicRoutesDir || needsDynamicExcludes)) {
+    const loader = new ConfigLoader(staticMeta.resolvedPath);
+    let loaded;
     try {
-      const loader = new ConfigLoader(staticMeta.resolvedPath);
-      const loaded = await loader.load();
-      if (loader.getConfigSource() === 'user') {
-        if (needsDynamicRoutesDir && loaded.routesDir) {
-          routesDir = loaded.routesDir;
-        }
-        if (needsDynamicExcludes && loaded.routeExcludePatterns) {
-          configExcludes = loaded.routeExcludePatterns;
-        }
-      }
-    } catch {
-      log(
-        `Warning: could not evaluate dynamic config fields in ${staticMeta.resolvedPath}; pass --routes / --exclude explicitly if needed.`,
-        'error'
+      loaded = await loader.load();
+    } catch (error) {
+      const msg = error instanceof Error ? error.message : String(error);
+      throw new Error(
+        `Failed to evaluate dynamic config in ${staticMeta.resolvedPath}: ${msg}. Pass --routes / --exclude explicitly if needed.`
       );
+    }
+    if (loader.getConfigSource() !== 'user') {
+      const neededFlags: string[] = [];
+      if (needsDynamicRoutesDir) neededFlags.push('--routes <dir>');
+      if (needsDynamicExcludes) neededFlags.push('--exclude <glob>');
+      throw new Error(
+        `Failed to evaluate dynamic config in ${staticMeta.resolvedPath}. Fix the config error or pass ${neededFlags.join(' and ')} explicitly.`
+      );
+    }
+    if (needsDynamicRoutesDir && loaded.routesDir) {
+      routesDir = loaded.routesDir;
+    }
+    if (needsDynamicExcludes && loaded.routeExcludePatterns) {
+      configExcludes = loaded.routeExcludePatterns;
     }
   }
 
@@ -265,7 +273,6 @@ export async function runGenerateCli(argv: string[], deps: GenerateBuildCliDeps 
       cliRoutesDir: values.routes,
       cliExcludePatterns: values.exclude,
       cwd,
-      log,
     });
 
     const entryOutputPath = values['entry-out'] ?? preprocessedEntryPath;
@@ -564,7 +571,6 @@ export async function runBuildCli(argv: string[], deps: GenerateBuildCliDeps = {
       cliRoutesDir: parsed.routesDir,
       cliExcludePatterns: parsed.exclude,
       cwd,
-      log,
     });
 
     const generator = new RouteGenerator({

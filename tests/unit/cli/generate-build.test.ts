@@ -126,6 +126,76 @@ describe('static-config-extract', () => {
       routeExcludePatterns: ['*.x.ts'],
       routeExcludePatternsDynamic: false,
     });
+
+    // Spread AFTER static keys invalidates earlier keys; static key AFTER spread overrides spread
+    expect(
+      extractStaticConfigMetadata(
+        `export default { routesDir: './default', routeExcludePatterns: ['*.a.ts'], ...overrides };`
+      )
+    ).toEqual({
+      routesDir: undefined,
+      routesDirDynamic: true,
+      routeExcludePatterns: undefined,
+      routeExcludePatternsDynamic: true,
+    });
+    expect(extractStaticConfigMetadata(`export default { ...base, routesDir: './after-spread' };`)).toEqual({
+      routesDir: './after-spread',
+      routesDirDynamic: false,
+      routeExcludePatterns: undefined,
+      routeExcludePatternsDynamic: true,
+    });
+
+    // Multi-arg or arbitrary wrappers (Object.assign, withDefaults) must be marked dynamic
+    expect(extractStaticConfigMetadata(`export default Object.assign({ routesDir: './base' }, overrides);`)).toEqual({
+      routesDir: undefined,
+      routesDirDynamic: true,
+      routeExcludePatterns: undefined,
+      routeExcludePatternsDynamic: true,
+    });
+    expect(extractStaticConfigMetadata(`export default withDefaults({ port: 3000 });`)).toEqual({
+      routesDir: undefined,
+      routesDirDynamic: true,
+      routeExcludePatterns: undefined,
+      routeExcludePatternsDynamic: true,
+    });
+
+    // Parenthesized, angle-bracketed, ternary, IIFE, and CJS module.exports
+    expect(extractStaticConfigMetadata(`const cfg = { routesDir: './paren' }; export default (cfg);`)).toEqual({
+      routesDir: './paren',
+      routesDirDynamic: false,
+      routeExcludePatterns: undefined,
+      routeExcludePatternsDynamic: false,
+    });
+    expect(extractStaticConfigMetadata(`export default <VectorConfigSchema>{ routesDir: './angle' };`)).toEqual({
+      routesDir: './angle',
+      routesDirDynamic: false,
+      routeExcludePatterns: undefined,
+      routeExcludePatternsDynamic: false,
+    });
+    expect(extractStaticConfigMetadata(`export default (isProd ? prodConfig : devConfig);`)).toEqual({
+      routesDir: undefined,
+      routesDirDynamic: true,
+      routeExcludePatterns: undefined,
+      routeExcludePatternsDynamic: true,
+    });
+    expect(extractStaticConfigMetadata(`export default (() => ({ routesDir: './iife' }))();`)).toEqual({
+      routesDir: undefined,
+      routesDirDynamic: true,
+      routeExcludePatterns: undefined,
+      routeExcludePatternsDynamic: true,
+    });
+    expect(extractStaticConfigMetadata(`const cfg = { routesDir: './cjs' }; module.exports = cfg;`)).toEqual({
+      routesDir: './cjs',
+      routesDirDynamic: false,
+      routeExcludePatterns: undefined,
+      routeExcludePatternsDynamic: false,
+    });
+    expect(extractStaticConfigMetadata(`module.exports = createConfig();`)).toEqual({
+      routesDir: undefined,
+      routesDirDynamic: true,
+      routeExcludePatterns: undefined,
+      routeExcludePatternsDynamic: true,
+    });
   });
 
   it('reads JSON configs and missing files cleanly', async () => {
@@ -226,6 +296,19 @@ describe('vector generate CLI', () => {
     const content = await readFile(join(root, '.vector', 'routes.generated.ts'), 'utf8');
     expect(content).toContain('dyn-routes/a');
     expect(content).not.toContain('b.skip');
+
+    // When a dynamic config throws on import, vector generate must fail loudly (exit 1) instead of silently succeeding.
+    await writeFile(
+      join(root, 'broken-dyn.config.mjs'),
+      `throw new Error('DATABASE_URL missing');\nconst dir = './dyn-routes';\nexport default { routesDir: dir };\n`
+    );
+    const errLogs: string[] = [];
+    const failCode = await runGenerateCli(['--config', 'broken-dyn.config.mjs'], {
+      cwd: root,
+      log: (m) => errLogs.push(m),
+    });
+    expect(failCode).toBe(1);
+    expect(errLogs.some((m) => m.includes('Failed to evaluate dynamic config'))).toBe(true);
   });
 });
 
@@ -347,6 +430,10 @@ describe('vector build CLI', () => {
         '--define=FOO=bar',
         '--external',
         'sharp',
+        '--allow-unresolved',
+        '*.json',
+        '--min-chunk-size',
+        '16384',
         '--outdir',
         'dist/out',
         './src/api.ts',
@@ -371,6 +458,10 @@ describe('vector build CLI', () => {
       '--define=FOO=bar',
       '--external',
       'sharp',
+      '--allow-unresolved',
+      '*.json',
+      '--min-chunk-size',
+      '16384',
       '--outdir',
       'dist/out',
       './src/api.ts',
