@@ -374,6 +374,89 @@ describe('startVector', () => {
       }
     }
   });
+
+  it('does not leak cors, middleware, shutdown hooks, or checkpoint gateway across explicit startVector calls', async () => {
+    expect.hasAssertions();
+    const vector = getVectorInstance();
+    let beforeRuns = 0;
+    let finallyRuns = 0;
+    let shutdownRuns = 0;
+    let gatewayCalls = 0;
+
+    vector.addRoute({ method: 'GET', path: '/isolation', expose: true }, async () => ({ source: 'live' }));
+
+    const first = await startVector({
+      autoDiscover: false,
+      config: {
+        cors: { origin: 'https://first.example' },
+        before: [
+          () => {
+            beforeRuns += 1;
+          },
+        ],
+        finally: [
+          (res) => {
+            finallyRuns += 1;
+            return res;
+          },
+        ],
+        shutdown: () => {
+          shutdownRuns += 1;
+        },
+      },
+    });
+    vector.getRouter().setCheckpointGateway({
+      handle: async () => {
+        gatewayCalls += 1;
+        return Response.json({ source: 'checkpoint' });
+      },
+      getRequestedVersion: (req: Request) => req.headers.get('x-vector-checkpoint-version'),
+    } as any);
+
+    const firstRes = await vector.getRouter().handle(
+      new Request('http://localhost/isolation', {
+        headers: { origin: 'https://first.example', 'x-vector-checkpoint-version': '1.0.0' },
+      })
+    );
+    expect(await firstRes.json()).toEqual({ source: 'checkpoint' });
+    expect(firstRes.headers.get('access-control-allow-origin')).toBe('https://first.example');
+    expect(beforeRuns).toBe(1);
+    expect(finallyRuns).toBe(1);
+    expect(gatewayCalls).toBe(1);
+
+    await first.shutdown();
+    expect(shutdownRuns).toBe(1);
+
+    // After shutdown, the stale checkpoint gateway must already be cleared.
+    const afterShutdown = await vector.getRouter().handle(
+      new Request('http://localhost/isolation', {
+        headers: { 'x-vector-checkpoint-version': '1.0.0' },
+      })
+    );
+    expect(await afterShutdown.json()).toEqual({ source: 'live' });
+    expect(gatewayCalls).toBe(1);
+
+    const beforeRunsBeforeSecond = beforeRuns;
+    const finallyRunsBeforeSecond = finallyRuns;
+
+    // Second startVector with no cors/before/finally/shutdown/checkpoint must not inherit stale config.
+    const second = await startVector({
+      autoDiscover: false,
+      config: { port: 3001 },
+    });
+    const secondRes = await vector.getRouter().handle(
+      new Request('http://localhost/isolation', {
+        headers: { origin: 'https://first.example', 'x-vector-checkpoint-version': '1.0.0' },
+      })
+    );
+    expect(await secondRes.json()).toEqual({ source: 'live' });
+    expect(secondRes.headers.get('access-control-allow-origin')).toBeNull();
+    expect(beforeRuns).toBe(beforeRunsBeforeSecond);
+    expect(finallyRuns).toBe(finallyRunsBeforeSecond);
+
+    await second.shutdown();
+    expect(shutdownRuns).toBe(1);
+  });
 });
 
 describe('VectorServer port binding', () => {
@@ -406,5 +489,50 @@ describe('VectorServer port binding', () => {
 
     second.stop();
     first.stop();
+  });
+
+  it('rejects empty or whitespace port strings instead of binding ephemeral port 0', async () => {
+    for (const blank of ['', '   ', '3000abc', '8080.5', '1e3']) {
+      const server = new VectorServer(createRouter(), { port: blank as any, hostname: '127.0.0.1' });
+      await expect(server.start()).rejects.toThrow(/Invalid port/);
+    }
+  });
+
+  it('stops a previously running server on restart and rolls back if enableCheckpointGateway throws', async () => {
+    const vector = getVectorInstance();
+    const first = await vector.startServer({ port: 0, hostname: '127.0.0.1', autoDiscover: false, openapi: false });
+    const firstPort = first.port;
+
+    // Starting again on the same port succeeds only because the previous server was stopped first.
+    const second = await vector.startServer({
+      port: firstPort,
+      hostname: '127.0.0.1',
+      autoDiscover: false,
+      openapi: false,
+    });
+    expect(second.port).toBe(firstPort);
+
+    // If enableCheckpointGateway throws, the newly started server must be stopped and nulled.
+    const enableSpy = spyOn(vector, 'enableCheckpointGateway').mockRejectedValueOnce(new Error('gateway failed'));
+    try {
+      await expect(
+        vector.startServer({
+          port: firstPort,
+          hostname: '127.0.0.1',
+          autoDiscover: false,
+          openapi: false,
+          checkpoint: { enabled: true },
+        })
+      ).rejects.toThrow('gateway failed');
+
+      expect(vector.getServer()).toBeNull();
+      // Port must be free now because rollback stopped the bound server.
+      const rebound = new VectorServer(createRouter(), { port: firstPort, hostname: '127.0.0.1', openapi: false });
+      await expect(rebound.start()).resolves.toBeDefined();
+      await rebound.stop();
+    } finally {
+      enableSpy.mockRestore();
+      await vector.shutdown();
+    }
   });
 });

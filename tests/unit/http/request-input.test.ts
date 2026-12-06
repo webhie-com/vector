@@ -85,6 +85,7 @@ describe('parseCookies', () => {
   it('leaves malformed percent sequences untouched and ignores nameless pairs', () => {
     expect(parseCookies('bad=%zz; half=%41')).toEqual({ bad: '%zz', half: '%41' });
     expect(parseCookies('=novalue; ok=1')).toEqual({ ok: '1' });
+    expect(parseCookies(' =val;   =val2; a=1')).toEqual({ a: '1' });
     expect(parseCookies('')).toEqual({});
   });
 

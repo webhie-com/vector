@@ -3,6 +3,7 @@ import {
   checkpointForbiddenResponse,
   collectDeclaredRoutes,
   createCheckpointRouteHandler,
+  createCheckpointRouter,
   isCheckpointRequestAuthorized,
   isRouteDefinition,
   registerCheckpointModule,
@@ -119,7 +120,16 @@ describe('checkpoint child runtime module registration', () => {
     expect(isRouteDefinition({})).toBe(false);
     expect(isRouteDefinition('route')).toBe(false);
     expect(isRouteDefinition({ entry: {}, options: {}, handler: 'not-a-function' })).toBe(false);
-    expect(isRouteDefinition({ entry: { method: 'GET', path: '/x' }, options: {}, handler: () => {} })).toBe(true);
+    expect(isRouteDefinition({ entry: {}, options: null, handler: () => {} })).toBe(false);
+    expect(isRouteDefinition({ entry: { method: 'GET', path: '/x' }, options: {}, handler: () => {} })).toBe(false);
+    expect(isRouteDefinition({ entry: {}, options: { method: 123, path: '/x' }, handler: () => {} })).toBe(false);
+    expect(
+      isRouteDefinition({
+        entry: { method: 'GET', path: '/x' },
+        options: { method: 'GET', path: '/x' },
+        handler: () => {},
+      })
+    ).toBe(true);
   });
 
   it('registerCheckpointModule registers definitions and skips default functions', () => {
@@ -401,5 +411,83 @@ describe('checkpoint child runtime context auth (CKPT-10)', () => {
       expect(json.text).toBe('hello');
       expect(json.contentLength).toBeNull();
     }
+  });
+});
+
+describe('checkpoint child JS fallback routing parity (VEC-82)', () => {
+  it('separates native routes and matches trailing slashes, greedy params, dot-params, wildcards, and HEAD', async () => {
+    const table: Record<string, Record<string, any>> = {};
+    registerCheckpointModule(table, {
+      user: {
+        entry: { method: 'GET', path: '/users/:id' },
+        options: { method: 'GET', path: '/users/:id' },
+        handler: async (ctx: any) => ({ route: 'user', id: ctx.params.id }),
+      },
+      greedy: {
+        entry: { method: 'GET', path: '/files/:path+' },
+        options: { method: 'GET', path: '/files/:path+' },
+        handler: async (ctx: any) => ({ route: 'files', path: ctx.params.path }),
+      },
+      dotParam: {
+        entry: { method: 'GET', path: '/items/:id.:ext' },
+        options: { method: 'GET', path: '/items/:id.:ext' },
+        handler: async (ctx: any) => ({ route: 'item', id: ctx.params.id, ext: ctx.params.ext }),
+      },
+      wildcard: {
+        entry: { method: 'GET', path: '/a/*/b' },
+        options: { method: 'GET', path: '/a/*/b' },
+        handler: async () => ({ route: 'wild' }),
+      },
+    });
+
+    const { nativeRoutes, fetch } = createCheckpointRouter(table, null);
+
+    // Only Bun-compatible /users/:id is registered natively; JS-only syntax stays in fetch fallback.
+    expect(Object.keys(nativeRoutes)).toEqual(['/users/:id']);
+
+    // Trailing slash on a native route falls back to JS matcher and decodes params.
+    const trailingRes = await fetch(new Request('http://localhost/users/a%20b/'));
+    expect(trailingRes.status).toBe(200);
+    expect(await trailingRes.json()).toEqual({ route: 'user', id: 'a b' });
+
+    // Greedy param (:path+)
+    const greedyRes = await fetch(new Request('http://localhost/files/docs/2026/readme.md'));
+    expect(greedyRes.status).toBe(200);
+    expect(await greedyRes.json()).toEqual({ route: 'files', path: 'docs/2026/readme.md' });
+
+    // Dot-param (:id.:ext)
+    const dotRes = await fetch(new Request('http://localhost/items/42.json'));
+    expect(dotRes.status).toBe(200);
+    expect(await dotRes.json()).toEqual({ route: 'item', id: '42', ext: 'json' });
+
+    // Mid-path wildcard (/a/*/b)
+    const wildRes = await fetch(new Request('http://localhost/a/x/y/b'));
+    expect(wildRes.status).toBe(200);
+    expect(await wildRes.json()).toEqual({ route: 'wild' });
+
+    // HEAD falls back to GET with null body.
+    const headRes = await fetch(new Request('http://localhost/users/123/', { method: 'HEAD' }));
+    expect(headRes.status).toBe(200);
+    expect(headRes.body).toBeNull();
+
+    // Unknown route returns JSON 404.
+    const notFoundRes = await fetch(new Request('http://localhost/nope'));
+    expect(notFoundRes.status).toBe(404);
+    expect(await notFoundRes.json()).toEqual({ error: true, message: 'Not Found', statusCode: 404 });
+  });
+
+  it('enforces checkpoint secret on JS fallback routes', async () => {
+    const table: Record<string, Record<string, any>> = {};
+    registerCheckpointModule(table, {
+      greedy: {
+        entry: { method: 'GET', path: '/files/:path+' },
+        options: { method: 'GET', path: '/files/:path+' },
+        handler: async (ctx: any) => ({ path: ctx.params.path }),
+      },
+    });
+
+    const { fetch } = createCheckpointRouter(table, 'secret-token');
+    const denied = await fetch(new Request('http://localhost/files/a/b'));
+    expect(denied.status).toBe(403);
   });
 });

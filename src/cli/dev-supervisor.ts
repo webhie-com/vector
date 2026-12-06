@@ -13,6 +13,11 @@ export const CHILD_ENV_FLAG = 'VECTOR_DEV_CHILD';
 
 type SignalEvent = 'SIGINT' | 'SIGTERM';
 
+const SIGNAL_EXIT_CODES: Record<SignalEvent, number> = {
+  SIGINT: 130,
+  SIGTERM: 143,
+};
+
 export interface SupervisorChild {
   pid?: number;
   kill: (signal?: NodeJS.Signals | number) => boolean;
@@ -91,30 +96,56 @@ export async function runDevSupervisor(deps: SupervisorDeps): Promise<void> {
 
   const openWatchers: Array<{ close: () => void }> = [];
   const liveChildren = new Set<SupervisorChild>();
+  const stopPromises = new WeakMap<SupervisorChild, Promise<ExitOutcome>>();
 
-  const stopChild = async (target: SupervisorChild, signal: NodeJS.Signals): Promise<ExitOutcome> => {
-    target.kill(signal);
-    const outcome = await waitForExit(target, childExitTimeoutMs);
+  const tryKill = (target: SupervisorChild, signal: NodeJS.Signals | number): void => {
+    try {
+      target.kill(signal);
+    } catch {
+      // Child may have already exited or signal delivery failed.
+    }
+  };
 
-    if (!outcome.exited) {
-      logger.warn(
-        `[vector] dev child (pid ${target.pid ?? '?'}) did not exit within ${childExitTimeoutMs}ms; sending SIGKILL`
-      );
-      target.kill(9);
-      return await waitForExit(target, childExitTimeoutMs);
+  const stopChild = (target: SupervisorChild, signal: NodeJS.Signals): Promise<ExitOutcome> => {
+    const inFlight = stopPromises.get(target);
+    if (inFlight) {
+      return inFlight;
     }
 
-    return outcome;
+    const promise = (async (): Promise<ExitOutcome> => {
+      tryKill(target, signal);
+      const outcome = await waitForExit(target, childExitTimeoutMs);
+
+      if (!outcome.exited) {
+        logger.warn(
+          `[vector] dev child (pid ${target.pid ?? '?'}) did not exit within ${childExitTimeoutMs}ms; sending SIGKILL`
+        );
+        tryKill(target, 9);
+        return await waitForExit(target, childExitTimeoutMs);
+      }
+
+      return outcome;
+    })();
+
+    stopPromises.set(target, promise);
+    return promise;
   };
 
   const spawnChild = (): void => {
-    const next = deps.spawn([deps.execPath, deps.scriptPath, ...deps.args], {
-      cwd: deps.cwd,
-      stdin: 'inherit',
-      stdout: 'inherit',
-      stderr: 'inherit',
-      env: { ...process.env, [CHILD_ENV_FLAG]: '1' },
-    });
+    let next: SupervisorChild;
+    try {
+      next = deps.spawn([deps.execPath, deps.scriptPath, ...deps.args], {
+        cwd: deps.cwd,
+        stdin: 'inherit',
+        stdout: 'inherit',
+        stderr: 'inherit',
+        env: { ...process.env, [CHILD_ENV_FLAG]: '1' },
+      });
+    } catch (error) {
+      child = null;
+      logger.error('[vector] Failed to spawn dev child:', error);
+      return;
+    }
 
     child = next;
     liveChildren.add(next);
@@ -183,6 +214,8 @@ export async function runDevSupervisor(deps: SupervisorDeps): Promise<void> {
 
           child = null;
           spawnChild();
+        } catch (error) {
+          logger.error('[vector] Failed to reload dev child:', error);
         } finally {
           isRestarting = false;
 
@@ -266,8 +299,29 @@ export async function runDevSupervisor(deps: SupervisorDeps): Promise<void> {
     }
   }
 
+  let exited = false;
+
+  const killAllLiveChildren = (): void => {
+    for (const stray of liveChildren) {
+      tryKill(stray, 9);
+    }
+  };
+
+  const finishExit = (code: number): void => {
+    if (exited) {
+      return;
+    }
+    exited = true;
+    deps.offSignal('SIGINT', onSigint);
+    deps.offSignal('SIGTERM', onSigterm);
+    deps.exit(code);
+  };
+
   const handleSignal = (signal: SignalEvent): void => {
     if (shuttingDown) {
+      // Second signal during shutdown: force-kill all live children immediately so none are orphaned.
+      killAllLiveChildren();
+      finishExit(SIGNAL_EXIT_CODES[signal]);
       return;
     }
     shuttingDown = true;
@@ -277,28 +331,23 @@ export async function runDevSupervisor(deps: SupervisorDeps): Promise<void> {
       reloadTimeout = null;
     }
     closeWatchers();
-    deps.offSignal('SIGINT', onSigint);
-    deps.offSignal('SIGTERM', onSigterm);
 
     void (async () => {
-      const current = child;
-      let code = 0;
-      if (current) {
-        const outcome = await stopChild(current, signal);
-        code = outcome.code ?? 0;
+      let code = SIGNAL_EXIT_CODES[signal];
+      try {
+        const current = child;
+        if (current) {
+          const outcome = await stopChild(current, signal);
+          code = outcome.code ?? SIGNAL_EXIT_CODES[signal];
+        }
+      } catch (error) {
+        logger.error('[vector] Error while stopping dev child:', error);
       }
 
       // A previous restart may have given up on a child whose `exited`
       // promise never settled; make sure no untracked child outlives us.
-      for (const stray of liveChildren) {
-        try {
-          stray.kill(9);
-        } catch {
-          // Already exited.
-        }
-      }
-
-      deps.exit(code);
+      killAllLiveChildren();
+      finishExit(code);
     })();
   };
 

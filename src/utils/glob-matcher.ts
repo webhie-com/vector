@@ -38,9 +38,26 @@ export function normalizePattern(pattern: string): string {
   return isWindowsPlatform() ? pattern.replace(/\\/g, '/') : pattern;
 }
 
-/** Compile a glob pattern into an anchored RegExp (`**` spans `/`, `*` does not). */
+function collapseRedundantWildcards(pattern: string): string {
+  let current = pattern;
+  for (;;) {
+    const next = current
+      // Collapse 3+ consecutive stars (`***`, `****`, ...) to `**` so repeated `*` cannot create adjacent quantifiers.
+      .replace(/\*{3,}/g, '**')
+      // Collapse repeated `**/` (`**/**/` -> `**/`) to avoid exponential ReDoS backtracking.
+      .replace(/(?:\*\*\/)+/g, '**/')
+      // Collapse `**/**` (not followed by `/`) to `**` (`(?:.*/)?.*` is equivalent to `.*`).
+      .replace(/\*\*\/\*\*(?!\/)/g, '**');
+    if (next === current) {
+      return current;
+    }
+    current = next;
+  }
+}
+
+/** Compile a glob pattern into an anchored RegExp (`**` spans `/`, `*` and `?` do not). */
 export function toRegExp(pattern: string): RegExp {
-  const normalized = normalizePattern(pattern);
+  const normalized = collapseRedundantWildcards(normalizePattern(pattern));
   // Escape regex metacharacters in literal segments (`*` and `?` stay as glob tokens).
   const escaped = normalized.replace(/[.+^${}()|[\]\\]/g, '\\$&');
 
@@ -66,7 +83,7 @@ export function toRegExp(pattern: string): RegExp {
         source += '[^/]*';
       }
     } else if (char === '?') {
-      source += '.';
+      source += '[^/]';
     } else {
       source += char;
     }

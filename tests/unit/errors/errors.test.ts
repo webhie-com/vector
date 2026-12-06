@@ -148,6 +148,18 @@ describe('mapErrorToResponse', () => {
     expect(body.message).toBe('plain string');
     expect(body.statusCode).toBe(500);
   });
+
+  it('clamps non-integer and out-of-range VectorError.statusCode values to 500', async () => {
+    for (const invalidStatus of [0, 199, 600, 999, -5, 404.5, Number.NaN]) {
+      const response = mapErrorToResponse(new VectorError('secret', 'BAD_STATUS', invalidStatus), {
+        development: false,
+      });
+      expect(response.status).toBe(500);
+      const body = (await response.json()) as { statusCode: number; message: string };
+      expect(body.statusCode).toBe(500);
+      expect(body.message).toBe('Internal Server Error');
+    }
+  });
 });
 
 // VEC-41: subclass identity details (name, instanceof, extra fields) that VEC-11's

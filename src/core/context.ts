@@ -15,15 +15,76 @@ export interface VectorRequestContextOptions<TTypes extends VectorTypes = Defaul
   cookies?: Record<string, string>;
 }
 
-function cloneMetadata<T>(value: T): T {
+function cloneMetadata<T>(value: T, seen?: WeakMap<object, unknown>): T {
+  if (value === null || typeof value !== 'object') {
+    return value;
+  }
+
+  const obj = value as object;
+  if (seen?.has(obj)) {
+    return seen.get(obj) as T;
+  }
+
   if (Array.isArray(value)) {
-    return [...value] as unknown as T;
+    const map = seen ?? new WeakMap<object, unknown>();
+    const copy = new Array<unknown>(value.length);
+    map.set(obj, copy);
+    for (let i = 0; i < value.length; i += 1) {
+      copy[i] = cloneMetadata(value[i], map);
+    }
+    return copy as unknown as T;
   }
 
-  if (value && typeof value === 'object') {
-    return { ...(value as Record<string, unknown>) } as unknown as T;
+  if (value instanceof Date) {
+    return new Date(value.getTime()) as unknown as T;
   }
 
+  if (value instanceof RegExp) {
+    return new RegExp(value.source, value.flags) as unknown as T;
+  }
+
+  if (value instanceof Map) {
+    const map = seen ?? new WeakMap<object, unknown>();
+    const copy = new Map<unknown, unknown>();
+    map.set(obj, copy);
+    for (const [k, v] of value.entries()) {
+      copy.set(cloneMetadata(k, map), cloneMetadata(v, map));
+    }
+    return copy as unknown as T;
+  }
+
+  if (value instanceof Set) {
+    const map = seen ?? new WeakMap<object, unknown>();
+    const copy = new Set<unknown>();
+    map.set(obj, copy);
+    for (const item of value.values()) {
+      copy.add(cloneMetadata(item, map));
+    }
+    return copy as unknown as T;
+  }
+
+  const proto = Object.getPrototypeOf(obj);
+  if (proto === Object.prototype || proto === null) {
+    const map = seen ?? new WeakMap<object, unknown>();
+    const copy = (proto === null ? Object.create(null) : {}) as Record<string, unknown>;
+    map.set(obj, copy);
+    for (const key of Object.keys(obj)) {
+      const cloned = cloneMetadata((obj as Record<string, unknown>)[key], map);
+      if (key === '__proto__') {
+        Object.defineProperty(copy, key, {
+          value: cloned,
+          enumerable: true,
+          writable: true,
+          configurable: true,
+        });
+      } else {
+        copy[key] = cloned;
+      }
+    }
+    return copy as unknown as T;
+  }
+
+  // Preserve non-plain objects (class instances, AbortSignal, etc.) as references.
   return value;
 }
 

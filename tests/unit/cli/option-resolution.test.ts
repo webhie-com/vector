@@ -168,6 +168,9 @@ describe('CLI option resolution', () => {
     it('throws for invalid port values', () => {
       expect(() => resolvePort(null, true, 'abc')).toThrow('Invalid port value: abc');
       expect(() => resolvePort(70000, false, '3000')).toThrow('Invalid port value: 70000');
+      for (const bad of ['3000abc', '8080.5', '1e3', '', '   ', '-1', '0x10']) {
+        expect(() => resolvePort(null, true, bad)).toThrow(`Invalid port value: ${bad}`);
+      }
     });
   });
 

@@ -1,8 +1,8 @@
 import { existsSync, readFileSync, watch } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { isAbsolute, join, resolve } from 'node:path';
 import { startVector as defaultStartVector } from '../start-vector';
 import type { StartedVectorApp } from '../types';
-import { CHILD_ENV_FLAG, runDevSupervisor, type SupervisorChild } from './dev-supervisor';
+import { CHILD_ENV_FLAG, runDevSupervisor as defaultRunDevSupervisor, type SupervisorChild } from './dev-supervisor';
 import { installGracefulShutdownHandlers } from './graceful-shutdown';
 import { parseCliArgs, resolveCors, resolveHost, resolvePort, resolveRoutesDir } from './option-resolution';
 import { startWithTimeout } from './startup-timeout';
@@ -14,6 +14,12 @@ export interface CliDeps {
   exit?: (code: number) => void;
   /** Injectable for tests; defaults to `console.log`/`console.error`. */
   log?: (message: string, level?: 'info' | 'error') => void;
+  /** Injectable for tests; defaults to `process.on`. */
+  onSignal?: (event: 'SIGINT' | 'SIGTERM', listener: () => void) => void;
+  /** Injectable for tests; defaults to `process.off`. */
+  offSignal?: (event: 'SIGINT' | 'SIGTERM', listener: () => void) => void;
+  /** Injectable for tests; defaults to `runDevSupervisor`. */
+  runDevSupervisor?: typeof defaultRunDevSupervisor;
 }
 
 const KNOWN_COMMANDS = new Set(['dev', 'start', 'checkpoint']);
@@ -74,13 +80,216 @@ function readPackageVersion(): string {
   return '0.0.0';
 }
 
-function resolveStartupTimeout(raw: string | undefined): number {
-  if (raw === undefined || raw.trim() === '') {
+const STRICT_BASE10_INT_RE = /^\d+$/;
+
+export function resolveStartupTimeout(raw: string | undefined): number {
+  if (raw === undefined) {
     return DEFAULT_STARTUP_TIMEOUT_MS;
   }
 
-  const parsedValue = Number.parseInt(raw, 10);
-  return Number.isFinite(parsedValue) && parsedValue > 0 ? parsedValue : DEFAULT_STARTUP_TIMEOUT_MS;
+  const trimmed = raw.trim();
+  if (!STRICT_BASE10_INT_RE.test(trimmed)) {
+    return DEFAULT_STARTUP_TIMEOUT_MS;
+  }
+
+  const parsedValue = Number(trimmed);
+  return Number.isSafeInteger(parsedValue) && parsedValue > 0 ? parsedValue : DEFAULT_STARTUP_TIMEOUT_MS;
+}
+
+type StaticConfigToken =
+  | { kind: 'ident'; value: string }
+  | { kind: 'string'; value: string; interpolated: boolean }
+  | { kind: 'punct'; value: string };
+
+function decodeStringEscape(char: string): string {
+  switch (char) {
+    case 'n':
+      return '\n';
+    case 'r':
+      return '\r';
+    case 't':
+      return '\t';
+    case 'b':
+      return '\b';
+    case 'f':
+      return '\f';
+    case 'v':
+      return '\v';
+    case '0':
+      return '\0';
+    default:
+      return char;
+  }
+}
+
+function tokenizeConfigSource(source: string): StaticConfigToken[] {
+  const tokens: StaticConfigToken[] = [];
+  let i = 0;
+
+  while (i < source.length) {
+    const ch = source[i] ?? '';
+
+    if (ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r' || ch === '\f' || ch === '\v') {
+      i += 1;
+      continue;
+    }
+
+    // Skip `//` line comments.
+    if (ch === '/' && source[i + 1] === '/') {
+      i += 2;
+      while (i < source.length && source[i] !== '\n') {
+        i += 1;
+      }
+      continue;
+    }
+
+    // Skip `/* ... */` block comments.
+    if (ch === '/' && source[i + 1] === '*') {
+      i += 2;
+      while (i < source.length && !(source[i] === '*' && source[i + 1] === '/')) {
+        i += 1;
+      }
+      i += 2;
+      continue;
+    }
+
+    // String and template literals.
+    if (ch === "'" || ch === '"' || ch === '`') {
+      const quote = ch;
+      i += 1;
+      let value = '';
+      let interpolated = false;
+      while (i < source.length) {
+        const current = source[i] ?? '';
+        if (current === '\\') {
+          if (i + 1 < source.length) {
+            value += decodeStringEscape(source[i + 1] ?? '');
+            i += 2;
+          } else {
+            i += 1;
+          }
+          continue;
+        }
+        if (quote === '`' && current === '$' && source[i + 1] === '{') {
+          interpolated = true;
+          i += 2;
+          let depth = 1;
+          while (i < source.length && depth > 0) {
+            const inner = source[i] ?? '';
+            if (inner === '\\') {
+              i += 2;
+              continue;
+            }
+            if (inner === "'" || inner === '"' || inner === '`') {
+              const innerQuote = inner;
+              i += 1;
+              while (i < source.length && source[i] !== innerQuote) {
+                i += source[i] === '\\' ? 2 : 1;
+              }
+              i += 1;
+              continue;
+            }
+            if (inner === '{') {
+              depth += 1;
+            } else if (inner === '}') {
+              depth -= 1;
+            }
+            i += 1;
+          }
+          continue;
+        }
+        if (current === quote) {
+          i += 1;
+          break;
+        }
+        value += current;
+        i += 1;
+      }
+      tokens.push({ kind: 'string', value, interpolated });
+      continue;
+    }
+
+    if (/[A-Za-z_$]/.test(ch)) {
+      let end = i + 1;
+      while (end < source.length && /[A-Za-z0-9_$]/.test(source[end] ?? '')) {
+        end += 1;
+      }
+      tokens.push({ kind: 'ident', value: source.slice(i, end) });
+      i = end;
+      continue;
+    }
+
+    if (ch === '=') {
+      if (source[i + 1] === '=' || source[i + 1] === '>') {
+        const len = source[i + 1] === '=' && source[i + 2] === '=' ? 3 : 2;
+        tokens.push({ kind: 'punct', value: source.slice(i, i + len) });
+        i += len;
+      } else {
+        tokens.push({ kind: 'punct', value: '=' });
+        i += 1;
+      }
+      continue;
+    }
+
+    tokens.push({ kind: 'punct', value: ch });
+    i += 1;
+  }
+
+  return tokens;
+}
+
+/**
+ * Extracts a static string literal `routesDir` from a config file's text without
+ * importing or executing user code (used by the long-lived dev supervisor so top-level
+ * side effects, timers, or connections in `vector.config.ts` never run in the supervisor).
+ */
+export function extractStaticRoutesDir(source: string): string | undefined {
+  const tokens = tokenizeConfigSource(source);
+  for (let i = 0; i + 2 < tokens.length; i += 1) {
+    const key = tokens[i];
+    const op = tokens[i + 1];
+    const val = tokens[i + 2];
+    if (!key || !op || !val) {
+      continue;
+    }
+
+    const isRoutesDirKey =
+      (key.kind === 'ident' && key.value === 'routesDir') ||
+      (key.kind === 'string' && !key.interpolated && key.value === 'routesDir');
+    if (!isRoutesDirKey) {
+      continue;
+    }
+    if (op.kind !== 'punct' || (op.value !== ':' && op.value !== '=')) {
+      continue;
+    }
+    if (val.kind === 'string' && !val.interpolated && val.value.length > 0) {
+      return val.value;
+    }
+  }
+  return undefined;
+}
+
+function resolveConfigRoutesDir(configPath?: string): string | undefined {
+  const rawPath = configPath || 'vector.config.ts';
+  const targetPath = isAbsolute(rawPath) ? rawPath : resolve(process.cwd(), rawPath);
+  if (!existsSync(targetPath)) {
+    return undefined;
+  }
+
+  try {
+    const source = readFileSync(targetPath, 'utf8');
+    if (targetPath.toLowerCase().endsWith('.json')) {
+      const parsed = JSON.parse(source) as unknown;
+      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
+        const dir = (parsed as Record<string, unknown>).routesDir;
+        return typeof dir === 'string' && dir.length > 0 ? dir : undefined;
+      }
+      return undefined;
+    }
+    return extractStaticRoutesDir(source);
+  } catch {
+    return undefined;
+  }
 }
 
 /**
@@ -142,19 +351,25 @@ export async function main(argv: string[], deps: CliDeps = {}): Promise<number> 
     // single-process path below and restarts that child on file changes.
     // `--no-watch` disables the supervisor (and therefore reloading) entirely.
     if (isDev && values.watch && process.env[CHILD_ENV_FLAG] !== '1') {
-      await runDevSupervisor({
+      const configRoutesDir = explicit.has('routes') ? undefined : resolveConfigRoutesDir(explicitConfigPath);
+      const runSupervisor = deps.runDevSupervisor ?? defaultRunDevSupervisor;
+      await runSupervisor({
         spawn: (command, options) => Bun.spawn(command, options) as unknown as SupervisorChild,
         watch: (path, options, listener) => watch(path, options, listener),
         execPath: process.execPath,
         scriptPath: Bun.main,
         args: argv,
         cwd: process.cwd(),
-        routesDir: resolveRoutesDir(undefined, explicit.has('routes'), values.routes),
+        routesDir: resolveRoutesDir(configRoutesDir, explicit.has('routes'), values.routes),
         configPath: explicitConfigPath,
-        onSignal: (event, listener) => process.on(event, listener),
-        offSignal: (event, listener) => process.off(event, listener),
+        onSignal: deps.onSignal ?? ((event, listener) => process.on(event, listener)),
+        offSignal: deps.offSignal ?? ((event, listener) => process.off(event, listener)),
         exit,
       });
+
+      if (deps.runDevSupervisor) {
+        return 0;
+      }
 
       // The supervisor only registers watchers/child/signals and returns;
       // the handles keep the process alive and `exit` propagates the child
@@ -165,9 +380,46 @@ export async function main(argv: string[], deps: CliDeps = {}): Promise<number> 
     }
 
     let app: StartedVectorApp<any> | null = null;
-    let removeShutdownHandlers: (() => void) | null = null;
+    let shutdownRequested = false;
+    let appShutdownPromise: Promise<void> | null = null;
 
-    const serverStartPromise = (async (): Promise<{ server: any; app: StartedVectorApp<any>; config: any }> => {
+    const shutdownAppOnce = (target: StartedVectorApp<any>): Promise<void> => {
+      if (!appShutdownPromise) {
+        appShutdownPromise = Promise.resolve().then(() => target.shutdown());
+      }
+      return appShutdownPromise;
+    };
+
+    let serverStartPromise: Promise<{ server: any; app: StartedVectorApp<any>; config: any }> | null = null;
+
+    // Register graceful shutdown BEFORE `startVector()` so SIGINT/SIGTERM arriving
+    // during startup triggers clean teardown once started rather than leaking resources.
+    const removeShutdownHandlers = installGracefulShutdownHandlers({
+      on: deps.onSignal,
+      off: deps.offSignal,
+      exit,
+      getTarget: () => ({
+        shutdown: async () => {
+          shutdownRequested = true;
+          if (app) {
+            await shutdownAppOnce(app);
+            return;
+          }
+          if (serverStartPromise) {
+            let started: { app: StartedVectorApp<any> };
+            try {
+              started = await serverStartPromise;
+            } catch {
+              // Startup failed; nothing started to tear down.
+              return;
+            }
+            await shutdownAppOnce(started.app);
+          }
+        },
+      }),
+    });
+
+    serverStartPromise = (async (): Promise<{ server: any; app: StartedVectorApp<any>; config: any }> => {
       const started = await startVector({
         configPath: explicitConfigPath,
         mutateConfig: (loadedConfig) => {
@@ -189,13 +441,15 @@ export async function main(argv: string[], deps: CliDeps = {}): Promise<number> 
 
       // Verify the server is actually running
       if (!startedServer || !startedServer.port) {
+        await shutdownAppOnce(started).catch(() => {});
         throw new Error('Server started but is not responding correctly');
       }
 
-      const cyan = '\x1b[36m';
-      const reset = '\x1b[0m';
-
-      log(`\nListening on ${cyan}http://${config.hostname}:${config.port}${reset}\n`);
+      if (!shutdownRequested) {
+        const cyan = '\x1b[36m';
+        const reset = '\x1b[0m';
+        log(`\nListening on ${cyan}http://${config.hostname}:${config.port}${reset}\n`);
+      }
 
       return { server: startedServer, app: started, config };
     })();
@@ -203,17 +457,28 @@ export async function main(argv: string[], deps: CliDeps = {}): Promise<number> 
     try {
       // `app` is assigned ONLY from the resolved race result; a start that
       // finishes after the timeout is torn down by `startWithTimeout`.
-      const result = await startWithTimeout(() => serverStartPromise, startupTimeoutMs, {
-        onLateStart: (late) => late.app.shutdown(),
+      const result = await startWithTimeout(() => serverStartPromise!, startupTimeoutMs, {
+        onLateStart: (late) => shutdownAppOnce(late.app),
       });
       app = result.app;
 
-      if (!removeShutdownHandlers) {
-        removeShutdownHandlers = installGracefulShutdownHandlers({
-          getTarget: () => app,
-        });
+      if (shutdownRequested) {
+        await shutdownAppOnce(result.app);
       }
     } catch (error: any) {
+      if (shutdownRequested) {
+        if (deps.startVector) {
+          // Let the signal handler finish its rejection path and clean up listeners in unit tests.
+          await Promise.resolve();
+          removeShutdownHandlers();
+          return 0;
+        }
+        // In production, the signal handler owns process exit (130/143); avoid racing with `return 1`.
+        await new Promise<never>(() => {});
+      }
+
+      removeShutdownHandlers();
+
       const red = '\x1b[31m';
       const reset = '\x1b[0m';
 
@@ -230,7 +495,7 @@ export async function main(argv: string[], deps: CliDeps = {}): Promise<number> 
     // With an injected `startVector` (unit tests) remove the signal handlers
     // so `main()` settles without leaking listeners into the test process.
     if (deps.startVector) {
-      removeShutdownHandlers?.();
+      removeShutdownHandlers();
       return 0;
     }
     await new Promise<never>(() => {});

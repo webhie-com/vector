@@ -31,14 +31,21 @@ export async function runStandardValidation(
   value: unknown
 ): Promise<StandardValidationResult> {
   const result = await schema['~standard'].validate(value);
-  const issues = (result as any)?.issues;
-
-  // Standard Schema presence rule: any `issues` array (even `[]`) means validation failed.
-  if (issues) {
-    return { success: false, issues };
+  if (!result || typeof result !== 'object' || Array.isArray(result)) {
+    return { success: false, issues: [{ message: 'Invalid validation result' }] };
   }
 
-  return { success: true, value: (result as any)?.value };
+  const issues = (result as { issues?: unknown }).issues;
+
+  // Standard Schema presence rule: any `issues` array (even `[]`) means validation failed.
+  if (Array.isArray(issues)) {
+    return { success: false, issues };
+  }
+  if (issues !== undefined) {
+    return { success: false, issues: [{ message: 'Invalid validation result' }] };
+  }
+
+  return { success: true, value: (result as { value?: unknown }).value };
 }
 
 export function extractThrownIssues(error: unknown): readonly unknown[] | null {

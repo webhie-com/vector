@@ -28,7 +28,10 @@ export function parseCookies(cookieHeader: string | null): Record<string, string
     for (const pair of cookieHeader.split(';')) {
       const idx = pair.indexOf('=');
       if (idx > 0) {
-        collected.set(pair.slice(0, idx).trim(), pair.slice(idx + 1).trim());
+        const name = pair.slice(0, idx).trim();
+        if (name.length > 0) {
+          collected.set(name, pair.slice(idx + 1).trim());
+        }
       }
     }
   }

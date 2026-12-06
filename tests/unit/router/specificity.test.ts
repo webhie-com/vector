@@ -64,4 +64,61 @@ describe('Route Specificity Scoring', () => {
 
     expect(matchers.map((matcher) => matcher.path)).toEqual(['/Z', '/a', '/b']);
   });
+
+  it('ranks non-wildcard routes above wildcard routes with the same prefix', async () => {
+    router.route({ method: 'GET', path: '/:id/a/*', expose: true }, async () => 'wildcard');
+    router.route({ method: 'GET', path: '/:id/a', expose: true }, async () => 'exact-prefix');
+
+    const matchers = router.routeMatchers;
+    expect(matchers.map((matcher) => matcher.path)).toEqual(['/:id/a', '/:id/a/*']);
+
+    const exactRes = await router.handle(new Request('http://localhost/42/a'));
+    expect(await exactRes.json()).toBe('exact-prefix');
+
+    const nestedRes = await router.handle(new Request('http://localhost/42/a/more'));
+    expect(await nestedRes.json()).toBe('wildcard');
+  });
+
+  it('ranks literal segments above embedded dot-params and whole-segment params', async () => {
+    router.route({ method: 'GET', path: '/files/:id/:file', expose: true }, async (ctx) => ({
+      route: 'param',
+      file: ctx.params.file,
+    }));
+    router.route({ method: 'GET', path: '/files/:id/:name.:ext', expose: true }, async (ctx) => ({
+      route: 'both-params',
+      name: ctx.params.name,
+      ext: ctx.params.ext,
+    }));
+    router.route({ method: 'GET', path: '/files/:id/report.:extension', expose: true }, async (ctx) => ({
+      route: 'dot-param',
+      extension: ctx.params.extension,
+    }));
+    router.route({ method: 'GET', path: '/files/:id/report.json', expose: true }, async () => ({
+      route: 'literal',
+    }));
+
+    expect(router.routeMatchers.map((matcher) => matcher.path)).toEqual([
+      '/files/:id/report.json',
+      '/files/:id/report.:extension',
+      '/files/:id/:name.:ext',
+      '/files/:id/:file',
+    ]);
+
+    expect(await (await router.handle(new Request('http://localhost/files/7/report.json'))).json()).toEqual({
+      route: 'literal',
+    });
+    expect(await (await router.handle(new Request('http://localhost/files/7/report.csv'))).json()).toEqual({
+      route: 'dot-param',
+      extension: 'csv',
+    });
+    expect(await (await router.handle(new Request('http://localhost/files/7/other.pdf'))).json()).toEqual({
+      route: 'both-params',
+      name: 'other',
+      ext: 'pdf',
+    });
+    expect(await (await router.handle(new Request('http://localhost/files/7/plain'))).json()).toEqual({
+      route: 'param',
+      file: 'plain',
+    });
+  });
 });

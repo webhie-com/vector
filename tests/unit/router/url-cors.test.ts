@@ -598,4 +598,101 @@ describe('CORS behavior', () => {
     expect(preflightRes.headers.get('access-control-allow-headers')).toBe('');
     expect(preflightRes.headers.get('access-control-allow-methods')).toBe('');
   });
+
+  it('clears stale CORS state on a reused router when cors is false or omitted', async () => {
+    router.route({ method: 'GET', path: '/stale-cors', expose: true }, async () => ({ ok: true }));
+
+    new VectorServer(router, { cors: { origin: 'https://a.com', credentials: true } });
+    const withCors = await router.handle(
+      new Request('http://localhost/stale-cors', { headers: { origin: 'https://a.com' } })
+    );
+    expect(withCors.headers.get('access-control-allow-origin')).toBe('https://a.com');
+
+    new VectorServer(router, { cors: false });
+    const disabled = await router.handle(
+      new Request('http://localhost/stale-cors', { headers: { origin: 'https://a.com' } })
+    );
+    expect(disabled.headers.get('access-control-allow-origin')).toBeNull();
+    expect(disabled.headers.get('access-control-allow-credentials')).toBeNull();
+
+    new VectorServer(router, { cors: { origin: ['https://a.com'] } });
+    const withDynamicCors = await router.handle(
+      new Request('http://localhost/stale-cors', { headers: { origin: 'https://a.com' } })
+    );
+    expect(withDynamicCors.headers.get('access-control-allow-origin')).toBe('https://a.com');
+
+    new VectorServer(router, {});
+    const omitted = await router.handle(
+      new Request('http://localhost/stale-cors', { headers: { origin: 'https://a.com' } })
+    );
+    expect(omitted.headers.get('access-control-allow-origin')).toBeNull();
+  });
+
+  it('returns a bare 500 instead of double-throwing when a dynamic cors.origin predicate throws', async () => {
+    router.route({ method: 'GET', path: '/cors-throw', expose: true }, async () => ({ ok: true }));
+    router.route({ method: 'GET', path: '/cors-throw/*', expose: true }, async () => ({ ok: true }));
+
+    const server = new VectorServer(router, {
+      port: 0,
+      hostname: '127.0.0.1',
+      openapi: false,
+      cors: {
+        origin: () => {
+          throw new Error('predicate exploded');
+        },
+      },
+    });
+    await server.start();
+
+    try {
+      const nativeRes = await fetch(`${server.getUrl()}/cors-throw`, {
+        headers: { origin: 'https://app.example' },
+      });
+      expect(nativeRes.status).toBe(500);
+      expect(nativeRes.headers.get('access-control-allow-origin')).toBeNull();
+
+      const fallbackRes = await fetch(`${server.getUrl()}/cors-throw/nested`, {
+        headers: { origin: 'https://app.example' },
+      });
+      expect(fallbackRes.status).toBe(500);
+      expect(fallbackRes.headers.get('access-control-allow-origin')).toBeNull();
+
+      const preflightRes = await fetch(`${server.getUrl()}/cors-throw`, {
+        method: 'OPTIONS',
+        headers: { origin: 'https://app.example', 'access-control-request-method': 'GET' },
+      });
+      expect(preflightRes.status).toBe(500);
+    } finally {
+      await server.stop();
+    }
+  });
+
+  it('runs finally middleware only once and returns 500 from direct router.handle() when cors.origin throws', async () => {
+    let finallyCalls = 0;
+    middlewareManager.addFinally((res) => {
+      finallyCalls += 1;
+      return res;
+    });
+    router.route({ method: 'GET', path: '/cors-throw-direct', expose: true }, async () => ({ ok: true }));
+    new VectorServer(router, {
+      cors: {
+        origin: () => {
+          throw new Error('predicate exploded');
+        },
+      },
+    });
+
+    const matchedRes = await router.handle(
+      new Request('http://localhost/cors-throw-direct', { headers: { origin: 'https://app.example' } })
+    );
+    expect(matchedRes.status).toBe(500);
+    expect(matchedRes.headers.get('access-control-allow-origin')).toBeNull();
+    expect(finallyCalls).toBe(1);
+
+    const unmatchedRes = await router.handle(
+      new Request('http://localhost/cors-throw-missing', { headers: { origin: 'https://app.example' } })
+    );
+    expect(unmatchedRes.status).toBe(500);
+    expect(finallyCalls).toBe(2);
+  });
 });

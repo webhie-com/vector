@@ -288,4 +288,147 @@ describe('dev supervisor', () => {
     // supervisor exits, so no dev child outlives it.
     expect(first.signals.filter((signal) => signal === 9)).toHaveLength(2);
   });
+
+  it('reuses the in-flight stopPromise when SIGINT arrives mid-reload instead of double-signaling', async () => {
+    const signalListeners = new Map<string, Array<() => void>>();
+    const { deps, watchers, children, exitCode } = createDeps({
+      onSignal: (event, listener) => {
+        signalListeners.set(event, [...(signalListeners.get(event) ?? []), listener]);
+      },
+      offSignal: (event, listener) => {
+        signalListeners.set(
+          event,
+          (signalListeners.get(event) ?? []).filter((l) => l !== listener)
+        );
+      },
+    });
+
+    await runDevSupervisor(deps);
+    const first = children[0]!;
+
+    // Start a reload so `first` is already being stopped via SIGTERM.
+    triggerChange(watchers);
+    await pollUntil(() => first.signals.includes('SIGTERM'));
+
+    // SIGINT arrives while `first` is still stopping; must await the in-flight stop without double-signaling.
+    signalListeners.get('SIGINT')![0]!();
+    await new Promise((resolve) => setTimeout(resolve, 10));
+    expect(first.signals).toEqual(['SIGTERM']);
+
+    first.resolveExit(143);
+    await pollUntil(() => exitCode.value === 143);
+    expect(children).toHaveLength(1);
+  });
+
+  it('force-kills live children and exits 130/143 on a second signal during shutdown', async () => {
+    const signalListeners = new Map<string, Array<() => void>>();
+    const exitCodes: number[] = [];
+    const { deps, children } = createDeps({
+      childExitTimeoutMs: 5000,
+      onSignal: (event, listener) => {
+        signalListeners.set(event, [...(signalListeners.get(event) ?? []), listener]);
+      },
+      offSignal: (event, listener) => {
+        signalListeners.set(
+          event,
+          (signalListeners.get(event) ?? []).filter((l) => l !== listener)
+        );
+      },
+      exit: (code) => {
+        exitCodes.push(code);
+      },
+    });
+
+    await runDevSupervisor(deps);
+    const first = children[0]!;
+
+    // First SIGTERM initiates graceful shutdown; listener remains attached.
+    signalListeners.get('SIGTERM')![0]!();
+    await pollUntil(() => first.signals.includes('SIGTERM'));
+    expect(signalListeners.get('SIGINT')).toHaveLength(1);
+    expect(exitCodes).toEqual([]);
+
+    // Second signal (SIGINT) immediately SIGKILLs all live children and exits 130 once.
+    signalListeners.get('SIGINT')![0]!();
+    expect(first.signals).toEqual(['SIGTERM', 9]);
+    expect(exitCodes).toEqual([130]);
+
+    // Resolving the child afterwards must not call exit a second time.
+    first.resolveExit(137);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    expect(exitCodes).toEqual([130]);
+  });
+
+  it('exits 130/143 when a signal arrives after the child already crashed (child === null)', async () => {
+    for (const [sig, expected] of [
+      ['SIGINT', 130],
+      ['SIGTERM', 143],
+    ] as const) {
+      const signalListeners = new Map<string, Array<() => void>>();
+      const { deps, children, exitCode } = createDeps({
+        onSignal: (event, listener) => {
+          signalListeners.set(event, [...(signalListeners.get(event) ?? []), listener]);
+        },
+        offSignal: (event, listener) => {
+          signalListeners.set(
+            event,
+            (signalListeners.get(event) ?? []).filter((l) => l !== listener)
+          );
+        },
+      });
+
+      await runDevSupervisor(deps);
+      children[0]!.resolveExit(1);
+      await new Promise((resolve) => setTimeout(resolve, 15));
+
+      signalListeners.get(sig)![0]!();
+      await pollUntil(() => exitCode.value === expected);
+    }
+  });
+
+  it('handles throwing kill() and spawn() without unhandled rejections or hanging shutdown', async () => {
+    const signalListeners = new Map<string, Array<() => void>>();
+    let spawnAttempt = 0;
+    const { deps, watchers, children, logLines, exitCode } = createDeps({
+      spawn: () => {
+        spawnAttempt += 1;
+        if (spawnAttempt === 2) {
+          throw new Error('ENOENT spawn failed');
+        }
+        const child = createFakeChild(2000 + spawnAttempt);
+        child.kill = () => {
+          throw new Error('ESRCH');
+        };
+        children.push(child);
+        return child;
+      },
+      onSignal: (event, listener) => {
+        signalListeners.set(event, [...(signalListeners.get(event) ?? []), listener]);
+      },
+      offSignal: (event, listener) => {
+        signalListeners.set(
+          event,
+          (signalListeners.get(event) ?? []).filter((l) => l !== listener)
+        );
+      },
+    });
+
+    await runDevSupervisor(deps);
+    const first = children[0]!;
+
+    // Trigger reload: kill() throws (caught), child exits, 2nd spawn() throws (caught).
+    triggerChange(watchers);
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    first.resolveExit(0);
+    await pollUntil(() => logLines.some((line) => line.includes('Failed to spawn dev child')));
+
+    // A subsequent change recovers and spawns attempt #3.
+    triggerChange(watchers);
+    await pollUntil(() => children.length === 2);
+
+    // Shutdown with a throwing kill() still completes and calls exit().
+    signalListeners.get('SIGTERM')![0]!();
+    children[1]!.resolveExit(143);
+    await pollUntil(() => exitCode.value === 143);
+  });
 });

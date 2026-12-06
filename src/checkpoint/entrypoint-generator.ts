@@ -3,6 +3,7 @@ import { join, relative, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { compileExcludePatterns, toRegExp } from '../utils/glob-matcher';
 import { logger } from '../utils/logger';
+import { toFileUrl } from '../utils/path';
 import { collectDeclaredRoutes } from './child-runtime';
 import type { CheckpointRouteRecord } from './types';
 
@@ -153,9 +154,7 @@ export class CheckpointEntrypointGenerator {
       // Record only the declared routes that `registerCheckpointModule()` actually registers
       // (default-export functions and helper modules are skipped by the child runtime).
       try {
-        // Convert Windows paths to URLs for import (same handling as route-scanner.ts).
-        const modulePath = process.platform === 'win32' ? `file:///${file.replace(/\\/g, '/')}` : file;
-        const module = await import(modulePath);
+        const module = await import(toFileUrl(file));
         const declared = collectDeclaredRoutes(module);
         for (const route of declared) {
           this.discoveredRoutes.push({ method: route.method.toUpperCase(), path: route.path });
@@ -176,6 +175,7 @@ ${imports.join('\n')}
 import { chmodSync } from 'node:fs';
 import {
   checkpointForbiddenResponse,
+  createCheckpointRouter,
   isCheckpointRequestAuthorized,
   readCheckpointSecret,
   registerCheckpointModule,
@@ -201,19 +201,13 @@ routeTable['/_vector/health'] = {
       : checkpointForbiddenResponse(),
 };
 
+const checkpointRouter = createCheckpointRouter(routeTable, checkpointSecret);
+
 const server = Bun.serve({
   unix: socketPath,
-  routes: routeTable,
+  routes: checkpointRouter.nativeRoutes,
   development: false,
-  fetch(req: Request) {
-    if (!isCheckpointRequestAuthorized(req, checkpointSecret)) {
-      return checkpointForbiddenResponse();
-    }
-    return Response.json(
-      { error: true, message: 'Not Found', statusCode: 404 },
-      { status: 404 }
-    );
-  },
+  fetch: checkpointRouter.fetch,
 });
 
 // Defence in depth: the 0700 run directory is the main barrier, but the socket itself

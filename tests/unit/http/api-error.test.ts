@@ -110,10 +110,21 @@ describe('createResponse', () => {
     expect(response.headers.get('content-type')).toBe('text/plain');
   });
 
-  it('should handle null data', async () => {
-    const response = createResponse(204, null);
-    const text = await response.text();
-    expect(text).toBe('null');
+  it('should emit null body without default content-type for 204 and other null-body statuses', async () => {
+    for (const status of [101, 204, 205, 304]) {
+      const response = createResponse(status, null);
+      expect(response.status).toBe(status);
+      expect(response.body).toBeNull();
+      expect(response.headers.get('content-type')).toBeNull();
+      expect(await response.text()).toBe('');
+    }
+  });
+
+  it('should serialize null data as JSON for normal statuses', async () => {
+    const response = createResponse(200, null);
+    expect(response.status).toBe(200);
+    expect(response.headers.get('content-type')).toBe('application/json');
+    expect(await response.text()).toBe('null');
   });
 
   it('should handle BigInt serialization', async () => {
@@ -186,6 +197,48 @@ describe('createResponse', () => {
 
     expect(response.headers.get('content-type')).toBe('application/json; charset=utf-8');
     expect(await response.text()).toBe('{"ok":true}');
+  });
+
+  it('serializes plain objects as JSON for RFC 6838 +json media types', async () => {
+    const problem = createResponse(400, { title: 'Bad Input', detail: 'x' }, 'application/problem+json');
+    expect(problem.headers.get('content-type')).toBe('application/problem+json');
+    expect(await problem.json()).toEqual({ title: 'Bad Input', detail: 'x' });
+
+    const vndApi = createResponse(200, { data: [] }, { contentType: 'application/vnd.api+json; charset=utf-8' });
+    expect(vndApi.headers.get('content-type')).toBe('application/vnd.api+json; charset=utf-8');
+    expect(await vndApi.json()).toEqual({ data: [] });
+  });
+
+  it('falls back to "null" when JSON.stringify returns undefined', async () => {
+    for (const value of [() => {}, Symbol('sym'), { toJSON: () => undefined }]) {
+      const response = createResponse(200, value);
+      expect(response.status).toBe(200);
+      expect(response.headers.get('content-type')).toBe('application/json');
+      expect(await response.text()).toBe('null');
+    }
+  });
+
+  it('falls back to application/json when contentType is empty or whitespace', async () => {
+    const fromEmptyStr = createResponse(200, { ok: true }, '');
+    expect(fromEmptyStr.headers.get('content-type')).toBe('application/json');
+    expect(await fromEmptyStr.json()).toEqual({ ok: true });
+
+    const fromEmptyOption = createResponse(200, { ok: true }, { contentType: '' });
+    expect(fromEmptyOption.headers.get('content-type')).toBe('application/json');
+    expect(await fromEmptyOption.json()).toEqual({ ok: true });
+
+    const fromWhitespaceOption = createResponse(200, { ok: true }, { contentType: '   ' });
+    expect(fromWhitespaceOption.headers.get('content-type')).toBe('application/json');
+    expect(await fromWhitespaceOption.json()).toEqual({ ok: true });
+  });
+
+  it('preserves headers/cookies and emits null body for null-body statuses via options', async () => {
+    const response = createResponse(304, { ignored: true }, { headers: { etag: '"v1"' }, cookies: ['a=1'] });
+    expect(response.status).toBe(304);
+    expect(response.body).toBeNull();
+    expect(response.headers.get('content-type')).toBeNull();
+    expect(response.headers.get('etag')).toBe('"v1"');
+    expect(response.headers.getSetCookie()).toEqual(['a=1']);
   });
 });
 
@@ -335,5 +388,14 @@ describe('APIError table-driven coverage (every helper key)', () => {
       statusCode: 499,
       timestamp: expect.any(String),
     });
+  });
+
+  it('APIError.custom clamps non-integer or out-of-range status codes to 500', async () => {
+    for (const invalidStatus of [0, 199, 600, 999, -1, 400.5, Number.NaN]) {
+      const response = APIError.custom(invalidStatus, 'bad status');
+      expect(response.status).toBe(500);
+      const body = await json<ErrorBody>(response);
+      expect(body.statusCode).toBe(500);
+    }
   });
 });

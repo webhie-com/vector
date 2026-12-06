@@ -112,4 +112,45 @@ describe('serializeCookie (via createResponse)', () => {
     const response = createResponse(200, { ok: true }, { cookies: ['legacy=a; Domain=.old.example; Path=/'] });
     expect(response.headers.getSetCookie()).toEqual(['legacy=a; Domain=.old.example; Path=/']);
   });
+
+  it('automatically adds Secure for Partitioned cookies without duplicating Secure', () => {
+    const partitionedOnly = serializeCookie({ name: 'p', value: '1', partitioned: true });
+    expect(partitionedOnly).toContain('Partitioned');
+    expect(partitionedOnly).toContain('Secure');
+    expect(partitionedOnly.match(/\bSecure\b/g)).toHaveLength(1);
+
+    const withExplicitSecure = serializeCookie({ name: 'p', value: '1', partitioned: true, secure: true });
+    expect(withExplicitSecure.match(/\bSecure\b/g)).toHaveLength(1);
+
+    const withSameSiteNone = serializeCookie({ name: 'p', value: '1', partitioned: true, sameSite: 'None' });
+    expect(withSameSiteNone.match(/\bSecure\b/g)).toHaveLength(1);
+  });
+
+  it('validates sameSite and priority at runtime (case-insensitive) and rejects attribute injection', () => {
+    expect(serializeCookie({ name: 'a', value: 'x', sameSite: 'strict' as any, priority: 'low' as any })).toContain(
+      'SameSite=Strict'
+    );
+    expect(serializeCookie({ name: 'a', value: 'x', sameSite: 'lax' as any, priority: 'high' as any })).toContain(
+      'Priority=High'
+    );
+
+    expect(() => serializeCookie({ name: 'a', value: 'x', sameSite: 'Lax; Domain=.evil.com' as any })).toThrow(
+      'Invalid cookie sameSite for "a"'
+    );
+    expect(() => serializeCookie({ name: 'a', value: 'x', sameSite: 123 as any })).toThrow(
+      'Invalid cookie sameSite for "a"'
+    );
+    expect(() => serializeCookie({ name: 'a', value: 'x', priority: 'High; Path=/admin' as any })).toThrow(
+      'Invalid cookie priority for "a"'
+    );
+    expect(() => serializeCookie({ name: 'a', value: 'x', priority: 'toString' as any })).toThrow(
+      'Invalid cookie priority for "a"'
+    );
+  });
+
+  it('rejects non-ASCII characters (>= 0x80) in cookie values per RFC 6265 cookie-octet', () => {
+    expect(() => serializeCookie({ name: 'a', value: 'café' })).toThrow('Invalid cookie value for "a"');
+    expect(() => serializeCookie({ name: 'a', value: 'x\u0080y' })).toThrow('Invalid cookie value for "a"');
+    expect(() => serializeCookie({ name: 'a', value: '🍪' })).toThrow('Invalid cookie value for "a"');
+  });
 });

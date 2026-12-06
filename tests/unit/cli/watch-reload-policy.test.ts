@@ -1,5 +1,5 @@
 import { afterAll, describe, expect, it } from 'bun:test';
-import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
@@ -170,6 +170,27 @@ describe('CLI watch reload policy', () => {
     it('does not fail when cwd is missing', () => {
       const roots = computeWatchRoots({ cwd: '/definitely/not/a/real/vector-dir' });
       expect(roots).toEqual([{ path: '/definitely/not/a/real/vector-dir', recursive: false }]);
+    });
+
+    it('watches symlinked top-level directories and skips symlinked files or broken symlinks', () => {
+      const cwd = makeTree();
+      const sharedRoutes = mkdtempSync(join(tmpdir(), 'vector-shared-routes-'));
+      const externalFile = join(sharedRoutes, 'note.txt');
+      writeFileSync(externalFile, 'hi');
+      tempDirs.push(sharedRoutes);
+
+      // Replace routes with a symlink to an outside directory, add file symlink and broken symlink.
+      rmSync(join(cwd, 'routes'), { recursive: true, force: true });
+      symlinkSync(sharedRoutes, join(cwd, 'routes'), 'dir');
+      symlinkSync(externalFile, join(cwd, 'linked-file'));
+      symlinkSync(join(sharedRoutes, 'does-not-exist'), join(cwd, 'dangling-link'));
+
+      const roots = computeWatchRoots({ cwd, routesDir: './routes' });
+      const byPath = new Map(roots.map((root) => [root.path, root.recursive]));
+
+      expect(byPath.get(join(cwd, 'routes'))).toBe(true);
+      expect(byPath.has(join(cwd, 'linked-file'))).toBe(false);
+      expect(byPath.has(join(cwd, 'dangling-link'))).toBe(false);
     });
   });
 });

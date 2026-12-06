@@ -261,4 +261,55 @@ describe('Router — response customization', () => {
     expect(await response.text()).toBe('checkpoint-stream');
     expect(response.headers.getSetCookie()).toEqual(['checkpoint_stream=1; Path=/; HttpOnly']);
   });
+
+  it('serializes plain object results for RFC 6838 +json responseContentType', async () => {
+    const { router } = makeRouter();
+    router.route(
+      { method: 'GET', path: '/problem', expose: true, responseContentType: 'application/problem+json' },
+      async () => ({ title: 'Conflict', status: 409 })
+    );
+    router.route(
+      {
+        method: 'GET',
+        path: '/vnd-api',
+        expose: true,
+        responseContentType: 'application/vnd.api+json; charset=utf-8',
+      },
+      async () => ({ data: [{ id: '1' }] })
+    );
+
+    const problemRes = await router.handle(new Request('http://localhost/problem'));
+    expect(problemRes.status).toBe(200);
+    expect(problemRes.headers.get('content-type')).toBe('application/problem+json');
+    expect(await problemRes.json()).toEqual({ title: 'Conflict', status: 409 });
+
+    const vndRes = await router.handle(new Request('http://localhost/vnd-api'));
+    expect(vndRes.status).toBe(200);
+    expect(vndRes.headers.get('content-type')).toBe('application/vnd.api+json; charset=utf-8');
+    expect(await vndRes.json()).toEqual({ data: [{ id: '1' }] });
+  });
+
+  it('propagates responseContentType when expose: false returns 403', async () => {
+    const { router } = makeRouter();
+    router.route(
+      { method: 'GET', path: '/hidden-plain', expose: false, responseContentType: 'text/plain' },
+      async () => 'never'
+    );
+    router.route(
+      { method: 'GET', path: '/hidden-problem', expose: false, responseContentType: 'application/problem+json' },
+      async () => ({ ok: true })
+    );
+
+    const plainRes = await router.handle(new Request('http://localhost/hidden-plain'));
+    expect(plainRes.status).toBe(403);
+    expect(plainRes.headers.get('content-type')).toBe('text/plain');
+
+    const problemRes = await router.handle(new Request('http://localhost/hidden-problem'));
+    expect(problemRes.status).toBe(403);
+    expect(problemRes.headers.get('content-type')).toBe('application/problem+json');
+    expect((await problemRes.json()) as Record<string, unknown>).toMatchObject({
+      statusCode: 403,
+      message: 'Forbidden',
+    });
+  });
 });

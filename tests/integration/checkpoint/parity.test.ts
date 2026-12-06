@@ -10,7 +10,7 @@ import { CheckpointProcessManager } from '../../../src/checkpoint/process-manage
 import { CheckpointResolver } from '../../../src/checkpoint/resolver';
 import { VectorRouter } from '../../../src/core/router';
 import { MiddlewareManager } from '../../../src/middleware/manager';
-import { withTempDir } from '../../helpers/tmp';
+import { makeTempDir, withTempDir } from '../../helpers/tmp';
 
 const TEST_STORAGE_DIR = await withTempDir('vec-test-parity-');
 const ROUTES_DIR = join(process.cwd(), 'tests/fixtures/checkpoint-parity');
@@ -156,4 +156,76 @@ describe('Checkpoint live-router parity', () => {
     const body = await response!.text();
     expect(body).not.toContain('<html');
   });
+});
+
+describe('Checkpoint JS fallback routing parity over Unix socket (VEC-82)', () => {
+  let storageDir: string;
+  let routesDir: string;
+  let processManager: CheckpointProcessManager;
+  let gateway: CheckpointGateway;
+  let router: VectorRouter;
+
+  beforeAll(async () => {
+    storageDir = await makeTempDir('vec-test-parity-routing-storage-');
+    routesDir = await makeTempDir('vec-test-parity-routing-routes-');
+
+    await fs.writeFile(
+      join(routesDir, 'routing.ts'),
+      `
+export const user = {
+  entry: { method: 'GET', path: '/users/:id' },
+  options: { method: 'GET', path: '/users/:id' },
+  handler: async (ctx: any) => ({ route: 'user', id: ctx.params.id }),
+};
+export const greedy = {
+  entry: { method: 'GET', path: '/files/:path+' },
+  options: { method: 'GET', path: '/files/:path+' },
+  handler: async (ctx: any) => ({ route: 'files', path: ctx.params.path }),
+};
+export const dotParam = {
+  entry: { method: 'GET', path: '/items/:id.:ext' },
+  options: { method: 'GET', path: '/items/:id.:ext' },
+  handler: async (ctx: any) => ({ route: 'item', id: ctx.params.id, ext: ctx.params.ext }),
+};
+export const wildcard = {
+  entry: { method: 'GET', path: '/a/*/b' },
+  options: { method: 'GET', path: '/a/*/b' },
+  handler: async () => ({ route: 'wild' }),
+};
+`,
+      'utf-8'
+    );
+
+    const manager = new CheckpointManager({ storageDir });
+    const manifest = await manager.publish({ version: VERSION, routesDir });
+
+    processManager = new CheckpointProcessManager({ readyTimeoutMs: 15000, idleTimeoutMs: 600_000 });
+    const resolver = new CheckpointResolver(manager, processManager);
+    gateway = new CheckpointGateway(resolver, new CheckpointForwarder());
+    await processManager.spawn(manifest, manager.getStorageDir());
+
+    router = new VectorRouter(new MiddlewareManager(), new AuthManager(), new CacheManager());
+    const module = await import(join(routesDir, 'routing.ts'));
+    for (const value of Object.values(module) as Array<{ options: any; handler: any }>) {
+      router.route(value.options, value.handler);
+    }
+  });
+
+  afterAll(async () => {
+    await processManager.stopAll();
+    await fs.rm(storageDir, { recursive: true, force: true });
+    await fs.rm(routesDir, { recursive: true, force: true });
+  });
+
+  for (const path of ['/users/123/', '/users/a%20b/', '/files/docs/readme.md', '/items/42.json', '/a/foo/bar/b']) {
+    it(`matches live router for ${path}`, async () => {
+      const liveRes = await router.handle(new Request(`http://localhost${path}`));
+      const ckptRes = await gateway.handle(versionTagged(new Request(`http://localhost${path}`)));
+
+      expect(ckptRes).not.toBeNull();
+      expect(ckptRes!.status).toBe(200);
+      expect(ckptRes!.status).toBe(liveRes.status);
+      expect(await ckptRes!.json()).toEqual(await liveRes.json());
+    });
+  }
 });

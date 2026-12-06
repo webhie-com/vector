@@ -3,11 +3,34 @@ import { join, relative, resolve, sep } from 'node:path';
 import type { GeneratedRoute } from '../types';
 import { DEFAULT_EXCLUDE_PATTERNS, toRegExp } from '../utils/glob-matcher';
 import { logger } from '../utils/logger';
+import { toFileUrl } from '../utils/path';
 
 /** A route file that failed to import during `scan()`, kept for fail-fast startup (VEC-15). */
 export interface RouteScanError {
   path: string;
   error: unknown;
+}
+
+interface ScannedRouteDefinition {
+  entry: unknown;
+  options: GeneratedRoute['options'] & { method: string; path: string };
+  handler: (...args: unknown[]) => unknown;
+}
+
+function isRouteDefinition(value: unknown): value is ScannedRouteDefinition {
+  if (!value || typeof value !== 'object') {
+    return false;
+  }
+  const candidate = value as Record<string, unknown>;
+  if (!('entry' in candidate) || typeof candidate.handler !== 'function') {
+    return false;
+  }
+  const options = candidate.options;
+  if (!options || typeof options !== 'object') {
+    return false;
+  }
+  const opts = options as Record<string, unknown>;
+  return typeof opts.method === 'string' && typeof opts.path === 'string';
 }
 
 export class RouteScanner {
@@ -45,7 +68,8 @@ export class RouteScanner {
       // tree (root/link -> root) terminates instead of recursing forever.
       await this.scanDirectory(this.routesDir, routes, '', new Set([realpathSync(this.routesDir)]));
     } catch (error) {
-      if ((error as any).code === 'ENOENT') {
+      const code = (error as NodeJS.ErrnoException | null)?.code;
+      if (code === 'ENOENT' || code === 'ELOOP') {
         logger.warn(`  ✗ Routes directory not accessible: ${this.routesDir}`);
         return [];
       }
@@ -88,12 +112,35 @@ export class RouteScanner {
 
     for (const entry of entries) {
       const fullPath = join(dir, entry);
-      const stats = await fs.stat(fullPath);
+      let stats;
+      try {
+        stats = await fs.stat(fullPath);
+      } catch (error) {
+        const code = (error as NodeJS.ErrnoException | null)?.code;
+        if (code === 'ENOENT' || code === 'ELOOP') {
+          logger.warn(`  ✗ Skipping broken route entry (${code}): ${fullPath}`);
+          continue;
+        }
+        throw error;
+      }
 
       if (stats.isDirectory()) {
+        if (this.isExcluded(fullPath)) {
+          continue;
+        }
         // Track realpaths of visited directories: a symlinked directory that
         // resolves to something already walked is skipped, bounding the walk.
-        const real = realpathSync(fullPath);
+        let real: string;
+        try {
+          real = realpathSync(fullPath);
+        } catch (error) {
+          const code = (error as NodeJS.ErrnoException | null)?.code;
+          if (code === 'ENOENT' || code === 'ELOOP') {
+            logger.warn(`  ✗ Skipping broken route directory (${code}): ${fullPath}`);
+            continue;
+          }
+          throw error;
+        }
         if (seen.has(real)) {
           continue;
         }
@@ -111,15 +158,20 @@ export class RouteScanner {
           .join('/');
 
         try {
-          // Convert Windows paths to URLs for import.
           // Each route file is imported exactly once per scan and the module
           // namespace is kept on every GeneratedRoute so consumers (Vector)
           // never re-import it (dev reloads restart a fresh child process).
-          const importPath = process.platform === 'win32' ? `file:///${fullPath.replace(/\\/g, '/')}` : fullPath;
+          const module = await import(toFileUrl(fullPath));
 
-          const module = await import(importPath);
-
-          if (module.default && typeof module.default === 'function') {
+          if (isRouteDefinition(module.default)) {
+            routes.push({
+              name: 'default',
+              path: fullPath,
+              method: module.default.options.method,
+              options: module.default.options,
+              module,
+            });
+          } else if (typeof module.default === 'function') {
             routes.push({
               name: 'default',
               path: fullPath,
@@ -137,13 +189,12 @@ export class RouteScanner {
             if (name === 'default') continue;
 
             // Check for new RouteDefinition format
-            if (value && typeof value === 'object' && 'entry' in value && 'options' in value && 'handler' in value) {
-              const routeDef = value as any;
+            if (isRouteDefinition(value)) {
               routes.push({
                 name,
                 path: fullPath,
-                method: routeDef.options.method as string,
-                options: routeDef.options,
+                method: value.options.method,
+                options: value.options,
                 module,
               });
             }

@@ -91,6 +91,15 @@ function stripBodyForHead(response: Response, method: string): Response {
   });
 }
 
+function applyCorsSafe(response: Response, request: Request, corsState: CorsRuntimeState): Response {
+  try {
+    return applyCors(response, request, corsState);
+  } catch (error) {
+    logger.error('CORS error:', error);
+    return new Response('Internal Server Error', { status: 500 });
+  }
+}
+
 /**
  * Runs the global `finally` middleware for a response with no matched route (404; VEC-15 will
  * reuse for 405), then applies CORS. Context is minimal (`createContext(request, {})`): no
@@ -104,7 +113,7 @@ export async function finalizeUnmatched<TTypes extends VectorTypes = DefaultVect
 ): Promise<Response> {
   const context = createContext(request as unknown as VectorRequest<TTypes>, {});
   const finalized = await middlewareManager.executeFinally(stripBodyForHead(response, request.method), context);
-  return applyCors(finalized, request, corsState);
+  return applyCorsSafe(finalized, request, corsState);
 }
 
 /**
@@ -118,7 +127,7 @@ async function finalizeResponse<TTypes extends VectorTypes = DefaultVectorTypes>
 ): Promise<Response> {
   const request = context.request as unknown as Request;
   const finalized = await deps.middlewareManager.executeFinally(stripBodyForHead(response, request.method), context);
-  return applyCors(finalized, request, deps.getCorsState());
+  return applyCorsSafe(finalized, request, deps.getCorsState());
 }
 
 /**
@@ -174,7 +183,7 @@ export function createRequestHandler<TTypes extends VectorTypes = DefaultVectorT
     try {
       if (options.expose === false) {
         // VEC-14: short-circuit responses run `finally` too; `context.authUser` stays unset.
-        return await finalizeResponse(deps, APIError.forbidden('Forbidden'), context);
+        return await finalizeResponse(deps, APIError.forbidden('Forbidden', options.responseContentType), context);
       }
 
       const beforeResponse = await deps.middlewareManager.executeBefore(context);

@@ -25,9 +25,9 @@ export async function startVector<TTypes extends VectorTypes = DefaultVectorType
 
   const vector = getVectorInstance<TTypes>();
   const resolvedProtectedHandler =
-    options.protectedHandler !== undefined ? options.protectedHandler : await configLoader.loadAuthHandler();
+    options.protectedHandler !== undefined ? options.protectedHandler : configLoader.loadAuthHandler();
   const resolvedCacheHandler =
-    options.cacheHandler !== undefined ? options.cacheHandler : await configLoader.loadCacheHandler();
+    options.cacheHandler !== undefined ? options.cacheHandler : configLoader.loadCacheHandler();
 
   vector.setProtectedHandler(resolvedProtectedHandler ?? null);
   vector.setCacheHandler(resolvedCacheHandler ?? null);

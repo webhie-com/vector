@@ -1,5 +1,7 @@
+import { pathToFileURL } from 'node:url';
+
 export function toFileUrl(path: string): string {
-  return process.platform === 'win32' ? `file:///${path.replace(/\\/g, '/')}` : path;
+  return pathToFileURL(path).href;
 }
 
 export function normalizePath(path: string): string {
@@ -49,9 +51,10 @@ function segmentToRegexSource(segment: string, usedNames: Set<string>): string {
   while (i < segment.length) {
     const char = segment[i];
 
-    // `*` keeps the legacy `(\/?)\*` semantics: the separator belongs to its optional group.
+    // Bare `*` segment keeps the legacy `(\/?)\*` semantics: the separator belongs to its optional group.
+    // A `*` followed by a suffix in the same segment (e.g. `/*.js`) matches across paths with the suffix required.
     if (char === '*' && i === 0) {
-      source += '(/.*)?';
+      source += segment.length === 1 ? '(/.*)?' : '.*';
       i += 1;
       continue;
     }
@@ -70,7 +73,7 @@ function segmentToRegexSource(segment: string, usedNames: Set<string>): string {
       // work; VEC-41 "never throws" criterion).
       const capture = param[2] ? '[\\s\\S]+' : '[^/]+?';
       const name = param[1] ?? '';
-      const isValidName = /^\p{ID_Start}[\p{ID_Continue}$]*$/u.test(name);
+      const isValidName = /^[\p{ID_Start}$_][\p{ID_Continue}$]*$/u.test(name);
       if (isValidName && !usedNames.has(name)) {
         usedNames.add(name);
         source += `(?<${name}>${capture})`;
@@ -78,12 +81,6 @@ function segmentToRegexSource(segment: string, usedNames: Set<string>): string {
         source += `(${capture})`;
       }
       i += param[0].length;
-      continue;
-    }
-
-    if (char === '*' && i === 0) {
-      source += '(/.*)?';
-      i += 1;
       continue;
     }
 

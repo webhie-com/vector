@@ -25,10 +25,14 @@ export function resultToResponse(result: unknown, options: RouteResponseOptions 
     assertSerializableBody(result, 'A route result with rawResponse: true');
     return new Response(result as Bun.BodyInit | null);
   }
+  const effectiveContentType =
+    options.responseContentType && options.responseContentType.trim().length > 0
+      ? options.responseContentType
+      : 'application/json';
   assertSerializableBody(
     result,
-    `A route result with responseContentType "${options.responseContentType ?? 'application/json'}"`,
-    options.responseContentType ?? 'application/json'
+    `A route result with responseContentType "${effectiveContentType}"`,
+    effectiveContentType
   );
   return createResponse(200, result, options.responseContentType);
 }

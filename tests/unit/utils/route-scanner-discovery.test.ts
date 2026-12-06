@@ -1,6 +1,8 @@
-import { describe, expect, it } from 'bun:test';
+import { describe, expect, it, spyOn } from 'bun:test';
+import { promises as fs, symlinkSync } from 'node:fs';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
+import { Vector } from '../../../src/core/vector';
 import { RouteScanner } from '../../../src/dev/route-scanner';
 import { withTempDir } from '../../helpers/tmp';
 
@@ -97,5 +99,74 @@ describe('RouteScanner (temp fixture tree)', () => {
     expect(scanner.errors).toHaveLength(1);
     expect(scanner.errors[0]!.path).toBe(join(root, 'broken.ts'));
     expect(scanner.errors[0]!.error).toBeInstanceOf(Error);
+  });
+
+  it('skips dangling symlinks and symlink loops without wiping out valid routes', async () => {
+    const root = await withTempDir('vec-scanner-broken-links-');
+    await writeFile(join(root, 'ok.ts'), 'export default async () => new Response("ok");\n');
+    symlinkSync(join(root, 'does-not-exist.ts'), join(root, 'dangling.ts'));
+    symlinkSync(join(root, 'self-loop'), join(root, 'self-loop'));
+
+    const scanner = new RouteScanner(root);
+    const routes = await scanner.scan();
+
+    expect(routes.map((r) => r.options.path)).toEqual(['/ok']);
+    expect(scanner.errors).toEqual([]);
+  });
+
+  it('skips excluded directories before recursing into them', async () => {
+    const root = await withTempDir('vec-scanner-prune-');
+    await writeFile(join(root, 'ok.ts'), 'export default async () => new Response("ok");\n');
+    await mkdir(join(root, '__tests__', 'deep'), { recursive: true });
+    await writeFile(join(root, '__tests__', 'deep', 'nested.ts'), 'export default async () => new Response("no");\n');
+
+    const readdirSpy = spyOn(fs, 'readdir');
+    try {
+      const routes = await new RouteScanner(root).scan();
+      expect(routes.map((r) => r.options.path)).toEqual(['/ok']);
+      const visitedDirs = readdirSpy.mock.calls.map((call) => String(call[0]));
+      expect(visitedDirs.some((dir) => dir.includes('__tests__'))).toBe(false);
+    } finally {
+      readdirSpy.mockRestore();
+    }
+  });
+
+  it('discovers export default route(...) definitions and ignores malformed route-like exports', async () => {
+    const root = await withTempDir('vec-scanner-default-def-');
+    await writeFile(
+      join(root, 'default-route.ts'),
+      `
+export default {
+  entry: { method: 'POST', path: '/default-defined' },
+  options: { method: 'POST', path: '/default-defined', expose: true },
+  handler: async () => ({ ok: true }),
+};
+export const badHandler = { entry: {}, options: { method: 'GET', path: '/bad1' }, handler: 'not-a-fn' };
+export const badOptions = { entry: {}, options: null, handler: () => ({}) };
+export const badMethod = { entry: {}, options: { method: 42, path: '/bad3' }, handler: () => ({}) };
+export const missingPath = { entry: {}, options: { method: 'GET' }, handler: () => ({}) };
+`
+    );
+
+    const scanner = new RouteScanner(root);
+    const routes = await scanner.scan();
+
+    expect(routes).toHaveLength(1);
+    expect(routes[0]!.name).toBe('default');
+    expect(routes[0]!.method).toBe('POST');
+    expect(routes[0]!.options.path).toBe('/default-defined');
+
+    // End-to-end check through Vector.discoverRoutes
+    Vector.resetInstance();
+    try {
+      const vector = Vector.getInstance();
+      (vector as any).config = { routesDir: root, development: false };
+      await (vector as any).discoverRoutes();
+      const res = await vector.getRouter().handle(new Request('http://localhost/default-defined', { method: 'POST' }));
+      expect(res.status).toBe(200);
+      expect(await res.json()).toEqual({ ok: true });
+    } finally {
+      Vector.resetInstance();
+    }
   });
 });

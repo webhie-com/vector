@@ -79,7 +79,11 @@ export function mapErrorToResponse(error: unknown, options?: ErrorResponseBodyOp
   const development = resolveDevelopmentMode(options?.development);
 
   if (isVectorError(error)) {
-    const statusCode = error.statusCode ?? 500;
+    const rawStatus = error.statusCode;
+    const statusCode =
+      typeof rawStatus === 'number' && Number.isInteger(rawStatus) && rawStatus >= 200 && rawStatus <= 599
+        ? rawStatus
+        : 500;
     const isPublicMessage = statusCode >= 400 && statusCode < 500;
     return APIError.custom(
       statusCode,

@@ -39,6 +39,20 @@ describe('Route Registration', () => {
     expect(matchers[0]!.path).toBe('/files/specific');
     expect(matchers[1]!.path).toBe('/files/*');
   });
+
+  it('replaces existing routeDefinitions entry on re-registration of the same method and path', async () => {
+    router.route({ method: 'GET', path: '/users/:id', expose: true, deprecated: false }, async () => 'v1');
+    router.route({ method: 'POST', path: '/users/:id', expose: true }, async () => 'post');
+    router.route({ method: 'get', path: '/users/:id', expose: true, deprecated: true }, async () => 'v2');
+
+    const definitions = router.getRouteDefinitions();
+    expect(definitions).toHaveLength(2);
+    expect(definitions.map((d) => `${d.method} ${d.path}`)).toEqual(['GET /users/:id', 'POST /users/:id']);
+    expect(definitions[0]!.options.deprecated).toBe(true);
+
+    const res = await router.handle(new Request('http://localhost/users/9'));
+    expect(await res.json()).toBe('v2');
+  });
 });
 
 // URL handling: unmatched routes and malformed request URLs

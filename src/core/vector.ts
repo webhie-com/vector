@@ -100,12 +100,19 @@ export class Vector<TTypes extends VectorTypes = DefaultVectorTypes> {
 
   // Internal method to start server - only called by CLI
   async startServer(config?: VectorConfig<TTypes>): Promise<Server<any>> {
-    if (this.checkpointProcessManager) {
-      await this.checkpointProcessManager.stopAll();
-      this.checkpointProcessManager = null;
+    if (this.server) {
+      const previousServer = this.server;
+      this.server = null;
+      await previousServer.stop();
     }
 
-    this.config = { ...this.config, ...config };
+    await this.stopCheckpointGateway();
+
+    // Replace config on explicit calls so omitted options from a prior start never bleed in;
+    // keep the previous config when called with no argument (`startServer()`).
+    if (config !== undefined) {
+      this.config = { ...config };
+    }
     const routeDefaults = { ...this.config.defaults?.route };
     this.router.setRouteBooleanDefaults(routeDefaults);
     this.router.setDevelopmentMode(this.config.development);
@@ -150,10 +157,20 @@ export class Vector<TTypes extends VectorTypes = DefaultVectorTypes> {
       }
     }
 
-    this.server = new VectorServer<TTypes>(this.router, this.config);
-    const bunServer = await this.server.start();
+    const nextServer = new VectorServer<TTypes>(this.router, this.config);
+    const bunServer = await nextServer.start();
+    this.server = nextServer;
     if (this.config.checkpoint && this.config.checkpoint.enabled !== false) {
-      await this.enableCheckpointGateway(this.config.checkpoint);
+      try {
+        await this.enableCheckpointGateway(this.config.checkpoint);
+      } catch (error) {
+        await this.stopCheckpointGateway().catch(() => {});
+        if (this.server === nextServer) {
+          this.server = null;
+        }
+        await nextServer.stop();
+        throw error;
+      }
     }
 
     return bunServer;
@@ -234,14 +251,19 @@ export class Vector<TTypes extends VectorTypes = DefaultVectorTypes> {
   }
 
   private isRouteDefinition(value: unknown): value is LoadedRouteDefinition<TTypes> {
-    return (
-      value !== null &&
-      typeof value === 'object' &&
-      'entry' in value &&
-      'options' in value &&
-      'handler' in value &&
-      typeof (value as LoadedRouteDefinition<TTypes>).handler === 'function'
-    );
+    if (!value || typeof value !== 'object') {
+      return false;
+    }
+    const candidate = value as Record<string, unknown>;
+    if (!('entry' in candidate) || typeof candidate.handler !== 'function') {
+      return false;
+    }
+    const options = candidate.options;
+    if (!options || typeof options !== 'object') {
+      return false;
+    }
+    const opts = options as Record<string, unknown>;
+    return typeof opts.method === 'string' && typeof opts.path === 'string';
   }
 
   async enableCheckpointGateway(checkpointConfig?: CheckpointConfig): Promise<void> {
@@ -292,6 +314,15 @@ export class Vector<TTypes extends VectorTypes = DefaultVectorTypes> {
     }
   }
 
+  private async stopCheckpointGateway(): Promise<void> {
+    this.router.setCheckpointGateway(null);
+    const manager = this.checkpointProcessManager;
+    this.checkpointProcessManager = null;
+    if (manager) {
+      await manager.stopAll();
+    }
+  }
+
   stop(): void {
     if (this.server) {
       // Fire-and-forget: callers of `stop()` do not wait for in-flight
@@ -315,11 +346,8 @@ export class Vector<TTypes extends VectorTypes = DefaultVectorTypes> {
       this.server = null;
       await drain;
 
-      // Stop all checkpoint child processes
-      if (this.checkpointProcessManager) {
-        await this.checkpointProcessManager.stopAll();
-        this.checkpointProcessManager = null;
-      }
+      // Clear gateway reference and stop all checkpoint child processes
+      await this.stopCheckpointGateway();
 
       if (typeof this.config.shutdown === 'function') {
         await this.config.shutdown();

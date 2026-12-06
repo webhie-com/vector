@@ -220,4 +220,40 @@ describe('VectorRequestContext fixed layout (VEC-64)', () => {
     expect(context.query).toEqual({ page: '2' });
     expect(context.cookies).toEqual({ sid: 'abc' });
   });
+
+  it('deep-clones nested metadata objects/arrays without failing on functions, symbols, or cycles', () => {
+    const fn = () => 'kept';
+    const sym = Symbol('tag');
+    const source: Record<string, any> = {
+      tags: ['v1'],
+      nested: { count: 1, items: [{ id: 1 }] },
+      createdAt: new Date('2026-01-01T00:00:00Z'),
+      map: new Map([['k', ['v']]]),
+      set: new Set(['a']),
+      callback: fn,
+      sym,
+    };
+    source.self = source;
+
+    const first = createContext({ url: 'http://localhost/meta', method: 'GET' } as any, { metadata: source });
+    const second = createContext({ url: 'http://localhost/meta', method: 'GET' } as any, { metadata: source });
+
+    first.metadata.tags.push('mutated');
+    first.metadata.nested.count = 99;
+    first.metadata.nested.items[0].id = 42;
+    first.metadata.createdAt.setUTCFullYear(2035);
+    first.metadata.map.get('k').push('changed');
+    first.metadata.set.add('b');
+
+    expect(first.metadata.callback).toBe(fn);
+    expect(first.metadata.sym).toBe(sym);
+    expect(first.metadata.self).toBe(first.metadata);
+
+    expect(source.tags).toEqual(['v1']);
+    expect(second.metadata.tags).toEqual(['v1']);
+    expect(second.metadata.nested).toEqual({ count: 1, items: [{ id: 1 }] });
+    expect(second.metadata.createdAt.toISOString()).toBe('2026-01-01T00:00:00.000Z');
+    expect(second.metadata.map.get('k')).toEqual(['v']);
+    expect([...second.metadata.set]).toEqual(['a']);
+  });
 });

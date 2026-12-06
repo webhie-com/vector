@@ -1,10 +1,14 @@
 import { createHash, timingSafeEqual } from 'node:crypto';
 import { join } from 'node:path';
 import { VectorRequestContext } from '../core/context';
+import { routeSpecificityScore, selectNativePaths } from '../core/native-routes';
+import { decodeFallbackParams, resolveFallbackParams } from '../core/request-input';
 import { errorToResponse, resultToResponse } from '../core/route-response';
 import type { RouteDefinition } from '../http';
 import type { VectorRequest } from '../types';
+import { buildRouteRegex } from '../utils/path';
 import { parseBody, parseCookies, parseQuery } from '../utils/request-input';
+import { parseUrl } from '../utils/url-parse';
 import { normalizeLogicalPath } from './artifacts/manifest';
 import { CHECKPOINT_AUTH_HEADER, CHECKPOINT_CONTEXT_FRAME_HEADER, CHECKPOINT_CONTEXT_HEADER } from './forwarder';
 
@@ -34,19 +38,34 @@ export interface CheckpointForwardedContext {
   validatedInput?: unknown;
 }
 
+export type CheckpointRouteHandler = (
+  request: Request,
+  fallbackParams?: Record<string, string>
+) => Response | Promise<Response>;
+
 export interface CheckpointRouteTable {
-  [path: string]: { [method: string]: (request: Request) => Response | Promise<Response> };
+  [path: string]: { [method: string]: CheckpointRouteHandler };
+}
+
+export interface CheckpointRouterBundle {
+  nativeRoutes: CheckpointRouteTable;
+  fetch: (request: Request) => Response | Promise<Response>;
 }
 
 export function isRouteDefinition(value: unknown): value is CheckpointRouteDefinition {
-  return (
-    value !== null &&
-    typeof value === 'object' &&
-    'entry' in value &&
-    'options' in value &&
-    'handler' in value &&
-    typeof (value as any).handler === 'function'
-  );
+  if (value === null || typeof value !== 'object') {
+    return false;
+  }
+  const candidate = value as Record<string, unknown>;
+  if (!('entry' in candidate) || typeof candidate.handler !== 'function') {
+    return false;
+  }
+  const options = candidate.options;
+  if (options === null || typeof options !== 'object') {
+    return false;
+  }
+  const opts = options as Record<string, unknown>;
+  return typeof opts.method === 'string' && typeof opts.path === 'string';
 }
 
 let cachedCheckpointSecret: string | null | undefined;
@@ -104,6 +123,18 @@ export function checkpointForbiddenResponse(): Response {
   });
 }
 
+function stripBodyForHead(response: Response, method: string): Response {
+  if (method !== 'HEAD' || response.body === null) {
+    return response;
+  }
+  void response.body.cancel().catch(() => {});
+  return new Response(null, {
+    status: response.status,
+    statusText: response.statusText,
+    headers: response.headers,
+  });
+}
+
 /**
  * Wraps a route handler in the checkpoint child runtime: a fixed-shape context object
  * (every `VectorContext` field initialized upfront, so the JIT sees one hidden class per
@@ -115,19 +146,107 @@ export function checkpointForbiddenResponse(): Response {
 export function createCheckpointRouteHandler(
   options: CheckpointRouteOptions,
   handler: (context: any) => unknown
-): (request: Request) => Promise<Response> {
-  return async (request: Request): Promise<Response> => {
+): (request: Request, fallbackParams?: Record<string, string>) => Promise<Response> {
+  const routeMatcher = options.path.includes(':') ? buildRouteRegex(options.path) : null;
+  return async (request: Request, fallbackParams?: Record<string, string>): Promise<Response> => {
     try {
       if (!isCheckpointRequestAuthorized(request, readCheckpointSecret())) {
         return checkpointForbiddenResponse();
       }
-      const context = await createCheckpointContext(request, options);
+      const context = await createCheckpointContext(request, options, fallbackParams, routeMatcher);
       const result = await handler(context);
-      return resultToResponse(result, options);
+      return stripBodyForHead(resultToResponse(result, options), request.method);
     } catch (error) {
-      return errorToResponse(error, options);
+      return stripBodyForHead(errorToResponse(error, options), request.method);
     }
   };
+}
+
+/**
+ * Splits a checkpoint child's route table into Bun-native routes (`selectNativePaths`)
+ * and a Vector JS fallback `fetch` handler (`buildRouteRegex` + `routeSpecificityScore`)
+ * so trailing slashes, greedy params (`:path+`), dot-params (`:id.:ext`), wildcards
+ * (`*`), and overlapping patterns match identically to the live Vector router.
+ */
+export function createCheckpointRouter(
+  routeTable: CheckpointRouteTable,
+  checkpointSecret: string | null
+): CheckpointRouterBundle {
+  const allPaths = Object.keys(routeTable);
+  const selectedNative = selectNativePaths(allPaths);
+  const nativeRoutes: CheckpointRouteTable = {};
+  for (const path of selectedNative) {
+    const methods = routeTable[path];
+    if (methods) {
+      nativeRoutes[path] = methods;
+    }
+  }
+
+  const literalRoutes = new Map<string, { [method: string]: CheckpointRouteHandler }>();
+  for (const path of allPaths) {
+    if (!path.includes(':') && !path.includes('*')) {
+      const methods = routeTable[path];
+      if (methods) {
+        literalRoutes.set(path, methods);
+      }
+    }
+  }
+
+  const matchers = allPaths
+    .map((path) => ({
+      path,
+      regex: buildRouteRegex(path),
+      specificity: routeSpecificityScore(path),
+    }))
+    .sort((a, b) => {
+      if (a.specificity !== b.specificity) {
+        return b.specificity - a.specificity;
+      }
+      return a.path < b.path ? -1 : a.path > b.path ? 1 : 0;
+    });
+
+  const fetch = (request: Request): Response | Promise<Response> => {
+    if (!isCheckpointRequestAuthorized(request, checkpointSecret)) {
+      return checkpointForbiddenResponse();
+    }
+
+    let pathname: string;
+    try {
+      pathname = parseUrl(request.url).pathname;
+    } catch {
+      return Response.json({ error: true, message: 'Malformed request URL', statusCode: 400 }, { status: 400 });
+    }
+
+    const method = request.method.toUpperCase();
+    const exactMethodMap = literalRoutes.get(pathname);
+    if (exactMethodMap) {
+      const handler = exactMethodMap[method] ?? (method === 'HEAD' ? exactMethodMap.GET : undefined);
+      if (handler) {
+        return handler(request);
+      }
+    }
+
+    for (const matcher of matchers) {
+      const methodMap = routeTable[matcher.path];
+      if (!methodMap) {
+        continue;
+      }
+      const handler = methodMap[method] ?? (method === 'HEAD' ? methodMap.GET : undefined);
+      if (!handler) {
+        continue;
+      }
+      const match = pathname.match(matcher.regex);
+      if (!match) {
+        continue;
+      }
+      const params = match.groups ? decodeFallbackParams(match.groups) : undefined;
+      return handler(request, params);
+    }
+
+    return Response.json({ error: true, message: 'Not Found', statusCode: 404 }, { status: 404 });
+  };
+
+  return { nativeRoutes, fetch };
 }
 
 /**
@@ -163,10 +282,29 @@ export function collectDeclaredRoutes(module: Record<string, unknown>): Array<{ 
   return routes;
 }
 
-function extractRouteParams(request: Request): Record<string, string> {
+function extractRouteParams(
+  request: Request,
+  fallbackParams?: Record<string, string>,
+  routeMatcher: RegExp | null = null
+): Record<string, string> {
   const nativeParams = (request as Request & { params?: Record<string, string> }).params;
-  if (nativeParams && typeof nativeParams === 'object' && !Array.isArray(nativeParams)) {
+  if (
+    nativeParams &&
+    typeof nativeParams === 'object' &&
+    !Array.isArray(nativeParams) &&
+    Object.keys(nativeParams).length > 0
+  ) {
     return nativeParams;
+  }
+  if (fallbackParams) {
+    return fallbackParams;
+  }
+  if (routeMatcher) {
+    try {
+      return resolveFallbackParams(parseUrl(request.url).pathname, routeMatcher) ?? {};
+    } catch {
+      return {};
+    }
   }
   return {};
 }
@@ -359,7 +497,9 @@ function buildLeftoverStream(reader: FrameStreamReader, parts: Uint8Array[]): Re
 
 async function createCheckpointContext(
   request: Request,
-  options: CheckpointRouteOptions
+  options: CheckpointRouteOptions,
+  fallbackParams?: Record<string, string>,
+  routeMatcher: RegExp | null = null
 ): Promise<VectorRequestContext> {
   const frameLength = parseFrameLength(request);
 
@@ -380,7 +520,7 @@ async function createCheckpointContext(
   // raw request's stream is already locked here) and never exposes the internal frame
   // header to handlers.
   const context = new VectorRequestContext(bodyRequest as unknown as VectorRequest, {
-    params: extractRouteParams(request),
+    params: extractRouteParams(request, fallbackParams, routeMatcher),
     query: parseRequestQuery(request),
     cookies: parseCookies(request.headers.get('cookie')),
     metadata: (forwardedContext.metadata ?? options.metadata ?? {}) as Record<string, unknown>,
