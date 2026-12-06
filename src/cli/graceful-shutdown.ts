@@ -18,7 +18,7 @@ interface GracefulShutdownOptions {
   on?: (event: SignalEvent, listener: () => void) => void;
   off?: (event: SignalEvent, listener: () => void) => void;
   exit?: (code: number) => void;
-  logError?: (message?: any, ...optionalParams: any[]) => void;
+  logError?: (message?: unknown, ...optionalParams: unknown[]) => void;
   timeoutMs?: number;
   setTimeoutImpl?: (handler: () => void, ms: number) => ReturnType<typeof setTimeout>;
   clearTimeoutImpl?: (timer: ReturnType<typeof setTimeout>) => void;

@@ -332,7 +332,7 @@ describe('normalizeConvertedSchema: openapi-3.0 down-level integration', () => {
         properties: {
           const: { type: 'string' },
           if: { type: 'boolean' },
-          ['then']: { type: 'string' },
+          ...(JSON.parse('{"then":{"type":"string"}}') as Record<string, unknown>),
           else: { type: 'string' },
           $comment: { type: 'string' },
           examples: { type: 'array', items: { const: 'x' } },

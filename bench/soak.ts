@@ -133,11 +133,13 @@ async function runSoakTest() {
     // Progress and checkpoint reporting
     const progressTimer = setInterval(() => {
       const elapsed = Date.now() - startTime;
-      const progress = (elapsed / CONFIG.duration) * 100;
+      const progress = Math.max(0, Math.min(100, (elapsed / CONFIG.duration) * 100));
+      const filled = Math.max(0, Math.min(50, Math.floor(progress / 2)));
+      const empty = Math.max(0, 50 - filled);
       const currentMetrics = metrics.getMetrics();
 
       // Show progress
-      const progressBar = '█'.repeat(Math.floor(progress / 2)) + '░'.repeat(50 - Math.floor(progress / 2));
+      const progressBar = '█'.repeat(filled) + '░'.repeat(empty);
       process.stdout.write(
         `\r[${progressBar}] ${progress.toFixed(1)}% | ` +
           `Requests: ${totalRequests} | ` +
@@ -259,17 +261,21 @@ async function runSoakTest() {
       const firstCheckpoint = checkpoints[0]!;
       const lastCheckpoint = checkpoints[checkpoints.length - 1]!;
 
-      const rtDegradation =
-        ((lastCheckpoint.avgResponseTime - firstCheckpoint.avgResponseTime) / firstCheckpoint.avgResponseTime) * 100;
-
       console.log('\n📉 Performance Degradation:');
-      console.log(`  Response Time: ${rtDegradation > 0 ? '+' : ''}${rtDegradation.toFixed(2)}%`);
+      if (firstCheckpoint.avgResponseTime > 0) {
+        const rtDegradation =
+          ((lastCheckpoint.avgResponseTime - firstCheckpoint.avgResponseTime) / firstCheckpoint.avgResponseTime) * 100;
 
-      if (Math.abs(rtDegradation) > 20) {
-        console.log('  ⚠️  Significant performance degradation detected!');
-        allPassed = false;
+        console.log(`  Response Time: ${rtDegradation > 0 ? '+' : ''}${rtDegradation.toFixed(2)}%`);
+
+        if (rtDegradation > 20) {
+          console.log('  ⚠️  Significant performance degradation detected!');
+          allPassed = false;
+        } else {
+          console.log('  ✅ Performance remained stable');
+        }
       } else {
-        console.log('  ✅ Performance remained stable');
+        console.log('  Response Time: N/A (baseline average response time was 0ms)');
       }
     }
 
@@ -279,6 +285,7 @@ async function runSoakTest() {
       console.log('✅ Soak test PASSED - Server is stable under sustained load');
     } else {
       console.log('❌ Soak test FAILED - Stability issues detected');
+      process.exitCode = 1;
     }
     console.log('='.repeat(60));
 

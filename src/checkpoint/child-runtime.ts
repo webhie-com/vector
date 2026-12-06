@@ -5,7 +5,7 @@ import { routeSpecificityScore, selectNativePaths } from '../core/native-routes'
 import { decodeFallbackParams, resolveFallbackParams } from '../core/request-input';
 import { errorToResponse, resultToResponse } from '../core/route-response';
 import type { RouteDefinition } from '../http';
-import type { VectorRequest } from '../types';
+import type { VectorContext, VectorRequest } from '../types';
 import { buildRouteRegex } from '../utils/path';
 import { parseBody, parseCookies, parseQuery } from '../utils/request-input';
 import { parseUrl } from '../utils/url-parse';
@@ -158,7 +158,7 @@ function stripBodyForHead(response: Response, method: string): Response {
  */
 export function createCheckpointRouteHandler(
   options: CheckpointRouteOptions,
-  handler: (context: any) => unknown
+  handler: (context: VectorContext) => unknown
 ): (request: Request, fallbackParams?: Record<string, string>) => Promise<Response> {
   const routeMatcher = options.path.includes(':') ? buildRouteRegex(options.path) : null;
   return async (request: Request, fallbackParams?: Record<string, string>): Promise<Response> => {
@@ -361,10 +361,14 @@ function parseFrameLength(request: Request): number | null {
 
 function pickForwardedContextKeys(source: Record<string, unknown>): CheckpointForwardedContext {
   const context: CheckpointForwardedContext = {};
-  for (const key of ['metadata', 'authUser', 'validatedInput'] as const) {
-    if (Object.prototype.hasOwnProperty.call(source, key)) {
-      context[key] = source[key] as any;
-    }
+  if (Object.prototype.hasOwnProperty.call(source, 'metadata')) {
+    context.metadata = source.metadata as Record<string, unknown> | undefined;
+  }
+  if (Object.prototype.hasOwnProperty.call(source, 'authUser')) {
+    context.authUser = source.authUser;
+  }
+  if (Object.prototype.hasOwnProperty.call(source, 'validatedInput')) {
+    context.validatedInput = source.validatedInput;
   }
   return context;
 }
@@ -449,7 +453,7 @@ async function splitContextFrame(
     headers.delete('content-length');
   }
 
-  const originalRequest = new Request(request.url, {
+  const originalInit: RequestInit & { duplex: 'half' } = {
     method: request.method,
     headers,
     body: buildLeftoverStream(reader, leftoverParts),
@@ -457,14 +461,15 @@ async function splitContextFrame(
     // router's `req.signal` (a fresh `new Request` would otherwise carry a dead signal).
     signal: request.signal,
     duplex: 'half',
-  } as any);
+  };
+  const originalRequest = new Request(request.url, originalInit as RequestInit);
 
   return { context, request: originalRequest };
 }
 
 interface FrameStreamReader {
   read(): Promise<{ done?: boolean; value?: Uint8Array | undefined }>;
-  cancel(reason?: any): Promise<void>;
+  cancel(reason?: unknown): Promise<void>;
 }
 
 function stripControlHeaders(request: Request): Request {
@@ -488,7 +493,7 @@ function stripControlHeaders(request: Request): Request {
     init.body = request.body;
     init.duplex = 'half';
   }
-  return new Request(request.url, init as any);
+  return new Request(request.url, init as RequestInit);
 }
 
 function buildLeftoverStream(reader: FrameStreamReader, parts: Uint8Array[]): ReadableStream<Uint8Array> {

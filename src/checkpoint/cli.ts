@@ -115,7 +115,7 @@ async function cliPublish(args: string[], log: NonNullable<CheckpointCliDeps['lo
 
     const manifest = await manager.publish({
       version: values.version,
-      routesDir: values.routes!,
+      routesDir: values.routes ?? './routes',
       force: values.force,
       embeddedAssetPaths: values.embed as string[],
       sidecarAssetPaths: values.sidecar as string[],
@@ -127,8 +127,8 @@ async function cliPublish(args: string[], log: NonNullable<CheckpointCliDeps['lo
     log(`  Routes: ${manifest.routes.length}`);
     log(`  Assets: ${manifest.assets.length}`);
     return 0;
-  } catch (err: any) {
-    log(`Failed to publish checkpoint: ${err.message}`, 'error');
+  } catch (err: unknown) {
+    log(`Failed to publish checkpoint: ${err instanceof Error ? err.message : String(err)}`, 'error');
     return 1;
   }
 }
@@ -236,8 +236,8 @@ async function cliActivate(
         'Requests are served by a checkpoint only when they send the x-vector-checkpoint-version header.'
     );
     return 0;
-  } catch (err: any) {
-    log(`Failed to activate checkpoint: ${err.message}`, 'error');
+  } catch (err: unknown) {
+    log(`Failed to activate checkpoint: ${err instanceof Error ? err.message : String(err)}`, 'error');
     return 1;
   }
 }
@@ -285,8 +285,8 @@ async function cliRemove(args: string[], log: NonNullable<CheckpointCliDeps['log
     await manager.remove(version);
     log(`Checkpoint ${version} removed.`);
     return 0;
-  } catch (err: any) {
-    log(`Failed to remove checkpoint: ${err.message}`, 'error');
+  } catch (err: unknown) {
+    log(`Failed to remove checkpoint: ${err instanceof Error ? err.message : String(err)}`, 'error');
     return 1;
   }
 }

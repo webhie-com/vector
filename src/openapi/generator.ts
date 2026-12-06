@@ -174,16 +174,15 @@ function resolveSecurityScheme(kind: AuthKind, authOptions?: OpenAPIAuthOptions)
 }
 
 function isJSONSchemaCapable(schema: unknown): schema is StandardJSONSchemaCapable {
-  const standard = (schema as any)?.['~standard'];
-  const converter = standard?.jsonSchema;
-  return (
-    !!standard &&
-    typeof standard === 'object' &&
-    standard.version === 1 &&
-    !!converter &&
-    typeof converter.input === 'function' &&
-    typeof converter.output === 'function'
-  );
+  if (!schema || (typeof schema !== 'object' && typeof schema !== 'function')) {
+    return false;
+  }
+  const standard = (schema as Record<string, unknown>)['~standard'];
+  if (!isRecord(standard) || standard.version !== 1) {
+    return false;
+  }
+  const converter = standard.jsonSchema;
+  return isRecord(converter) && typeof converter.input === 'function' && typeof converter.output === 'function';
 }
 
 interface RoutePathShape {
@@ -263,9 +262,11 @@ function createPathParameter(name: string, shape: RoutePathShape): Record<string
   return parameter;
 }
 
-function addMissingPathParameters(operation: Record<string, any>, shape: RoutePathShape): void {
+function addMissingPathParameters(operation: OpenAPIOperation, shape: RoutePathShape): void {
   const existingPathNames = new Set(
-    (operation.parameters || []).filter((p: any) => p.in === 'path').map((p: any) => String(p.name))
+    (operation.parameters || [])
+      .filter((p): p is Record<string, unknown> => isRecord(p) && p.in === 'path')
+      .map((p) => String(p.name))
   );
 
   for (const pathName of shape.pathParamNames) {
@@ -276,14 +277,14 @@ function addMissingPathParameters(operation: Record<string, any>, shape: RoutePa
 }
 
 function reconcilePathParameters(
-  operation: Record<string, any>,
+  operation: OpenAPIOperation,
   routePath: string,
   shape: RoutePathShape,
   warnings: string[]
 ): void {
   const templateNames = new Set(shape.pathParamNames);
-  const parameters: any[] = Array.isArray(operation.parameters) ? operation.parameters : [];
-  const kept: any[] = [];
+  const parameters: unknown[] = Array.isArray(operation.parameters) ? operation.parameters : [];
+  const kept: unknown[] = [];
 
   for (const parameter of parameters) {
     if (isRecord(parameter) && parameter.in === 'path' && !templateNames.has(String(parameter.name))) {
@@ -564,13 +565,13 @@ function tryAlternateTargetConversion(
 // standards-compatible validators. If unavailable, callers should fall back to {}.
 function getValidatorSchemaDef(schema: unknown): Record<string, unknown> | null {
   if (!schema || (typeof schema !== 'object' && typeof schema !== 'function')) return null;
-  const value = schema as Record<string, any>;
-  if (isRecord(value._def)) return value._def as Record<string, unknown>;
-  if (isRecord(value._zod) && isRecord((value._zod as Record<string, any>).def)) {
-    return (value._zod as Record<string, any>).def as Record<string, unknown>;
+  const value = schema as Record<string, unknown>;
+  if (isRecord(value._def)) return value._def;
+  if (isRecord(value._zod) && isRecord(value._zod.def)) {
+    return value._zod.def;
   }
   if (value.kind === 'schema' && typeof value.type === 'string') {
-    return value as Record<string, unknown>;
+    return value;
   }
   return null;
 }
@@ -627,35 +628,35 @@ function unwrapOptionalForRequired(schema: unknown): { schema: unknown; optional
 }
 
 function getObjectShape(def: Record<string, unknown>): Record<string, unknown> {
-  const entries = (def as Record<string, any>).entries;
+  const entries = def.entries;
   if (isRecord(entries)) {
-    return entries as Record<string, unknown>;
+    return entries;
   }
 
-  const rawShape = (def as Record<string, any>).shape;
+  const rawShape = def.shape;
   if (typeof rawShape === 'function') {
     try {
       const resolved = rawShape();
-      return isRecord(resolved) ? (resolved as Record<string, unknown>) : {};
+      return isRecord(resolved) ? resolved : {};
     } catch {
       return {};
     }
   }
-  return isRecord(rawShape) ? (rawShape as Record<string, unknown>) : {};
+  return isRecord(rawShape) ? rawShape : {};
 }
 
 function extractEnumValues(def: Record<string, unknown>): unknown[] {
-  const values = (def as Record<string, any>).values;
+  const values = def.values;
   if (Array.isArray(values)) return values;
   if (values && typeof values === 'object') return Object.values(values as Record<string, unknown>);
 
-  const entries = (def as Record<string, any>).entries;
+  const entries = def.entries;
   if (entries && typeof entries === 'object') return Object.values(entries as Record<string, unknown>);
 
-  const enumObject = (def as Record<string, any>).enum;
+  const enumObject = def.enum;
   if (enumObject && typeof enumObject === 'object') return Object.values(enumObject as Record<string, unknown>);
 
-  const options = (def as Record<string, any>).options;
+  const options = def.options;
   if (Array.isArray(options)) {
     return options
       .map((item) => {
@@ -734,7 +735,7 @@ function buildIntrospectedFallbackJSONSchema(schema: unknown, active: Set<object
     }
 
     if (lower.includes('record')) {
-      const valueType = (def as Record<string, any>).valueType ?? (def as Record<string, any>).valueSchema;
+      const valueType = def.valueType ?? def.valueSchema;
       return {
         type: 'object',
         additionalProperties: valueType ? buildIntrospectedFallbackJSONSchema(valueType, active) : true,
@@ -742,9 +743,7 @@ function buildIntrospectedFallbackJSONSchema(schema: unknown, active: Set<object
     }
 
     if (lower.includes('tuple')) {
-      const items = Array.isArray((def as Record<string, any>).items)
-        ? ((def as Record<string, any>).items as unknown[])
-        : [];
+      const items = Array.isArray(def.items) ? def.items : [];
       const prefixItems = items.map((item) => buildIntrospectedFallbackJSONSchema(item, active));
       return {
         type: 'array',
@@ -755,19 +754,16 @@ function buildIntrospectedFallbackJSONSchema(schema: unknown, active: Set<object
     }
 
     if (lower.includes('union')) {
-      const options =
-        ((def as Record<string, any>).options as unknown[]) ??
-        ((def as Record<string, any>).schemas as unknown[]) ??
-        [];
-      if (!Array.isArray(options) || options.length === 0) return {};
+      const options = Array.isArray(def.options) ? def.options : Array.isArray(def.schemas) ? def.schemas : [];
+      if (options.length === 0) return {};
       return {
         anyOf: options.map((option) => buildIntrospectedFallbackJSONSchema(option, active)),
       };
     }
 
     if (lower.includes('intersection')) {
-      const left = (def as Record<string, any>).left;
-      const right = (def as Record<string, any>).right;
+      const left = def.left;
+      const right = def.right;
       if (!left || !right) return {};
       return {
         allOf: [buildIntrospectedFallbackJSONSchema(left, active), buildIntrospectedFallbackJSONSchema(right, active)],
@@ -799,8 +795,8 @@ function buildIntrospectedFallbackJSONSchema(schema: unknown, active: Set<object
     }
 
     if (lower.includes('literal')) {
-      const defValue = (def as Record<string, any>).value;
-      const value = defValue === undefined ? (def as Record<string, any>).literal : defValue;
+      const defValue = def.value;
+      const value = defValue === undefined ? def.literal : defValue;
       if (value === undefined) return {};
       const valueType = value === null ? 'null' : typeof value;
       if (valueType === 'string' || valueType === 'number' || valueType === 'boolean' || valueType === 'null') {
@@ -818,7 +814,7 @@ function buildIntrospectedFallbackJSONSchema(schema: unknown, active: Set<object
     }
 
     if (lower.includes('lazy')) {
-      const getter = (def as Record<string, any>).getter;
+      const getter = def.getter;
       if (typeof getter !== 'function') return {};
       try {
         return buildIntrospectedFallbackJSONSchema(getter(), active);
@@ -970,7 +966,7 @@ function resolveObjectSection(schema: unknown, registry: ComponentRegistry, dept
 }
 
 function addStructuredInputToOperation(
-  operation: Record<string, any>,
+  operation: OpenAPIOperation,
   inputJSONSchema: JsonSchema,
   context: { routePath: string; method: string; registry: ComponentRegistry; warnings: string[] }
 ): void {
@@ -997,7 +993,7 @@ function addStructuredInputToOperation(
     return;
   }
 
-  const parameters: any[] = Array.isArray(operation.parameters) ? operation.parameters : [];
+  const parameters: unknown[] = Array.isArray(operation.parameters) ? operation.parameters : [];
 
   const parameterSections: Array<{
     key: string;
@@ -1041,9 +1037,11 @@ function addStructuredInputToOperation(
   }
 
   if (parameters.length > 0) {
-    const deduped = new Map<string, any>();
+    const deduped = new Map<string, unknown>();
     for (const parameter of parameters) {
-      deduped.set(`${parameter.in}:${parameter.name}`, parameter);
+      if (isRecord(parameter)) {
+        deduped.set(`${String(parameter.in)}:${String(parameter.name)}`, parameter);
+      }
     }
     operation.parameters = [...deduped.values()];
   }
@@ -1075,7 +1073,7 @@ function addStructuredInputToOperation(
 }
 
 function addOutputSchemasToOperation(
-  operation: Record<string, any>,
+  operation: OpenAPIOperation,
   routePath: string,
   operationId: string,
   routeSchema: RouteSchemaDefinition,
@@ -1093,7 +1091,7 @@ function addOutputSchemasToOperation(
     return;
   }
 
-  const responses: Record<string, any> = {};
+  const responses: Record<string, Record<string, unknown>> = {};
 
   // Single output schema shorthand: schema.output = SomeSchema (defaults to 200)
   if ((typeof output === 'object' || typeof output === 'function') && output !== null && '~standard' in output) {
@@ -1277,10 +1275,12 @@ export function generateOpenAPIDocument<TTypes extends VectorTypes>(
       responseMediaType
     );
     if (!operation.summary || !operation.description) {
-      const responseEntries = Object.values(operation.responses || {}) as any[];
+      const responseEntries = Object.values(operation.responses || {});
       for (const response of responseEntries) {
-        const responseSchema = response?.content?.[responseMediaType]?.schema;
-        if (!responseSchema || typeof responseSchema !== 'object') continue;
+        if (!isRecord(response) || !isRecord(response.content)) continue;
+        const mediaEntry = response.content[responseMediaType];
+        const responseSchema = isRecord(mediaEntry) ? mediaEntry.schema : undefined;
+        if (!isRecord(responseSchema)) continue;
         if (!operation.summary && typeof responseSchema.title === 'string' && responseSchema.title.trim()) {
           operation.summary = responseSchema.title.trim();
         }

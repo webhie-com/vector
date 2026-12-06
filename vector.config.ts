@@ -2,7 +2,7 @@ import type { VectorConfigSchema } from './src/types';
 
 // Vector Framework Configuration
 // This file replaces all programmatic API calls
-const development = process.env.NODE_ENV !== 'production';
+const development = process.env.NODE_ENV === 'development';
 
 const config: VectorConfigSchema = {
   // Server configuration
@@ -58,10 +58,12 @@ const config: VectorConfigSchema = {
   //   cacheKeyOverride: true,
   // },
 
-  // Optional: Custom TypeScript types
+  // Optional: Custom TypeScript types (`VectorTypes`: auth, state, metadata, cache)
   // types: {
   //   auth: MyCustomAuthUser,
-  //   context: MyCustomContext,
+  //   state: MyRequestState,
+  //   metadata: MyRouteMetadata,
+  //   cache: MyCacheValue,
   // }
 };
 

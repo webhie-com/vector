@@ -20,10 +20,15 @@ interface StandardValidationFailure {
 export type StandardValidationResult = StandardValidationSuccess | StandardValidationFailure;
 
 export function isStandardRouteSchema(schema: unknown): schema is StandardRouteSchema {
-  const standard = (schema as any)?.['~standard'];
-  return (
-    !!standard && typeof standard === 'object' && typeof standard.validate === 'function' && standard.version === 1
-  );
+  if (!schema || (typeof schema !== 'object' && typeof schema !== 'function')) {
+    return false;
+  }
+  const standard = (schema as Record<string, unknown>)['~standard'];
+  if (!standard || typeof standard !== 'object') {
+    return false;
+  }
+  const candidate = standard as Record<string, unknown>;
+  return typeof candidate.validate === 'function' && candidate.version === 1;
 }
 
 export async function runStandardValidation(
@@ -53,12 +58,18 @@ export function extractThrownIssues(error: unknown): readonly unknown[] | null {
     return error;
   }
 
-  if (error && typeof error === 'object' && Array.isArray((error as any).issues)) {
-    return (error as any).issues;
-  }
+  if (error && typeof error === 'object') {
+    const record = error as { issues?: unknown; cause?: unknown };
+    if (Array.isArray(record.issues)) {
+      return record.issues;
+    }
 
-  if (error && typeof error === 'object' && (error as any).cause && Array.isArray((error as any).cause.issues)) {
-    return (error as any).cause.issues;
+    if (record.cause && typeof record.cause === 'object') {
+      const causeIssues = (record.cause as { issues?: unknown }).issues;
+      if (Array.isArray(causeIssues)) {
+        return causeIssues;
+      }
+    }
   }
 
   return null;
@@ -71,10 +82,10 @@ function normalizePath(path: unknown): Array<string | number> {
 
   for (let i = 0; i < path.length; i++) {
     const segment = path[i];
-    let value = segment;
+    let value: unknown = segment;
 
-    if (segment && typeof segment === 'object' && 'key' in (segment as any)) {
-      value = (segment as any).key;
+    if (segment && typeof segment === 'object' && 'key' in segment) {
+      value = (segment as { key?: unknown }).key;
     }
 
     if (typeof value === 'string' || typeof value === 'number') {
@@ -97,7 +108,7 @@ export function normalizeValidationIssues(
 
   for (let i = 0; i < issues.length; i++) {
     const issue = issues[i];
-    const maybeIssue = issue as any;
+    const maybeIssue = issue && typeof issue === 'object' ? (issue as Record<string, unknown>) : undefined;
     const normalizedIssue: NormalizedValidationIssue = {
       message:
         typeof maybeIssue?.message === 'string' && maybeIssue.message.length > 0 ? maybeIssue.message : 'Invalid value',

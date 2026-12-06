@@ -1,7 +1,7 @@
 import { existsSync, readFileSync, watch } from 'node:fs';
 import { isAbsolute, join, resolve } from 'node:path';
 import { startVector as defaultStartVector } from '../start-vector';
-import type { StartedVectorApp } from '../types';
+import type { StartedVectorApp, VectorConfig } from '../types';
 import { CHILD_ENV_FLAG, runDevSupervisor as defaultRunDevSupervisor, type SupervisorChild } from './dev-supervisor';
 import { installGracefulShutdownHandlers } from './graceful-shutdown';
 import { parseCliArgs, resolveCors, resolveHost, resolvePort, resolveRoutesDir } from './option-resolution';
@@ -379,18 +379,24 @@ export async function main(argv: string[], deps: CliDeps = {}): Promise<number> 
       return 0;
     }
 
-    let app: StartedVectorApp<any> | null = null;
+    interface StartedServerHandle {
+      server: StartedVectorApp['server'];
+      app: StartedVectorApp;
+      config: VectorConfig;
+    }
+
+    let app: StartedVectorApp | null = null;
     let shutdownRequested = false;
     let appShutdownPromise: Promise<void> | null = null;
 
-    const shutdownAppOnce = (target: StartedVectorApp<any>): Promise<void> => {
+    const shutdownAppOnce = (target: StartedVectorApp): Promise<void> => {
       if (!appShutdownPromise) {
         appShutdownPromise = Promise.resolve().then(() => target.shutdown());
       }
       return appShutdownPromise;
     };
 
-    let serverStartPromise: Promise<{ server: any; app: StartedVectorApp<any>; config: any }> | null = null;
+    let serverStartPromise: Promise<StartedServerHandle> | null = null;
 
     // Register graceful shutdown BEFORE `startVector()` so SIGINT/SIGTERM arriving
     // during startup triggers clean teardown once started rather than leaking resources.
@@ -406,7 +412,7 @@ export async function main(argv: string[], deps: CliDeps = {}): Promise<number> 
             return;
           }
           if (serverStartPromise) {
-            let started: { app: StartedVectorApp<any> };
+            let started: StartedServerHandle;
             try {
               started = await serverStartPromise;
             } catch {
@@ -419,11 +425,11 @@ export async function main(argv: string[], deps: CliDeps = {}): Promise<number> 
       }),
     });
 
-    serverStartPromise = (async (): Promise<{ server: any; app: StartedVectorApp<any>; config: any }> => {
+    const startServerTask: Promise<StartedServerHandle> = (async (): Promise<StartedServerHandle> => {
       const started = await startVector({
         configPath: explicitConfigPath,
         mutateConfig: (loadedConfig) => {
-          const config = { ...loadedConfig } as Record<string, any>;
+          const config: VectorConfig = { ...loadedConfig };
           config.port = resolvePort(config.port, explicit.has('port'), values.port);
           config.hostname = resolveHost(config.hostname, explicit.has('host'), values.host);
           config.routesDir = resolveRoutesDir(config.routesDir, explicit.has('routes'), values.routes);
@@ -437,7 +443,7 @@ export async function main(argv: string[], deps: CliDeps = {}): Promise<number> 
       });
 
       const startedServer = started.server;
-      const config = started.config as Record<string, any>;
+      const config = started.config;
 
       // Verify the server is actually running
       if (!startedServer || !startedServer.port) {
@@ -453,11 +459,12 @@ export async function main(argv: string[], deps: CliDeps = {}): Promise<number> 
 
       return { server: startedServer, app: started, config };
     })();
+    serverStartPromise = startServerTask;
 
     try {
       // `app` is assigned ONLY from the resolved race result; a start that
       // finishes after the timeout is torn down by `startWithTimeout`.
-      const result = await startWithTimeout(() => serverStartPromise!, startupTimeoutMs, {
+      const result = await startWithTimeout(() => startServerTask, startupTimeoutMs, {
         onLateStart: (late) => shutdownAppOnce(late.app),
       });
       app = result.app;
@@ -465,7 +472,7 @@ export async function main(argv: string[], deps: CliDeps = {}): Promise<number> 
       if (shutdownRequested) {
         await shutdownAppOnce(result.app);
       }
-    } catch (error: any) {
+    } catch (error: unknown) {
       if (shutdownRequested) {
         if (deps.startVector) {
           // Let the signal handler finish its rejection path and clean up listeners in unit tests.
@@ -481,10 +488,11 @@ export async function main(argv: string[], deps: CliDeps = {}): Promise<number> 
 
       const red = '\x1b[31m';
       const reset = '\x1b[0m';
+      const message = error instanceof Error ? error.message : String(error);
 
-      log(`\n${red}Error: ${error.message || error}${reset}\n`, 'error');
+      log(`\n${red}Error: ${message || String(error)}${reset}\n`, 'error');
 
-      if (error.stack && process.env.NODE_ENV === 'development') {
+      if (error instanceof Error && error.stack && process.env.NODE_ENV === 'development') {
         log(error.stack, 'error');
       }
 

@@ -57,7 +57,7 @@ function normalizePort(port: number | string | undefined): number {
  * and `applyCors` stay as instance members (one-line delegations) for tests.
  */
 export class VectorServer<TTypes extends VectorTypes = DefaultVectorTypes> {
-  private server: Server<any> | null = null;
+  private server: Server<undefined> | null = null;
   private router: VectorRouter<TTypes>;
   private config: VectorConfig<TTypes>;
   private openapiConfig: NormalizedOpenAPIConfig;
@@ -142,7 +142,7 @@ export class VectorServer<TTypes extends VectorTypes = DefaultVectorTypes> {
     this.openapi.validateReservedOpenAPIPaths();
   }
 
-  async start(): Promise<Server<any>> {
+  async start(): Promise<Server<undefined>> {
     const port = normalizePort(this.config.port);
     const hostname = this.config.hostname || 'localhost';
 
@@ -291,7 +291,7 @@ export class VectorServer<TTypes extends VectorTypes = DefaultVectorTypes> {
     return undefined;
   }
 
-  getServer(): Server<any> | null {
+  getServer(): Server<undefined> | null {
     return this.server;
   }
 

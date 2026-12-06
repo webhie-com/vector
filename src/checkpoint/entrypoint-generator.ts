@@ -25,14 +25,14 @@ function compareCodePoints(a: string, b: string): number {
  * as the VEC-4 decompress worker), so `Bun.build` inlines it into `checkpoint.js`.
  */
 function resolveChildRuntimePath(): string {
-  const candidates = ['./child-runtime.ts', './checkpoint-child-runtime.js'];
+  const candidates = ['./child-runtime.ts', './checkpoint-child-runtime.js'] as const;
   for (const candidate of candidates) {
     const resolved = fileURLToPath(new URL(candidate, import.meta.url));
     if (existsSync(resolved)) {
       return resolved;
     }
   }
-  return fileURLToPath(new URL(candidates[0]!, import.meta.url));
+  return fileURLToPath(new URL(candidates[0], import.meta.url));
 }
 
 export class CheckpointEntrypointGenerator {

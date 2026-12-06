@@ -1,12 +1,41 @@
 import { z } from 'zod';
 import { depRoute, route } from '../../src/index';
 
+const queryBoolean = z.preprocess(
+  (value) => (value === 'true' || value === '1' ? true : value === 'false' || value === '0' ? false : value),
+  z.boolean()
+);
+
+const CATALOG_EVENTS = [
+  {
+    id: 'evt_jazz_night',
+    name: 'Rooftop Jazz Night',
+    venue: 'Skyline Club',
+    priceCents: 4500,
+    soldOut: false,
+  },
+  {
+    id: 'evt_food_fest',
+    name: 'Street Food Festival',
+    venue: 'Market Square',
+    priceCents: 2500,
+    soldOut: false,
+  },
+  {
+    id: 'evt_midnight_synth',
+    name: 'Midnight Synth Showcase',
+    venue: 'Echo Hall',
+    priceCents: 6000,
+    soldOut: true,
+  },
+];
+
 const eventListSchema = {
   input: z.object({
     query: z.object({
       city: z.string().min(2),
       page: z.coerce.number().int().min(1).default(1),
-      includeSoldOut: z.coerce.boolean().default(false),
+      includeSoldOut: queryBoolean.default(false),
     }),
   }),
   output: z.object({
@@ -29,27 +58,13 @@ export const listEvents = route(
   { method: 'GET', path: '/events', expose: true, schema: eventListSchema },
   async (ctx) => {
     const query = ctx.validatedInput.query;
+    const events = query.includeSoldOut ? CATALOG_EVENTS : CATALOG_EVENTS.filter((event) => !event.soldOut);
 
     return {
       city: query.city,
       page: query.page,
       includeSoldOut: query.includeSoldOut,
-      events: [
-        {
-          id: 'evt_jazz_night',
-          name: 'Rooftop Jazz Night',
-          venue: 'Skyline Club',
-          priceCents: 4500,
-          soldOut: false,
-        },
-        {
-          id: 'evt_food_fest',
-          name: 'Street Food Festival',
-          venue: 'Market Square',
-          priceCents: 2500,
-          soldOut: false,
-        },
-      ],
+      events,
     };
   }
 );

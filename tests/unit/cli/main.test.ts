@@ -25,7 +25,7 @@ function makeDeps(overrides: Partial<CliDeps> & { loadedConfig?: Record<string, 
       throw new Error('exit must not be called when main() returns a code');
     },
     startVector: (async (options: StartVectorOptions = {}) => {
-      const loaded = { port: 3000, hostname: '127.0.0.1', routesDir: './routes', ...(overrides.loadedConfig ?? {}) };
+      const loaded = { port: 3000, hostname: '127.0.0.1', routesDir: './routes', ...overrides.loadedConfig };
       const mutatedConfig = (await options.mutateConfig?.(loaded, { configSource: 'default' })) as Record<
         string,
         unknown

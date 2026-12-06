@@ -33,7 +33,7 @@ interface LoadedRouteDefinition<TTypes extends VectorTypes = DefaultVectorTypes>
 
 // Internal-only class - not exposed to users
 export class Vector<TTypes extends VectorTypes = DefaultVectorTypes> {
-  private static instance: Vector<any> | null;
+  private static instance: Vector<VectorTypes> | null;
   private router: VectorRouter<TTypes>;
   private server: VectorServer<TTypes> | null = null;
   private middlewareManager: MiddlewareManager<TTypes>;
@@ -56,9 +56,9 @@ export class Vector<TTypes extends VectorTypes = DefaultVectorTypes> {
   // Internal use only - not exposed to users
   static getInstance<T extends VectorTypes = DefaultVectorTypes>(): Vector<T> {
     if (!Vector.instance) {
-      Vector.instance = new Vector<T>();
+      Vector.instance = new Vector<T>() as unknown as Vector<VectorTypes>;
     }
-    return Vector.instance as Vector<T>;
+    return Vector.instance as unknown as Vector<T>;
   }
 
   // Internal method to set protected handler
@@ -99,7 +99,7 @@ export class Vector<TTypes extends VectorTypes = DefaultVectorTypes> {
   }
 
   // Internal method to start server - only called by CLI
-  async startServer(config?: VectorConfig<TTypes>): Promise<Server<any>> {
+  async startServer(config?: VectorConfig<TTypes>): Promise<Server<undefined>> {
     if (this.server) {
       const previousServer = this.server;
       this.server = null;

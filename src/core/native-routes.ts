@@ -105,8 +105,11 @@ function overlaps(a: Segment[], b: Segment[]): boolean {
     return false;
   }
   for (let i = 0; i < a.length; i++) {
-    const x = a[i]!;
-    const y = b[i]!;
+    const x = a[i];
+    const y = b[i];
+    if (!x || !y) {
+      continue;
+    }
     if (!x.param && !y.param && x.value !== y.value) {
       return false;
     }
@@ -118,8 +121,11 @@ function overlaps(a: Segment[], b: Segment[]): boolean {
 function dominates(a: Segment[], b: Segment[]): boolean {
   let strictlyMoreSpecific = false;
   for (let i = 0; i < a.length; i++) {
-    const x = a[i]!;
-    const y = b[i]!;
+    const x = a[i];
+    const y = b[i];
+    if (!x || !y) {
+      continue;
+    }
     if (x.param && !y.param) {
       return false;
     }
@@ -137,8 +143,11 @@ function dominates(a: Segment[], b: Segment[]): boolean {
  */
 function mayOverlapJsOnly(jsOnly: Segment[], native: Segment[]): boolean {
   for (let i = 0; i < jsOnly.length && i < native.length; i++) {
-    const segment = jsOnly[i]!;
-    const nativeSegment = native[i]!;
+    const segment = jsOnly[i];
+    const nativeSegment = native[i];
+    if (!segment || !nativeSegment) {
+      continue;
+    }
     const plain = PARAM_SEGMENT.test(segment.value) || STATIC_SEGMENT.test(segment.value);
     if (!plain) {
       return true;
@@ -173,21 +182,34 @@ export function selectNativePaths(paths: readonly string[], forcedJsOnlyPaths: r
 
   const parent = native.map((_, index) => index);
   const find = (index: number): number => {
-    while (parent[index] !== index) {
-      parent[index] = parent[parent[index]!]!;
-      index = parent[index]!;
+    let current = index;
+    let next = parent[current];
+    while (next !== undefined && next !== current) {
+      const grandParent = parent[next];
+      if (grandParent !== undefined) {
+        parent[current] = grandParent;
+        current = grandParent;
+      } else {
+        current = next;
+      }
+      next = parent[current];
     }
-    return index;
+    return current;
   };
 
   const seeds: number[] = [];
   for (let i = 0; i < native.length; i++) {
+    const segI = segments[i];
+    if (!segI) {
+      continue;
+    }
     for (let j = i + 1; j < native.length; j++) {
-      if (!overlaps(segments[i]!, segments[j]!)) {
+      const segJ = segments[j];
+      if (!segJ || !overlaps(segI, segJ)) {
         continue;
       }
       parent[find(i)] = find(j);
-      if (!dominates(segments[i]!, segments[j]!) && !dominates(segments[j]!, segments[i]!)) {
+      if (!dominates(segI, segJ) && !dominates(segJ, segI)) {
         seeds.push(i);
       }
     }
@@ -198,11 +220,18 @@ export function selectNativePaths(paths: readonly string[], forcedJsOnlyPaths: r
     const jsScore = routeSpecificityScore(path);
     const plainSyntax = isNativeCompatiblePath(path);
     for (let i = 0; i < native.length; i++) {
-      // A JS-only route that ranks below a native route can never take a URL from it.
-      if (jsScore < scores[i]!) {
+      const nativeScore = scores[i];
+      const nativeSegments = segments[i];
+      if (nativeScore === undefined || !nativeSegments) {
         continue;
       }
-      const canOverlap = plainSyntax ? overlaps(jsSegments, segments[i]!) : mayOverlapJsOnly(jsSegments, segments[i]!);
+      // A JS-only route that ranks below a native route can never take a URL from it.
+      if (jsScore < nativeScore) {
+        continue;
+      }
+      const canOverlap = plainSyntax
+        ? overlaps(jsSegments, nativeSegments)
+        : mayOverlapJsOnly(jsSegments, nativeSegments);
       if (canOverlap) {
         seeds.push(i);
       }
@@ -212,8 +241,9 @@ export function selectNativePaths(paths: readonly string[], forcedJsOnlyPaths: r
   const excludedRoots = new Set(seeds.map(find));
   const selected = new Set<string>();
   for (let i = 0; i < native.length; i++) {
-    if (!excludedRoots.has(find(i))) {
-      selected.add(native[i]!);
+    const nativePath = native[i];
+    if (nativePath !== undefined && !excludedRoots.has(find(i))) {
+      selected.add(nativePath);
     }
   }
   return selected;

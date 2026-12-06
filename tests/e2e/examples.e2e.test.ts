@@ -74,11 +74,21 @@ describe('E2E bundled examples (vector.config.ts + examples/routes)', () => {
     app = null;
   });
 
-  it('GET /events returns a list body matching its output schema (not deprecated)', async () => {
+  it('GET /events returns a list body matching its output schema and includes sold-out events when requested', async () => {
     const response = await client.get('/events?city=Chicago&page=2&includeSoldOut=true');
     expect(response.status).toBe(200);
     expect(response.data).toMatchObject({ city: 'Chicago', page: 2, includeSoldOut: true });
     expect(response.data.events[0]).toMatchObject({ id: 'evt_jazz_night', priceCents: 4500, soldOut: false });
+    expect(response.data.events.some((event: { soldOut: boolean }) => event.soldOut)).toBe(true);
+    await validateAgainstOutput(eventsRoutes.listEvents, response.status, response.data);
+  });
+
+  it('GET /events parses includeSoldOut=false as boolean false and filters out sold-out events', async () => {
+    const response = await client.get('/events?city=Chicago&includeSoldOut=false');
+    expect(response.status).toBe(200);
+    expect(response.data).toMatchObject({ city: 'Chicago', page: 1, includeSoldOut: false });
+    expect(response.data.events.length).toBeGreaterThan(0);
+    expect(response.data.events.every((event: { soldOut: boolean }) => !event.soldOut)).toBe(true);
     await validateAgainstOutput(eventsRoutes.listEvents, response.status, response.data);
   });
 
@@ -112,18 +122,45 @@ describe('E2E bundled examples (vector.config.ts + examples/routes)', () => {
   it('POST /commerce/checkout/:tenantId applies zod defaults and answers 201 per the output map', async () => {
     const response = await client.post('/commerce/checkout/tenant_eu', checkoutBody);
     expect(response.status).toBe(201);
+    expect(response.data.dryRun).toBe(false);
     expect(response.data.customer).toMatchObject({ email: 'shopper@example.com', marketingOptIn: false });
     expect(response.data.totalCents).toBe(response.data.subtotalCents + response.data.serviceFeeCents);
     await validateAgainstOutput(commerceRoutes.createFestivalCheckoutSession, response.status, response.data);
   });
 
-  it('POST /commerce/checkout/:tenantId simulates domain errors as 409, never as 200', async () => {
+  it('POST /commerce/checkout/:tenantId distinguishes dryRun=false from dryRun=true', async () => {
+    const liveResponse = await client.post('/commerce/checkout/tenant_eu?dryRun=false', checkoutBody);
+    expect(liveResponse.status).toBe(201);
+    expect(liveResponse.data.dryRun).toBe(false);
+    expect(liveResponse.data.checkoutId).not.toBe('chk_dry_run');
+    expect(liveResponse.data.paymentIntentId).not.toBe('pi_dry_run');
+    await validateAgainstOutput(commerceRoutes.createFestivalCheckoutSession, liveResponse.status, liveResponse.data);
+
+    const dryRunResponse = await client.post('/commerce/checkout/tenant_eu?dryRun=true', checkoutBody);
+    expect(dryRunResponse.status).toBe(201);
+    expect(dryRunResponse.data.dryRun).toBe(true);
+    expect(dryRunResponse.data.checkoutId).toBe('chk_dry_run');
+    expect(dryRunResponse.data.paymentIntentId).toBe('pi_dry_run');
+    await validateAgainstOutput(
+      commerceRoutes.createFestivalCheckoutSession,
+      dryRunResponse.status,
+      dryRunResponse.data
+    );
+  });
+
+  it('POST /commerce/checkout/:tenantId simulates domain errors as 409 matching its declared 409 schema', async () => {
     const response = await client.post('/commerce/checkout/tenant_eu', {
       ...checkoutBody,
       items: [{ seatId: 'SOLD-OUT', tier: 'standard', quantity: 1, unitPriceCents: 1000 }],
     });
     expect(response.status).toBe(409);
-    expect(response.data).toMatchObject({ error: true, statusCode: 409 });
+    expect(response.data).toMatchObject({
+      error: true,
+      statusCode: 409,
+      unavailableSeatIds: ['SOLD-OUT'],
+      retryable: true,
+    });
+    await validateAgainstOutput(commerceRoutes.createFestivalCheckoutSession, response.status, response.data);
   });
 
   it('does not reflect an arbitrary Origin with Access-Control-Allow-Credentials', async () => {

@@ -20,7 +20,7 @@ export class AuthManager<TTypes extends VectorTypes = DefaultVectorTypes> {
     if (!this.protectedHandler) {
       throw new Error('Protected handler not configured. Set the "auth" option in vector.config.ts.');
     }
-    if (!context || typeof context !== 'object' || !(context as any).request) {
+    if (!context || typeof context !== 'object' || !(context as { request?: unknown }).request) {
       throw new Error('Authentication context is invalid: missing request');
     }
 

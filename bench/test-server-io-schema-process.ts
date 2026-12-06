@@ -20,13 +20,28 @@ function sleep(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+const SEEDED_ORDER_COUNT = 500;
+const MAX_ORDERS = 1000;
+const MAX_DYNAMIC_ORDERS = MAX_ORDERS - SEEDED_ORDER_COUNT;
 const orders = new Map<number, OrderRecord>();
+const dynamicOrderRing: Array<number | undefined> = Array.from({ length: MAX_DYNAMIC_ORDERS });
+let dynamicOrderCursor = 0;
 let lastOrderId = 0;
+
+function storeOrder(record: OrderRecord): void {
+  const evictedId = dynamicOrderRing[dynamicOrderCursor];
+  if (evictedId !== undefined) {
+    orders.delete(evictedId);
+  }
+  dynamicOrderRing[dynamicOrderCursor] = record.id;
+  dynamicOrderCursor = (dynamicOrderCursor + 1) % MAX_DYNAMIC_ORDERS;
+  orders.set(record.id, record);
+}
 
 function seedOrders(): void {
   if (orders.size > 0) return;
 
-  for (let i = 0; i < 500; i++) {
+  for (let i = 0; i < SEEDED_ORDER_COUNT; i++) {
     const id = ++lastOrderId;
     orders.set(id, {
       id,
@@ -110,7 +125,7 @@ async function serve(config: VectorConfig): Promise<{ stop: () => void }> {
         priority: Boolean(body.priority),
         createdAt: new Date().toISOString(),
       };
-      orders.set(id, record);
+      storeOrder(record);
 
       await sleep(2 + Math.floor(Math.random() * 3));
 
