@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'bun:test';
 import type { RegisteredRouteDefinition } from '../../../src/core/router';
 import { generateOpenAPIDocument } from '../../../src/openapi/generator';
-import { assertOpenAPISemantics } from '../../helpers/openapi-assert';
+import { assertOpenAPISemantics, assertValidOpenAPIDocument } from '../../helpers/openapi-assert';
 
 function schemaWithJson(input: Record<string, unknown>, output?: Record<string, unknown>) {
   return {
@@ -160,5 +160,62 @@ describe('OpenAPI generator', () => {
 
     const other = generateOpenAPIDocument(routes, { target: 'draft-2020-12' });
     expect(other.document.jsonSchemaDialect).toBeUndefined();
+  });
+
+  it('uses route.options.responseContentType (stripped of parameters) for response content media types', async () => {
+    const textSchema = schemaWithJson(
+      { type: 'string' },
+      { type: 'string', title: 'Plain Greeting', description: 'Returns greeting text.' }
+    );
+    const problemSchema = schemaWithJson(
+      { type: 'object' },
+      { type: 'object', properties: { detail: { type: 'string' } } }
+    );
+
+    const routes: RegisteredRouteDefinition[] = [
+      {
+        method: 'GET',
+        path: '/text-shorthand',
+        options: {
+          method: 'GET',
+          path: '/text-shorthand',
+          expose: true,
+          responseContentType: 'text/plain; charset=utf-8',
+          schema: {
+            output: textSchema as any,
+          },
+        },
+      },
+      {
+        method: 'GET',
+        path: '/problem-status',
+        options: {
+          method: 'GET',
+          path: '/problem-status',
+          expose: true,
+          responseContentType: 'application/problem+json; charset=utf-8',
+          schema: {
+            output: {
+              200: problemSchema as any,
+            },
+          },
+        },
+      },
+    ];
+
+    const result = generateOpenAPIDocument(routes, { target: 'openapi-3.0' });
+    await assertValidOpenAPIDocument(result.document);
+    assertOpenAPISemantics(result.document);
+
+    const paths = result.document.paths as Record<string, any>;
+    const textOp = paths['/text-shorthand'].get;
+    expect(textOp.responses['200'].content['text/plain'].schema.type).toBe('string');
+    expect(textOp.responses['200'].content['application/json']).toBeUndefined();
+    expect(textOp.summary).toBe('Plain Greeting');
+    expect(textOp.description).toBe('Returns greeting text.');
+
+    const problemOp = paths['/problem-status'].get;
+    expect(problemOp.responses['200'].content['application/problem+json'].schema.type).toBe('object');
+    expect(problemOp.responses['200'].content['application/json']).toBeUndefined();
   });
 });

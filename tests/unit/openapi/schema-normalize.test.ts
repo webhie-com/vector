@@ -1,4 +1,7 @@
 import { describe, expect, it } from 'bun:test';
+import { type as arktype } from 'arktype';
+import type { RegisteredRouteDefinition } from '../../../src/core/router';
+import { generateOpenAPIDocument } from '../../../src/openapi/generator';
 import {
   type ComponentRegistry,
   createComponentRegistry,
@@ -6,6 +9,7 @@ import {
   normalizeConvertedSchema,
   sanitizeComponentName,
 } from '../../../src/openapi/schema-normalize';
+import { assertOpenAPISemantics, assertValidOpenAPIDocument } from '../../helpers/openapi-assert';
 
 function normalize(
   schema: Record<string, unknown>,
@@ -318,5 +322,530 @@ describe('normalizeConvertedSchema: openapi-3.0 down-level integration', () => {
     expect(warnings.length).toBe(1);
     expect(warnings[0]).toContain('post_thing_input');
     expect(warnings[0]).toContain('dropped JSON Schema keywords unsupported by OpenAPI 3.0');
+  });
+
+  it('does not transform map container keys or literal JSON value keywords during downlevelTo30', async () => {
+    const dropped = { current: false };
+    const schema = downlevelTo30(
+      {
+        type: 'object',
+        properties: {
+          const: { type: 'string' },
+          if: { type: 'boolean' },
+          ['then']: { type: 'string' },
+          else: { type: 'string' },
+          $comment: { type: 'string' },
+          examples: { type: 'array', items: { const: 'x' } },
+          exclusiveMinimum: { type: 'number' },
+          prefixItems: { type: 'string' },
+          contains: { type: 'number' },
+        },
+        default: {
+          const: 'keep-me',
+          if: true,
+          $comment: 'keep-comment',
+          type: ['string', 'null'],
+          examples: ['first', 'second'],
+          exclusiveMinimum: 5,
+        },
+        example: {
+          const: 'keep-example',
+          if: false,
+          exclusiveMaximum: 9,
+        },
+        enum: [{ const: 'enum-val', if: true }],
+      },
+      dropped
+    ) as Record<string, any>;
+
+    expect(dropped.current).toBe(false);
+    expect(schema.properties.const).toEqual({ type: 'string' });
+    expect(schema.properties.if).toEqual({ type: 'boolean' });
+    expect(schema.properties.then).toEqual({ type: 'string' });
+    expect(schema.properties.else).toEqual({ type: 'string' });
+    expect(schema.properties.$comment).toEqual({ type: 'string' });
+    expect(schema.properties.examples).toEqual({ type: 'array', items: { enum: ['x'] } });
+    expect(schema.properties.exclusiveMinimum).toEqual({ type: 'number' });
+    expect(schema.properties.prefixItems).toEqual({ type: 'string' });
+    expect(schema.properties.contains).toEqual({ type: 'number' });
+    expect(schema.properties.enum).toBeUndefined();
+    expect(schema.default).toEqual({
+      const: 'keep-me',
+      if: true,
+      $comment: 'keep-comment',
+      type: ['string', 'null'],
+      examples: ['first', 'second'],
+      exclusiveMinimum: 5,
+    });
+    expect(schema.example).toEqual({
+      const: 'keep-example',
+      if: false,
+      exclusiveMaximum: 9,
+    });
+    expect(schema.enum).toEqual([{ const: 'enum-val', if: true }]);
+
+    // Also verify examples -> example preserves literal object values untouched, and patternProperties/$defs/definitions act as map containers.
+    const mapDropped = { current: false };
+    const withMaps = downlevelTo30(
+      {
+        type: 'object',
+        examples: [{ const: 'sample', if: true }],
+        patternProperties: { const: { const: 'v' }, if: { type: ['string', 'null'] } },
+        $defs: { const: { type: 'string' } },
+        definitions: { examples: { const: 42 } },
+      },
+      mapDropped
+    ) as Record<string, any>;
+
+    expect(mapDropped.current).toBe(false);
+    expect(withMaps.example).toEqual({ const: 'sample', if: true });
+    expect(withMaps.examples).toBeUndefined();
+    expect(withMaps.patternProperties.const).toEqual({ enum: ['v'] });
+    expect(withMaps.patternProperties.if).toEqual({ type: 'string', nullable: true });
+    expect(withMaps.$defs.const).toEqual({ type: 'string' });
+    expect(withMaps.definitions.examples).toEqual({ enum: [42] });
+
+    // Validate resulting schema inside a real OAS 3.0.3 document.
+    await assertValidOpenAPIDocument({
+      openapi: '3.0.3',
+      info: { title: 'Test', version: '1.0.0' },
+      paths: {
+        '/props': {
+          get: {
+            responses: {
+              '200': {
+                description: 'OK',
+                content: { 'application/json': { schema } },
+              },
+            },
+          },
+        },
+      },
+    });
+  });
+
+  it('downlevels lifted nullable anyOf/oneOf branches so const, type[], prefixItems, and dropped keywords never leak', async () => {
+    const dropped = { current: false };
+    const constNullable = downlevelTo30({ anyOf: [{ const: 'active' }, { type: 'null' }] }, dropped);
+    expect(constNullable).toEqual({ enum: ['active'], nullable: true });
+
+    const multiTypeNullable = downlevelTo30({ oneOf: [{ type: ['string', 'number'] }, { type: 'null' }] }, dropped);
+    expect(multiTypeNullable).toEqual({
+      anyOf: [{ type: 'string' }, { type: 'number' }],
+      nullable: true,
+    });
+
+    const tupleNullable = downlevelTo30(
+      {
+        anyOf: [
+          {
+            type: 'array',
+            prefixItems: [{ type: 'string' }],
+            $comment: 'drop-me',
+            examples: [['a']],
+          },
+          { type: 'null' },
+        ],
+      },
+      dropped
+    );
+    expect(tupleNullable).toEqual({
+      type: 'array',
+      items: { type: 'string' },
+      minItems: 1,
+      maxItems: 1,
+      example: ['a'],
+      nullable: true,
+    });
+    expect(dropped.current).toBe(true);
+
+    // End-to-end ArkType nullable literal validates cleanly as OpenAPI 3.0.3.
+    const arkSchema = arktype({ status: '"active" | null' });
+    const routes: RegisteredRouteDefinition[] = [
+      {
+        method: 'GET',
+        path: '/ark-nullable-const',
+        options: {
+          method: 'GET',
+          path: '/ark-nullable-const',
+          expose: true,
+          schema: { output: { 200: arkSchema as any } },
+        },
+      },
+    ];
+    const generated = generateOpenAPIDocument(routes, { target: 'openapi-3.0' });
+    await assertValidOpenAPIDocument(generated.document);
+    assertOpenAPISemantics(generated.document);
+    const statusProp = (generated.document.paths as any)['/ark-nullable-const'].get.responses['200'].content[
+      'application/json'
+    ].schema.properties.status;
+    expect(statusProp).toEqual({ enum: ['active'], nullable: true });
+  });
+
+  it('downlevels Draft-07 tuple items arrays, additionalItems, and empty prefixItems/items cleanly for OAS 3.0.3', async () => {
+    const closedHetero = downlevelTo30({
+      type: 'array',
+      items: [{ type: 'string' }, { type: 'number' }],
+      additionalItems: false,
+    }) as Record<string, unknown>;
+    expect(closedHetero).toEqual({
+      type: 'array',
+      items: { anyOf: [{ type: 'string' }, { type: 'number' }] },
+      minItems: 2,
+      maxItems: 2,
+    });
+
+    const closedHomo = downlevelTo30({
+      type: 'array',
+      items: [{ type: 'string' }, { type: 'string' }],
+      additionalItems: false,
+    }) as Record<string, unknown>;
+    expect(closedHomo).toEqual({
+      type: 'array',
+      items: { type: 'string' },
+      minItems: 2,
+      maxItems: 2,
+    });
+
+    const optionalTail = downlevelTo30({
+      type: 'array',
+      minItems: 1,
+      items: [{ type: 'string' }, { type: 'number' }],
+      additionalItems: false,
+    }) as Record<string, unknown>;
+    expect(optionalTail).toEqual({
+      type: 'array',
+      items: { anyOf: [{ type: 'string' }, { type: 'number' }] },
+      minItems: 1,
+      maxItems: 2,
+    });
+
+    const restSchema = downlevelTo30({
+      type: 'array',
+      minItems: 1,
+      items: [{ type: 'string' }],
+      additionalItems: { const: 'extra' },
+    }) as Record<string, unknown>;
+    expect(restSchema).toEqual({
+      type: 'array',
+      items: { anyOf: [{ type: 'string' }, { enum: ['extra'] }] },
+      minItems: 1,
+    });
+
+    const emptyPrefix = downlevelTo30({ type: 'array', prefixItems: [] }) as Record<string, unknown>;
+    expect(emptyPrefix).toEqual({
+      type: 'array',
+      items: {},
+      minItems: 0,
+      maxItems: 0,
+    });
+
+    const emptyDraft07 = downlevelTo30({
+      type: 'array',
+      items: [],
+      additionalItems: false,
+    }) as Record<string, unknown>;
+    expect(emptyDraft07).toEqual({
+      type: 'array',
+      items: {},
+      minItems: 0,
+      maxItems: 0,
+    });
+
+    const restPrefix2020 = downlevelTo30({
+      type: 'array',
+      prefixItems: [{ type: 'string' }, { type: 'number' }],
+      items: { type: 'boolean' },
+    }) as Record<string, unknown>;
+    expect(restPrefix2020).toEqual({
+      type: 'array',
+      items: { anyOf: [{ type: 'string' }, { type: 'number' }, { type: 'boolean' }] },
+      minItems: 2,
+    });
+
+    // Validate ArkType Draft-07 tuples + rest tuples in a real OAS 3.0.3 doc.
+    const routes: RegisteredRouteDefinition[] = [
+      {
+        method: 'GET',
+        path: '/ark-tuples',
+        options: {
+          method: 'GET',
+          path: '/ark-tuples',
+          expose: true,
+          schema: {
+            output: {
+              200: arktype({
+                pair: ['string', 'number'],
+                rest: ['string', '...', 'number[]'],
+              }) as any,
+            },
+          },
+        },
+      },
+    ];
+    const generated = generateOpenAPIDocument(routes, { target: 'openapi-3.0' });
+    await assertValidOpenAPIDocument(generated.document);
+    assertOpenAPISemantics(generated.document);
+    const props = (generated.document.paths as any)['/ark-tuples'].get.responses['200'].content['application/json']
+      .schema.properties;
+    expect(props.pair).toEqual({
+      type: 'array',
+      items: { anyOf: [{ type: 'string' }, { type: 'number' }] },
+      minItems: 2,
+      maxItems: 2,
+    });
+    expect(props.rest).toEqual({
+      type: 'array',
+      items: { anyOf: [{ type: 'string' }, { type: 'number' }] },
+      minItems: 1,
+    });
+  });
+
+  it('deletes anyOf/oneOf when all branches are null, keeping nullable: true', async () => {
+    const allNullAny = downlevelTo30({ anyOf: [{ type: 'null' }] }) as Record<string, unknown>;
+    expect(allNullAny).toEqual({ nullable: true });
+    expect('anyOf' in allNullAny).toBe(false);
+
+    const allNullOne = downlevelTo30({ oneOf: [{ type: 'null' }, { type: 'null' }] }) as Record<string, unknown>;
+    expect(allNullOne).toEqual({ nullable: true });
+    expect('oneOf' in allNullOne).toBe(false);
+
+    await assertValidOpenAPIDocument({
+      openapi: '3.0.3',
+      info: { title: 'Test', version: '1.0.0' },
+      paths: {
+        '/null-only': {
+          get: {
+            responses: {
+              '200': {
+                description: 'OK',
+                content: { 'application/json': { schema: allNullAny } },
+              },
+            },
+          },
+        },
+      },
+    });
+  });
+
+  it('reconciles numeric exclusiveMinimum/exclusiveMaximum with existing minimum/maximum bounds', () => {
+    // exclusiveMinimum (val > N) vs minimum (val >= M)
+    expect(downlevelTo30({ type: 'number', minimum: 5, exclusiveMinimum: 10 })).toEqual({
+      type: 'number',
+      minimum: 10,
+      exclusiveMinimum: true,
+    });
+    expect(downlevelTo30({ type: 'number', minimum: 5, exclusiveMinimum: 5 })).toEqual({
+      type: 'number',
+      minimum: 5,
+      exclusiveMinimum: true,
+    });
+    expect(downlevelTo30({ type: 'number', minimum: 10, exclusiveMinimum: 5 })).toEqual({
+      type: 'number',
+      minimum: 10,
+    });
+
+    // exclusiveMaximum (val < N) vs maximum (val <= M)
+    expect(downlevelTo30({ type: 'number', maximum: 10, exclusiveMaximum: 5 })).toEqual({
+      type: 'number',
+      maximum: 5,
+      exclusiveMaximum: true,
+    });
+    expect(downlevelTo30({ type: 'number', maximum: 10, exclusiveMaximum: 10 })).toEqual({
+      type: 'number',
+      maximum: 10,
+      exclusiveMaximum: true,
+    });
+    expect(downlevelTo30({ type: 'number', maximum: 5, exclusiveMaximum: 10 })).toEqual({
+      type: 'number',
+      maximum: 5,
+    });
+  });
+
+  it('rewrites mutual recursion ($defs -> "#") by creating a root component in both 3.1 and 3.0', async () => {
+    const rawMutual = {
+      type: 'object',
+      properties: {
+        child: { $ref: '#/$defs/Node' },
+      },
+      $defs: {
+        Node: {
+          title: 'Node',
+          type: 'object',
+          properties: {
+            parent: { $ref: '#' },
+          },
+        },
+      },
+    };
+
+    const { result, registry } = normalize(rawMutual, { hint: 'get_tree_200', target: 'openapi-3.0' });
+    const schemas = registry.getSchemas();
+
+    expect(schemas.get_tree_200).toBeDefined();
+    expect(schemas.Node).toBeDefined();
+    expect((schemas.Node!.properties as any).parent).toEqual({ $ref: '#/components/schemas/get_tree_200' });
+    expect((schemas.get_tree_200!.properties as any).child).toEqual({ $ref: '#/components/schemas/Node' });
+    expect((result.properties as any).child).toEqual({ $ref: '#/components/schemas/Node' });
+
+    await assertValidOpenAPIDocument({
+      openapi: '3.0.3',
+      info: { title: 'Test', version: '1.0.0' },
+      paths: {
+        '/tree': {
+          get: {
+            responses: {
+              '200': {
+                description: 'OK',
+                content: { 'application/json': { schema: result } },
+              },
+            },
+          },
+        },
+      },
+      components: { schemas },
+    });
+  });
+
+  it('prevents ComponentRegistry hash corruption when two routes define same-named $id pointing to different local $defs', async () => {
+    const registry = createComponentRegistry();
+    const warnings: string[] = [];
+
+    const route1 = normalizeConvertedSchema(
+      {
+        $ref: '#/$defs/User',
+        $defs: {
+          User: {
+            $id: 'User',
+            type: 'object',
+            properties: {
+              addr: { $ref: '#/$defs/Addr' },
+            },
+          },
+          Addr: {
+            $id: 'Addr',
+            type: 'object',
+            properties: {
+              street: { type: 'string' },
+            },
+          },
+        },
+      },
+      { registry, hint: 'route1_200', target: 'openapi-3.0', warnings }
+    );
+
+    const route2 = normalizeConvertedSchema(
+      {
+        $ref: '#/$defs/User',
+        $defs: {
+          User: {
+            $id: 'User',
+            type: 'object',
+            properties: {
+              addr: { $ref: '#/$defs/Addr' },
+            },
+          },
+          Addr: {
+            $id: 'Addr',
+            type: 'object',
+            properties: {
+              zip: { type: 'number' },
+            },
+          },
+        },
+      },
+      { registry, hint: 'route2_200', target: 'openapi-3.0', warnings }
+    );
+
+    const schemas = registry.getSchemas();
+    expect(route1).toEqual({ $ref: '#/components/schemas/User' });
+    expect(route2).toEqual({ $ref: '#/components/schemas/User_2' });
+    expect((schemas.User!.properties as any).addr).toEqual({ $ref: '#/components/schemas/Addr' });
+    expect((schemas.User_2!.properties as any).addr).toEqual({ $ref: '#/components/schemas/Addr_2' });
+    expect((schemas.Addr!.properties as any).street).toEqual({ type: 'string' });
+    expect((schemas.Addr_2!.properties as any).zip).toEqual({ type: 'number' });
+
+    await assertValidOpenAPIDocument({
+      openapi: '3.0.3',
+      info: { title: 'Test', version: '1.0.0' },
+      paths: {
+        '/r1': {
+          get: { responses: { '200': { description: 'OK', content: { 'application/json': { schema: route1 } } } } },
+        },
+        '/r2': {
+          get: { responses: { '200': { description: 'OK', content: { 'application/json': { schema: route2 } } } } },
+        },
+      },
+      components: { schemas },
+    });
+  });
+
+  it('handles cyclic same-named components cleanly: isolates differing cycles and dedupes identical cycles', async () => {
+    const registry = createComponentRegistry();
+    const warnings: string[] = [];
+
+    const makeCyclic = (field: string, fieldType: string) => ({
+      $ref: '#/$defs/User',
+      $defs: {
+        User: {
+          $id: 'User',
+          type: 'object',
+          properties: {
+            addr: { $ref: '#/$defs/Addr' },
+          },
+        },
+        Addr: {
+          $id: 'Addr',
+          type: 'object',
+          properties: {
+            owner: { $ref: '#/$defs/User' },
+            [field]: { type: fieldType },
+          },
+        },
+      },
+    });
+
+    const first = normalizeConvertedSchema(makeCyclic('street', 'string'), {
+      registry,
+      hint: 'r1',
+      target: 'openapi-3.0',
+      warnings,
+    });
+    const duplicate = normalizeConvertedSchema(makeCyclic('street', 'string'), {
+      registry,
+      hint: 'r2',
+      target: 'openapi-3.0',
+      warnings,
+    });
+    const distinct = normalizeConvertedSchema(makeCyclic('zip', 'number'), {
+      registry,
+      hint: 'r3',
+      target: 'openapi-3.0',
+      warnings,
+    });
+
+    expect(first).toEqual({ $ref: '#/components/schemas/User' });
+    expect(duplicate).toEqual({ $ref: '#/components/schemas/User' });
+    expect(distinct).toEqual({ $ref: '#/components/schemas/User_2' });
+
+    const schemas = registry.getSchemas();
+    expect(Object.keys(schemas).sort()).toEqual(['Addr', 'Addr_2', 'User', 'User_2']);
+    expect((schemas.Addr!.properties as any).owner).toEqual({ $ref: '#/components/schemas/User' });
+    expect((schemas.Addr_2!.properties as any).owner).toEqual({ $ref: '#/components/schemas/User_2' });
+    expect((schemas.User_2!.properties as any).addr).toEqual({ $ref: '#/components/schemas/Addr_2' });
+
+    await assertValidOpenAPIDocument({
+      openapi: '3.0.3',
+      info: { title: 'Test', version: '1.0.0' },
+      paths: {
+        '/r1': {
+          get: { responses: { '200': { description: 'OK', content: { 'application/json': { schema: first } } } } },
+        },
+        '/r3': {
+          get: { responses: { '200': { description: 'OK', content: { 'application/json': { schema: distinct } } } } },
+        },
+      },
+      components: { schemas },
+    });
   });
 });
