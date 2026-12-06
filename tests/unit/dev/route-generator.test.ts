@@ -173,9 +173,55 @@ describe('RouteGenerator', () => {
     const repoRoot = join(import.meta.dir, '../../..');
     const staticEntry = join(repoRoot, 'src', 'static.ts');
     const typesEntry = join(repoRoot, 'src', 'types', 'index.ts');
-    await mkdir(join(root, 'routes'), { recursive: true });
-    await writeFile(join(root, 'routes', 'ping.ts'), `export default () => ({ ok: true });\n`);
 
+    const setupCaseDir = async (name: string, configSource?: string) => {
+      const dir = join(root, name);
+      await mkdir(join(dir, 'routes'), { recursive: true });
+      await writeFile(join(dir, 'routes', 'ping.ts'), `export default () => ({ ok: true });\n`);
+      if (configSource !== undefined) {
+        await writeFile(join(dir, 'vector.config.ts'), configSource);
+      }
+      return await generateStaticRouteManifest({
+        cwd: dir,
+        routesDir: './routes',
+        entryOutputPath: '.vector/entry.generated.ts',
+        vectorImport: staticEntry,
+      });
+    };
+
+    // Case 1: Custom VectorTypes default-export config
+    const customGen = await setupCaseDir(
+      'case-custom',
+      `
+      import type { VectorConfigSchema, VectorTypes } from ${JSON.stringify(typesEntry)};
+      export interface AppTypes extends VectorTypes {
+        auth: { id: string; tenant: string };
+      }
+      const config: VectorConfigSchema<AppTypes> = {
+        port: 4000,
+        auth: async () => ({ id: 'u1', tenant: 't1' }),
+      };
+      export default config;
+      `
+    );
+    expect(await readFile(customGen.entryOutputPath!, 'utf8')).toContain('InferConfigTypes');
+
+    // Case 2: Unannotated config with widened string literals (openapi.target: 'openapi-3.0')
+    await setupCaseDir(
+      'case-widened',
+      `export default { port: 3000, openapi: { enabled: true, target: 'openapi-3.0' } };\n`
+    );
+
+    // Case 3: Named-exports-only config (no default export)
+    const namedGen = await setupCaseDir(
+      'case-named',
+      `export const port = 3000;\nexport const routesDir = './routes';\n`
+    );
+
+    // Case 4: No config file on disk (verifies zero TS6133 unused imports)
+    await setupCaseDir('case-nocfg');
+
+    // Type-check all 4 generated entrypoints in a single `tsc` invocation for speed.
     await writeFile(
       join(root, 'tsconfig.json'),
       JSON.stringify({
@@ -192,109 +238,27 @@ describe('RouteGenerator', () => {
           typeRoots: [join(repoRoot, 'node_modules', '@types')],
           types: ['bun'],
         },
-        include: ['.vector/entry.generated.ts'],
+        include: [
+          'case-custom/.vector/entry.generated.ts',
+          'case-widened/.vector/entry.generated.ts',
+          'case-named/.vector/entry.generated.ts',
+          'case-nocfg/.vector/entry.generated.ts',
+        ],
       })
     );
 
     const tscBin = join(repoRoot, 'node_modules', 'typescript', 'bin', 'tsc');
-    const runTsc = () =>
-      Bun.spawnSync(['node', tscBin, '--project', join(root, 'tsconfig.json')], {
-        stdout: 'pipe',
-        stderr: 'pipe',
-      });
-
-    // Case 1: Custom VectorTypes default-export config
-    await writeFile(
-      join(root, 'vector.config.ts'),
-      `
-      import type { VectorConfigSchema, VectorTypes } from ${JSON.stringify(typesEntry)};
-      export interface AppTypes extends VectorTypes {
-        auth: { id: string; tenant: string };
-      }
-      const config: VectorConfigSchema<AppTypes> = {
-        port: 4000,
-        auth: async () => ({ id: 'u1', tenant: 't1' }),
-      };
-      export default config;
-      `
-    );
-
-    const customGen = await generateStaticRouteManifest({
-      cwd: root,
-      routesDir: './routes',
-      entryOutputPath: '.vector/entry.generated.ts',
-      vectorImport: staticEntry,
+    const tscCheck = Bun.spawnSync([process.execPath, tscBin, '--project', join(root, 'tsconfig.json')], {
+      stdout: 'pipe',
+      stderr: 'pipe',
     });
-    const customCheck = runTsc();
-    expect(customCheck.exitCode, customCheck.stdout.toString() + customCheck.stderr.toString()).toBe(0);
-    expect(await readFile(customGen.entryOutputPath!, 'utf8')).toContain('InferConfigTypes');
+    expect(tscCheck.exitCode, tscCheck.stdout.toString() + tscCheck.stderr.toString()).toBe(0);
 
-    // Case 2: Unannotated config with widened string literals (openapi.target: 'openapi-3.0')
-    await writeFile(
-      join(root, 'vector.config.ts'),
-      `export default { port: 3000, openapi: { enabled: true, target: 'openapi-3.0' } };\n`
-    );
-    await generateStaticRouteManifest({
-      cwd: root,
-      routesDir: './routes',
-      entryOutputPath: '.vector/entry.generated.ts',
-      vectorImport: staticEntry,
-    });
-    const widenedCheck = runTsc();
-    expect(widenedCheck.exitCode, widenedCheck.stdout.toString() + widenedCheck.stderr.toString()).toBe(0);
-
-    // Case 3: Named-exports-only config (no default export) passes both tsc and bun build
-    await writeFile(
-      join(root, 'vector.config.ts'),
-      `export const port = 3000;\nexport const routesDir = './routes';\n`
-    );
-    const namedGen = await generateStaticRouteManifest({
-      cwd: root,
-      routesDir: './routes',
-      entryOutputPath: '.vector/entry.generated.ts',
-      vectorImport: staticEntry,
-    });
-    const namedTsc = runTsc();
-    expect(namedTsc.exitCode, namedTsc.stdout.toString() + namedTsc.stderr.toString()).toBe(0);
+    // Also confirm named-exports-only entrypoint bundles cleanly via Bun.build.
     const namedBundle = await Bun.build({
       entrypoints: [namedGen.entryOutputPath!],
       target: 'bun',
     });
     expect(namedBundle.success).toBe(true);
-
-    // Case 4: No config file on disk passes tsc --strict --noUnusedLocals (zero TS6133)
-    const noCfgRoot = await makeTempDir('vec-route-gen-nocfg-tsc-');
-    await mkdir(join(noCfgRoot, 'routes'), { recursive: true });
-    await writeFile(join(noCfgRoot, 'routes', 'ping.ts'), `export default () => ({ ok: true });\n`);
-    await generateStaticRouteManifest({
-      cwd: noCfgRoot,
-      routesDir: './routes',
-      entryOutputPath: '.vector/entry.generated.ts',
-      vectorImport: staticEntry,
-    });
-    await writeFile(
-      join(noCfgRoot, 'tsconfig.json'),
-      JSON.stringify({
-        compilerOptions: {
-          target: 'ES2022',
-          module: 'ESNext',
-          lib: ['ES2022'],
-          moduleResolution: 'bundler',
-          strict: true,
-          noUnusedLocals: true,
-          noEmit: true,
-          skipLibCheck: true,
-          allowImportingTsExtensions: true,
-          typeRoots: [join(repoRoot, 'node_modules', '@types')],
-          types: ['bun'],
-        },
-        include: ['.vector/entry.generated.ts'],
-      })
-    );
-    const noCfgCheck = Bun.spawnSync(['node', tscBin, '--project', join(noCfgRoot, 'tsconfig.json')], {
-      stdout: 'pipe',
-      stderr: 'pipe',
-    });
-    expect(noCfgCheck.exitCode, noCfgCheck.stdout.toString() + noCfgCheck.stderr.toString()).toBe(0);
-  });
+  }, 30_000);
 });
