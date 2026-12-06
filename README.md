@@ -9,7 +9,7 @@ Vector is a Bun-first framework for building HTTP APIs with declarative route fi
 - **Zero Dependencies**: No runtime routing dependency
 - **Bun Native**: TypeScript-first workflow with the Bun runtime
 - **Type Safe**: Typed request/auth/context with schema-driven validation
-- **Built In**: Middleware, auth hooks, caching, CORS, OpenAPI generation
+- **Built In**: Middleware, auth hooks, caching, CORS, OpenAPI generation, and [versioned checkpoints](docs/checkpoints.md)
 
 ## Installation
 
@@ -173,6 +173,8 @@ Start here for deeper guides:
 - [Schema Validation](docs/schema-validation.md)
 - [OpenAPI and Docs UI](docs/openapi.md)
 - [CLI and Route Discovery](docs/cli-and-discovery.md)
+- [Checkpoints](docs/checkpoints.md)
+- [Checkpoints Architecture](docs/checkpoints-architecture.md)
 - [Error Reference](docs/errors.md)
 - [Migration Notes](docs/migration.md)
 - [Performance Notes](docs/performance.md)

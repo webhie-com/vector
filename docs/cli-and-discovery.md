@@ -5,6 +5,9 @@
 ```bash
 bun vector dev
 bun vector start
+bun vector generate
+bun vector build
+bun vector checkpoint <command>
 bun vector --help
 ```
 
@@ -15,6 +18,12 @@ bun vector --help
 - `start` sets `NODE_ENV=production`.
 - `dev` enables file watching by default (`-w`/`--watch` defaults to `true`; use `--no-watch` to disable reloads). `start` never watches files, even with `-w`.
 - `dev` without a `cors` entry in `vector.config.ts` injects dev CORS defaults (`origin: "*"` with `credentials: false`); `start` never injects CORS (responses carry no `Access-Control-*` headers).
+
+Additional CLI subcommands:
+
+- `generate` writes a deterministic static route manifest (`.vector/routes.generated.ts`) without importing route modules at generation time (run `bun vector generate --help` for options).
+- `build` runs `generate` and compiles a standalone binary via `bun build --compile` (or `--no-compile` for a JS bundle; run `bun vector build --help` for options).
+- `checkpoint` manages frozen, header-routed route snapshots (`publish`, `list`, `activate`, deprecated `rollback`, `remove`) — see [Checkpoints](./checkpoints.md#cli-reference).
 
 ### Flags
 
