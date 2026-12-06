@@ -160,6 +160,39 @@ body {
 .dark .param-row {
   --param-row-bg-rgb: 10 10 10;
 }
+.param-depth-0 {
+  padding-left: 0;
+}
+.param-depth-1 {
+  padding-left: 14px;
+}
+.param-depth-2 {
+  padding-left: 28px;
+}
+.param-depth-3 {
+  padding-left: 42px;
+}
+.param-depth-4 {
+  padding-left: 56px;
+}
+.param-depth-5 {
+  padding-left: 70px;
+}
+.param-depth-6 {
+  padding-left: 84px;
+}
+.param-depth-7 {
+  padding-left: 98px;
+}
+.param-depth-8 {
+  padding-left: 112px;
+}
+.param-depth-9 {
+  padding-left: 126px;
+}
+.param-depth-10 {
+  padding-left: 140px;
+}
 .param-row-head {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;

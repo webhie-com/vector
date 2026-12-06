@@ -98,8 +98,10 @@ export function assetBytes(source: ReturnType<typeof Bun.file> | string): Uint8A
 
 /**
  * The docs client is compiled by `bun build` into `dist/openapi/assets/docs.js`
- * for packaged runs; from source (`src/openapi/assets.ts`) it is transpiled
- * synchronously from `src/openapi/ui/docs.ts` so dev servers serve current code.
+ * for packaged runs; from source (`src/openapi/assets.ts`) it is bundled
+ * synchronously via `bun build` from `src/openapi/ui/docs.ts` into a classic
+ * self-contained browser script so dev servers serve current code with zero
+ * unresolved `import`/`export` statements.
  */
 export function resolveOpenAPIDocsJs(
   jsCandidates: readonly string[] = OPENAPI_DOCS_JS_ASSET_RELATIVE_CANDIDATES,
@@ -112,16 +114,25 @@ export function resolveOpenAPIDocsJs(
 
   const source = resolveOpenAPIAssetFile(tsCandidates);
   if (source) {
-    // `minifyWhitespace` is supported by the Bun.Transpiler runtime but missing
-    // from the current @types/bun `TranspilerOptions` declaration. Like the
-    // production build (`--minify-whitespace`), identifiers and string
-    // literals are preserved so tests can assert on the served bundle.
-    const transpiler = new Bun.Transpiler({
-      loader: 'ts',
-      target: 'browser',
-      minifyWhitespace: true,
-    } as unknown as ConstructorParameters<typeof Bun.Transpiler>[0]);
-    return transpiler.transformSync(readFileSync(assetPath(source), 'utf8'));
+    const sourcePath = assetPath(source);
+    // Like the production build (`--minify-whitespace`), identifiers and string
+    // literals are preserved so tests can assert on the served bundle, while
+    // `--format iife` guarantees a classic browser script with no top-level
+    // `import`/`export` statements.
+    const result = Bun.spawnSync(
+      [process.execPath, 'build', sourcePath, '--target', 'browser', '--format', 'iife', '--minify-whitespace'],
+      { stdout: 'pipe', stderr: 'pipe' }
+    );
+    if (result.exitCode === 0) {
+      const output = result.stdout.toString();
+      if (output.length > 0) {
+        return output;
+      }
+    }
+
+    const stderr = result.stderr.toString().trim();
+    logger.warn(`[OpenAPI] Failed to bundle docs client from "${sourcePath}"${stderr ? `: ${stderr}` : ''}.`);
+    return null;
   }
 
   return null;

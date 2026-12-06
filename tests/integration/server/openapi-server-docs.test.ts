@@ -141,9 +141,13 @@ describe('OpenAPI server endpoints', () => {
     expect(js).toContain('type==="oauth2"||type==="openidconnect"');
     expect(js).toContain('OAuth2 access token…');
     expect(js).toContain('OpenID Connect token…');
-    expect(js).toContain('applyAuthCookies(selected)');
-    expect(js).toContain('clearAuthCookies(selected)');
+    expect(js).toContain('applyAuthCookies(targetOp)');
+    expect(js).toContain('clearAuthCookies(targetOp)');
+    expect(js).toContain('if(selected===targetOp)');
     expect(js).toContain('credentials:"same-origin"');
+    expect(js).toContain('inp.autocomplete="off"');
+    expect(js).toContain('inp.spellcheck=false');
+    expect(js).toContain('Cookie Parameters');
   });
 
   it('renders response schemas in docs UI for routes with schema.output', async () => {
@@ -426,6 +430,11 @@ describe('OpenAPI server endpoints', () => {
     // Credentials default to sessionStorage; only the opt-in flag lives in localStorage.
     expect(script).toContain('localStorage.removeItem(key)');
     expect(script).toContain('vector-docs-remember-v1');
+    // Classic browser script: zero import/export statements, parses cleanly, no inline style="" attributes.
+    expect(/(?:^|[;\n])\s*import\b/.test(script)).toBe(false);
+    expect(/(?:^|[;\n])\s*export\b/.test(script)).toBe(false);
+    expect(() => new Function(script)).not.toThrow();
+    expect(script).not.toContain('style="');
 
     const cssResponse = requestAsset(server, parseVersionedAssetUrl(html, 'docs.css'));
     expect(cssResponse.status).toBe(200);
@@ -436,6 +445,8 @@ describe('OpenAPI server endpoints', () => {
     expect(css.length).toBeGreaterThan(1_000);
     expect(css).not.toContain('@import');
     expect(css).not.toContain('@theme');
+    expect(css).toContain('.param-depth-0');
+    expect(css).toContain('.param-depth-10');
 
     // Unversioned fallback paths answer with must-revalidate, not immutable (OAPI-10).
     const unversionedJs = requestAsset(server, '/_vector/openapi/docs.js');

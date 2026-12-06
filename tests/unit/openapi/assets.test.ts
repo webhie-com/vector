@@ -12,6 +12,29 @@ describe('OpenAPI docs assets', () => {
     expect(resolved).toBeNull();
   });
 
+  it('bundles source docs.ts into a classic browser script with no import/export statements (VEC-81)', () => {
+    const resolved = resolveOpenAPIDocsJs(['./nonexistent/docs.js']);
+    expect(typeof resolved).toBe('string');
+    const jsText = resolved as string;
+    expect(jsText.length).toBeGreaterThan(10_000);
+    expect(/(?:^|[;\n])\s*import\b/.test(jsText)).toBe(false);
+    expect(/(?:^|[;\n])\s*export\b/.test(jsText)).toBe(false);
+    expect(() => new Function(jsText)).not.toThrow();
+    // Bundled source script includes inlined pure helpers from lib.ts.
+    expect(jsText).toContain('highlightJson');
+    expect(jsText).toContain('encodeBasicCredentials');
+    // Zero CSP-violating inline style="..." HTML attributes.
+    expect(jsText).not.toContain('style="');
+  });
+
+  it('returns null without throwing when source docs.ts fails to bundle', () => {
+    const resolved = resolveOpenAPIDocsJs(
+      ['./nonexistent/docs.js'],
+      ['../../tests/fixtures/routes-syntax-error/broken.ts']
+    );
+    expect(resolved).toBeNull();
+  });
+
   it('serves 404 with cache-control: no-store when docs.js asset is missing', async () => {
     const missingDocsJs = resolveOpenAPIDocsJs(['./nonexistent/docs.js'], ['./nonexistent/docs.ts']);
     const assets: readonly OpenAPIDocsAssetEntry[] = [
