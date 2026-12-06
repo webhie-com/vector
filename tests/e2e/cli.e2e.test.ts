@@ -99,6 +99,8 @@ export default {
     const port = await getFreePort();
     handle = spawnCli([
       'start',
+      '--host',
+      '127.0.0.1',
       '--port',
       String(port),
       '--routes',

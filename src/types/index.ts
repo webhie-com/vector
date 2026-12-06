@@ -14,14 +14,14 @@ export interface DefaultAuthUser {
 // Extensible type configuration interface
 // Users can override any of these types without breaking changes
 export interface VectorTypes {
-  auth?: any; // Custom auth user type
-  cache?: any; // Custom cache value type (future)
-  metadata?: any; // Custom metadata type (future)
+  auth?: unknown; // Custom auth user type
+  cache?: unknown; // Custom cache value type (future)
+  metadata?: unknown; // Custom metadata type (future)
   /**
    * Custom type for the request-scoped `ctx.state` bag where middleware attaches
    * per-request data (defaults to `Record<string, unknown>`).
    */
-  state?: any;
+  state?: unknown;
 }
 
 // Default types
@@ -33,27 +33,52 @@ export interface DefaultVectorTypes extends VectorTypes {
 }
 
 // Type helpers
-export type GetAuthType<T extends VectorTypes> = T['auth'] extends undefined ? DefaultAuthUser : T['auth'];
+export type GetAuthType<T extends VectorTypes> = T extends { auth?: infer V }
+  ? 0 extends 1 & V
+    ? DefaultAuthUser
+    : unknown extends V
+      ? DefaultAuthUser
+      : [Exclude<V, undefined>] extends [never]
+        ? DefaultAuthUser
+        : Exclude<V, undefined>
+  : DefaultAuthUser;
 
-export type GetCacheType<T extends VectorTypes> = T['cache'] extends undefined ? any : T['cache'];
+export type GetCacheType<T extends VectorTypes> = T extends { cache?: infer V }
+  ? 0 extends 1 & V
+    ? any
+    : unknown extends V
+      ? any
+      : [Exclude<V, undefined>] extends [never]
+        ? any
+        : Exclude<V, undefined>
+  : any;
 
-export type GetMetadataType<T extends VectorTypes> = T['metadata'] extends undefined
-  ? Record<string, any>
-  : T['metadata'];
+export type GetMetadataType<T extends VectorTypes> = T extends { metadata?: infer V }
+  ? 0 extends 1 & V
+    ? Record<string, any>
+    : unknown extends V
+      ? Record<string, any>
+      : [Exclude<V, undefined>] extends [never]
+        ? Record<string, any>
+        : Exclude<V, undefined>
+  : Record<string, any>;
 
-export type GetStateType<T extends VectorTypes> = T['state'] extends undefined ? Record<string, unknown> : T['state'];
+export type GetStateType<T extends VectorTypes> = T extends { state?: infer V }
+  ? 0 extends 1 & V
+    ? Record<string, unknown>
+    : unknown extends V
+      ? Record<string, unknown>
+      : [Exclude<V, undefined>] extends [never]
+        ? Record<string, unknown>
+        : Exclude<V, undefined>
+  : Record<string, unknown>;
 
 // Legacy support - keep AuthUser for backward compatibility
 export type AuthUser = DefaultAuthUser;
 
-type BaseVectorRequest = Request;
-
 export type InferValidatedInputValue<TValidatedInput> = [TValidatedInput] extends [undefined]
   ? unknown
   : TValidatedInput;
-type ValidatedInputField<TValidatedInput> = [TValidatedInput] extends [undefined]
-  ? { validatedInput?: InferValidatedInputValue<TValidatedInput> }
-  : { validatedInput: InferValidatedInputValue<TValidatedInput> };
 
 export type BunRouteHandler = (req: Request) => Response | Promise<Response>;
 export type BunMethodMap = Record<string, BunRouteHandler>;
@@ -64,15 +89,10 @@ export type BunRouteTable = Record<string, BunMethodMap | Response>;
  */
 export type LegacyRouteEntry = [string, RegExp, [BunRouteHandler, ...BunRouteHandler[]], string?];
 
-type VectorRequestTypeBrand<TTypes extends VectorTypes, TValidatedInput> = {
+export type VectorRequest<TTypes extends VectorTypes = DefaultVectorTypes, TValidatedInput = undefined> = Request & {
   readonly __vectorTypesBrand__?: TTypes;
   readonly __validatedInputBrand__?: TValidatedInput;
 };
-
-export type VectorRequest<
-  TTypes extends VectorTypes = DefaultVectorTypes,
-  TValidatedInput = undefined,
-> = BaseVectorRequest & VectorRequestTypeBrand<TTypes, TValidatedInput>;
 
 export type VectorContext<TTypes extends VectorTypes = DefaultVectorTypes, TValidatedInput = undefined> = {
   request: VectorRequest<TTypes, TValidatedInput>;
@@ -93,7 +113,9 @@ export type VectorContext<TTypes extends VectorTypes = DefaultVectorTypes, TVali
   /** Raw parsed body (unvalidated `JSON.parse()` output); the schema-typed body is `validatedInput.body`. */
   content?: unknown;
   [key: string]: any;
-} & ValidatedInputField<TValidatedInput>;
+} & ([TValidatedInput] extends [undefined]
+  ? { validatedInput?: InferValidatedInputValue<TValidatedInput> }
+  : { validatedInput: InferValidatedInputValue<TValidatedInput> });
 
 export interface CacheOptions<TTypes extends VectorTypes = DefaultVectorTypes> {
   key?: string | ((context: VectorContext<TTypes>) => string);
@@ -390,4 +412,4 @@ export interface GeneratedRoute<TTypes extends VectorTypes = DefaultVectorTypes>
   module?: Record<string, unknown>;
 }
 
-export type { StandardJSONSchemaV1, StandardSchemaV1, StandardTypedV1 };
+export type { CheckpointConfig, StandardJSONSchemaV1, StandardSchemaV1, StandardTypedV1 };

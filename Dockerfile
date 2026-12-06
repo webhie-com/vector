@@ -28,29 +28,34 @@ ENV NODE_ENV=test
 
 COPY --from=deps /source/node_modules ./node_modules
 COPY . .
+COPY --from=build /source/dist ./dist
 
 CMD ["sh", "-c", "bun run test && bun run test:e2e"]
 
 # Example stage: the actual runtime image. Serves dist/cli.js with the
 # example routes (examples/* import ../../src on purpose, so src/ ships).
+# App code and dependencies stay root-owned (read-only to the non-root
+# `nodejs` user); only ./.vector is writable for checkpoint state.
 FROM base AS example
 ENV NODE_ENV=production
 
-# Create non-root user and hand it the working dir before switching.
+# Create non-root user; /source and app files remain root-owned (read-only).
 RUN addgroup -g 1001 -S nodejs && \
-    adduser -S nodejs -u 1001 && \
-    chown nodejs:nodejs /source
+    adduser -S nodejs -u 1001
 
-COPY --from=deps --chown=nodejs:nodejs /source/node_modules ./node_modules
-COPY --from=build --chown=nodejs:nodejs /source/dist ./dist
-COPY --chown=nodejs:nodejs examples ./examples
-COPY --chown=nodejs:nodejs src ./src
-COPY --chown=nodejs:nodejs vector.config.ts package.json ./
+# Vector has zero runtime dependencies; the example routes import only `zod`
+# (a zero-dep schema library), so ship only `zod` instead of devDependencies.
+COPY --from=deps /source/node_modules/zod ./node_modules/zod
+COPY --from=build /source/dist ./dist
+COPY examples ./examples
+COPY src ./src
+COPY vector.config.ts package.json ./
+
+# Writable home for checkpoint state (config storageDir ./.vector) only.
+RUN mkdir -p /source/.vector && \
+    chown -R nodejs:nodejs /source/.vector
 
 USER nodejs
-
-# Writable home for checkpoint state (config storageDir ./.vector).
-RUN mkdir -p .vector
 
 EXPOSE 3000
 

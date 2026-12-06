@@ -1,6 +1,7 @@
 {
   "extends": "./tsconfig.json",
   "compilerOptions": {
+    "outDir": "./.build-dts",
     "declaration": true,
     "emitDeclarationOnly": true,
     "declarationMap": false,
