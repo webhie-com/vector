@@ -76,9 +76,11 @@ export type GetStateType<T extends VectorTypes> = T extends { state?: infer V }
 // Legacy support - keep AuthUser for backward compatibility
 export type AuthUser = DefaultAuthUser;
 
-export type InferValidatedInputValue<TValidatedInput> = [TValidatedInput] extends [undefined]
-  ? unknown
-  : TValidatedInput;
+export type InferValidatedInputValue<TValidatedInput> = [TValidatedInput] extends [never]
+  ? never
+  : [TValidatedInput] extends [undefined]
+    ? unknown
+    : TValidatedInput;
 
 export type BunRouteHandler = (req: Request) => Response | Promise<Response>;
 export type BunMethodMap = Record<string, BunRouteHandler>;
@@ -113,9 +115,11 @@ export type VectorContext<TTypes extends VectorTypes = DefaultVectorTypes, TVali
   /** Raw parsed body (unvalidated `JSON.parse()` output); the schema-typed body is `validatedInput.body`. */
   content?: unknown;
   [key: string]: any;
-} & ([TValidatedInput] extends [undefined]
-  ? { validatedInput?: InferValidatedInputValue<TValidatedInput> }
-  : { validatedInput: InferValidatedInputValue<TValidatedInput> });
+} & ([TValidatedInput] extends [never]
+  ? { validatedInput: never }
+  : [TValidatedInput] extends [undefined]
+    ? { validatedInput?: InferValidatedInputValue<TValidatedInput> }
+    : { validatedInput: InferValidatedInputValue<TValidatedInput> });
 
 export interface CacheOptions<TTypes extends VectorTypes = DefaultVectorTypes> {
   key?: string | ((context: VectorContext<TTypes>) => string);

@@ -59,6 +59,53 @@ Extra flags (e.g. --external sharp, --asset ./public, --aot-allow-code-from-disk
 are forwarded directly to \`bun build\`.
 `;
 
+/**
+ * Known `bun build` flags that consume the following argv token as a value when passed
+ * without `=`. Identifying them prevents their argument from being misread as a positional
+ * entrypoint while still allowing boolean forwarded flags like `--minify` before `[entry]`.
+ */
+const BUN_BUILD_VALUE_FLAGS = new Set([
+  '--external',
+  '--asset',
+  '--outdir',
+  '--target',
+  '--format',
+  '--root',
+  '--public-path',
+  '--define',
+  '--loader',
+  '--naming',
+  '--entry-naming',
+  '--chunk-naming',
+  '--asset-naming',
+  '--conditions',
+  '--env',
+  '--jsx',
+  '--jsx-factory',
+  '--jsx-fragment',
+  '--jsx-import-source',
+  '--jsx-runtime',
+  '--tsconfig-override',
+  '--banner',
+  '--footer',
+  '--drop',
+  '--feature',
+  '--metafile',
+  '--metafile-md',
+  '--packages',
+  '--compile-exec-argv',
+  '--compile-executable-path',
+  '--bytecode-order',
+  '--bytecode-depth',
+  '--compile-jit-policy',
+  '--windows-icon',
+  '--windows-title',
+  '--windows-publisher',
+  '--windows-version',
+  '--windows-description',
+  '--windows-copyright',
+]);
+
 function defaultLog(message: string, level: 'info' | 'error' = 'info'): void {
   if (level === 'error') {
     console.error(message);
@@ -90,6 +137,12 @@ async function resolveRouteGenConfig(params: {
 }): Promise<ResolvedRouteGenConfig> {
   const { configPath, cliRoutesDir, cliExcludePatterns, cwd, log } = params;
   const staticMeta = readStaticConfigMetadata(configPath, cwd);
+
+  // If the user explicitly passed `--config <path>`, fail loudly when that file does not exist
+  // instead of silently compiling with empty default config.
+  if (configPath !== undefined && !staticMeta.exists) {
+    throw new Error(`Config file not found: ${configPath}`);
+  }
 
   let routesDir = cliRoutesDir ?? staticMeta.routesDir;
   let configExcludes = staticMeta.routeExcludePatterns;
@@ -243,6 +296,7 @@ interface ParsedBuildArgs {
   configPath?: string;
   routesDir?: string;
   outfile: string;
+  outfileExplicit: boolean;
   routesOut: string;
   customEntry?: string;
   entryOut: string;
@@ -257,10 +311,28 @@ interface ParsedBuildArgs {
 
 function readNextOptionValue(argv: string[], index: number, flagName: string): { value: string; nextIndex: number } {
   const next = argv[index + 1];
-  if (next === undefined) {
-    throw new Error(`Option '${flagName}' requires a value`);
+  if (next === undefined || next.length === 0) {
+    throw new Error(`Option '${flagName}' requires a non-empty value`);
   }
   return { value: next, nextIndex: index + 1 };
+}
+
+function readEqualsOptionValue(token: string, prefix: string, flagName: string): string {
+  const value = token.slice(prefix.length);
+  if (value.length === 0) {
+    throw new Error(`Option '${flagName}' requires a non-empty value`);
+  }
+  return value;
+}
+
+function parseBooleanOptionValue(raw: string, flagName: string): boolean {
+  if (raw === 'true') {
+    return true;
+  }
+  if (raw === 'false') {
+    return false;
+  }
+  throw new Error(`Invalid boolean value for '${flagName}': '${raw}' (expected 'true' or 'false')`);
 }
 
 export function parseBuildCliArgs(
@@ -269,6 +341,7 @@ export function parseBuildCliArgs(
   const parsed: ParsedBuildArgs = {
     help: false,
     outfile: 'dist/server',
+    outfileExplicit: false,
     routesOut: '.vector/routes.generated.ts',
     entryOut: '.vector/entry.generated.ts',
     exclude: [],
@@ -278,8 +351,6 @@ export function parseBuildCliArgs(
     disallowCodeGenFromStrings: false,
     forwardedFlags: [],
   };
-
-  let seenForwardedFlag = false;
 
   try {
     for (let i = 0; i < argv.length; i += 1) {
@@ -302,16 +373,47 @@ export function parseBuildCliArgs(
         parsed.compile = false;
         continue;
       }
+      if (token.startsWith('--compile=')) {
+        parsed.compile = parseBooleanOptionValue(token.slice('--compile='.length), '--compile');
+        continue;
+      }
       if (token === '--aot') {
         parsed.aot = true;
+        continue;
+      }
+      if (token === '--no-aot') {
+        parsed.aot = false;
+        continue;
+      }
+      if (token.startsWith('--aot=')) {
+        parsed.aot = parseBooleanOptionValue(token.slice('--aot='.length), '--aot');
         continue;
       }
       if (token === '--trim') {
         parsed.trim = true;
         continue;
       }
+      if (token === '--no-trim') {
+        parsed.trim = false;
+        continue;
+      }
+      if (token.startsWith('--trim=')) {
+        parsed.trim = parseBooleanOptionValue(token.slice('--trim='.length), '--trim');
+        continue;
+      }
       if (token === '--disallow-code-generation-from-strings') {
         parsed.disallowCodeGenFromStrings = true;
+        continue;
+      }
+      if (token === '--no-disallow-code-generation-from-strings') {
+        parsed.disallowCodeGenFromStrings = false;
+        continue;
+      }
+      if (token.startsWith('--disallow-code-generation-from-strings=')) {
+        parsed.disallowCodeGenFromStrings = parseBooleanOptionValue(
+          token.slice('--disallow-code-generation-from-strings='.length),
+          '--disallow-code-generation-from-strings'
+        );
         continue;
       }
 
@@ -322,7 +424,7 @@ export function parseBuildCliArgs(
         continue;
       }
       if (token.startsWith('--config=')) {
-        parsed.configPath = token.slice('--config='.length);
+        parsed.configPath = readEqualsOptionValue(token, '--config=', '--config');
         continue;
       }
 
@@ -333,18 +435,20 @@ export function parseBuildCliArgs(
         continue;
       }
       if (token.startsWith('--routes=')) {
-        parsed.routesDir = token.slice('--routes='.length);
+        parsed.routesDir = readEqualsOptionValue(token, '--routes=', '--routes');
         continue;
       }
 
       if (token === '-o' || token === '--outfile') {
         const res = readNextOptionValue(argv, i, token);
         parsed.outfile = res.value;
+        parsed.outfileExplicit = true;
         i = res.nextIndex;
         continue;
       }
       if (token.startsWith('--outfile=')) {
-        parsed.outfile = token.slice('--outfile='.length);
+        parsed.outfile = readEqualsOptionValue(token, '--outfile=', '--outfile');
+        parsed.outfileExplicit = true;
         continue;
       }
 
@@ -355,7 +459,7 @@ export function parseBuildCliArgs(
         continue;
       }
       if (token.startsWith('--routes-out=')) {
-        parsed.routesOut = token.slice('--routes-out='.length);
+        parsed.routesOut = readEqualsOptionValue(token, '--routes-out=', '--routes-out');
         continue;
       }
 
@@ -366,7 +470,7 @@ export function parseBuildCliArgs(
         continue;
       }
       if (token.startsWith('--entry=')) {
-        parsed.customEntry = token.slice('--entry='.length);
+        parsed.customEntry = readEqualsOptionValue(token, '--entry=', '--entry');
         continue;
       }
 
@@ -377,7 +481,7 @@ export function parseBuildCliArgs(
         continue;
       }
       if (token.startsWith('--entry-out=')) {
-        parsed.entryOut = token.slice('--entry-out='.length);
+        parsed.entryOut = readEqualsOptionValue(token, '--entry-out=', '--entry-out');
         continue;
       }
 
@@ -388,7 +492,7 @@ export function parseBuildCliArgs(
         continue;
       }
       if (token.startsWith('--exclude=')) {
-        parsed.exclude.push(token.slice('--exclude='.length));
+        parsed.exclude.push(readEqualsOptionValue(token, '--exclude=', '--exclude'));
         continue;
       }
 
@@ -399,18 +503,24 @@ export function parseBuildCliArgs(
         continue;
       }
       if (token.startsWith('--vector-import=')) {
-        parsed.vectorImport = token.slice('--vector-import='.length);
+        parsed.vectorImport = readEqualsOptionValue(token, '--vector-import=', '--vector-import');
         continue;
       }
 
-      if (!token.startsWith('-') && !seenForwardedFlag && parsed.customEntry === undefined) {
+      if (!token.startsWith('-') && parsed.customEntry === undefined) {
         parsed.customEntry = token;
         continue;
       }
 
-      // Forward any extra bun build flags (e.g. --external sharp, --asset ./public, --aot-allow-code-from-disk)
-      seenForwardedFlag = true;
+      // Forward any extra bun build flags (e.g. --external sharp, --asset ./public, --minify, --define=FOO=bar)
       parsed.forwardedFlags.push(token);
+      if (BUN_BUILD_VALUE_FLAGS.has(token) && i + 1 < argv.length) {
+        const nextVal = argv[i + 1];
+        if (nextVal !== undefined) {
+          parsed.forwardedFlags.push(nextVal);
+          i += 1;
+        }
+      }
     }
   } catch (error) {
     return { ok: false, message: error instanceof Error ? error.message : String(error) };
@@ -497,7 +607,11 @@ export async function runBuildCli(argv: string[], deps: GenerateBuildCliDeps = {
       cmd.push('--disallow-code-generation-from-strings');
     }
 
-    cmd.push('--outfile', parsed.outfile);
+    const hasOutdirFlag = parsed.forwardedFlags.some((flag) => flag === '--outdir' || flag.startsWith('--outdir='));
+    if (parsed.outfileExplicit || !hasOutdirFlag) {
+      cmd.push('--outfile', parsed.outfile);
+    }
+
     cmd.push(...parsed.forwardedFlags);
     cmd.push(buildEntry);
 

@@ -50,6 +50,84 @@ describe('static-config-extract', () => {
     });
   });
 
+  it('ignores nested properties and TS interfaces, detects compound/shorthand/spread expressions, and handles regex literals', () => {
+    // Nested property + TS interface before export default
+    const nestedAndInterface = `
+      interface Helper {
+        routesDir: string;
+        routeExcludePatterns: string[];
+      }
+      function helper() {
+        const routesDir = './local-only';
+        return routesDir;
+      }
+      const quoteRegex = /'/;
+      export default {
+        meta: { routesDir: './wrong', routeExcludePatterns: ['*.wrong.ts'] },
+        routesDir: './real',
+        routeExcludePatterns: ['*.real.ts'],
+      };
+    `;
+    expect(extractStaticConfigMetadata(nestedAndInterface)).toEqual({
+      routesDir: './real',
+      routesDirDynamic: false,
+      routeExcludePatterns: ['*.real.ts'],
+      routeExcludePatternsDynamic: false,
+    });
+
+    // Compound expressions after string/array literals must be flagged dynamic, never truncated
+    expect(
+      extractStaticConfigMetadata(`
+        export default {
+          routesDir: './src' + '/controllers',
+          routeExcludePatterns: ['*.skip.ts'].concat(extra),
+        };
+      `)
+    ).toEqual({
+      routesDir: undefined,
+      routesDirDynamic: true,
+      routeExcludePatterns: undefined,
+      routeExcludePatternsDynamic: true,
+    });
+
+    // Shorthand properties and spreads must be flagged dynamic
+    expect(extractStaticConfigMetadata(`import { routesDir } from './env'; export default { routesDir };`)).toEqual({
+      routesDir: undefined,
+      routesDirDynamic: true,
+      routeExcludePatterns: undefined,
+      routeExcludePatternsDynamic: false,
+    });
+    expect(extractStaticConfigMetadata(`export default { ...baseConfig };`)).toEqual({
+      routesDir: undefined,
+      routesDirDynamic: true,
+      routeExcludePatterns: undefined,
+      routeExcludePatternsDynamic: true,
+    });
+
+    // Variable + wrapper helper + `satisfies`
+    expect(
+      extractStaticConfigMetadata(`
+        const config: VectorConfigSchema<AppTypes> = { routesDir: './typed-routes' };
+        export default config;
+      `)
+    ).toEqual({
+      routesDir: './typed-routes',
+      routesDirDynamic: false,
+      routeExcludePatterns: undefined,
+      routeExcludePatternsDynamic: false,
+    });
+    expect(
+      extractStaticConfigMetadata(`
+        export default defineConfig({ routesDir: './wrapped', routeExcludePatterns: ['*.x.ts'] }) satisfies Config;
+      `)
+    ).toEqual({
+      routesDir: './wrapped',
+      routesDirDynamic: false,
+      routeExcludePatterns: ['*.x.ts'],
+      routeExcludePatternsDynamic: false,
+    });
+  });
+
   it('reads JSON configs and missing files cleanly', async () => {
     const dir = await makeTempDir('vec-static-extract-');
     const jsonPath = join(dir, 'vector.config.json');
@@ -244,8 +322,83 @@ describe('vector build CLI', () => {
     expect(await runBuildCli(['--help'], { cwd: root, log: (m) => logs.push(m) })).toBe(0);
     expect(logs.join('\n')).toContain('Usage: vector build');
 
-    expect(parseBuildCliArgs(['--outfile'])).toEqual({ ok: false, message: "Option '--outfile' requires a value" });
+    expect(parseBuildCliArgs(['--outfile'])).toEqual({
+      ok: false,
+      message: "Option '--outfile' requires a non-empty value",
+    });
     expect(await runBuildCli(['--outfile'], { cwd: root, log: () => {} })).toBe(2);
     expect(await runBuildCli(['./does-not-exist.ts'], { cwd: root, log: () => {} })).toBe(1);
+  });
+
+  it('handles forwarded boolean/value flags before positional entry, --compile=false, --outdir, empty values, and missing explicit --config', async () => {
+    const root = await makeTempDir('vec-cli-build-flags-');
+    await mkdir(join(root, 'src'), { recursive: true });
+    await mkdir(join(root, 'routes'), { recursive: true });
+    await writeFile(join(root, 'src', 'api.ts'), `console.log('api');\n`);
+    await writeFile(join(root, 'routes', 'ok.ts'), `export default () => 'ok';\n`);
+
+    // Boolean flag (--minify), `=`-attached flag (--define=FOO=bar), and value flag (--external sharp)
+    // before positional `./src/api.ts` must still recognize `./src/api.ts` as customEntry.
+    const cmds: string[][] = [];
+    const code1 = await runBuildCli(
+      [
+        '--compile=false',
+        '--minify',
+        '--define=FOO=bar',
+        '--external',
+        'sharp',
+        '--outdir',
+        'dist/out',
+        './src/api.ts',
+      ],
+      {
+        cwd: root,
+        log: () => {},
+        spawn: (cmd) => {
+          cmds.push(cmd);
+          return { exitCode: 0 };
+        },
+      }
+    );
+    expect(code1).toBe(0);
+    expect(existsSync(join(root, '.vector', 'entry.generated.ts'))).toBe(false);
+    expect(cmds[0]).toEqual([
+      process.execPath,
+      'build',
+      '--target',
+      'bun',
+      '--minify',
+      '--define=FOO=bar',
+      '--external',
+      'sharp',
+      '--outdir',
+      'dist/out',
+      './src/api.ts',
+    ]);
+
+    // Empty `--flag=` and invalid boolean values fail with exit code 2.
+    expect(await runBuildCli(['--entry='], { cwd: root, log: () => {} })).toBe(2);
+    expect(await runBuildCli(['--outfile='], { cwd: root, log: () => {} })).toBe(2);
+    expect(await runBuildCli(['--compile=maybe'], { cwd: root, log: () => {} })).toBe(2);
+
+    // Explicit missing `--config` fails loudly on both `generate` and `build`.
+    const errLogs: string[] = [];
+    expect(
+      await runGenerateCli(['--config', './does-not-exist.config.ts'], {
+        cwd: root,
+        log: (m) => errLogs.push(m),
+      })
+    ).toBe(1);
+    expect(errLogs.some((m) => m.includes('Config file not found'))).toBe(true);
+
+    const buildErrLogs: string[] = [];
+    expect(
+      await runBuildCli(['--config', './does-not-exist.config.ts'], {
+        cwd: root,
+        log: (m) => buildErrLogs.push(m),
+        spawn: () => ({ exitCode: 0 }),
+      })
+    ).toBe(1);
+    expect(buildErrLogs.some((m) => m.includes('Config file not found'))).toBe(true);
   });
 });

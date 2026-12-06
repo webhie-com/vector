@@ -134,7 +134,7 @@ console.log('OK');`;
     expect(result.exitCode).toBe(0);
   });
 
-  it('dist/static.js contains zero dynamic import(), RouteScanner, ConfigLoader, CheckpointManager, or Worker references', async () => {
+  it('dist/static.js contains zero dynamic import(), RouteScanner, ConfigLoader, CheckpointManager, or Worker references and compiles cleanly with --reject-unresolved', async () => {
     const staticBundle = await Bun.file(join(consumer.packageDir, 'dist', 'static.js')).text();
     expect(/\bimport\s*\(/.test(staticBundle)).toBe(false);
     expect(/\bnew\s+Worker\b/.test(staticBundle)).toBe(false);
@@ -143,7 +143,24 @@ console.log('OK');`;
     expect(staticBundle).not.toContain('RouteScanner');
     expect(staticBundle).not.toContain('ConfigLoader');
     expect(staticBundle).not.toContain('CheckpointManager');
-  });
+
+    const probeEntry = join(consumer.root, 'static-aot-probe.ts');
+    const probeOut = join(consumer.root, process.platform === 'win32' ? 'static-aot-probe.exe' : 'static-aot-probe');
+    await Bun.write(
+      probeEntry,
+      `import { route, startVector } from 'vector-framework/static';
+export const ping = route({ method: 'GET', path: '/ping' }, () => ({ ok: true }));
+if (process.env.NEVER_RUN === '1') {
+  await startVector({ config: { port: 0 }, routes: [ping] });
+}
+`
+    );
+    const compiled = Bun.spawnSync(
+      [process.execPath, 'build', '--compile', '--reject-unresolved', '--outfile', probeOut, probeEntry],
+      { cwd: consumer.root, stdout: 'pipe', stderr: 'pipe', timeout: 60_000 }
+    );
+    expect(compiled.exitCode, compiled.stderr.toString()).toBe(0);
+  }, 60_000);
 
   it('node_modules/.bin/vector exists, is executable, and prints usage on unknown command', () => {
     expect(existsSync(consumer.binPath)).toBe(true);

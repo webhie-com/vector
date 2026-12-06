@@ -50,6 +50,13 @@ export async function startVector<TTypes extends VectorTypes = DefaultVectorType
     }
 
     config = { ...loadedConfig };
+    // When static routes are supplied alongside a disk config that didn't explicitly set
+    // autoDiscover, default autoDiscover to false BEFORE mutateConfig so a mutateConfig
+    // callback explicitly setting `autoDiscover: true` is preserved.
+    const hasPendingStaticRoutes = options.routes !== undefined || normalizedOptionsConfig?.routes !== undefined;
+    if (hasPendingStaticRoutes && !autoDiscoverExplicitlySet) {
+      config.autoDiscover = false;
+    }
     if (options.mutateConfig) {
       const beforeAutoDiscover = config.autoDiscover;
       config = await options.mutateConfig(config, { configSource });

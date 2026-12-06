@@ -192,8 +192,9 @@ describe('static-routes helper', () => {
       namespaceModB,
       descriptorWithDefaultFn,
       descriptorWithDefaultLegacy,
-      null as any,
     ]);
+    // Non-object entries are safely ignored at runtime.
+    registerStaticRoutes(router, [null as any]);
 
     const postRes = await router.handle(
       new Request('http://localhost/validated', {
@@ -348,6 +349,95 @@ describe('startVector static config + static routes', () => {
         routes: [route({ method: 'GET', path: '/needs-auth' }, () => ({ ok: true }))],
       })
     ).rejects.toThrow('Route GET /needs-auth has auth enabled but no auth handler is configured');
+  });
+
+  it('allows protectedHandler: null and cacheHandler: null to explicitly clear config.auth and config.cache', async () => {
+    const app = await startVector({
+      config: {
+        port: 0,
+        hostname: '127.0.0.1',
+        openapi: false,
+        auth: async () => ({ id: 'should-be-cleared' }),
+        cache: async (_k, factory) => factory(),
+      },
+      protectedHandler: null,
+      cacheHandler: null,
+      routes: [route({ method: 'GET', path: '/open' }, () => ({ ok: true }))],
+    });
+
+    try {
+      expect(getVectorInstance().getProtectedHandler()).toBeNull();
+      expect(getVectorInstance().getCacheHandler()).toBeNull();
+    } finally {
+      await app.shutdown();
+    }
+  });
+
+  it('re-registers static routes cleanly without duplication on parameterless vector.startServer() restart', async () => {
+    const vector = getVectorInstance();
+    const s1 = await vector.startServer({
+      port: 0,
+      hostname: '127.0.0.1',
+      openapi: false,
+      routes: [route({ method: 'GET', path: '/repeat' }, () => ({ ok: true }))],
+    });
+    expect(s1.port).toBeGreaterThan(0);
+    expect(vector.getRouter().getRouteDefinitions()).toHaveLength(1);
+
+    const s2 = await vector.startServer();
+    try {
+      expect(s2.port).toBeGreaterThan(0);
+      expect(vector.getRouter().getRouteDefinitions()).toHaveLength(1);
+      const res = await fetch(`http://127.0.0.1:${s2.port}/repeat`);
+      expect(res.status).toBe(200);
+      expect(await res.json()).toEqual({ ok: true });
+    } finally {
+      await vector.shutdown();
+    }
+  });
+
+  it('applies CORS headers to legacy tuple routes and keeps auth disabled on legacy tuples under defaults.route.auth', async () => {
+    const legacyTuple: LegacyRouteEntry = ['GET', /^\/legacy-cors$/, [() => new Response('legacy-ok')], '/legacy-cors'];
+    const app = await startVector({
+      config: {
+        port: 0,
+        hostname: '127.0.0.1',
+        cors: true,
+        defaults: { route: { auth: true } },
+        openapi: false,
+      },
+      routes: [legacyTuple],
+    });
+
+    try {
+      const res = await fetch(`http://127.0.0.1:${app.config.port}/legacy-cors`, {
+        headers: { origin: 'https://client.example' },
+      });
+      expect(res.status).toBe(200);
+      expect(res.headers.get('access-control-allow-origin')).toBe('*');
+      expect(await res.text()).toBe('legacy-ok');
+    } finally {
+      await app.shutdown();
+    }
+  });
+
+  it('honors mutateConfig setting autoDiscover: true even when disk config omitted autoDiscover and static routes were passed', async () => {
+    const app = await startVector({
+      configPath: './tests/fixtures/configs/port-string.mjs',
+      routes: [route({ method: 'GET', path: '/static-only' }, () => ({ static: true }))],
+      config: { port: 0, hostname: '127.0.0.1', routesDir: './tests/fixtures/routes', openapi: false },
+      protectedHandler: async () => ({ id: 'u1' }),
+      mutateConfig: (cfg) => ({ ...cfg, autoDiscover: true }),
+    });
+
+    try {
+      expect(app.config.autoDiscover).toBe(true);
+      const base = `http://127.0.0.1:${app.config.port}`;
+      expect((await fetch(`${base}/static-only`)).status).toBe(200);
+      expect((await fetch(`${base}/hello`)).status).toBe(200);
+    } finally {
+      await app.shutdown();
+    }
   });
 });
 

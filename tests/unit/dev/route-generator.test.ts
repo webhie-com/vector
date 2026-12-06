@@ -1,7 +1,12 @@
 import { describe, expect, it } from 'bun:test';
 import { mkdir, readFile, symlink, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { generateStaticRouteManifest, RouteGenerator, scanRouteFiles } from '../../../src/dev/route-generator';
+import {
+  generateStaticRouteManifest,
+  normalizeRelativeImportSpecifier,
+  RouteGenerator,
+  scanRouteFiles,
+} from '../../../src/dev/route-generator';
 import { toFileUrl } from '../../../src/utils/path';
 import { makeTempDir } from '../../helpers/tmp';
 
@@ -115,7 +120,7 @@ describe('RouteGenerator', () => {
     const noCfgRoutes = await readFile(withoutConfig.outputPath, 'utf8');
     const noCfgEntry = await readFile(withoutConfig.entryOutputPath!, 'utf8');
     expect(noCfgRoutes).toContain('export const routes: readonly GeneratedStaticRouteModule[] = [];');
-    expect(noCfgEntry).toContain('const userConfig = {};');
+    expect(noCfgEntry).toContain('const staticConfig: StartVectorConfigInput<CompiledVectorTypes> = {};');
     expect(noCfgEntry).not.toContain('import userConfig');
   });
 
@@ -129,5 +134,114 @@ describe('RouteGenerator', () => {
 
     const files = await scanRouteFiles(routesDir);
     expect(files).toEqual([join(routesDir, 'ok.ts')]);
+  });
+
+  it('normalizes Windows cross-drive paths without prepending ./', () => {
+    expect(normalizeRelativeImportSpecifier('D:\\routes\\users.ts', true, '\\')).toBe('D:/routes/users');
+    expect(normalizeRelativeImportSpecifier('..\\src\\routes\\users.ts', true, '\\')).toBe('../src/routes/users');
+    expect(normalizeRelativeImportSpecifier('users.ts', true, '/')).toBe('./users');
+    expect(normalizeRelativeImportSpecifier('/abs/routes/users.ts', true, '/')).toBe('/abs/routes/users');
+  });
+
+  it('never self-imports generated files when output paths live inside routesDir and preserves extensions on .ts/.js stem collisions', async () => {
+    const root = await makeTempDir('vec-route-gen-self-');
+    const routesDir = join(root, 'routes');
+    await mkdir(routesDir, { recursive: true });
+    await writeFile(join(routesDir, 'dup.ts'), `export const fromTs = 1;\n`);
+    await writeFile(join(routesDir, 'dup.js'), `export const fromJs = 2;\n`);
+    await writeFile(join(routesDir, 'unique.ts'), `export const ok = 3;\n`);
+
+    const opts = {
+      cwd: root,
+      routesDir: './routes',
+      outputPath: './routes/routes.generated.ts',
+      entryOutputPath: './routes/entry.generated.ts',
+    };
+
+    // Run twice so generated files already exist inside routesDir on the second pass.
+    await generateStaticRouteManifest(opts);
+    const second = await generateStaticRouteManifest(opts);
+
+    expect(second.files.map((f) => f.importSpecifier)).toEqual(['./dup.js', './dup.ts', './unique']);
+    const content = await readFile(second.outputPath, 'utf8');
+    expect(content).not.toContain('routes.generated');
+    expect(content).not.toContain('entry.generated');
+  });
+
+  it('emits entry.generated.ts that passes tsc --strict for custom VectorTypes and unannotated configs', async () => {
+    const root = await makeTempDir('vec-route-gen-tsc-');
+    const repoRoot = join(import.meta.dir, '../../..');
+    const staticEntry = join(repoRoot, 'src', 'static.ts');
+    const typesEntry = join(repoRoot, 'src', 'types', 'index.ts');
+    await mkdir(join(root, 'routes'), { recursive: true });
+    await writeFile(join(root, 'routes', 'ping.ts'), `export default () => ({ ok: true });\n`);
+
+    // Case 1: Custom VectorTypes config
+    await writeFile(
+      join(root, 'vector.config.ts'),
+      `
+      import type { VectorConfigSchema, VectorTypes } from ${JSON.stringify(typesEntry)};
+      export interface AppTypes extends VectorTypes {
+        auth: { id: string; tenant: string };
+      }
+      const config: VectorConfigSchema<AppTypes> = {
+        port: 4000,
+        auth: async () => ({ id: 'u1', tenant: 't1' }),
+      };
+      export default config;
+      `
+    );
+
+    const customGen = await generateStaticRouteManifest({
+      cwd: root,
+      routesDir: './routes',
+      entryOutputPath: '.vector/entry.generated.ts',
+      vectorImport: staticEntry,
+    });
+
+    await writeFile(
+      join(root, 'tsconfig.json'),
+      JSON.stringify({
+        compilerOptions: {
+          target: 'ES2022',
+          module: 'ESNext',
+          lib: ['ES2022'],
+          moduleResolution: 'bundler',
+          strict: true,
+          noEmit: true,
+          skipLibCheck: true,
+          allowImportingTsExtensions: true,
+          typeRoots: [join(repoRoot, 'node_modules', '@types')],
+          types: ['bun'],
+        },
+        include: ['.vector/entry.generated.ts'],
+      })
+    );
+
+    const tscBin = join(repoRoot, 'node_modules', 'typescript', 'bin', 'tsc');
+    const customCheck = Bun.spawnSync(['node', tscBin, '--project', join(root, 'tsconfig.json')], {
+      stdout: 'pipe',
+      stderr: 'pipe',
+    });
+    expect(customCheck.exitCode, customCheck.stdout.toString() + customCheck.stderr.toString()).toBe(0);
+    expect(await readFile(customGen.entryOutputPath!, 'utf8')).toContain('InferConfigTypes');
+
+    // Case 2: Unannotated config with widened string literals (openapi.target: 'openapi-3.0')
+    await writeFile(
+      join(root, 'vector.config.ts'),
+      `export default { port: 3000, openapi: { enabled: true, target: 'openapi-3.0' } };\n`
+    );
+    await generateStaticRouteManifest({
+      cwd: root,
+      routesDir: './routes',
+      entryOutputPath: '.vector/entry.generated.ts',
+      vectorImport: staticEntry,
+    });
+
+    const widenedCheck = Bun.spawnSync(['node', tscBin, '--project', join(root, 'tsconfig.json')], {
+      stdout: 'pipe',
+      stderr: 'pipe',
+    });
+    expect(widenedCheck.exitCode, widenedCheck.stdout.toString() + widenedCheck.stderr.toString()).toBe(0);
   });
 });

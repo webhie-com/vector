@@ -202,7 +202,8 @@ export class VectorRouter<TTypes extends VectorTypes = DefaultVectorTypes> {
 
   /**
    * Registers a deprecated legacy tuple route `[method, regex, handlers, path]`.
-   * Legacy tuples run their raw `BunRouteHandler` directly (bypassing middleware/auth/validation).
+   * Legacy tuples run their raw `BunRouteHandler` directly (bypassing middleware/auth/validation)
+   * while still receiving configured CORS headers on returned responses.
    */
   addLegacyRoute(entry: LegacyRouteEntry): void {
     const [method, , handlers, path] = entry;
@@ -210,8 +211,12 @@ export class VectorRouter<TTypes extends VectorTypes = DefaultVectorTypes> {
       return;
     }
     const normalizedMethod = method.toUpperCase();
+    const rawHandler = handlers[0];
     const methodMap = this.routeTable.getOrCreateMethodMap(path);
-    methodMap[normalizedMethod] = handlers[0];
+    methodMap[normalizedMethod] = async (request: Request) => {
+      const response = await rawHandler(request);
+      return response ? this.applyCorsResponse(response, request) : response;
+    };
 
     const definition: RegisteredRouteDefinition<TTypes> = {
       method: normalizedMethod,
@@ -219,6 +224,7 @@ export class VectorRouter<TTypes extends VectorTypes = DefaultVectorTypes> {
       options: {
         method: normalizedMethod,
         path,
+        auth: false,
         expose: true,
       } as RouteOptions<TTypes>,
     };

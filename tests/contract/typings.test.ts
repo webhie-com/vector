@@ -7,7 +7,13 @@ const BUNDLER_CONSUMER_TS = `
 import { APIError, createResponse, depRoute, startVector } from 'vector-framework';
 import { isVectorError, VectorError } from 'vector-framework/errors';
 import { route as staticRoute, startVector as startStaticVector } from 'vector-framework/static';
-import type { RouteDefinition, StaticRouteInput, VectorConfigSchema, VectorContext } from 'vector-framework/types';
+import type {
+  RouteDefinition,
+  StandardSchemaV1,
+  StaticRouteInput,
+  VectorConfigSchema,
+  VectorContext,
+} from 'vector-framework/types';
 
 const definition: RouteDefinition = {
   options: { method: 'GET', path: '/contract' },
@@ -23,16 +29,39 @@ const deprecated: RouteDefinition = {
 
 const error: VectorError = new VectorError('boom', 'CONTRACT_BOOM', 500);
 const staticDef = staticRoute({ method: 'GET', path: '/static' }, () => ({ ok: true }));
+const validatedInputSchema: StandardSchemaV1<{ body: { name: string } }> = {
+  '~standard': {
+    version: 1,
+    vendor: 'test',
+    validate: (v: unknown) => ({ value: v as { body: { name: string } } }),
+  },
+};
+const staticValidatedDef = staticRoute(
+  {
+    method: 'POST',
+    path: '/validated',
+    schema: { input: validatedInputSchema },
+  },
+  (ctx) => {
+    const name: string = ctx.validatedInput.body.name;
+    return { name };
+  }
+);
 const staticConfig: VectorConfigSchema = {
   port: '3000',
   cors: true,
   after: [(res) => res],
   auth: async () => ({ id: 'u1' }),
 };
-const staticRoutes: readonly StaticRouteInput[] = [staticDef, { defaultPath: '/p', module: { staticDef } }];
+const staticRoutes: readonly StaticRouteInput[] = [
+  staticDef,
+  staticValidatedDef,
+  { defaultPath: '/p', module: { staticDef } },
+];
 const startStatic = () => startStaticVector({ config: staticConfig, routes: staticRoutes });
+const startDynamicWithStatic = () => startVector({ config: staticConfig, routes: staticRoutes });
 
-export { definition, deprecated, error, isVectorError, startStatic, startVector };
+export { definition, deprecated, error, isVectorError, startDynamicWithStatic, startStatic, startVector };
 `;
 
 const NODE16_MTS = `
@@ -81,6 +110,7 @@ import {
   type ResponseHeadersInit,
   route,
   startVector,
+  type StandardSchemaV1,
   type StaticRouteInput,
   UncacheableResult,
   type VectorConfig,
@@ -157,9 +187,28 @@ export const subpathCheckpointConfig: SubpathCheckpointConfig = checkpointConfig
 export const vectorConfig: VectorConfig<AppTypes> = { checkpoint: checkpointConfig };
 export const vectorConfigSchema: VectorConfigSchema<AppTypes> = { checkpoint: checkpointConfig };
 
-export const startApp = () => startVector<AppTypes>({ config: vectorConfig });
+const typedInputSchema: StandardSchemaV1<{ body: { amount: number } }> = {
+  '~standard': {
+    version: 1,
+    vendor: 'test',
+    validate: (v: unknown) => ({ value: v as { body: { amount: number } } }),
+  },
+};
+export const typedValidatedRoute = route<AppTypes, { input: StandardSchemaV1<{ body: { amount: number } }> }>(
+  {
+    method: 'POST',
+    path: '/typed-validated',
+    schema: { input: typedInputSchema },
+  },
+  (ctx) => {
+    const amount: number = ctx.validatedInput.body.amount;
+    return { role: ctx.authUser?.role, amount };
+  }
+);
+export const startApp = () => startVector<AppTypes>({ config: vectorConfig, routes: [typedRoute, typedValidatedRoute] });
 export const staticRouteList: readonly StaticRouteInput<AppTypes>[] = [
   typedRoute,
+  typedValidatedRoute,
   { defaultPath: '/typed', module: { typedRoute } },
 ];
 export const startStaticApp = () =>
