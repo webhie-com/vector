@@ -1,6 +1,6 @@
 import { existsSync, promises as fs, realpathSync } from 'node:fs';
 import { join, relative, resolve, sep } from 'node:path';
-import type { GeneratedRoute } from '../types';
+import { type GeneratedRoute, isRouteGroup } from '../types';
 import { DEFAULT_EXCLUDE_PATTERNS, toRegExp } from '../utils/glob-matcher';
 import { logger } from '../utils/logger';
 import { toFileUrl } from '../utils/path';
@@ -18,7 +18,7 @@ interface ScannedRouteDefinition {
 }
 
 function isRouteDefinition(value: unknown): value is ScannedRouteDefinition {
-  if (!value || typeof value !== 'object') {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) {
     return false;
   }
   const candidate = value as Record<string, unknown>;
@@ -102,6 +102,31 @@ export class RouteScanner {
     return false;
   }
 
+  private collectRouteGroup(
+    routes: GeneratedRoute[],
+    exportName: string,
+    fullPath: string,
+    group: { readonly routes: readonly unknown[] },
+    module: Record<string, unknown>
+  ): void {
+    for (let i = 0; i < group.routes.length; i += 1) {
+      const member = group.routes[i];
+      if (!isRouteDefinition(member)) {
+        logger.warn(
+          `[vector] Ignoring invalid route group member at index ${i} in export "${exportName}" (${fullPath})`
+        );
+        continue;
+      }
+      routes.push({
+        name: exportName,
+        path: fullPath,
+        method: member.options.method,
+        options: member.options,
+        module,
+      });
+    }
+  }
+
   private async scanDirectory(
     dir: string,
     routes: GeneratedRoute[],
@@ -163,7 +188,9 @@ export class RouteScanner {
           // never re-import it (dev reloads restart a fresh child process).
           const module = await import(toFileUrl(fullPath));
 
-          if (isRouteDefinition(module.default)) {
+          if (isRouteGroup(module.default)) {
+            this.collectRouteGroup(routes, 'default', fullPath, module.default, module);
+          } else if (isRouteDefinition(module.default)) {
             routes.push({
               name: 'default',
               path: fullPath,
@@ -188,8 +215,9 @@ export class RouteScanner {
           for (const [name, value] of Object.entries(module)) {
             if (name === 'default') continue;
 
-            // Check for new RouteDefinition format
-            if (isRouteDefinition(value)) {
+            if (isRouteGroup(value)) {
+              this.collectRouteGroup(routes, name, fullPath, value, module);
+            } else if (isRouteDefinition(value)) {
               routes.push({
                 name,
                 path: fullPath,

@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'bun:test';
+import { afterEach, describe, expect, it, spyOn } from 'bun:test';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { CheckpointGateway } from '../../../src/checkpoint/gateway';
@@ -83,6 +83,66 @@ describe('Vector.discoverRoutes (temp routes dir)', () => {
         .getRouteDefinitions()
         .map((d) => d.path)
     ).toEqual(['/ok']);
+  });
+
+  it('registers each routeGroup member exactly once (never N× per GeneratedRoute) and supports default routeGroup exports', async () => {
+    const dir = await makeTempDir('vec-discover-group-');
+    const httpImport = JSON.stringify(join(import.meta.dir, '../../../src/http.ts'));
+
+    await writeFile(
+      join(dir, 'group.ts'),
+      `
+import { route, routeGroup } from ${httpImport};
+
+export const multi = routeGroup([
+  route({ method: 'GET', path: '/items' }, () => ({ method: 'GET' })),
+  route({ method: 'POST', path: '/items' }, () => ({ method: 'POST' })),
+  route({ method: 'DELETE', path: '/items' }, () => ({ method: 'DELETE' })),
+]);
+
+export const withInvalid = {
+  kind: 'vector:route-group',
+  routes: [null, route({ method: 'PATCH', path: '/items' }, () => ({ method: 'PATCH' }))],
+};
+
+export const plain = route({ method: 'GET', path: '/plain' }, () => ({ plain: true }));
+`
+    );
+
+    await writeFile(
+      join(dir, 'default-group.ts'),
+      `
+import { route, routeGroup } from ${httpImport};
+
+export default routeGroup([
+  route({ method: 'GET', path: '/default-g' }, () => ({ def: 'get' })),
+  route({ method: 'POST', path: '/default-g' }, () => ({ def: 'post' })),
+]);
+`
+    );
+
+    const vector = freshVector();
+    const routeSpy = spyOn(vector.getRouter(), 'route');
+    try {
+      await discover(vector, { routesDir: dir, development: false });
+
+      // 3 members in multi + 1 valid member in withInvalid + 1 plain + 2 members in default-group = 7 exact calls
+      expect(routeSpy).toHaveBeenCalledTimes(7);
+
+      const defs = vector.getRouter().getRouteDefinitions();
+      expect(defs).toHaveLength(7);
+      expect(defs.map((d) => `${d.method} ${d.path}`).sort()).toEqual([
+        'DELETE /items',
+        'GET /default-g',
+        'GET /items',
+        'GET /plain',
+        'PATCH /items',
+        'POST /default-g',
+        'POST /items',
+      ]);
+    } finally {
+      routeSpy.mockRestore();
+    }
   });
 });
 

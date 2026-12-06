@@ -6,6 +6,7 @@ import {
   createCheckpointRouter,
   isCheckpointRequestAuthorized,
   isRouteDefinition,
+  isRouteGroup,
   registerCheckpointModule,
 } from '../../../src/checkpoint/child-runtime';
 import {
@@ -13,6 +14,9 @@ import {
   CHECKPOINT_CONTEXT_FRAME_HEADER,
   CHECKPOINT_CONTEXT_HEADER,
 } from '../../../src/checkpoint/forwarder';
+import { route, routeGroup } from '../../../src/http';
+import { ROUTE_GROUP_KIND } from '../../../src/types';
+import { setLogSink } from '../../../src/utils/logger';
 
 const echoHandler = createCheckpointRouteHandler({ method: 'POST', path: '/echo' }, async (ctx: any) =>
   Response.json({
@@ -171,6 +175,85 @@ describe('checkpoint child runtime module registration', () => {
     expect(routes).toEqual([
       { method: 'GET', path: '/one' },
       { method: 'post', path: '/two' },
+    ]);
+  });
+
+  it('isRouteGroup duck-types route groups and rejects non-groups', () => {
+    const r = route({ method: 'GET', path: '/g' }, () => ({ ok: true }));
+    expect(isRouteGroup(routeGroup([r]))).toBe(true);
+    expect(isRouteGroup({ kind: ROUTE_GROUP_KIND, routes: [r] })).toBe(true);
+    expect(isRouteGroup(r)).toBe(false);
+    expect(isRouteGroup([])).toBe(false);
+    expect(isRouteGroup(null)).toBe(false);
+    expect(isRouteGroup(undefined)).toBe(false);
+    expect(isRouteGroup({ kind: 'wrong', routes: [] })).toBe(false);
+    expect(isRouteGroup({ kind: ROUTE_GROUP_KIND, routes: 'bad' })).toBe(false);
+  });
+
+  it('registerCheckpointModule and collectDeclaredRoutes expand named, default, and duck-typed route groups and warn on invalid members', async () => {
+    const table: Record<string, Record<string, (req: Request) => Response | Promise<Response>>> = {};
+    const moduleNamespace = {
+      graphql: routeGroup([
+        route({ method: 'GET', path: '/graphql' }, () => ({ method: 'GET' })),
+        route({ method: 'post', path: '/graphql' }, () => ({ method: 'POST' })),
+      ]),
+      default: {
+        kind: ROUTE_GROUP_KIND,
+        routes: [
+          route({ method: 'PUT', path: '/duck' }, () => ({ method: 'PUT' })),
+          null,
+          { entry: {}, options: { method: 'GET' }, handler: () => ({}) },
+        ],
+      },
+      plain: route({ method: 'GET', path: '/plain' }, () => ({ plain: true })),
+    };
+
+    const warnings: string[] = [];
+    const previousLevel = process.env.VECTOR_LOG_LEVEL;
+    process.env.VECTOR_LOG_LEVEL = 'warn';
+    setLogSink({
+      debug: () => {},
+      info: () => {},
+      warn: (message) => {
+        warnings.push(message);
+      },
+      error: () => {},
+    });
+
+    try {
+      registerCheckpointModule(table, moduleNamespace);
+    } finally {
+      setLogSink(null);
+      if (previousLevel === undefined) {
+        delete process.env.VECTOR_LOG_LEVEL;
+      } else {
+        process.env.VECTOR_LOG_LEVEL = previousLevel;
+      }
+    }
+
+    expect(warnings).toHaveLength(2);
+    expect(warnings.every((msg) => msg.includes('default'))).toBe(true);
+    expect(Object.keys(table['/graphql']!).sort()).toEqual(['GET', 'POST']);
+    expect(Object.keys(table['/duck']!)).toEqual(['PUT']);
+    expect(Object.keys(table['/plain']!)).toEqual(['GET']);
+
+    expect(await (await table['/graphql']!.GET!(new Request('http://localhost/graphql'))).json()).toEqual({
+      method: 'GET',
+    });
+    expect(
+      await (await table['/graphql']!.POST!(new Request('http://localhost/graphql', { method: 'POST' }))).json()
+    ).toEqual({
+      method: 'POST',
+    });
+    expect(await (await table['/duck']!.PUT!(new Request('http://localhost/duck', { method: 'PUT' }))).json()).toEqual({
+      method: 'PUT',
+    });
+
+    expect(collectDeclaredRoutes(moduleNamespace)).toEqual([
+      { method: 'GET', path: '/graphql' },
+      { method: 'post', path: '/graphql' },
+      { method: 'PUT', path: '/duck' },
+      { method: 'GET', path: '/plain' },
     ]);
   });
 

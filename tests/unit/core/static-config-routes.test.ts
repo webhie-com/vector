@@ -19,10 +19,11 @@ import {
 } from '../../../src/core/static-routes';
 import { getVectorInstance, Vector } from '../../../src/core/vector';
 import { VectorRuntime } from '../../../src/core/vector-runtime';
-import { createResponse, depRoute, route } from '../../../src/http';
+import { createResponse, depRoute, route, routeGroup } from '../../../src/http';
 import { startVector } from '../../../src/start-vector';
 import { startVector as startStaticVector } from '../../../src/static';
-import { AuthKind, type LegacyRouteEntry, type VectorConfigSchema } from '../../../src/types';
+import { AuthKind, type LegacyRouteEntry, ROUTE_GROUP_KIND, type VectorConfigSchema } from '../../../src/types';
+import { setLogSink } from '../../../src/utils/logger';
 import { makeTempDir } from '../../helpers/tmp';
 
 afterEach(() => {
@@ -224,6 +225,105 @@ describe('static-routes helper', () => {
     expect(await (await router.handle(new Request('http://localhost/legacy-default'))).text()).toBe(
       'legacy-default-ok'
     );
+  });
+
+  it('registers RouteGroupDefinition directly, via duck-typing, inside namespace modules, and inside { defaultPath, module } descriptors', async () => {
+    const runtime = new VectorRuntime();
+    const router = runtime.getRouter();
+
+    const directGroup = routeGroup([
+      route({ method: 'GET', path: '/direct-g' }, () => ({ via: 'direct-get' })),
+      route({ method: 'POST', path: '/direct-g' }, () => ({ via: 'direct-post' })),
+    ]);
+
+    expect(isStaticRouteModuleDescriptor(directGroup)).toBe(false);
+
+    const duckTypedDirect = {
+      kind: ROUTE_GROUP_KIND,
+      routes: [
+        route({ method: 'GET', path: '/duck-g' }, () => ({ via: 'duck-get' })),
+        'invalid-member',
+        route({ method: 'POST', path: '/duck-g' }, () => ({ via: 'duck-post' })),
+      ],
+    };
+
+    const namespaceWithGroup = {
+      default: routeGroup([
+        route({ method: 'GET', path: '/ns-default-g' }, () => ({ via: 'ns-def-get' })),
+        route({ method: 'POST', path: '/ns-default-g' }, () => ({ via: 'ns-def-post' })),
+      ]),
+      namedGroup: routeGroup([
+        route({ method: 'GET', path: '/ns-named-g' }, () => ({ via: 'ns-named-get' })),
+        route({ method: 'POST', path: '/ns-named-g' }, () => ({ via: 'ns-named-post' })),
+      ]),
+      plain: route({ method: 'GET', path: '/ns-plain' }, () => ({ via: 'ns-plain' })),
+    };
+
+    const descriptorWithGroup = {
+      defaultPath: '/desc',
+      module: {
+        gql: routeGroup([
+          route({ method: 'GET', path: '/desc-gql' }, () => ({ via: 'desc-get' })),
+          route({ method: 'POST', path: '/desc-gql' }, () => ({ via: 'desc-post' })),
+        ]),
+        default: routeGroup([route({ method: 'PUT', path: '/desc-def' }, () => ({ via: 'desc-def-put' }))]),
+      },
+    };
+
+    const warnings: string[] = [];
+    const previousLevel = process.env.VECTOR_LOG_LEVEL;
+    process.env.VECTOR_LOG_LEVEL = 'warn';
+    setLogSink({
+      debug: () => {},
+      info: () => {},
+      warn: (message) => {
+        warnings.push(message);
+      },
+      error: () => {},
+    });
+
+    try {
+      registerStaticRoutes(router, [directGroup, duckTypedDirect as any, namespaceWithGroup, descriptorWithGroup]);
+    } finally {
+      setLogSink(null);
+      if (previousLevel === undefined) {
+        delete process.env.VECTOR_LOG_LEVEL;
+      } else {
+        process.env.VECTOR_LOG_LEVEL = previousLevel;
+      }
+    }
+
+    expect(warnings).toHaveLength(1);
+    expect(warnings[0]).toContain('index 1');
+
+    expect(await (await router.handle(new Request('http://localhost/direct-g'))).json()).toEqual({ via: 'direct-get' });
+    expect(await (await router.handle(new Request('http://localhost/direct-g', { method: 'POST' }))).json()).toEqual({
+      via: 'direct-post',
+    });
+    expect(await (await router.handle(new Request('http://localhost/duck-g'))).json()).toEqual({ via: 'duck-get' });
+    expect(await (await router.handle(new Request('http://localhost/duck-g', { method: 'POST' }))).json()).toEqual({
+      via: 'duck-post',
+    });
+    expect(await (await router.handle(new Request('http://localhost/ns-default-g'))).json()).toEqual({
+      via: 'ns-def-get',
+    });
+    expect(
+      await (await router.handle(new Request('http://localhost/ns-default-g', { method: 'POST' }))).json()
+    ).toEqual({ via: 'ns-def-post' });
+    expect(await (await router.handle(new Request('http://localhost/ns-named-g'))).json()).toEqual({
+      via: 'ns-named-get',
+    });
+    expect(await (await router.handle(new Request('http://localhost/ns-named-g', { method: 'POST' }))).json()).toEqual({
+      via: 'ns-named-post',
+    });
+    expect(await (await router.handle(new Request('http://localhost/ns-plain'))).json()).toEqual({ via: 'ns-plain' });
+    expect(await (await router.handle(new Request('http://localhost/desc-gql'))).json()).toEqual({ via: 'desc-get' });
+    expect(await (await router.handle(new Request('http://localhost/desc-gql', { method: 'POST' }))).json()).toEqual({
+      via: 'desc-post',
+    });
+    expect(await (await router.handle(new Request('http://localhost/desc-def', { method: 'PUT' }))).json()).toEqual({
+      via: 'desc-def-put',
+    });
   });
 });
 

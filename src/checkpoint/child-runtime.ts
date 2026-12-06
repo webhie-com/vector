@@ -5,7 +5,8 @@ import { routeSpecificityScore, selectNativePaths } from '../core/native-routes'
 import { decodeFallbackParams, resolveFallbackParams } from '../core/request-input';
 import { errorToResponse, resultToResponse } from '../core/route-response';
 import type { RouteDefinition } from '../http';
-import type { VectorContext, VectorRequest } from '../types';
+import { ROUTE_GROUP_KIND, type VectorContext, type VectorRequest } from '../types';
+import { logger } from '../utils/logger';
 import { buildRouteRegex } from '../utils/path';
 import { parseBody, parseCookies, parseQuery } from '../utils/request-input';
 import { parseUrl } from '../utils/url-parse';
@@ -52,8 +53,13 @@ export interface CheckpointRouterBundle {
   fetch: (request: Request) => Response | Promise<Response>;
 }
 
+export interface CheckpointRouteGroupDefinition {
+  readonly kind: typeof ROUTE_GROUP_KIND;
+  readonly routes: readonly unknown[];
+}
+
 export function isRouteDefinition(value: unknown): value is CheckpointRouteDefinition {
-  if (value === null || typeof value !== 'object') {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
     return false;
   }
   const candidate = value as Record<string, unknown>;
@@ -66,6 +72,14 @@ export function isRouteDefinition(value: unknown): value is CheckpointRouteDefin
   }
   const opts = options as Record<string, unknown>;
   return typeof opts.method === 'string' && typeof opts.path === 'string';
+}
+
+export function isRouteGroup(value: unknown): value is CheckpointRouteGroupDefinition {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+    return false;
+  }
+  const candidate = value as Record<string, unknown>;
+  return candidate.kind === ROUTE_GROUP_KIND && Array.isArray(candidate.routes);
 }
 
 const UTF8_DECODER = new TextDecoder();
@@ -262,32 +276,59 @@ export function createCheckpointRouter(
   return { nativeRoutes, fetch };
 }
 
+function registerCheckpointRouteDefinition(
+  routeTable: CheckpointRouteTable,
+  definition: CheckpointRouteDefinition
+): void {
+  const path = definition.options.path;
+  const method = definition.options.method.toUpperCase();
+  if (!routeTable[path]) {
+    routeTable[path] = {};
+  }
+  routeTable[path][method] = createCheckpointRouteHandler(definition.options, definition.handler);
+}
+
 /**
- * Registers every `RouteDefinition` export of a route module into the child route table.
+ * Registers every `RouteDefinition` and `RouteGroupDefinition` export of a route module
+ * into the child route table. Invalid group members are ignored with a warning.
  * Default-export functions need path context the checkpoint runtime does not have, so they
  * stay skipped (same as before this restructure).
  */
 export function registerCheckpointModule(routeTable: CheckpointRouteTable, module: Record<string, unknown>): void {
-  for (const value of Object.values(module)) {
+  for (const [name, value] of Object.entries(module)) {
+    if (isRouteGroup(value)) {
+      for (let i = 0; i < value.routes.length; i += 1) {
+        const member = value.routes[i];
+        if (!isRouteDefinition(member)) {
+          logger.warn(`[vector] Ignoring invalid route group member at index ${i} in checkpoint export "${name}"`);
+          continue;
+        }
+        registerCheckpointRouteDefinition(routeTable, member);
+      }
+      continue;
+    }
     if (!isRouteDefinition(value)) {
       continue;
     }
-    const path = value.options.path;
-    const method = value.options.method.toUpperCase();
-    if (!routeTable[path]) {
-      routeTable[path] = {};
-    }
-    routeTable[path][method] = createCheckpointRouteHandler(value.options, value.handler);
+    registerCheckpointRouteDefinition(routeTable, value);
   }
 }
 
 /**
- * Collects the declared `{ method, path }` of every route export, used at publish time to
- * record accurate `manifest.routes` (instead of filename-derived `{ method: '*' }`).
+ * Collects the declared `{ method, path }` of every route and route-group export, used at
+ * publish time to record accurate `manifest.routes` (instead of filename-derived `{ method: '*' }`).
  */
 export function collectDeclaredRoutes(module: Record<string, unknown>): Array<{ method: string; path: string }> {
   const routes: Array<{ method: string; path: string }> = [];
   for (const value of Object.values(module)) {
+    if (isRouteGroup(value)) {
+      for (const member of value.routes) {
+        if (isRouteDefinition(member)) {
+          routes.push({ method: member.options.method, path: member.options.path });
+        }
+      }
+      continue;
+    }
     if (isRouteDefinition(value)) {
       routes.push({ method: value.options.method, path: value.options.path });
     }

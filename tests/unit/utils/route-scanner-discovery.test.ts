@@ -4,6 +4,7 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { Vector } from '../../../src/core/vector';
 import { RouteScanner } from '../../../src/dev/route-scanner';
+import { setLogSink } from '../../../src/utils/logger';
 import { withTempDir } from '../../helpers/tmp';
 
 /**
@@ -167,6 +168,105 @@ export const missingPath = { entry: {}, options: { method: 'GET' }, handler: () 
       expect(await res.json()).toEqual({ ok: true });
     } finally {
       Vector.resetInstance();
+    }
+  });
+
+  it('expands named, default, and duck-typed routeGroup exports and warns on invalid members', async () => {
+    const root = await withTempDir('vec-scanner-group-');
+    const httpImport = JSON.stringify(join(import.meta.dir, '../../../src/http.ts'));
+
+    await writeFile(
+      join(root, 'graphql.ts'),
+      `
+import { route, routeGroup } from ${httpImport};
+
+export const graphql = routeGroup([
+  route({ method: 'GET', path: '/graphql' }, () => ({ op: 'get' })),
+  route({ method: 'POST', path: '/graphql' }, () => ({ op: 'post' })),
+]);
+
+export const health = route({ method: 'GET', path: '/health' }, () => ({ ok: true }));
+
+export const emptyGroup = routeGroup([]);
+
+export const duckTypedWithInvalid = {
+  kind: 'vector:route-group',
+  routes: [
+    route({ method: 'PUT', path: '/duck' }, () => ({ duck: true })),
+    null,
+    'not-a-route',
+    { entry: {}, options: { method: 'GET' }, handler: () => ({}) },
+    routeGroup([route({ method: 'DELETE', path: '/nested-ignored' }, () => ({}))]),
+  ],
+};
+`
+    );
+
+    await writeFile(
+      join(root, 'default-group.ts'),
+      `
+import { route, routeGroup } from ${httpImport};
+
+export default routeGroup([
+  route({ method: 'GET', path: '/def-group' }, () => ({ from: 'default-get' })),
+  route({ method: 'POST', path: '/def-group' }, () => ({ from: 'default-post' })),
+]);
+`
+    );
+
+    const warnings: string[] = [];
+    const previousLevel = process.env.VECTOR_LOG_LEVEL;
+    process.env.VECTOR_LOG_LEVEL = 'warn';
+    setLogSink({
+      debug: () => {},
+      info: () => {},
+      warn: (message) => {
+        warnings.push(message);
+      },
+      error: () => {},
+    });
+
+    try {
+      const scanner = new RouteScanner(root);
+      const routes = await scanner.scan();
+
+      expect(scanner.errors).toEqual([]);
+
+      const graphqlEntries = routes.filter((r) => r.name === 'graphql');
+      expect(graphqlEntries).toHaveLength(2);
+      expect(graphqlEntries.map((r) => r.method)).toEqual(['GET', 'POST']);
+      expect(graphqlEntries.map((r) => r.options.path)).toEqual(['/graphql', '/graphql']);
+      expect(graphqlEntries[0]!.path).toBe(join(root, 'graphql.ts'));
+      expect(graphqlEntries[1]!.path).toBe(join(root, 'graphql.ts'));
+      expect(graphqlEntries[0]!.module).toBeDefined();
+      expect(graphqlEntries[0]!.module).toBe(graphqlEntries[1]!.module);
+
+      const defaultGroupEntries = routes.filter((r) => r.path === join(root, 'default-group.ts'));
+      expect(defaultGroupEntries).toHaveLength(2);
+      expect(defaultGroupEntries.map((r) => ({ name: r.name, method: r.method, path: r.options.path }))).toEqual([
+        { name: 'default', method: 'GET', path: '/def-group' },
+        { name: 'default', method: 'POST', path: '/def-group' },
+      ]);
+
+      const healthEntries = routes.filter((r) => r.name === 'health');
+      expect(healthEntries).toHaveLength(1);
+      expect(healthEntries[0]!.options.path).toBe('/health');
+
+      const duckEntries = routes.filter((r) => r.name === 'duckTypedWithInvalid');
+      expect(duckEntries).toHaveLength(1);
+      expect(duckEntries[0]!.method).toBe('PUT');
+      expect(duckEntries[0]!.options.path).toBe('/duck');
+
+      // 4 invalid entries in duckTypedWithInvalid logged warnings without crashing.
+      expect(warnings).toHaveLength(4);
+      expect(warnings.every((msg) => msg.includes('duckTypedWithInvalid'))).toBe(true);
+    } finally {
+      setLogSink(null);
+      if (previousLevel === undefined) {
+        delete process.env.VECTOR_LOG_LEVEL;
+      } else {
+        process.env.VECTOR_LOG_LEVEL = previousLevel;
+      }
     }
   });
 });

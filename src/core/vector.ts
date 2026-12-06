@@ -1,6 +1,12 @@
 import type { CheckpointConfig } from '../checkpoint/types';
 import { type RouteScanError, RouteScanner } from '../dev/route-scanner';
-import type { DefaultVectorTypes, RouteHandler, RouteOptions, VectorTypes } from '../types';
+import {
+  type DefaultVectorTypes,
+  isRouteGroup,
+  type RouteHandler,
+  type RouteOptions,
+  type VectorTypes,
+} from '../types';
 import { resolveDevelopmentMode } from '../utils/environment';
 import { logger } from '../utils/logger';
 import { toFileUrl } from '../utils/path';
@@ -39,6 +45,7 @@ export class Vector<TTypes extends VectorTypes = DefaultVectorTypes> extends Vec
       loadErrors.push(...this.routeScanner.errors);
 
       if (routes.length > 0) {
+        const registeredGroupExports = new Set<string>();
         for (const route of routes) {
           try {
             // RouteScanner already imported the file once per scan; reuse the
@@ -47,7 +54,22 @@ export class Vector<TTypes extends VectorTypes = DefaultVectorTypes> extends Vec
             const exported = route.name === 'default' ? module.default : module[route.name];
 
             if (exported) {
-              if (isRouteDefinition<TTypes>(exported)) {
+              if (isRouteGroup<TTypes>(exported)) {
+                // RouteScanner emits one GeneratedRoute per group member with the
+                // same (path, name), so register each group export's members once.
+                const exportKey = `${route.path}\0${route.name}`;
+                if (registeredGroupExports.has(exportKey)) {
+                  continue;
+                }
+                registeredGroupExports.add(exportKey);
+                for (const member of exported.routes) {
+                  // Invalid members were already warned during RouteScanner.scan().
+                  if (!isRouteDefinition<TTypes>(member)) {
+                    continue;
+                  }
+                  this.router.route(member.options, member.handler);
+                }
+              } else if (isRouteDefinition<TTypes>(exported)) {
                 // Use router.route() to ensure middleware is applied
                 this.router.route(exported.options, exported.handler);
               } else if (typeof exported === 'function') {

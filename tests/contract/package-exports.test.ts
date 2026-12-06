@@ -19,7 +19,17 @@ function flattenConditions(conditions: ExportConditions): Array<[string, string]
   return flattened;
 }
 
-const NAMED_EXPORTS = ['route', 'depRoute', 'createResponse', 'APIError', 'startVector', 'UncacheableResult'];
+const NAMED_EXPORTS = [
+  'route',
+  'depRoute',
+  'ROUTE_GROUP_KIND',
+  'routeGroup',
+  'isRouteGroup',
+  'createResponse',
+  'APIError',
+  'startVector',
+  'UncacheableResult',
+];
 
 let consumer: PackedConsumer;
 let tarballEntries: string[];
@@ -132,6 +142,24 @@ console.log('OK');`;
     expect(result.stderr.toString()).toBe('');
     expect(result.stdout.toString().trim()).toBe('OK');
     expect(result.exitCode).toBe(0);
+  });
+
+  it('ESM and CJS expose ROUTE_GROUP_KIND, routeGroup, and isRouteGroup from vector-framework/types', () => {
+    const esmScript = `import { ROUTE_GROUP_KIND, routeGroup, isRouteGroup } from 'vector-framework/types';
+if (ROUTE_GROUP_KIND !== 'vector:route-group' || !isRouteGroup(routeGroup([]))) { process.exit(1); }
+console.log('OK');`;
+    const esmResult = Bun.spawnSync(['bun', '-e', esmScript], { cwd: consumer.root, timeout: 60_000 });
+    expect(esmResult.stderr.toString()).toBe('');
+    expect(esmResult.stdout.toString().trim()).toBe('OK');
+    expect(esmResult.exitCode).toBe(0);
+
+    const cjsScript = `const { ROUTE_GROUP_KIND, routeGroup, isRouteGroup } = require('vector-framework/types');
+if (ROUTE_GROUP_KIND !== 'vector:route-group' || !isRouteGroup(routeGroup([]))) { process.exit(1); }
+console.log('OK');`;
+    const cjsResult = Bun.spawnSync(['bun', '-e', cjsScript], { cwd: consumer.root, timeout: 60_000 });
+    expect(cjsResult.stderr.toString()).toBe('');
+    expect(cjsResult.stdout.toString().trim()).toBe('OK');
+    expect(cjsResult.exitCode).toBe(0);
   });
 
   it('dist/static.js contains zero dynamic import(), RouteScanner, ConfigLoader, CheckpointManager, or Worker references and compiles cleanly with --reject-unresolved', async () => {

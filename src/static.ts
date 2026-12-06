@@ -4,7 +4,7 @@
 import { DEFAULT_CONFIG } from './constants';
 import { extractAuthHandler, extractCacheHandler, normalizeVectorConfig } from './core/config-normalizer';
 import { VectorRuntime } from './core/vector-runtime';
-import { APIError, createResponse, depRoute, route } from './http';
+import { APIError, createResponse, depRoute, isRouteGroup, ROUTE_GROUP_KIND, route, routeGroup } from './http';
 import type { DefaultVectorTypes, StartedVectorApp, StartVectorOptions, VectorConfig, VectorTypes } from './types';
 
 export async function startVector<TTypes extends VectorTypes = DefaultVectorTypes>(
@@ -63,7 +63,7 @@ export async function startVector<TTypes extends VectorTypes = DefaultVectorType
   };
 }
 
-export { APIError, createResponse, depRoute, route };
+export { APIError, createResponse, depRoute, isRouteGroup, ROUTE_GROUP_KIND, route, routeGroup };
 export type { CachedResponseEnvelope } from './cache/envelope';
 export { UncacheableResult } from './cache/envelope';
 export type { RedisCacheHandler } from './cache/redis';
@@ -77,5 +77,6 @@ export type {
   ResponseCookieSameSite,
   ResponseHeadersInit,
   RouteDefinition,
+  RouteGroupDefinition,
 } from './http';
 export * from './types';

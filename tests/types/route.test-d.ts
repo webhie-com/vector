@@ -1,6 +1,21 @@
 import { expectTypeOf } from 'expect-type';
-import { type ApiOptions, depRoute, type ExtendedApiOptions, route } from '../../src/http';
-import type { DefaultVectorTypes, StandardSchemaV1, VectorContext, VectorTypes } from '../../src/types';
+import {
+  type ApiOptions,
+  depRoute,
+  type ExtendedApiOptions,
+  isRouteGroup,
+  type ROUTE_GROUP_KIND,
+  type RouteGroupDefinition,
+  route,
+  routeGroup,
+} from '../../src/http';
+import type {
+  DefaultVectorTypes,
+  StandardSchemaV1,
+  StaticRouteInput,
+  VectorContext,
+  VectorTypes,
+} from '../../src/types';
 
 type UserInput = { body: { name: string }; params: { id: string }; query: { expand?: string } };
 type UserOutput = { id: number; name: string };
@@ -137,3 +152,48 @@ interface AppTypes extends VectorTypes {
 
 // @ts-expect-error — `method` is required in options
 route({ path: '/users' }, () => ({}));
+
+// routeGroup(): mixes plain and schema-validated routes, infers custom VectorTypes, and satisfies StaticRouteInput
+{
+  const schema = { input: inputSchema, output: outputSchema };
+  const getDef = route({ method: 'GET', path: '/gql' }, () => ({ ok: true }));
+  const postDef = route({ method: 'POST', path: '/gql', schema }, (ctx) => ({ name: ctx.validatedInput.body.name }));
+
+  const defaultGroup = routeGroup([getDef, postDef]);
+  expectTypeOf(defaultGroup).toEqualTypeOf<RouteGroupDefinition<DefaultVectorTypes>>();
+  expectTypeOf(defaultGroup.kind).toEqualTypeOf<typeof ROUTE_GROUP_KIND>();
+  expectTypeOf(defaultGroup).toExtend<StaticRouteInput<DefaultVectorTypes>>();
+
+  const typedGet = route<AppTypes>(
+    { method: 'GET', path: '/typed-gql', metadata: { feature: 'gql' } },
+    (ctx) => ctx.authUser?.role
+  );
+  const typedPost = route<AppTypes, typeof schema>(
+    { method: 'POST', path: '/typed-gql', metadata: { feature: 'gql' }, schema },
+    (ctx) => ({ role: ctx.authUser?.role, name: ctx.validatedInput.body.name })
+  );
+
+  const inferredTypedGroup = routeGroup([typedGet, typedPost]);
+  expectTypeOf(inferredTypedGroup).toEqualTypeOf<RouteGroupDefinition<AppTypes>>();
+  expectTypeOf(inferredTypedGroup).toExtend<StaticRouteInput<AppTypes>>();
+
+  const explicitTypedGroup = routeGroup<AppTypes>([typedGet, typedPost]);
+  expectTypeOf(explicitTypedGroup).toEqualTypeOf<RouteGroupDefinition<AppTypes>>();
+
+  // Generic helper pattern (e.g. vector-framework/graphql factory)
+  const makeMultiMethod = <TTypes extends VectorTypes = DefaultVectorTypes>(
+    path: string
+  ): RouteGroupDefinition<TTypes> =>
+    routeGroup<TTypes>([
+      route<TTypes>({ method: 'GET', path }, () => ({ method: 'GET' })),
+      route<TTypes>({ method: 'POST', path }, () => ({ method: 'POST' })),
+    ]);
+
+  expectTypeOf(makeMultiMethod<AppTypes>('/graphql')).toEqualTypeOf<RouteGroupDefinition<AppTypes>>();
+
+  // isRouteGroup narrows unknown to RouteGroupDefinition
+  const unknownValue: unknown = defaultGroup;
+  if (isRouteGroup(unknownValue)) {
+    expectTypeOf(unknownValue).toEqualTypeOf<RouteGroupDefinition<DefaultVectorTypes>>();
+  }
+}
