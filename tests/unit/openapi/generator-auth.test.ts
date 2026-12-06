@@ -2,7 +2,7 @@ import { describe, expect, it } from 'bun:test';
 import type { RegisteredRouteDefinition } from '../../../src/core/router';
 import { generateOpenAPIDocument } from '../../../src/openapi/generator';
 import { AuthKind, OpenApiSecuritySchemeType } from '../../../src/types';
-import { assertOpenAPISemantics } from '../../helpers/openapi-assert';
+import { assertOpenAPISemantics, assertValidOpenAPIDocument } from '../../helpers/openapi-assert';
 
 describe('OpenAPI generator', () => {
   it('emits security schemes and operation security from route auth settings', () => {
@@ -188,5 +188,46 @@ describe('OpenAPI generator', () => {
       true
     );
     expect((result.document.paths as Record<string, any>)['/weird-auth'].get.security).toEqual([{ bearerAuth: [] }]);
+  });
+
+  it('omits AuthKind.MutualTls with a warning in openapi-3.0 while keeping it valid in OpenAPI 3.1.0', async () => {
+    const routes: RegisteredRouteDefinition[] = [
+      {
+        method: 'GET',
+        path: '/mtls-only',
+        options: { method: 'GET', path: '/mtls-only', expose: true, auth: AuthKind.MutualTls },
+      },
+      {
+        method: 'GET',
+        path: '/bearer-ok',
+        options: { method: 'GET', path: '/bearer-ok', expose: true, auth: AuthKind.HttpBearer },
+      },
+    ];
+
+    const res30 = generateOpenAPIDocument(routes, { target: 'openapi-3.0' });
+    await assertValidOpenAPIDocument(res30.document);
+    assertOpenAPISemantics(res30.document);
+
+    expect(res30.warnings.some((w) => w.includes('/mtls-only') && w.includes('mutualTLS'))).toBe(true);
+    expect((res30.document.paths as any)['/mtls-only'].get.security).toBeUndefined();
+    expect((res30.document.paths as any)['/bearer-ok'].get.security).toEqual([{ bearerAuth: [] }]);
+    expect((res30.document.components as any).securitySchemes.mutualTlsAuth).toBeUndefined();
+    expect((res30.document.components as any).securitySchemes.bearerAuth).toBeDefined();
+
+    // Only mTLS route under openapi-3.0 should not emit components.securitySchemes at all.
+    const onlyMtls30 = generateOpenAPIDocument([routes[0]!], { target: 'openapi-3.0' });
+    await assertValidOpenAPIDocument(onlyMtls30.document);
+    expect(onlyMtls30.document.components).toBeUndefined();
+
+    // Under draft-2020-12 (OpenAPI 3.1.0), mutualTLS is fully supported without warning.
+    const res31 = generateOpenAPIDocument(routes, { target: 'draft-2020-12' });
+    await assertValidOpenAPIDocument(res31.document);
+    assertOpenAPISemantics(res31.document);
+
+    expect(res31.warnings).toEqual([]);
+    expect((res31.document.paths as any)['/mtls-only'].get.security).toEqual([{ mutualTlsAuth: [] }]);
+    expect((res31.document.components as any).securitySchemes.mutualTlsAuth).toEqual({
+      type: OpenApiSecuritySchemeType.MutualTls,
+    });
   });
 });

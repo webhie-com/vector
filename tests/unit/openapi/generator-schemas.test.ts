@@ -1,6 +1,9 @@
 import { describe, expect, it } from 'bun:test';
+import { type as arktype } from 'arktype';
+import { z } from 'zod';
 import type { RegisteredRouteDefinition } from '../../../src/core/router';
 import { generateOpenAPIDocument } from '../../../src/openapi/generator';
+import { assertOpenAPISemantics, assertValidOpenAPIDocument } from '../../helpers/openapi-assert';
 
 function schemaWithJson(input: Record<string, unknown>, output?: Record<string, unknown>) {
   return {
@@ -309,5 +312,134 @@ describe('OpenAPI generator', () => {
     const paths = result.document.paths as Record<string, any>;
     expect(paths['/widgets'].post.summary).toBe('Create Widget');
     expect(paths['/widgets'].post.description).toBe('Creates a widget from the request payload.');
+  });
+
+  it('supports callable ArkType schema shorthand on schema.output', async () => {
+    const outputSchema = arktype({
+      id: 'string',
+      status: '"active" | null',
+    });
+
+    const routes: RegisteredRouteDefinition[] = [
+      {
+        method: 'GET',
+        path: '/ark-shorthand',
+        options: {
+          method: 'GET',
+          path: '/ark-shorthand',
+          expose: true,
+          schema: {
+            output: outputSchema as any,
+          },
+        },
+      },
+    ];
+
+    const result = generateOpenAPIDocument(routes, { target: 'openapi-3.0' });
+    await assertValidOpenAPIDocument(result.document);
+    assertOpenAPISemantics(result.document);
+
+    const responseSchema = (result.document.paths as any)['/ark-shorthand'].get.responses['200'].content[
+      'application/json'
+    ].schema;
+    expect(responseSchema.type).toBe('object');
+    expect(responseSchema.properties.id).toEqual({ type: 'string' });
+    expect(responseSchema.properties.status).toEqual({ enum: ['active'], nullable: true });
+  });
+
+  it('resolves shared $ref and allOf parameter sections for params, query, headers, and cookies', async () => {
+    const SharedParams = z.object({ id: z.string() }).meta({ id: 'SharedParams' });
+    const SharedQuery = z.object({ page: z.number(), search: z.string().optional() }).meta({ id: 'SharedQuery' });
+    const SharedHeaders = z.object({ 'x-tenant': z.string() }).meta({ id: 'SharedHeaders' });
+    const SharedCookies = z.object({ session: z.string() }).meta({ id: 'SharedCookies' });
+
+    const zodInput = z.object({
+      params: SharedParams,
+      query: SharedQuery.and(z.object({ sort: z.string() })),
+      headers: SharedHeaders,
+      cookies: SharedCookies,
+    });
+
+    const rawRefInput = schemaWithJson({
+      type: 'object',
+      required: ['query', 'headers'],
+      properties: {
+        query: {
+          allOf: [{ $ref: '#/$defs/Paging' }, { $ref: '#/$defs/Filter' }],
+        },
+        headers: { $ref: '#/$defs/TraceHeaders' },
+      },
+      $defs: {
+        Paging: {
+          $id: 'Paging',
+          type: 'object',
+          required: ['limit'],
+          properties: { limit: { type: 'integer' } },
+        },
+        Filter: {
+          $id: 'Filter',
+          type: 'object',
+          properties: { tag: { type: 'string' } },
+        },
+        TraceHeaders: {
+          $id: 'TraceHeaders',
+          type: 'object',
+          required: ['x-request-id'],
+          properties: { 'x-request-id': { type: 'string' } },
+        },
+      },
+    });
+
+    const routes: RegisteredRouteDefinition[] = [
+      {
+        method: 'GET',
+        path: '/items/:id',
+        options: {
+          method: 'GET',
+          path: '/items/:id',
+          expose: true,
+          schema: { input: zodInput as any },
+        },
+      },
+      {
+        method: 'GET',
+        path: '/raw-ref-params',
+        options: {
+          method: 'GET',
+          path: '/raw-ref-params',
+          expose: true,
+          schema: { input: rawRefInput as any },
+        },
+      },
+    ];
+
+    const result30 = generateOpenAPIDocument(routes, { target: 'openapi-3.0' });
+    await assertValidOpenAPIDocument(result30.document);
+    assertOpenAPISemantics(result30.document);
+
+    const itemParams = (result30.document.paths as any)['/items/{id}'].get.parameters;
+    expect(itemParams).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ name: 'id', in: 'path', required: true }),
+        expect.objectContaining({ name: 'page', in: 'query', required: true }),
+        expect.objectContaining({ name: 'search', in: 'query', required: false }),
+        expect.objectContaining({ name: 'sort', in: 'query', required: true }),
+        expect.objectContaining({ name: 'x-tenant', in: 'header', required: true }),
+        expect.objectContaining({ name: 'session', in: 'cookie', required: true }),
+      ])
+    );
+
+    const rawParams = (result30.document.paths as any)['/raw-ref-params'].get.parameters;
+    expect(rawParams).toEqual(
+      expect.arrayContaining([
+        expect.objectContaining({ name: 'limit', in: 'query', required: true }),
+        expect.objectContaining({ name: 'tag', in: 'query', required: false }),
+        expect.objectContaining({ name: 'x-request-id', in: 'header', required: true }),
+      ])
+    );
+
+    const result31 = generateOpenAPIDocument(routes, { target: 'draft-2020-12' });
+    await assertValidOpenAPIDocument(result31.document);
+    assertOpenAPISemantics(result31.document);
   });
 });

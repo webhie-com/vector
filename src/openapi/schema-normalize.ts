@@ -27,6 +27,12 @@ const DROPPED_30_KEYWORDS = [
   'propertyNames',
   'contains',
 ] as const;
+const SCHEMA_MAP_KEYWORDS = new Set(['properties', 'patternProperties', '$defs', 'definitions', 'dependentSchemas']);
+const LITERAL_VALUE_KEYWORDS = new Set(['default', 'example', 'examples', 'enum', 'const']);
+const NON_SCHEMA_OBJECT_KEYWORDS = new Set(['required', 'discriminator', 'xml', 'externalDocs']);
+const ROOT_NODE_ID = Symbol('root');
+type LocalNodeId = string | typeof ROOT_NODE_ID;
+const MAX_CYCLIC_MATCH_TRIALS = 64;
 
 export function isPlainObject(value: unknown): value is JsonSchema {
   return !!value && typeof value === 'object' && !Array.isArray(value);
@@ -188,6 +194,55 @@ function collectRootDefinitions(schema: JsonSchema): Map<string, JsonSchema> {
   return defs;
 }
 
+function collapseTupleItemSchemas(items: unknown[]): unknown {
+  if (items.length === 0) {
+    return {};
+  }
+  const seen = new Set<string>();
+  const unique: unknown[] = [];
+  for (const item of items) {
+    const serialized = stableStringify(item);
+    if (!seen.has(serialized)) {
+      seen.add(serialized);
+      unique.push(item);
+    }
+  }
+  return unique.length === 1 ? unique[0] : { anyOf: unique };
+}
+
+function isNullOnlyBranch(branch: unknown): boolean {
+  if (!isPlainObject(branch)) return false;
+  if (branch.type === 'null') return true;
+  return Array.isArray(branch.type) && branch.type.length === 1 && branch.type[0] === 'null';
+}
+
+function applyDownleveledTuple(
+  value: JsonSchema,
+  tupleItems: unknown[],
+  restItems: unknown,
+  downlevel: (node: unknown) => unknown
+): void {
+  if (isPlainObject(restItems)) {
+    const restSchema = downlevel(restItems);
+    value.items = collapseTupleItemSchemas([...tupleItems, restSchema]);
+    if (tupleItems.length > 0 && typeof value.minItems !== 'number') {
+      value.minItems = tupleItems.length;
+    }
+  } else if (restItems === true) {
+    value.items = {};
+    if (tupleItems.length > 0 && typeof value.minItems !== 'number') {
+      value.minItems = tupleItems.length;
+    }
+  } else {
+    value.items = collapseTupleItemSchemas(tupleItems);
+    if (typeof value.minItems !== 'number') {
+      value.minItems = tupleItems.length;
+    }
+    value.maxItems =
+      typeof value.maxItems === 'number' ? Math.min(value.maxItems, tupleItems.length) : tupleItems.length;
+  }
+}
+
 export function downlevelTo30(value: unknown, dropped: { current: boolean } = { current: false }): unknown {
   if (Array.isArray(value)) {
     return value.map((item) => downlevelTo30(item, dropped));
@@ -222,28 +277,48 @@ export function downlevelTo30(value: unknown, dropped: { current: boolean } = { 
     value.enum = [constant];
   }
 
+  let itemsDownleveled = false;
   if (Array.isArray(value.prefixItems)) {
-    const prefixItems = value.prefixItems.map((item) => downlevelTo30(item, dropped));
+    const tupleItems = value.prefixItems.map((item) => downlevelTo30(item, dropped));
+    const restItems = value.items;
     delete value.prefixItems;
-    const first = prefixItems[0];
-    const allEqual = prefixItems.every((item) => stableStringify(item) === stableStringify(first));
-    value.items = allEqual ? first : { anyOf: prefixItems };
-    value.minItems = prefixItems.length;
-    value.maxItems = prefixItems.length;
+    delete value.additionalItems;
+    applyDownleveledTuple(value, tupleItems, restItems, (node) => downlevelTo30(node, dropped));
+    itemsDownleveled = true;
+  } else if (Array.isArray(value.items)) {
+    const tupleItems = value.items.map((item) => downlevelTo30(item, dropped));
+    const restItems = value.additionalItems;
+    delete value.additionalItems;
+    applyDownleveledTuple(value, tupleItems, restItems, (node) => downlevelTo30(node, dropped));
+    itemsDownleveled = true;
+  } else if ('additionalItems' in value) {
+    delete value.additionalItems;
   }
 
   for (const keyword of ['anyOf', 'oneOf'] as const) {
     const branches = value[keyword];
     if (!Array.isArray(branches)) continue;
 
-    const nonNull = branches.filter((branch) => !(isPlainObject(branch) && branch.type === 'null'));
+    const nonNull = branches.filter((branch) => !isNullOnlyBranch(branch));
     const hadNull = nonNull.length !== branches.length;
 
-    if (hadNull && nonNull.length === 1 && isPlainObject(nonNull[0])) {
-      const branch = nonNull[0] as JsonSchema;
+    if (hadNull && nonNull.length === 0) {
+      delete value[keyword];
+      value.nullable = true;
+    } else if (hadNull && nonNull.length === 1 && isPlainObject(nonNull[0])) {
+      const branch = downlevelTo30(nonNull[0], dropped) as JsonSchema;
       delete value[keyword];
       if (typeof branch.$ref === 'string') {
-        value.allOf = [{ $ref: branch.$ref }];
+        if (Array.isArray(value.allOf)) {
+          value.allOf.push({ $ref: branch.$ref });
+        } else {
+          value.allOf = [{ $ref: branch.$ref }];
+        }
+        for (const [key, entry] of Object.entries(branch)) {
+          if (key !== '$ref' && !(key in value)) {
+            value[key] = entry;
+          }
+        }
       } else {
         for (const [key, entry] of Object.entries(branch)) {
           if (!(key in value)) {
@@ -268,19 +343,54 @@ export function downlevelTo30(value: unknown, dropped: { current: boolean } = { 
     }
   }
 
-  for (const keyword of ['exclusiveMinimum', 'exclusiveMaximum'] as const) {
-    const numeric = value[keyword];
-    if (typeof numeric === 'number') {
-      const bound = keyword === 'exclusiveMinimum' ? 'minimum' : 'maximum';
-      if (!(bound in value)) {
-        value[bound] = numeric;
+  if (typeof value.exclusiveMinimum === 'number') {
+    const exclusive = value.exclusiveMinimum;
+    if (typeof value.minimum === 'number') {
+      if (exclusive >= value.minimum) {
+        value.minimum = exclusive;
+        value.exclusiveMinimum = true;
+      } else {
+        delete value.exclusiveMinimum;
       }
-      value[keyword] = true;
+    } else {
+      value.minimum = exclusive;
+      value.exclusiveMinimum = true;
+    }
+  }
+
+  if (typeof value.exclusiveMaximum === 'number') {
+    const exclusive = value.exclusiveMaximum;
+    if (typeof value.maximum === 'number') {
+      if (exclusive <= value.maximum) {
+        value.maximum = exclusive;
+        value.exclusiveMaximum = true;
+      } else {
+        delete value.exclusiveMaximum;
+      }
+    } else {
+      value.maximum = exclusive;
+      value.exclusiveMaximum = true;
     }
   }
 
   for (const key of Object.keys(value)) {
+    if (LITERAL_VALUE_KEYWORDS.has(key) || NON_SCHEMA_OBJECT_KEYWORDS.has(key) || key.startsWith('x-')) {
+      continue;
+    }
+    if (key === 'anyOf' || key === 'oneOf' || (key === 'items' && itemsDownleveled)) {
+      continue;
+    }
     const entry = value[key];
+    if (SCHEMA_MAP_KEYWORDS.has(key)) {
+      if (isPlainObject(entry)) {
+        for (const [entryKey, entrySchema] of Object.entries(entry)) {
+          if (Array.isArray(entrySchema) || isPlainObject(entrySchema)) {
+            entry[entryKey] = downlevelTo30(entrySchema, dropped);
+          }
+        }
+      }
+      continue;
+    }
     if (Array.isArray(entry) || isPlainObject(entry)) {
       value[key] = downlevelTo30(entry, dropped);
     }
@@ -289,52 +399,205 @@ export function downlevelTo30(value: unknown, dropped: { current: boolean } = { 
   return value;
 }
 
+function collectLocalRefTargets(
+  value: unknown,
+  knownLocalNames: Set<string>,
+  hasRootNode: boolean,
+  targets: Set<LocalNodeId>
+): void {
+  if (Array.isArray(value)) {
+    for (const item of value) {
+      collectLocalRefTargets(item, knownLocalNames, hasRootNode, targets);
+    }
+    return;
+  }
+  if (!isPlainObject(value)) return;
+
+  const ref = value.$ref;
+  if (typeof ref === 'string') {
+    if (ref === ROOT_SELF_REF) {
+      if (hasRootNode) targets.add(ROOT_NODE_ID);
+    } else {
+      for (const prefix of DEFS_PREFIXES) {
+        if (ref.startsWith(prefix)) {
+          const localName = decodeRefSegment(ref.slice(prefix.length));
+          if (knownLocalNames.has(localName)) {
+            targets.add(localName);
+          }
+          break;
+        }
+      }
+    }
+  }
+
+  for (const key of Object.keys(value)) {
+    if (key === '$ref') continue;
+    collectLocalRefTargets(value[key], knownLocalNames, hasRootNode, targets);
+  }
+}
+
+function computeSCCs(nodes: LocalNodeId[], adjacency: Map<LocalNodeId, Set<LocalNodeId>>): LocalNodeId[][] {
+  let nextIndex = 0;
+  const indices = new Map<LocalNodeId, number>();
+  const lowlink = new Map<LocalNodeId, number>();
+  const onStack = new Set<LocalNodeId>();
+  const stack: LocalNodeId[] = [];
+  const sccs: LocalNodeId[][] = [];
+
+  function strongConnect(node: LocalNodeId): void {
+    indices.set(node, nextIndex);
+    lowlink.set(node, nextIndex);
+    nextIndex += 1;
+    stack.push(node);
+    onStack.add(node);
+
+    const neighbors = adjacency.get(node);
+    if (neighbors) {
+      for (const neighbor of neighbors) {
+        if (!indices.has(neighbor)) {
+          strongConnect(neighbor);
+          lowlink.set(node, Math.min(lowlink.get(node) ?? 0, lowlink.get(neighbor) ?? 0));
+        } else if (onStack.has(neighbor)) {
+          lowlink.set(node, Math.min(lowlink.get(node) ?? 0, indices.get(neighbor) ?? 0));
+        }
+      }
+    }
+
+    if (lowlink.get(node) === indices.get(node)) {
+      const component: LocalNodeId[] = [];
+      while (stack.length > 0) {
+        const member = stack.pop();
+        if (member === undefined) break;
+        onStack.delete(member);
+        component.push(member);
+        if (member === node) break;
+      }
+      sccs.push(component);
+    }
+  }
+
+  for (const node of nodes) {
+    if (!indices.has(node)) {
+      strongConnect(node);
+    }
+  }
+
+  return sccs;
+}
+
+function getExistingCandidatesForBase(base: string, existingSchemas: Record<string, JsonSchema>): string[] {
+  const candidates: string[] = [];
+  if (Object.prototype.hasOwnProperty.call(existingSchemas, base)) {
+    candidates.push(base);
+  }
+  let suffix = 2;
+  while (Object.prototype.hasOwnProperty.call(existingSchemas, `${base}_${suffix}`)) {
+    candidates.push(`${base}_${suffix}`);
+    suffix += 1;
+  }
+  return candidates;
+}
+
+function findExistingCyclicAssignment(
+  scc: LocalNodeId[],
+  nodeSchemas: Map<LocalNodeId, JsonSchema>,
+  preferredNames: Map<LocalNodeId, string>,
+  existingSchemas: Record<string, JsonSchema>,
+  resolvedRefMap: Map<string, string>,
+  resolvedSelfRefTarget: string | null
+): Map<LocalNodeId, string> | null {
+  const candidateLists: string[][] = [];
+  let totalCombinations = 1;
+
+  for (const nodeId of scc) {
+    const base = sanitizeComponentName(preferredNames.get(nodeId) ?? 'schema');
+    const candidates = getExistingCandidatesForBase(base, existingSchemas);
+    if (candidates.length === 0) {
+      return null;
+    }
+    totalCombinations *= candidates.length;
+    if (totalCombinations > MAX_CYCLIC_MATCH_TRIALS) {
+      return null;
+    }
+    candidateLists.push(candidates);
+  }
+
+  const existingHashes = new Map<string, string>();
+  const getExistingHash = (name: string): string => {
+    const cached = existingHashes.get(name);
+    if (cached !== undefined) return cached;
+    const computed = stableStringify(existingSchemas[name]);
+    existingHashes.set(name, computed);
+    return computed;
+  };
+
+  const chosen = new Map<LocalNodeId, string>();
+  const usedNames = new Set<string>();
+
+  function search(index: number): boolean {
+    if (index === scc.length) {
+      const trialRefMap = new Map<string, string>(resolvedRefMap);
+      let trialSelfRefTarget = resolvedSelfRefTarget;
+      for (const [nodeId, canonical] of chosen) {
+        if (nodeId === ROOT_NODE_ID) {
+          trialSelfRefTarget = createComponentRef(canonical);
+        } else {
+          trialRefMap.set(nodeId, canonical);
+        }
+      }
+
+      for (const [nodeId, canonical] of chosen) {
+        const schema = nodeSchemas.get(nodeId);
+        if (!schema) return false;
+        const rewritten = cloneJson(schema);
+        rewriteRefs(rewritten, trialRefMap, trialSelfRefTarget);
+        if (stableStringify(rewritten) !== getExistingHash(canonical)) {
+          return false;
+        }
+      }
+      return true;
+    }
+
+    const nodeId = scc[index];
+    const candidates = candidateLists[index];
+    if (nodeId === undefined || !candidates) return false;
+
+    for (const candidate of candidates) {
+      if (usedNames.has(candidate)) continue;
+      usedNames.add(candidate);
+      chosen.set(nodeId, candidate);
+      if (search(index + 1)) {
+        return true;
+      }
+      chosen.delete(nodeId);
+      usedNames.delete(candidate);
+    }
+
+    return false;
+  }
+
+  return search(0) ? chosen : null;
+}
+
 export function normalizeConvertedSchema(schema: unknown, options: NormalizeOptions): JsonSchema {
   const { registry, hint, target, warnings } = options;
   const root = cloneJson(isPlainObject(schema) ? schema : {});
   const definitions = collectRootDefinitions(root);
 
   const safeHint = sanitizeComponentName(hint);
-  const rootIsSelfRef = root.$ref === ROOT_SELF_REF;
-  const needsRootComponent = rootIsSelfRef || containsRootSelfRef(root);
-  const rootCanonical = needsRootComponent ? registry.register(safeHint, root) : null;
-  const selfRefTarget = rootCanonical ? createComponentRef(rootCanonical) : null;
-
-  const refMap = new Map<string, string>();
+  const preferredNames = new Map<LocalNodeId, string>();
   for (const [localName, definition] of definitions) {
-    const name = pickDefinitionName(definition, localName, safeHint);
+    preferredNames.set(localName, pickDefinitionName(definition, localName, safeHint));
     delete definition.$schema;
     delete definition.id;
     delete definition.$id;
-    refMap.set(localName, registry.register(name, definition));
-  }
-
-  rewriteRefs(root, refMap, selfRefTarget);
-  if (definitions.size > 0 || rootCanonical) {
-    const stored = registry.getSchemas();
-    for (const canonical of refMap.values()) {
-      if (stored[canonical]) {
-        rewriteRefs(stored[canonical], refMap, selfRefTarget);
-      }
-    }
-    if (rootCanonical && stored[rootCanonical]) {
-      rewriteRefs(stored[rootCanonical], refMap, selfRefTarget);
-    }
-  }
-
-  let result = root;
-  if (rootCanonical && rootIsSelfRef) {
-    result = { $ref: createComponentRef(rootCanonical) };
   }
 
   if (target === 'openapi-3.0') {
     const dropped = { current: false };
-    downlevelTo30(result, dropped);
-    const stored = registry.getSchemas();
-    for (const canonical of [...refMap.values(), ...(rootCanonical ? [rootCanonical] : [])]) {
-      if (stored[canonical]) {
-        downlevelTo30(stored[canonical], dropped);
-      }
+    downlevelTo30(root, dropped);
+    for (const definition of definitions.values()) {
+      downlevelTo30(definition, dropped);
     }
     if (dropped.current) {
       warnings.push(
@@ -343,5 +606,121 @@ export function normalizeConvertedSchema(schema: unknown, options: NormalizeOpti
     }
   }
 
-  return result;
+  const rootIsSelfRef = root.$ref === ROOT_SELF_REF;
+  const needsRootComponent =
+    rootIsSelfRef ||
+    containsRootSelfRef(root) ||
+    Array.from(definitions.values()).some((definition) => containsRootSelfRef(definition));
+
+  const nodes: LocalNodeId[] = [];
+  const nodeOrder = new Map<LocalNodeId, number>();
+  const nodeSchemas = new Map<LocalNodeId, JsonSchema>();
+  const knownLocalNames = new Set<string>(definitions.keys());
+
+  for (const [localName, definition] of definitions) {
+    nodeOrder.set(localName, nodes.length);
+    nodes.push(localName);
+    nodeSchemas.set(localName, definition);
+  }
+  if (needsRootComponent) {
+    nodeOrder.set(ROOT_NODE_ID, nodes.length);
+    nodes.push(ROOT_NODE_ID);
+    nodeSchemas.set(ROOT_NODE_ID, root);
+    preferredNames.set(ROOT_NODE_ID, safeHint);
+  }
+
+  const adjacency = new Map<LocalNodeId, Set<LocalNodeId>>();
+  for (const nodeId of nodes) {
+    const targets = new Set<LocalNodeId>();
+    const nodeSchema = nodeSchemas.get(nodeId);
+    if (nodeSchema) {
+      collectLocalRefTargets(nodeSchema, knownLocalNames, needsRootComponent, targets);
+    }
+    adjacency.set(nodeId, targets);
+  }
+
+  const refMap = new Map<string, string>();
+  let rootCanonical: string | null = null;
+  let selfRefTarget: string | null = null;
+
+  const sccs = computeSCCs(nodes, adjacency);
+  for (const scc of sccs) {
+    scc.sort((a, b) => (nodeOrder.get(a) ?? 0) - (nodeOrder.get(b) ?? 0));
+    const singleNode = scc.length === 1 ? scc[0] : undefined;
+    const isCyclic =
+      scc.length > 1 || (singleNode !== undefined && (adjacency.get(singleNode)?.has(singleNode) ?? false));
+
+    if (!isCyclic && singleNode !== undefined) {
+      const nodeSchema = nodeSchemas.get(singleNode);
+      if (!nodeSchema) continue;
+      const finalized = cloneJson(nodeSchema);
+      rewriteRefs(finalized, refMap, selfRefTarget);
+      const canonical = registry.register(preferredNames.get(singleNode) ?? safeHint, finalized);
+      if (singleNode === ROOT_NODE_ID) {
+        rootCanonical = canonical;
+        selfRefTarget = createComponentRef(canonical);
+      } else {
+        refMap.set(singleNode, canonical);
+      }
+      continue;
+    }
+
+    const existingSchemas = registry.getSchemas();
+    const matched = findExistingCyclicAssignment(
+      scc,
+      nodeSchemas,
+      preferredNames,
+      existingSchemas,
+      refMap,
+      selfRefTarget
+    );
+
+    if (matched) {
+      for (const [nodeId, canonical] of matched) {
+        if (nodeId === ROOT_NODE_ID) {
+          rootCanonical = canonical;
+          selfRefTarget = createComponentRef(canonical);
+        } else {
+          refMap.set(nodeId, canonical);
+        }
+      }
+      continue;
+    }
+
+    const reserved = new Set<string>(Object.keys(existingSchemas));
+    const assigned = new Map<LocalNodeId, string>();
+    for (const nodeId of scc) {
+      const base = sanitizeComponentName(preferredNames.get(nodeId) ?? safeHint);
+      let candidate = base;
+      let suffix = 2;
+      while (reserved.has(candidate)) {
+        candidate = `${base}_${suffix}`;
+        suffix += 1;
+      }
+      reserved.add(candidate);
+      assigned.set(nodeId, candidate);
+      if (nodeId === ROOT_NODE_ID) {
+        rootCanonical = candidate;
+        selfRefTarget = createComponentRef(candidate);
+      } else {
+        refMap.set(nodeId, candidate);
+      }
+    }
+
+    for (const [nodeId, canonical] of assigned) {
+      const nodeSchema = nodeSchemas.get(nodeId);
+      if (!nodeSchema) continue;
+      const finalized = cloneJson(nodeSchema);
+      rewriteRefs(finalized, refMap, selfRefTarget);
+      registry.register(canonical, finalized);
+    }
+  }
+
+  rewriteRefs(root, refMap, selfRefTarget);
+
+  if (rootCanonical && rootIsSelfRef) {
+    return { $ref: createComponentRef(rootCanonical) };
+  }
+
+  return root;
 }

@@ -3,6 +3,7 @@ import type { CheckpointGateway } from '../checkpoint/gateway';
 import { type NormalizedOpenAPIConfig, OpenAPIEndpoints, type OpenAPIRouteSource } from '../openapi/serve';
 import type { BunRouteTable, DefaultVectorTypes, VectorConfig, VectorTypes } from '../types';
 import { cors } from '../utils/cors';
+import { resolveDevelopmentMode } from '../utils/environment';
 import { logger } from '../utils/logger';
 import { parseUrl } from '../utils/url-parse';
 import { applyCors, buildStaticCorsEntries, type CorsRuntimeState, normalizeCorsOptions } from './cors-runtime';
@@ -61,8 +62,8 @@ export class VectorServer<TTypes extends VectorTypes = DefaultVectorTypes> {
     this.openapi = new OpenAPIEndpoints(config.openapi, config.development, router as unknown as OpenAPIRouteSource);
     this.openapiConfig = this.openapi.config;
 
-    if (this.openapiConfig.enabled && config.development !== true) {
-      logger.warn('[vector] OpenAPI is enabled outside development; /openapi.json is public');
+    if (this.openapiConfig.enabled && !resolveDevelopmentMode(config.development)) {
+      logger.warn(`[vector] OpenAPI is enabled outside development; ${this.openapiConfig.path} is public`);
     }
 
     if (config.cors) {
@@ -132,14 +133,16 @@ export class VectorServer<TTypes extends VectorTypes = DefaultVectorTypes> {
           const url = parseUrl(request.url);
           routing = { pathname: url.pathname, search: url.search };
         } catch {
-          // Malformed URL: `router.handle()` still returns its 400 and OpenAPI re-parses.
+          // Malformed URL: skip OpenAPI matching and let `router.handle()` return its 400.
           routing = undefined;
         }
 
         // Handle built-in docs endpoints for requests that fell through the Bun route table.
-        const openapiResponse = this.tryHandleOpenAPIRequest(request, routing?.pathname);
-        if (openapiResponse) {
-          return this.applyCors(openapiResponse, request);
+        if (routing) {
+          const openapiResponse = this.tryHandleOpenAPIRequest(request, routing.pathname);
+          if (openapiResponse) {
+            return this.applyCors(openapiResponse, request);
+          }
         }
 
         // Route through Vector router (includes middleware/auth/validation + CORS).

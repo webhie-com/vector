@@ -199,14 +199,14 @@ function normalizeRoutePathForOpenAPI(path: string): RoutePathShape {
   const greedyParamNames = new Set<string>();
   const wildcardParamNames = new Set<string>();
 
-  // Mirrors `buildRouteRegex`: `:name` / `.:ext` / `:name+` at any segment position, `*` at a segment start.
+  // Mirrors `buildRouteRegex` (`src/utils/path.ts`): `:name` / `:name+` only at segment start or after `.`, `*` at segment start.
   const openapiPath = path.replace(
-    /:(\w+)(\+?)|(^|\/)\*/g,
-    (_match: string, name?: string, plus?: string, separator?: string) => {
+    /(^|\/|\.):(\w+)(\+?)|(^|\/)\*/g,
+    (_match: string, paramPrefix?: string, name?: string, plus?: string, wildcardPrefix?: string) => {
       if (name !== undefined) {
         if (plus) greedyParamNames.add(name);
         pathParamNames.push(name);
-        return `{${name}}`;
+        return `${paramPrefix ?? ''}{${name}}`;
       }
 
       wildcardCount += 1;
@@ -214,7 +214,7 @@ function normalizeRoutePathForOpenAPI(path: string): RoutePathShape {
       pathParamNames.push(wildcardParamName);
       greedyParamNames.add(wildcardParamName);
       wildcardParamNames.add(wildcardParamName);
-      return `${separator ?? ''}{${wildcardParamName}}`;
+      return `${wildcardPrefix ?? ''}{${wildcardParamName}}`;
     }
   );
 
@@ -452,7 +452,6 @@ function convertInputSchema(
       inputSchema,
       'input',
       target,
-      error,
       routePath,
       undefined,
       registry,
@@ -499,7 +498,6 @@ function convertOutputSchema(
       outputSchema,
       'output',
       target,
-      error,
       routePath,
       statusCode,
       registry,
@@ -531,45 +529,37 @@ function tryAlternateTargetConversion(
   schema: unknown,
   kind: 'input' | 'output',
   target: string,
-  originalError: unknown,
   routePath: string,
   statusCode: string | undefined,
   registry: ComponentRegistry,
   hint: string,
   warnings: string[]
 ): JsonSchema | null {
-  if (!isJSONSchemaCapable(schema)) {
+  if (!isJSONSchemaCapable(schema) || target !== 'openapi-3.0') {
     return null;
   }
 
-  const message = originalError instanceof Error ? originalError.message : String(originalError);
-  const unsupportedOpenAPITarget =
-    target === 'openapi-3.0' &&
-    message.includes("target 'openapi-3.0' is not supported") &&
-    message.includes('draft-2020-12') &&
-    message.includes('draft-07');
-
-  if (!unsupportedOpenAPITarget) {
-    return null;
+  for (const fallbackTarget of ['draft-07', 'draft-2020-12'] as const) {
+    try {
+      const converted = schema['~standard'].jsonSchema[kind]({ target: fallbackTarget });
+      warnings.push(
+        kind === 'input'
+          ? `[OpenAPI] ${routePath} converter does not support openapi-3.0 target; using ${fallbackTarget} conversion output.`
+          : `[OpenAPI] ${routePath} (${statusCode}) converter does not support openapi-3.0 target; using ${fallbackTarget} conversion output.`
+      );
+      return normalizeConvertedSchema(converted, { registry, hint, target, warnings });
+    } catch {
+      // Try next fallback target.
+    }
   }
 
-  try {
-    const converted = schema['~standard'].jsonSchema[kind]({ target: 'draft-07' });
-    warnings.push(
-      kind === 'input'
-        ? `[OpenAPI] ${routePath} converter does not support openapi-3.0 target; using draft-07 conversion output.`
-        : `[OpenAPI] ${routePath} (${statusCode}) converter does not support openapi-3.0 target; using draft-07 conversion output.`
-    );
-    return normalizeConvertedSchema(converted, { registry, hint, target, warnings });
-  } catch {
-    return null;
-  }
+  return null;
 }
 
 // Best-effort extraction of internal schema definition metadata from common
 // standards-compatible validators. If unavailable, callers should fall back to {}.
 function getValidatorSchemaDef(schema: unknown): Record<string, unknown> | null {
-  if (!schema || typeof schema !== 'object') return null;
+  if (!schema || (typeof schema !== 'object' && typeof schema !== 'function')) return null;
   const value = schema as Record<string, any>;
   if (isRecord(value._def)) return value._def as Record<string, unknown>;
   if (isRecord(value._zod) && isRecord((value._zod as Record<string, any>).def)) {
@@ -691,148 +681,155 @@ function mapPrimitiveKind(kind: string): JsonSchema | null {
 
 // Universal fallback schema builder used when converter functions throw.
 // This keeps docs generation resilient and preserves routes in OpenAPI output.
-function buildIntrospectedFallbackJSONSchema(schema: unknown, seen: WeakSet<object> = new WeakSet()): JsonSchema {
-  if (!schema || typeof schema !== 'object') return {};
-  if (seen.has(schema as object)) return {};
-  seen.add(schema as object);
+function buildIntrospectedFallbackJSONSchema(schema: unknown, active: Set<object> = new Set()): JsonSchema {
+  if (!schema || (typeof schema !== 'object' && typeof schema !== 'function')) return {};
+  const activeKey = schema as object;
+  if (active.has(activeKey)) return {};
+  active.add(activeKey);
 
-  const def = getValidatorSchemaDef(schema);
-  const kind = getSchemaKind(def);
-  if (!def || !kind) return {};
+  try {
+    const def = getValidatorSchemaDef(schema);
+    const kind = getSchemaKind(def);
+    if (!def || !kind) return {};
 
-  const primitive = mapPrimitiveKind(kind);
-  if (primitive) return primitive;
+    const primitive = mapPrimitiveKind(kind);
+    if (primitive) return primitive;
 
-  const lower = kind.toLowerCase();
+    const lower = kind.toLowerCase();
 
-  if (lower.includes('object')) {
-    const shape = getObjectShape(def);
-    const properties: Record<string, unknown> = {};
-    const required: string[] = [];
+    if (lower.includes('object')) {
+      const shape = getObjectShape(def);
+      const properties: Record<string, unknown> = {};
+      const required: string[] = [];
 
-    for (const [key, child] of Object.entries(shape)) {
-      const unwrapped = unwrapOptionalForRequired(child);
-      properties[key] = buildIntrospectedFallbackJSONSchema(unwrapped.schema, seen);
-      if (!unwrapped.optional) required.push(key);
+      for (const [key, child] of Object.entries(shape)) {
+        const unwrapped = unwrapOptionalForRequired(child);
+        properties[key] = buildIntrospectedFallbackJSONSchema(unwrapped.schema, active);
+        if (!unwrapped.optional) required.push(key);
+      }
+
+      const out: JsonSchema = {
+        type: 'object',
+        properties,
+        additionalProperties: true,
+      };
+
+      if (required.length > 0) {
+        out.required = required;
+      }
+
+      return out;
     }
 
-    const out: JsonSchema = {
-      type: 'object',
-      properties,
-      additionalProperties: true,
-    };
-
-    if (required.length > 0) {
-      out.required = required;
+    if (lower.includes('array')) {
+      const itemSchema = pickSchemaObjectCandidate(def, ['element', 'items', 'innerType', 'type']) ?? {};
+      return {
+        type: 'array',
+        items: buildIntrospectedFallbackJSONSchema(itemSchema, active),
+      };
     }
 
-    return out;
-  }
-
-  if (lower.includes('array')) {
-    const itemSchema = pickSchemaObjectCandidate(def, ['element', 'items', 'innerType', 'type']) ?? {};
-    return {
-      type: 'array',
-      items: buildIntrospectedFallbackJSONSchema(itemSchema, seen),
-    };
-  }
-
-  if (lower.includes('record')) {
-    const valueType = (def as Record<string, any>).valueType ?? (def as Record<string, any>).valueSchema;
-    return {
-      type: 'object',
-      additionalProperties: valueType ? buildIntrospectedFallbackJSONSchema(valueType, seen) : true,
-    };
-  }
-
-  if (lower.includes('tuple')) {
-    const items = Array.isArray((def as Record<string, any>).items)
-      ? ((def as Record<string, any>).items as unknown[])
-      : [];
-    const prefixItems = items.map((item) => buildIntrospectedFallbackJSONSchema(item, seen));
-    return {
-      type: 'array',
-      prefixItems,
-      minItems: prefixItems.length,
-      maxItems: prefixItems.length,
-    };
-  }
-
-  if (lower.includes('union')) {
-    const options =
-      ((def as Record<string, any>).options as unknown[]) ?? ((def as Record<string, any>).schemas as unknown[]) ?? [];
-    if (!Array.isArray(options) || options.length === 0) return {};
-    return {
-      anyOf: options.map((option) => buildIntrospectedFallbackJSONSchema(option, seen)),
-    };
-  }
-
-  if (lower.includes('intersection')) {
-    const left = (def as Record<string, any>).left;
-    const right = (def as Record<string, any>).right;
-    if (!left || !right) return {};
-    return {
-      allOf: [buildIntrospectedFallbackJSONSchema(left, seen), buildIntrospectedFallbackJSONSchema(right, seen)],
-    };
-  }
-
-  if (lower.includes('enum')) {
-    const enumValues = extractEnumValues(def);
-    if (enumValues.length > 0) {
-      const allString = enumValues.every((v) => typeof v === 'string');
-      const allNumber = enumValues.every((v) => typeof v === 'number');
-      const allBoolean = enumValues.every((v) => typeof v === 'boolean');
-      if (allString) return { type: 'string', enum: enumValues };
-      if (allNumber) return { type: 'number', enum: enumValues };
-      if (allBoolean) return { type: 'boolean', enum: enumValues };
-      return { enum: enumValues };
+    if (lower.includes('record')) {
+      const valueType = (def as Record<string, any>).valueType ?? (def as Record<string, any>).valueSchema;
+      return {
+        type: 'object',
+        additionalProperties: valueType ? buildIntrospectedFallbackJSONSchema(valueType, active) : true,
+      };
     }
-    return {};
-  }
 
-  if (lower.includes('picklist')) {
-    const enumValues = extractEnumValues(def);
-    if (enumValues.length > 0) {
-      const allString = enumValues.every((v) => typeof v === 'string');
-      if (allString) return { type: 'string', enum: enumValues };
-      return { enum: enumValues };
+    if (lower.includes('tuple')) {
+      const items = Array.isArray((def as Record<string, any>).items)
+        ? ((def as Record<string, any>).items as unknown[])
+        : [];
+      const prefixItems = items.map((item) => buildIntrospectedFallbackJSONSchema(item, active));
+      return {
+        type: 'array',
+        prefixItems,
+        minItems: prefixItems.length,
+        maxItems: prefixItems.length,
+      };
     }
-    return {};
-  }
 
-  if (lower.includes('literal')) {
-    const defValue = (def as Record<string, any>).value;
-    const value = defValue === undefined ? (def as Record<string, any>).literal : defValue;
-    if (value === undefined) return {};
-    const valueType = value === null ? 'null' : typeof value;
-    if (valueType === 'string' || valueType === 'number' || valueType === 'boolean' || valueType === 'null') {
-      return { type: valueType, const: value };
+    if (lower.includes('union')) {
+      const options =
+        ((def as Record<string, any>).options as unknown[]) ??
+        ((def as Record<string, any>).schemas as unknown[]) ??
+        [];
+      if (!Array.isArray(options) || options.length === 0) return {};
+      return {
+        anyOf: options.map((option) => buildIntrospectedFallbackJSONSchema(option, active)),
+      };
     }
-    return { const: value };
-  }
 
-  if (lower.includes('nullable')) {
-    const inner = pickSchemaChild(def);
-    if (!inner) return {};
-    return {
-      anyOf: [buildIntrospectedFallbackJSONSchema(inner, seen), { type: 'null' }],
-    };
-  }
+    if (lower.includes('intersection')) {
+      const left = (def as Record<string, any>).left;
+      const right = (def as Record<string, any>).right;
+      if (!left || !right) return {};
+      return {
+        allOf: [buildIntrospectedFallbackJSONSchema(left, active), buildIntrospectedFallbackJSONSchema(right, active)],
+      };
+    }
 
-  if (lower.includes('lazy')) {
-    const getter = (def as Record<string, any>).getter;
-    if (typeof getter !== 'function') return {};
-    try {
-      return buildIntrospectedFallbackJSONSchema(getter(), seen);
-    } catch {
+    if (lower.includes('enum')) {
+      const enumValues = extractEnumValues(def);
+      if (enumValues.length > 0) {
+        const allString = enumValues.every((v) => typeof v === 'string');
+        const allNumber = enumValues.every((v) => typeof v === 'number');
+        const allBoolean = enumValues.every((v) => typeof v === 'boolean');
+        if (allString) return { type: 'string', enum: enumValues };
+        if (allNumber) return { type: 'number', enum: enumValues };
+        if (allBoolean) return { type: 'boolean', enum: enumValues };
+        return { enum: enumValues };
+      }
       return {};
     }
+
+    if (lower.includes('picklist')) {
+      const enumValues = extractEnumValues(def);
+      if (enumValues.length > 0) {
+        const allString = enumValues.every((v) => typeof v === 'string');
+        if (allString) return { type: 'string', enum: enumValues };
+        return { enum: enumValues };
+      }
+      return {};
+    }
+
+    if (lower.includes('literal')) {
+      const defValue = (def as Record<string, any>).value;
+      const value = defValue === undefined ? (def as Record<string, any>).literal : defValue;
+      if (value === undefined) return {};
+      const valueType = value === null ? 'null' : typeof value;
+      if (valueType === 'string' || valueType === 'number' || valueType === 'boolean' || valueType === 'null') {
+        return { type: valueType, const: value };
+      }
+      return { const: value };
+    }
+
+    if (lower.includes('nullable')) {
+      const inner = pickSchemaChild(def);
+      if (!inner) return {};
+      return {
+        anyOf: [buildIntrospectedFallbackJSONSchema(inner, active), { type: 'null' }],
+      };
+    }
+
+    if (lower.includes('lazy')) {
+      const getter = (def as Record<string, any>).getter;
+      if (typeof getter !== 'function') return {};
+      try {
+        return buildIntrospectedFallbackJSONSchema(getter(), active);
+      } catch {
+        return {};
+      }
+    }
+
+    const child = pickSchemaChild(def);
+    if (child) return buildIntrospectedFallbackJSONSchema(child, active);
+
+    return {};
+  } finally {
+    active.delete(activeKey);
   }
-
-  const child = pickSchemaChild(def);
-  if (child) return buildIntrospectedFallbackJSONSchema(child, seen);
-
-  return {};
 }
 
 function buildFallbackJSONSchema(schema: unknown): JsonSchema {
@@ -934,6 +931,40 @@ function normalizeInputRoot(inputJSONSchema: JsonSchema, registry: ComponentRegi
   return { branches: [], opaqueSchema: root };
 }
 
+function resolveObjectSection(schema: unknown, registry: ComponentRegistry, depth = 0): InputObjectBranch | null {
+  if (!isRecord(schema) || depth > 16) return null;
+
+  const resolved = resolveRootRefSchema(schema, registry);
+  const properties: Record<string, unknown> = {};
+  const required = new Set<string>();
+  let hasObjectBranch = false;
+
+  if (Array.isArray(resolved.allOf) && resolved.allOf.length > 0) {
+    for (const entry of resolved.allOf) {
+      const branch = resolveObjectSection(entry, registry, depth + 1);
+      if (!branch) {
+        return null;
+      }
+      hasObjectBranch = true;
+      Object.assign(properties, branch.properties);
+      for (const key of branch.required) {
+        required.add(key);
+      }
+    }
+  }
+
+  const direct = asObjectBranch(resolved);
+  if (direct) {
+    hasObjectBranch = true;
+    Object.assign(properties, direct.properties);
+    for (const key of direct.required) {
+      required.add(key);
+    }
+  }
+
+  return hasObjectBranch ? { properties, required } : null;
+}
+
 function addStructuredInputToOperation(
   operation: Record<string, any>,
   inputJSONSchema: JsonSchema,
@@ -979,17 +1010,15 @@ function addStructuredInputToOperation(
     let sectionRequired: Set<string> | null = null;
 
     for (const branch of branches) {
-      const sectionSchema = branch.properties[section.key];
-      if (!isRecord(sectionSchema) || sectionSchema.type !== 'object' || !isRecord(sectionSchema.properties)) {
+      const resolvedSection = resolveObjectSection(branch.properties[section.key], registry);
+      if (!resolvedSection) {
         // A branch without this section can omit it entirely: nothing in it is required.
         sectionRequired = new Set();
         continue;
       }
 
-      Object.assign(mergedProperties, sectionSchema.properties);
-      const branchRequired = new Set<string>(
-        Array.isArray(sectionSchema.required) ? (sectionSchema.required as string[]) : []
-      );
+      Object.assign(mergedProperties, resolvedSection.properties);
+      const branchRequired = resolvedSection.required;
       const previous: Set<string> | null = sectionRequired;
       sectionRequired =
         previous === null ? branchRequired : new Set([...branchRequired].filter((k) => previous.has(k)));
@@ -1048,7 +1077,8 @@ function addOutputSchemasToOperation(
   routeSchema: RouteSchemaDefinition,
   target: string,
   registry: ComponentRegistry,
-  warnings: string[]
+  warnings: string[],
+  responseMediaType: string
 ): void {
   const output = routeSchema.output;
 
@@ -1062,7 +1092,7 @@ function addOutputSchemasToOperation(
   const responses: Record<string, any> = {};
 
   // Single output schema shorthand: schema.output = SomeSchema (defaults to 200)
-  if (typeof output === 'object' && output !== null && '~standard' in output) {
+  if ((typeof output === 'object' || typeof output === 'function') && output !== null && '~standard' in output) {
     const outputSchema = convertOutputSchema(
       routePath,
       '200',
@@ -1077,7 +1107,7 @@ function addOutputSchemasToOperation(
       responses['200'] = {
         description: 'OK',
         content: {
-          'application/json': {
+          [responseMediaType]: {
             schema: outputSchema,
           },
         },
@@ -1103,7 +1133,7 @@ function addOutputSchemasToOperation(
         responses[status] = {
           description,
           content: {
-            'application/json': {
+            [responseMediaType]: {
               schema: outputSchema,
             },
           },
@@ -1190,9 +1220,15 @@ export function generateOpenAPIDocument<TTypes extends VectorTypes>(
     }
     const routeAuthKind = resolveRouteAuthKind(route.options.auth, defaultAuthKind, route.path, warnings);
     if (routeAuthKind) {
-      usedAuthKinds.add(routeAuthKind);
-      const securitySchemeName = resolveSecuritySchemeName(routeAuthKind, options.auth);
-      operation.security = [{ [securitySchemeName]: [] }];
+      if (options.target === 'openapi-3.0' && routeAuthKind === AuthKind.MutualTls) {
+        warnings.push(
+          `[OpenAPI] ${route.path}: AuthKind.MutualTls ("mutualTLS") is only supported in OpenAPI 3.1.0; omitting security scheme and requirement for openapi-3.0 target.`
+        );
+      } else {
+        usedAuthKinds.add(routeAuthKind);
+        const securitySchemeName = resolveSecuritySchemeName(routeAuthKind, options.auth);
+        operation.security = [{ [securitySchemeName]: [] }];
+      }
     }
 
     const inputJSONSchema = convertInputSchema(
@@ -1224,6 +1260,7 @@ export function generateOpenAPIDocument<TTypes extends VectorTypes>(
     }
     reconcilePathParameters(operation, route.path, warnings);
 
+    const responseMediaType = route.options.responseContentType?.split(';', 1)[0]?.trim() || 'application/json';
     addOutputSchemasToOperation(
       operation,
       route.path,
@@ -1231,12 +1268,13 @@ export function generateOpenAPIDocument<TTypes extends VectorTypes>(
       route.options.schema || {},
       options.target,
       registry,
-      warnings
+      warnings,
+      responseMediaType
     );
     if (!operation.summary || !operation.description) {
       const responseEntries = Object.values(operation.responses || {}) as any[];
       for (const response of responseEntries) {
-        const responseSchema = response?.content?.['application/json']?.schema;
+        const responseSchema = response?.content?.[responseMediaType]?.schema;
         if (!responseSchema || typeof responseSchema !== 'object') continue;
         if (!operation.summary && typeof responseSchema.title === 'string' && responseSchema.title.trim()) {
           operation.summary = responseSchema.title.trim();

@@ -44,26 +44,300 @@ export interface OpenAPIRouteSource {
   getRouteTable(): Record<string, unknown>;
 }
 
-type CacheResponseOptions = { contentType: string; cacheControl: string; docsSecurityHeaders: boolean; vary: boolean };
+type CacheResponseOptions = { contentType: string; cacheControl: string; docsSecurityHeaders: boolean };
 
 const SPEC_JSON_RESPONSE: CacheResponseOptions = {
   contentType: 'application/json; charset=utf-8',
   cacheControl: OPENAPI_JSON_CACHE_CONTROL,
   docsSecurityHeaders: false,
-  vary: false,
 };
 const DOCS_SPEC_JSON_RESPONSE: CacheResponseOptions = { ...SPEC_JSON_RESPONSE, docsSecurityHeaders: true };
 const DOCS_HTML_RESPONSE: CacheResponseOptions = {
   contentType: 'text/html; charset=utf-8',
   cacheControl: DOCS_HTML_CACHE_CONTROL,
   docsSecurityHeaders: true,
-  vary: true,
 };
 
 interface OpenAPICacheEntry {
   body: string;
   gzip: Uint8Array;
   etag: string;
+  gzipEtag: string;
+}
+
+const COMPONENT_SCHEMA_REF_PREFIX = '#/components/schemas/';
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
+}
+
+function normalizeEndpointPath(rawPath: string | undefined, fallback: string): string {
+  const trimmed = typeof rawPath === 'string' ? rawPath.trim() : '';
+  if (!trimmed) {
+    return fallback;
+  }
+  const withLeadingSlash = trimmed.startsWith('/') ? trimmed : `/${trimmed}`;
+  const withoutTrailingSlashes = withLeadingSlash.replace(/\/+$/, '');
+  return withoutTrailingSlashes.length > 0 ? withoutTrailingSlashes : '/';
+}
+
+function extractSchemaRefName(ref: string): string | null {
+  if (!ref.startsWith(COMPONENT_SCHEMA_REF_PREFIX)) {
+    return null;
+  }
+  const rest = ref.slice(COMPONENT_SCHEMA_REF_PREFIX.length);
+  const slashIndex = rest.indexOf('/');
+  const rawSegment = slashIndex === -1 ? rest : rest.slice(0, slashIndex);
+  if (rawSegment.length === 0) {
+    return null;
+  }
+  return rawSegment.replace(/~1/g, '/').replace(/~0/g, '~');
+}
+
+function collectReferencedSchemaNames(node: unknown, out: Set<string>): void {
+  if (Array.isArray(node)) {
+    for (const item of node) {
+      collectReferencedSchemaNames(item, out);
+    }
+    return;
+  }
+  if (!isPlainObject(node)) {
+    return;
+  }
+
+  if (typeof node.$ref === 'string') {
+    const name = extractSchemaRefName(node.$ref);
+    if (name) {
+      out.add(name);
+    }
+  }
+
+  if (isPlainObject(node.discriminator) && isPlainObject(node.discriminator.mapping)) {
+    for (const mappedRef of Object.values(node.discriminator.mapping)) {
+      if (typeof mappedRef === 'string') {
+        const name = extractSchemaRefName(mappedRef);
+        if (name) {
+          out.add(name);
+        }
+      }
+    }
+  }
+
+  for (const [key, value] of Object.entries(node)) {
+    if (key === '$ref') continue;
+    collectReferencedSchemaNames(value, out);
+  }
+}
+
+function collectReferencedSecuritySchemes(
+  document: Record<string, unknown>,
+  filteredPaths: Record<string, unknown>
+): Set<string> {
+  const referenced = new Set<string>();
+
+  const addRequirements = (security: unknown) => {
+    if (!Array.isArray(security)) return;
+    for (const requirement of security) {
+      if (!isPlainObject(requirement)) continue;
+      for (const schemeName of Object.keys(requirement)) {
+        referenced.add(schemeName);
+      }
+    }
+  };
+
+  addRequirements(document.security);
+
+  for (const pathItem of Object.values(filteredPaths)) {
+    if (!isPlainObject(pathItem)) continue;
+    for (const operation of Object.values(pathItem)) {
+      if (isPlainObject(operation)) {
+        addRequirements(operation.security);
+      }
+    }
+  }
+
+  return referenced;
+}
+
+function pruneDocumentComponents(
+  document: Record<string, unknown>,
+  filteredPaths: Record<string, unknown>
+): Record<string, unknown> | undefined {
+  if (!isPlainObject(document.components)) {
+    return undefined;
+  }
+
+  const nextComponents: Record<string, unknown> = { ...document.components };
+
+  if (isPlainObject(document.components.schemas)) {
+    const allSchemas = document.components.schemas;
+    const reachable = new Set<string>();
+    const initialRefs = new Set<string>();
+    collectReferencedSchemaNames(filteredPaths, initialRefs);
+    const queue = Array.from(initialRefs);
+
+    while (queue.length > 0) {
+      const name = queue.pop();
+      if (!name || reachable.has(name) || !Object.prototype.hasOwnProperty.call(allSchemas, name)) {
+        continue;
+      }
+      reachable.add(name);
+      const nestedRefs = new Set<string>();
+      collectReferencedSchemaNames(allSchemas[name], nestedRefs);
+      for (const nested of nestedRefs) {
+        if (!reachable.has(nested)) {
+          queue.push(nested);
+        }
+      }
+    }
+
+    const prunedSchemas: Record<string, unknown> = {};
+    for (const [name, schema] of Object.entries(allSchemas)) {
+      if (reachable.has(name)) {
+        prunedSchemas[name] = schema;
+      }
+    }
+
+    if (Object.keys(prunedSchemas).length > 0) {
+      nextComponents.schemas = prunedSchemas;
+    } else {
+      delete nextComponents.schemas;
+    }
+  }
+
+  if (isPlainObject(document.components.securitySchemes)) {
+    const allSchemes = document.components.securitySchemes;
+    const reachableSchemes = collectReferencedSecuritySchemes(document, filteredPaths);
+    const prunedSchemes: Record<string, unknown> = {};
+    for (const [name, scheme] of Object.entries(allSchemes)) {
+      if (reachableSchemes.has(name)) {
+        prunedSchemes[name] = scheme;
+      }
+    }
+
+    if (Object.keys(prunedSchemes).length > 0) {
+      nextComponents.securitySchemes = prunedSchemes;
+    } else {
+      delete nextComponents.securitySchemes;
+    }
+  }
+
+  return Object.keys(nextComponents).length > 0 ? nextComponents : undefined;
+}
+
+function parseQValue(raw: string): number | null {
+  const value = raw.trim();
+  if (!/^(?:0(?:\.\d+)?|1(?:\.0+)?)$/.test(value)) {
+    return null;
+  }
+  return Number(value);
+}
+
+function acceptsGzipEncoding(acceptEncoding: string | null): boolean {
+  if (!acceptEncoding) {
+    return false;
+  }
+
+  let gzipQ: number | null = null;
+
+  for (const rawEntry of acceptEncoding.split(',')) {
+    const entry = rawEntry.trim();
+    if (!entry) continue;
+    const parts = entry.split(';');
+    const coding = (parts[0] ?? '').trim().toLowerCase();
+    if (coding !== 'gzip' && coding !== 'x-gzip') {
+      continue;
+    }
+
+    let q = 1;
+    let valid = true;
+    for (let i = 1; i < parts.length; i += 1) {
+      const param = (parts[i] ?? '').trim();
+      if (!param) continue;
+      const eqIndex = param.indexOf('=');
+      if (eqIndex === -1) continue;
+      const key = param.slice(0, eqIndex).trim().toLowerCase();
+      if (key !== 'q') continue;
+      const parsed = parseQValue(param.slice(eqIndex + 1));
+      if (parsed === null) {
+        valid = false;
+        break;
+      }
+      q = parsed;
+    }
+
+    if (!valid) {
+      continue;
+    }
+
+    gzipQ = gzipQ === null ? q : Math.max(gzipQ, q);
+  }
+
+  return gzipQ !== null && gzipQ > 0;
+}
+
+function extractOpaqueEtag(tag: string): string | null {
+  const trimmed = tag.trim();
+  const withoutWeak = trimmed.startsWith('W/') ? trimmed.slice(2) : trimmed;
+  if (withoutWeak.length >= 2 && withoutWeak.startsWith('"') && withoutWeak.endsWith('"')) {
+    return withoutWeak;
+  }
+  return null;
+}
+
+function matchesIfNoneMatch(headerValue: string | null, currentEtag: string): boolean {
+  if (!headerValue) {
+    return false;
+  }
+  const trimmed = headerValue.trim();
+  if (trimmed === '*') {
+    return true;
+  }
+  const currentOpaque = extractOpaqueEtag(currentEtag);
+  if (currentOpaque === null) {
+    return false;
+  }
+
+  let i = 0;
+  const len = trimmed.length;
+  while (i < len) {
+    while (i < len && (trimmed[i] === ' ' || trimmed[i] === '\t' || trimmed[i] === ',')) {
+      i += 1;
+    }
+    if (i >= len) break;
+
+    const start = i;
+    if (trimmed[i] === 'W' && trimmed[i + 1] === '/') {
+      i += 2;
+    }
+    if (trimmed[i] === '"') {
+      i += 1;
+      while (i < len && trimmed[i] !== '"') {
+        i += 1;
+      }
+      if (i < len && trimmed[i] === '"') {
+        i += 1;
+        const token = trimmed.slice(start, i);
+        let after = i;
+        while (after < len && (trimmed[after] === ' ' || trimmed[after] === '\t')) {
+          after += 1;
+        }
+        if (after === len || trimmed[after] === ',') {
+          if (extractOpaqueEtag(token) === currentOpaque) {
+            return true;
+          }
+          i = after;
+          continue;
+        }
+      }
+    }
+
+    while (i < len && trimmed[i] !== ',') {
+      i += 1;
+    }
+  }
+
+  return false;
 }
 
 function wildcardPatternToRegex(pattern: string): RegExp {
@@ -129,7 +403,7 @@ export class OpenAPIEndpoints {
         ? { enabled: docsValue, path: '/docs', exposePaths: undefined }
         : {
             enabled: docsValue?.enabled === true,
-            path: docsValue?.path || '/docs',
+            path: normalizeEndpointPath(docsValue?.path, '/docs'),
             exposePaths: Array.isArray(docsValue?.exposePaths)
               ? docsValue.exposePaths
                   .map((path) => (typeof path === 'string' ? path.trim() : ''))
@@ -144,7 +418,7 @@ export class OpenAPIEndpoints {
 
     return {
       enabled: openapiObject.enabled ?? defaultEnabled,
-      path: openapiObject.path || '/openapi.json',
+      path: normalizeEndpointPath(openapiObject.path, '/openapi.json'),
       target,
       docs,
       info: openapiObject.info,
@@ -153,7 +427,7 @@ export class OpenAPIEndpoints {
   }
 
   private getOpenAPIDocsSpecPath(): string {
-    return `${this.config.docs.path}/openapi.json`;
+    return this.config.docs.path === '/' ? '/openapi.json' : `${this.config.docs.path}/openapi.json`;
   }
 
   private shouldLogOpenAPIConversionWarnings(): boolean {
@@ -214,10 +488,19 @@ export class OpenAPIEndpoints {
       }
     }
 
-    return {
+    const filteredDocument: Record<string, unknown> = {
       ...document,
       paths: filteredPaths,
     };
+
+    const prunedComponents = pruneDocumentComponents(document, filteredPaths);
+    if (prunedComponents) {
+      filteredDocument.components = prunedComponents;
+    } else {
+      delete filteredDocument.components;
+    }
+
+    return filteredDocument;
   }
 
   private getOpenAPIDocsHtmlCacheEntry(): OpenAPICacheEntry {
@@ -276,8 +559,7 @@ export class OpenAPIEndpoints {
   }
 
   private requestAcceptsGzip(request: Request): boolean {
-    const acceptEncoding = request.headers.get('accept-encoding');
-    return Boolean(acceptEncoding && /\bgzip\b/i.test(acceptEncoding));
+    return acceptsGzipEncoding(request.headers.get('accept-encoding'));
   }
 
   private serveCacheEntry(
@@ -286,21 +568,22 @@ export class OpenAPIEndpoints {
     isHead: boolean,
     options: CacheResponseOptions
   ): Response {
-    const { body, gzip, etag } = entry;
+    const { body, gzip } = entry;
+    const useGzip = this.requestAcceptsGzip(request);
+    const etag = useGzip ? entry.gzipEtag : entry.etag;
     const docsSecurityHeaders = options.docsSecurityHeaders ? DOCS_SECURITY_HEADERS : {};
-    const varyHeader = options.vary ? { vary: 'accept-encoding' } : {};
-    if (request.headers.get('if-none-match') === etag) {
+    if (matchesIfNoneMatch(request.headers.get('if-none-match'), etag)) {
       return new Response(null, {
         status: 304,
         headers: {
           etag,
           'cache-control': options.cacheControl,
-          ...varyHeader,
+          vary: 'accept-encoding',
           ...docsSecurityHeaders,
         },
       });
     }
-    if (this.requestAcceptsGzip(request)) {
+    if (useGzip) {
       return new Response(isHead ? null : gzip, {
         status: 200,
         headers: {
@@ -319,7 +602,7 @@ export class OpenAPIEndpoints {
         'content-type': options.contentType,
         etag,
         'cache-control': options.cacheControl,
-        ...varyHeader,
+        vary: 'accept-encoding',
         ...docsSecurityHeaders,
       },
     });
@@ -382,7 +665,14 @@ export class OpenAPIEndpoints {
     }
 
     const isHead = request.method === 'HEAD';
-    const requestPathname = pathname ?? parseUrl(request.url).pathname;
+    let requestPathname = pathname;
+    if (requestPathname === undefined) {
+      try {
+        requestPathname = parseUrl(request.url).pathname;
+      } catch {
+        return null;
+      }
+    }
     if (requestPathname === this.config.path) {
       return this.serveCacheEntry(this.getOpenAPIJsonCacheEntry(false), request, isHead, SPEC_JSON_RESPONSE);
     }
@@ -406,9 +696,11 @@ export class OpenAPIEndpoints {
 }
 
 function serializeCacheEntry(body: string): OpenAPICacheEntry {
+  const hash = Bun.hash(body).toString(16);
   return {
     body,
     gzip: Bun.gzipSync(body),
-    etag: `"${Bun.hash(body).toString(16)}"`,
+    etag: `"${hash}"`,
+    gzipEtag: `"${hash}-gzip"`,
   };
 }

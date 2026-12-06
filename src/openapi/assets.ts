@@ -101,13 +101,16 @@ export function assetBytes(source: ReturnType<typeof Bun.file> | string): Uint8A
  * for packaged runs; from source (`src/openapi/assets.ts`) it is transpiled
  * synchronously from `src/openapi/ui/docs.ts` so dev servers serve current code.
  */
-function resolveOpenAPIDocsJs(): ReturnType<typeof Bun.file> | string {
-  const bundled = resolveOpenAPIAssetFile(OPENAPI_DOCS_JS_ASSET_RELATIVE_CANDIDATES);
+export function resolveOpenAPIDocsJs(
+  jsCandidates: readonly string[] = OPENAPI_DOCS_JS_ASSET_RELATIVE_CANDIDATES,
+  tsCandidates: readonly string[] = OPENAPI_DOCS_TS_SOURCE_RELATIVE_CANDIDATES
+): ReturnType<typeof Bun.file> | string | null {
+  const bundled = resolveOpenAPIAssetFile(jsCandidates);
   if (bundled) {
     return bundled;
   }
 
-  const source = resolveOpenAPIAssetFile(OPENAPI_DOCS_TS_SOURCE_RELATIVE_CANDIDATES);
+  const source = resolveOpenAPIAssetFile(tsCandidates);
   if (source) {
     // `minifyWhitespace` is supported by the Bun.Transpiler runtime but missing
     // from the current @types/bun `TranspilerOptions` declaration. Like the
@@ -121,7 +124,7 @@ function resolveOpenAPIDocsJs(): ReturnType<typeof Bun.file> | string {
     return transpiler.transformSync(readFileSync(assetPath(source), 'utf8'));
   }
 
-  return 'console.error("[vector] OpenAPI docs client asset is missing; run `bun run build`.");';
+  return null;
 }
 
 const OPENAPI_DOCS_JS_SOURCE = resolveOpenAPIDocsJs();
@@ -157,7 +160,7 @@ const OPENAPI_ANDROID_512_ASSET_FILE = resolveOpenAPIAssetFile(
  */
 export const OPENAPI_ASSET_HASH = Bun.hash(
   [
-    assetBytes(OPENAPI_DOCS_JS_SOURCE),
+    OPENAPI_DOCS_JS_SOURCE ? assetBytes(OPENAPI_DOCS_JS_SOURCE) : 'missing:docs.js',
     OPENAPI_DOCS_CSS_FILE ? assetBytes(OPENAPI_DOCS_CSS_FILE) : 'missing:docs.css',
     OPENAPI_LOGO_DARK_ASSET_FILE ? assetBytes(OPENAPI_LOGO_DARK_ASSET_FILE) : 'missing:logo_dark.svg',
     OPENAPI_LOGO_WHITE_ASSET_FILE ? assetBytes(OPENAPI_LOGO_WHITE_ASSET_FILE) : 'missing:logo_white.svg',
@@ -295,9 +298,10 @@ export const DOCS_SECURITY_HEADERS: Readonly<Record<string, string>> = {
 export function buildDocsAssetResponse(
   pathname: string,
   isHead: boolean,
-  missingAssetLogged: Set<string>
+  missingAssetLogged: Set<string>,
+  assets: readonly OpenAPIDocsAssetEntry[] = OPENAPI_DOC_ASSETS
 ): Response | null {
-  const asset = OPENAPI_DOC_ASSETS.find((entry) => pathname === entry.path || pathname === entry.unversionedPath);
+  const asset = assets.find((entry) => pathname === entry.path || pathname === entry.unversionedPath);
   if (!asset && pathname.startsWith(`${OPENAPI_VERSIONED_ASSET_BASE}/`)) {
     // Unknown files inside the content-hashed namespace never existed.
     return new Response(isHead ? null : 'OpenAPI docs asset not found.', {

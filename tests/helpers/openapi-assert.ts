@@ -92,7 +92,7 @@ export function assertOpenAPISemantics(document: Json): void {
   const seenOperationIds = new Set<string>();
 
   for (const [pathKey, pathItem] of Object.entries(paths)) {
-    if (pathKey.includes(':')) {
+    if (/(?:^|\/|\.):\w+/.test(pathKey)) {
       throw new Error(`Path key "${pathKey}" still contains ":" (route params must be {name} templates).`);
     }
 

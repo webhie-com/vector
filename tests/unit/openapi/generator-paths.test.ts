@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'bun:test';
 import type { RegisteredRouteDefinition } from '../../../src/core/router';
 import { generateOpenAPIDocument } from '../../../src/openapi/generator';
-import { assertOpenAPISemantics } from '../../helpers/openapi-assert';
+import { assertOpenAPISemantics, assertValidOpenAPIDocument } from '../../helpers/openapi-assert';
 
 function schemaWithJson(input: Record<string, unknown>, output?: Record<string, unknown>) {
   return {
@@ -104,8 +104,13 @@ describe('OpenAPI generator', () => {
     expect(pathParams.map((p: any) => p.name)).toEqual(['name', 'ext']);
   });
 
-  it('converts mid-segment colon params (:a-:b) to two placeholders', () => {
+  it('keeps mid-segment colons literal and anchors :name to segment start or dot (matching buildRouteRegex)', async () => {
     const routes: RegisteredRouteDefinition[] = [
+      {
+        method: 'POST',
+        path: '/v1/users:batchGet',
+        options: { method: 'POST', path: '/v1/users:batchGet', expose: true },
+      },
       {
         method: 'GET',
         path: '/:a-:b',
@@ -114,13 +119,17 @@ describe('OpenAPI generator', () => {
     ];
 
     const result = generateOpenAPIDocument(routes, { target: 'openapi-3.0' });
+    await assertValidOpenAPIDocument(result.document);
     assertOpenAPISemantics(result.document);
 
     const paths = result.document.paths as Record<string, any>;
-    expect(paths['/{a}-{b}']).toBeDefined();
-    expect(paths['/{a}-{b}'].get.parameters).toEqual([
+    expect(paths['/v1/users:batchGet']).toBeDefined();
+    expect(paths['/v1/users{batchGet}']).toBeUndefined();
+    expect(paths['/v1/users:batchGet'].post.parameters).toBeUndefined();
+
+    expect(paths['/{a}-:b']).toBeDefined();
+    expect(paths['/{a}-:b'].get.parameters).toEqual([
       expect.objectContaining({ name: 'a', in: 'path', required: true }),
-      expect.objectContaining({ name: 'b', in: 'path', required: true }),
     ]);
   });
 
