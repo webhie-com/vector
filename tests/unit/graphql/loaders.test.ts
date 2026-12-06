@@ -219,12 +219,20 @@ describe('vector-framework/graphql defineLoaders', () => {
           if (key === 'zero') return 0;
           if (key === 'empty') return '';
           if (key === 'false') return false;
+          if (key === 'nan') return Number.NaN;
           if (key === 'undef') return undefined;
           if (key === 'nil') return null;
           return `val:${key}`;
         });
         return keys[keys.length - 1] === 'trailing' ? mapped.slice(0, -1) : mapped;
       },
+      sparse: async () => {
+        const arr: string[] = [];
+        arr.length = 2;
+        arr[0] = 'a';
+        return arr;
+      },
+      overlong: async (keys: readonly string[]) => [...keys.map((k) => `ok:${k}`), 'extra-1', 'extra-2'],
     });
 
     const loaders = defs.create();
@@ -233,11 +241,12 @@ describe('vector-framework/graphql defineLoaders', () => {
     expect(await loaders.values.loadMany([])).toEqual([]);
     expect(calls).toEqual([]);
 
-    // Duplicates, falsy values, undefined, null, and missing trailing entry.
+    // Duplicates, falsy values (including NaN), undefined, null, and missing trailing entry.
     const result = await loaders.values.loadMany([
       'zero',
       'empty',
       'false',
+      'nan',
       'undef',
       'nil',
       'zero',
@@ -245,9 +254,86 @@ describe('vector-framework/graphql defineLoaders', () => {
       'trailing',
     ]);
 
-    expect(calls).toEqual([['zero', 'empty', 'false', 'undef', 'nil', 'present', 'trailing']]);
-    expect(result).toEqual([0, '', false, null, null, 0, 'val:present', null]);
-    expect(result).toHaveLength(8);
+    expect(calls).toEqual([['zero', 'empty', 'false', 'nan', 'undef', 'nil', 'present', 'trailing']]);
+    expect(result).toHaveLength(9);
+    expect(result[0]).toBe(0);
+    expect(result[1]).toBe('');
+    expect(result[2]).toBe(false);
+    expect(Number.isNaN(result[3])).toBe(true);
+    expect(result[4]).toBeNull();
+    expect(result[5]).toBeNull();
+    expect(result[6]).toBe(0);
+    expect(result[7]).toBe('val:present');
+    expect(result[8]).toBeNull();
+
+    // Sparse array holes resolve to null.
+    expect(await loaders.sparse.loadMany(['first', 'second'])).toEqual(['a', null]);
+
+    // Overlong result arrays map by index and ignore extra trailing entries.
+    expect(await loaders.overlong.loadMany(['x', 'y'])).toEqual(['ok:x', 'ok:y']);
+  });
+
+  it('evicts all sibling keys before rejecting and supports loadMany rejection/retry with zero unhandled rejections', async () => {
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown): void => {
+      unhandled.push(reason);
+    };
+    process.on('unhandledRejection', onUnhandled);
+
+    try {
+      let siblingFail = true;
+      const siblingBatches: string[][] = [];
+      const siblingDefs = defineLoaders({
+        items: async (keys: readonly string[]) => {
+          siblingBatches.push([...keys]);
+          if (siblingFail) {
+            siblingFail = false;
+            throw new Error('batch boom');
+          }
+          return keys.map((k) => `ok:${k}`);
+        },
+      });
+
+      const siblingLoaders = siblingDefs.create();
+      const pA = siblingLoaders.items.load('a');
+      const pB = siblingLoaders.items.load('b');
+      // Attach handler to pB so rejecting pB does not trigger unhandledRejection,
+      // while pA.catch immediately retries sibling key 'b' (locking evict-before-reject order).
+      const pBSettled = pB.catch((err: unknown) => err);
+      const retriedB = await pA.catch(() => siblingLoaders.items.load('b'));
+      const pBError = await pBSettled;
+
+      expect(retriedB).toBe('ok:b');
+      expect(pBError).toBeInstanceOf(Error);
+      expect(siblingBatches).toEqual([['a', 'b'], ['b']]);
+
+      let manyFail = true;
+      const manyBatches: string[][] = [];
+      const manyDefs = defineLoaders({
+        users: async (keys: readonly string[]) => {
+          manyBatches.push([...keys]);
+          if (manyFail) {
+            manyFail = false;
+            throw new Error('loadMany failure');
+          }
+          return keys.map((k) => `user:${k}`);
+        },
+      });
+
+      const manyLoaders = manyDefs.create();
+      await expect(manyLoaders.users.loadMany(['u1', 'u2'])).rejects.toThrow('loadMany failure');
+      expect(await manyLoaders.users.loadMany(['u1', 'u2'])).toEqual(['user:u1', 'user:u2']);
+      expect(manyBatches).toEqual([
+        ['u1', 'u2'],
+        ['u1', 'u2'],
+      ]);
+
+      // Flush macrotask turn to ensure no deferred unhandledRejection fires.
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+    }
   });
 
   it('handles reentrant load() calls inside batchFn, resolution handlers, and catch retry handlers cleanly', async () => {
@@ -463,6 +549,15 @@ describe('vector-framework/graphql defineLoaders', () => {
     type CustomLoaders = Loaders<CustomDefs>;
     expectTypeOf<CustomLoaders['users']>().toEqualTypeOf<Loader<string, User>>();
     expectTypeOf<CustomLoaders['posts']>().toEqualTypeOf<Loader<number, Post>>();
+
+    // Mixed-key defineLoaders must surface TS7006 for an unannotated sibling instead of silently typing `keys` as `never[]`.
+    const mixedWithUnannotated = () =>
+      defineLoaders({
+        posts: async (keys: readonly number[]) => keys.map((id) => ({ id })),
+        // @ts-expect-error TS7006: Parameter 'keys' implicitly has an 'any' type instead of silently becoming `never[]`.
+        users: async (keys) => keys.map((id: string) => ({ id })),
+      });
+    expect(typeof mixedWithUnannotated).toBe('function');
 
     // Runtime verification alongside compile-time assertions.
     expect(await loaders.userById.load('u1')).toEqual({ id: 'u1', name: 'u1' });

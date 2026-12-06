@@ -142,8 +142,12 @@ function createLoader<K, V>(batchFn: LoaderBatchFn<K, V>): Loader<K, V> {
 export function defineLoaders<S extends Record<string, LoaderBatchFn<string, unknown>>>(
   defs: S
 ): LoaderDefinitionSet<S>;
-export function defineLoaders<S extends { [Name in keyof S]: AnyLoaderBatchFn }>(defs: S): LoaderDefinitionSet<S>;
-export function defineLoaders<S extends { [Name in keyof S]: AnyLoaderBatchFn }>(defs: S): LoaderDefinitionSet<S> {
+export function defineLoaders<S extends { [Name in keyof S]: LoaderBatchFn<string, unknown> | AnyLoaderBatchFn }>(
+  defs: S
+): LoaderDefinitionSet<S>;
+export function defineLoaders<S extends { [Name in keyof S]: LoaderBatchFn<string, unknown> | AnyLoaderBatchFn }>(
+  defs: S
+): LoaderDefinitionSet<S> {
   if (!defs || typeof defs !== 'object' || Array.isArray(defs)) {
     throw new TypeError('defineLoaders expects an object mapping loader names to batch functions');
   }
