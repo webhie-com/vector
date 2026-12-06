@@ -121,8 +121,21 @@ export function resolveRoutesDir(
   return configRoutesDir ?? cliRoutes;
 }
 
+const STRICT_BASE10_INT_RE = /^\d+$/;
+
 function parseAndValidatePort(value: unknown): number {
-  const parsed = typeof value === 'number' ? value : Number.parseInt(String(value), 10);
+  let parsed: number;
+  if (typeof value === 'number') {
+    parsed = value;
+  } else if (typeof value === 'string') {
+    const trimmed = value.trim();
+    if (!STRICT_BASE10_INT_RE.test(trimmed)) {
+      throw new Error(`Invalid port value: ${value}`);
+    }
+    parsed = Number(trimmed);
+  } else {
+    throw new Error(`Invalid port value: ${String(value)}`);
+  }
 
   if (!Number.isInteger(parsed) || parsed < 0 || parsed > 65535) {
     throw new Error(`Invalid port value: ${String(value)}`);

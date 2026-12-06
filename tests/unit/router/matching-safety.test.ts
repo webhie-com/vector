@@ -85,4 +85,20 @@ describe('Route safety and matching behavior', () => {
       }
     }
   });
+
+  it('does not shortcut pattern keys like /a/* ahead of higher-specificity /a/:id', async () => {
+    router.route({ method: 'GET', path: '/a/*', expose: true }, async () => ({ route: 'wildcard' }));
+    router.route({ method: 'GET', path: '/a/:id', expose: true }, async (ctx) => ({
+      route: 'param',
+      id: ctx.params.id,
+    }));
+
+    const starRes = await router.handle(new Request('http://localhost/a/*'));
+    expect(starRes.status).toBe(200);
+    expect(await starRes.json()).toEqual({ route: 'param', id: '*' });
+
+    const paramLiteralRes = await router.handle(new Request('http://localhost/a/:id'));
+    expect(paramLiteralRes.status).toBe(200);
+    expect(await paramLiteralRes.json()).toEqual({ route: 'param', id: ':id' });
+  });
 });

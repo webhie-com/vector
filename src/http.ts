@@ -60,14 +60,17 @@ export function depRoute<
 
 function stringifyData(data: unknown): string {
   const val = data ?? null;
+  let serialized: string | undefined;
   try {
-    return JSON.stringify(val);
+    serialized = JSON.stringify(val);
   } catch (e) {
     if (e instanceof TypeError && /\bbigint\b/i.test(e.message)) {
-      return JSON.stringify(val, (_key, value) => (typeof value === 'bigint' ? value.toString() : value));
+      serialized = JSON.stringify(val, (_key, value) => (typeof value === 'bigint' ? value.toString() : value));
+    } else {
+      throw e;
     }
-    throw e;
   }
+  return serialized ?? 'null';
 }
 
 export type ResponseCookieSameSite = 'Strict' | 'Lax' | 'None';
@@ -97,9 +100,19 @@ export interface CreateResponseOptions {
   statusText?: string;
 }
 
+const JSON_STRUCTURED_SUFFIX_RE = /^[^/\s]+\/[^/\s]+\+json$/;
+const NULL_BODY_STATUSES = new Set([101, 204, 205, 304]);
+
+function normalizeContentType(contentType: string | undefined): string | undefined {
+  if (contentType === undefined) {
+    return undefined;
+  }
+  return contentType.trim().length > 0 ? contentType : undefined;
+}
+
 function isJsonContentType(contentType: string): boolean {
-  const mimeType = contentType.split(';', 1)[0] ?? contentType;
-  return mimeType.trim().toLowerCase() === CONTENT_TYPES.JSON;
+  const mimeType = (contentType.split(';', 1)[0] ?? contentType).trim().toLowerCase();
+  return mimeType === CONTENT_TYPES.JSON || JSON_STRUCTURED_SUFFIX_RE.test(mimeType);
 }
 
 /** Object bodies that `new Response()` can serialize without a `"[object Object]"` coercion. */
@@ -132,12 +145,25 @@ export function assertSerializableBody(data: unknown, reason: string, contentTyp
 
 // RFC 6265 token grammar for cookie names.
 const COOKIE_NAME_TOKEN_RE = /^[!#$%&'*+\-.^_`|~0-9A-Za-z]+$/;
-// RFC 6265 cookie-octet excludes CTLs, whitespace, '"', ',', ';', and '\'.
+// RFC 6265 cookie-octet: %x21 / %x23-2B / %x2D-3A / %x3C-5B / %x5D-7E
+// Rejects CTLs, whitespace, '"', ',', ';', '\', DEL (0x7F), and any non-ASCII (>= 0x80).
 // eslint-disable-next-line no-control-regex -- the CTL range is the point of this validation.
-const INVALID_COOKIE_VALUE_CHAR_RE = /[\x00-\x20",;\\\x7F]/;
+const INVALID_COOKIE_VALUE_CHAR_RE = /[^\x21\x23-\x2B\x2D-\x3A\x3C-\x5B\x5D-\x7E]/;
 // Cookie attribute values end at ';' or a CTL in the Set-Cookie header.
 // eslint-disable-next-line no-control-regex -- the CTL range is the point of this validation.
 const INVALID_COOKIE_ATTRIBUTE_CHAR_RE = /[\x00-\x1F\x7F;]/;
+
+const COOKIE_SAME_SITE_VALUES = new Map<string, ResponseCookieSameSite>([
+  ['strict', 'Strict'],
+  ['lax', 'Lax'],
+  ['none', 'None'],
+]);
+
+const COOKIE_PRIORITY_VALUES = new Map<string, ResponseCookiePriority>([
+  ['low', 'Low'],
+  ['medium', 'Medium'],
+  ['high', 'High'],
+]);
 
 let noneSecureWarningLogged = false;
 
@@ -165,6 +191,28 @@ function serializeCookie(cookie: ResponseCookie): string {
     throw new TypeError(`Invalid cookie path for "${name}"`);
   }
 
+  let normalizedSameSite: ResponseCookieSameSite | undefined;
+  if (cookie.sameSite !== undefined) {
+    if (typeof cookie.sameSite !== 'string') {
+      throw new TypeError(`Invalid cookie sameSite for "${name}"`);
+    }
+    normalizedSameSite = COOKIE_SAME_SITE_VALUES.get(cookie.sameSite.toLowerCase());
+    if (!normalizedSameSite) {
+      throw new TypeError(`Invalid cookie sameSite for "${name}"`);
+    }
+  }
+
+  let normalizedPriority: ResponseCookiePriority | undefined;
+  if (cookie.priority !== undefined) {
+    if (typeof cookie.priority !== 'string') {
+      throw new TypeError(`Invalid cookie priority for "${name}"`);
+    }
+    normalizedPriority = COOKIE_PRIORITY_VALUES.get(cookie.priority.toLowerCase());
+    if (!normalizedPriority) {
+      throw new TypeError(`Invalid cookie priority for "${name}"`);
+    }
+  }
+
   const segments = [`${name}=${value}`];
 
   if (cookie.maxAge !== undefined && Number.isFinite(cookie.maxAge)) {
@@ -190,8 +238,8 @@ function serializeCookie(cookie: ResponseCookie): string {
     segments.push('HttpOnly');
   }
 
-  // Browsers reject SameSite=None without Secure, so add it and warn once.
-  if (cookie.sameSite === 'None' && cookie.secure !== true) {
+  // Browsers reject SameSite=None or Partitioned cookies without Secure, so add it automatically.
+  if (normalizedSameSite === 'None' && cookie.secure !== true) {
     if (!noneSecureWarningLogged) {
       noneSecureWarningLogged = true;
       console.warn(
@@ -199,20 +247,20 @@ function serializeCookie(cookie: ResponseCookie): string {
       );
     }
     segments.push('Secure');
-  } else if (cookie.secure) {
+  } else if (cookie.secure || cookie.partitioned) {
     segments.push('Secure');
   }
 
-  if (cookie.sameSite) {
-    segments.push(`SameSite=${cookie.sameSite}`);
+  if (normalizedSameSite) {
+    segments.push(`SameSite=${normalizedSameSite}`);
   }
 
   if (cookie.partitioned) {
     segments.push('Partitioned');
   }
 
-  if (cookie.priority) {
-    segments.push(`Priority=${cookie.priority}`);
+  if (normalizedPriority) {
+    segments.push(`Priority=${normalizedPriority}`);
   }
 
   return segments.join('; ');
@@ -230,29 +278,36 @@ function appendSetCookieHeaders(headers: Headers, cookies?: ResponseCookieInput[
 
 const ApiResponse = {
   success: <T>(data: T, contentType?: string) => {
-    const effective = contentType ?? CONTENT_TYPES.JSON;
+    const effective = normalizeContentType(contentType) ?? CONTENT_TYPES.JSON;
     assertSerializableBody(data, `A response with content type "${effective}"`, effective);
     return createResponse(HTTP_STATUS.OK, data, contentType);
   },
   created: <T>(data: T, contentType?: string) => {
-    const effective = contentType ?? CONTENT_TYPES.JSON;
+    const effective = normalizeContentType(contentType) ?? CONTENT_TYPES.JSON;
     assertSerializableBody(data, `A response with content type "${effective}"`, effective);
     return createResponse(HTTP_STATUS.CREATED, data, contentType);
   },
 };
 
+function normalizeErrorStatusCode(code: unknown): number {
+  return typeof code === 'number' && Number.isInteger(code) && code >= 200 && code <= 599
+    ? code
+    : HTTP_STATUS.INTERNAL_SERVER_ERROR;
+}
+
 function createErrorResponse(code: number, message: string, contentType?: string): Response {
+  const statusCode = normalizeErrorStatusCode(code);
   const errorBody = {
     error: true,
     message,
-    statusCode: code,
+    statusCode,
     timestamp: new Date().toISOString(),
   };
 
   // JSON-serialize only for non-JSON content types so the standard error body survives
   // a header like `text/plain` without `[object Object]` (JSON path stringifies normally).
-  const effective = contentType ?? CONTENT_TYPES.JSON;
-  return createResponse(code, isJsonContentType(effective) ? errorBody : stringifyData(errorBody), contentType);
+  const effective = normalizeContentType(contentType) ?? CONTENT_TYPES.JSON;
+  return createResponse(statusCode, isJsonContentType(effective) ? errorBody : stringifyData(errorBody), contentType);
 }
 
 export const APIError = {
@@ -364,11 +419,20 @@ export const APIError = {
 export function createResponse(
   statusCode: number,
   data?: unknown,
-  optionsOrContentType: string | CreateResponseOptions = CONTENT_TYPES.JSON
+  optionsOrContentType?: string | CreateResponseOptions
 ): Response {
-  // Common case (the router's): only a content type, so no Headers object or cookies to merge.
-  if (typeof optionsOrContentType === 'string') {
-    const contentType = optionsOrContentType || CONTENT_TYPES.JSON;
+  const isNullBodyStatus = NULL_BODY_STATUSES.has(statusCode);
+
+  // Common case (the router's): undefined or only a content type, so no Headers object or cookies to merge.
+  if (optionsOrContentType === undefined || typeof optionsOrContentType === 'string') {
+    const explicitContentType = normalizeContentType(optionsOrContentType);
+    if (isNullBodyStatus) {
+      return new Response(null, {
+        status: statusCode,
+        headers: explicitContentType ? { 'content-type': explicitContentType } : undefined,
+      });
+    }
+    const contentType = explicitContentType ?? CONTENT_TYPES.JSON;
     const body = isJsonContentType(contentType) ? stringifyData(data) : data;
     return new Response(body as any, {
       status: statusCode,
@@ -379,9 +443,24 @@ export function createResponse(
   const options = optionsOrContentType ?? {};
 
   const headers = new Headers(options.headers);
-  const contentType = options.contentType ?? headers.get('content-type') ?? CONTENT_TYPES.JSON;
+  const explicitContentType = normalizeContentType(options.contentType);
 
-  if (options.contentType || !headers.has('content-type')) {
+  if (isNullBodyStatus) {
+    if (explicitContentType) {
+      headers.set('content-type', explicitContentType);
+    }
+    appendSetCookieHeaders(headers, options.cookies);
+    return new Response(null, {
+      status: statusCode,
+      statusText: options.statusText,
+      headers,
+    });
+  }
+
+  const headerContentType = normalizeContentType(headers.get('content-type') ?? undefined);
+  const contentType = explicitContentType ?? headerContentType ?? CONTENT_TYPES.JSON;
+
+  if (explicitContentType || !headerContentType) {
     headers.set('content-type', contentType);
   }
 

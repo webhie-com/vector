@@ -34,11 +34,9 @@ export async function startWithTimeout<T>(
   } catch (error) {
     // A start that finishes AFTER the timeout must not keep the port bound.
     void startPromise
-      .then((late) => {
-        void options.onLateStart?.(late);
-      })
+      .then((late) => options.onLateStart?.(late))
       .catch(() => {
-        // The late start failed; nothing to tear down.
+        // The late start (or its teardown) failed; nothing left to tear down.
       });
     throw error;
   } finally {

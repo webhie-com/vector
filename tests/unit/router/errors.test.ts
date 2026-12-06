@@ -5,6 +5,7 @@ import {
   RouteNotFoundError,
   ServerError,
   ValidationError,
+  VectorError,
 } from '../../../src/errors';
 import { json } from '../../helpers/http';
 import { jsonRequest, makeRouter } from '../../helpers/router';
@@ -219,5 +220,24 @@ describe('Router — error handling', () => {
     const res = await router.handle(new Request('http://localhost/raw-response'));
     expect(res.status).toBe(202);
     expect(await res.text()).toBe('custom');
+  });
+
+  it('falls back to 500 and still runs finally/CORS when a VectorError has an invalid statusCode', async () => {
+    expect.hasAssertions();
+    const { router, middleware } = makeRouter();
+    router.setDevelopmentMode(false);
+    middleware.addFinally((response) => {
+      response.headers.set('x-finally-ran', '1');
+      return response;
+    });
+    router.setCorsHeaders([['access-control-allow-origin', '*']]);
+    router.route({ method: 'GET', path: '/bad-status-code', expose: true }, async () => {
+      throw new VectorError('invalid code', 'BAD', 999);
+    });
+
+    const res = await router.handle(new Request('http://localhost/bad-status-code'));
+    expect(res.status).toBe(500);
+    expect(res.headers.get('x-finally-ran')).toBe('1');
+    expect(res.headers.get('access-control-allow-origin')).toBe('*');
   });
 });

@@ -17,6 +17,7 @@ import {
   type VectorTypes,
 } from '../types';
 import { resolveDevelopmentMode } from '../utils/environment';
+import { logger } from '../utils/logger';
 import { parseUrl } from '../utils/url-parse';
 import { applyCors, type CorsRuntimeState } from './cors-runtime';
 import type { RequestRoutingInfo } from './request-input';
@@ -154,11 +155,17 @@ export class VectorRouter<TTypes extends VectorTypes = DefaultVectorTypes> {
     const methodMap = this.routeTable.getOrCreateMethodMap(path);
     methodMap[method] = wrappedHandler;
 
-    this.routeDefinitions.push({
+    const definition: RegisteredRouteDefinition<TTypes> = {
       method,
       path,
       options: resolvedOptions,
-    });
+    };
+    const existingIndex = this.routeDefinitions.findIndex((entry) => entry.method === method && entry.path === path);
+    if (existingIndex !== -1) {
+      this.routeDefinitions[existingIndex] = definition;
+    } else {
+      this.routeDefinitions.push(definition);
+    }
     this.notifyRoutesChanged();
   }
 
@@ -264,6 +271,11 @@ export class VectorRouter<TTypes extends VectorTypes = DefaultVectorTypes> {
   }
 
   private applyCorsResponse(response: Response, request: Request): Response {
-    return applyCors(response, request, this.corsState);
+    try {
+      return applyCors(response, request, this.corsState);
+    } catch (error) {
+      logger.error('CORS error:', error);
+      return new Response('Internal Server Error', { status: 500 });
+    }
   }
 }

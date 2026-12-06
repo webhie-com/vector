@@ -76,4 +76,37 @@ describe('startWithTimeout', () => {
     const result = await startWithTimeout(slowStart, Number.POSITIVE_INFINITY);
     expect(result).toBeDefined();
   });
+
+  it('catches async rejections from onLateStart without producing unhandled rejections', async () => {
+    expect.hasAssertions();
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown) => {
+      unhandled.push(reason);
+    };
+    process.on('unhandledRejection', onUnhandled);
+
+    try {
+      const slowStart = () =>
+        new Promise<{ shutdown: () => Promise<void> }>((resolve) => {
+          setTimeout(() => {
+            resolve({
+              shutdown: async () => {
+                throw new Error('late shutdown failed');
+              },
+            });
+          }, 20);
+        });
+
+      await expect(
+        startWithTimeout(slowStart, 5, {
+          onLateStart: (late) => late.shutdown(),
+        })
+      ).rejects.toThrow('Server startup timed out (5ms)');
+
+      await Bun.sleep(60);
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
+    }
+  });
 });

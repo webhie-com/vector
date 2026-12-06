@@ -23,12 +23,26 @@ interface ServerStartupError extends Error {
   hostname?: string;
 }
 
+const STRICT_PORT_STRING_RE = /^\d+$/;
+
 function normalizePort(port: number | string | undefined): number {
   if (port === undefined) {
     return DEFAULT_PORT;
   }
 
-  const normalized = Number(port);
+  let normalized: number;
+  if (typeof port === 'string') {
+    const trimmed = port.trim();
+    if (!STRICT_PORT_STRING_RE.test(trimmed)) {
+      throw new Error(`Invalid port: ${port}. Port must be an integer between 0 and 65535.`);
+    }
+    normalized = Number(trimmed);
+  } else if (typeof port === 'number') {
+    normalized = port;
+  } else {
+    throw new Error(`Invalid port: ${String(port)}. Port must be an integer between 0 and 65535.`);
+  }
+
   if (!Number.isInteger(normalized) || normalized < 0 || normalized > 65535) {
     throw new Error(`Invalid port: ${String(port)}. Port must be an integer between 0 and 65535.`);
   }
@@ -77,10 +91,14 @@ export class VectorServer<TTypes extends VectorTypes = DefaultVectorTypes> {
       // Pass CORS behavior to router so matched routes also receive CORS headers.
       this.router.setCorsHeaders(this.corsHeadersEntries);
       this.router.setCorsHandler(this.corsHeadersEntries ? null : this.corsHandler.corsify);
+    } else {
+      // Clear any stale CORS state left on a reused router instance.
+      this.router.setCorsHeaders(null);
+      this.router.setCorsHandler(null);
     }
   }
 
-  setCheckpointGateway(gateway: CheckpointGateway): void {
+  setCheckpointGateway(gateway: CheckpointGateway | null): void {
     this.router.setCheckpointGateway(gateway);
   }
 
@@ -103,6 +121,15 @@ export class VectorServer<TTypes extends VectorTypes = DefaultVectorTypes> {
 
   private applyCors(response: Response, request?: Request): Response {
     return applyCors(response, request, this.corsState);
+  }
+
+  private applyCorsSafe(response: Response, request?: Request): Response {
+    try {
+      return this.applyCors(response, request);
+    } catch (corsError) {
+      logger.error('CORS error:', corsError);
+      return response;
+    }
   }
 
   private tryHandleOpenAPIRequest(request: Request, pathname?: string): Response | null {
@@ -149,13 +176,13 @@ export class VectorServer<TTypes extends VectorTypes = DefaultVectorTypes> {
         return await this.router.handle(request, routing);
       } catch (error) {
         logger.error('Server error:', error);
-        return this.applyCors(new Response('Internal Server Error', { status: 500 }), request);
+        return this.applyCorsSafe(new Response('Internal Server Error', { status: 500 }), request);
       }
     };
 
     const errorHandler = (error: Error, request?: Request): Response => {
       logger.error('[ERROR] Server error:', error);
-      return this.applyCors(new Response('Internal Server Error', { status: 500 }), request);
+      return this.applyCorsSafe(new Response('Internal Server Error', { status: 500 }), request);
     };
 
     try {

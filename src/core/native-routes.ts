@@ -21,12 +21,18 @@
 const PARAM_SEGMENT = /^:[A-Za-z_][A-Za-z0-9_]*$/;
 // RFC 3986 pchar without ':' (reserved for params) and '%' (Bun matches decoded paths).
 const STATIC_SEGMENT = /^[A-Za-z0-9._~!$&'()+,;=@-]+$/;
+// Mirrors `buildRouteRegex` param tokenization (`i === 0 || char === '.'` + `:word+`).
+const PURE_PARAM_SEGMENT = /^:\w+\+?$/;
+const LEADING_PARAM_SEGMENT = /^:\w+\+?/;
+const EMBEDDED_DOT_PARAM = /\.:\w+\+?/;
 
-/** Vector's route priority: higher wins; ties are broken by `path.localeCompare`. */
+/** Vector's route priority: higher wins; ties are broken by code-point order. */
 export function routeSpecificityScore(path: string): number {
   const STATIC_SEGMENT_WEIGHT = 1000;
+  const STATIC_PREFIX_PARAM_WEIGHT = 500;
+  const PARTIAL_PARAM_SEGMENT_WEIGHT = 100;
   const PARAM_SEGMENT_WEIGHT = 10;
-  const WILDCARD_WEIGHT = 1;
+  const WILDCARD_PENALTY = 500;
   const EXACT_MATCH_BONUS = 10000;
 
   const segments = path.split('/').filter(Boolean);
@@ -34,9 +40,13 @@ export function routeSpecificityScore(path: string): number {
 
   for (const segment of segments) {
     if (segment.includes('*')) {
-      score += WILDCARD_WEIGHT;
-    } else if (segment.startsWith(':')) {
+      score -= WILDCARD_PENALTY;
+    } else if (PURE_PARAM_SEGMENT.test(segment)) {
       score += PARAM_SEGMENT_WEIGHT;
+    } else if (LEADING_PARAM_SEGMENT.test(segment)) {
+      score += PARTIAL_PARAM_SEGMENT_WEIGHT;
+    } else if (EMBEDDED_DOT_PARAM.test(segment)) {
+      score += STATIC_PREFIX_PARAM_WEIGHT;
     } else {
       score += STATIC_SEGMENT_WEIGHT;
     }
@@ -140,10 +150,24 @@ function mayOverlapJsOnly(jsOnly: Segment[], native: Segment[]): boolean {
   return true;
 }
 
-/** The subset of `paths` that is safe to register with Bun.serve's native router. */
-export function selectNativePaths(paths: readonly string[]): Set<string> {
-  const native = paths.filter(isNativeCompatiblePath);
-  const jsOnly = paths.filter((path) => !isNativeCompatiblePath(path));
+/**
+ * The subset of `paths` that is safe to register with Bun.serve's native router.
+ *
+ * `forcedJsOnlyPaths` are paths that stay on the JS router for runtime reasons (for example,
+ * static `Response` entries under CORS or non-native-eligible handlers) even if their path syntax
+ * is otherwise Bun-compatible; any native candidate they overlap and outrank is also kept on JS
+ * so Bun's native router can never shadow them.
+ */
+export function selectNativePaths(paths: readonly string[], forcedJsOnlyPaths: readonly string[] = []): Set<string> {
+  const forcedJsOnly = new Set(forcedJsOnlyPaths);
+  const native = paths.filter((path) => !forcedJsOnly.has(path) && isNativeCompatiblePath(path));
+  const jsOnlySet = new Set<string>(forcedJsOnlyPaths);
+  for (const path of paths) {
+    if (!isNativeCompatiblePath(path)) {
+      jsOnlySet.add(path);
+    }
+  }
+  const jsOnly = [...jsOnlySet];
   const segments = native.map(toSegments);
   const scores = native.map(routeSpecificityScore);
 
@@ -172,12 +196,14 @@ export function selectNativePaths(paths: readonly string[]): Set<string> {
   for (const path of jsOnly) {
     const jsSegments = toSegments(path);
     const jsScore = routeSpecificityScore(path);
+    const plainSyntax = isNativeCompatiblePath(path);
     for (let i = 0; i < native.length; i++) {
       // A JS-only route that ranks below a native route can never take a URL from it.
       if (jsScore < scores[i]!) {
         continue;
       }
-      if (mayOverlapJsOnly(jsSegments, segments[i]!)) {
+      const canOverlap = plainSyntax ? overlaps(jsSegments, segments[i]!) : mayOverlapJsOnly(jsSegments, segments[i]!);
+      if (canOverlap) {
         seeds.push(i);
       }
     }

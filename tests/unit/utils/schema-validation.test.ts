@@ -70,6 +70,18 @@ describe('schema-validation utils', () => {
     }
   });
 
+  it('fails validation when validator returns null, undefined, non-object, array, or non-array issues', async () => {
+    for (const malformed of [null, undefined, 'ok', 42, [], { issues: 'bad' }, { issues: 123 }, { issues: true }]) {
+      const schema = makeSchema(() => malformed);
+      const result = await runStandardValidation(schema as any, { ok: true });
+
+      expect(result.success).toBe(false);
+      if (!result.success) {
+        expect(result.issues).toEqual([{ message: 'Invalid validation result' }]);
+      }
+    }
+  });
+
   it('extracts thrown issues from common error shapes', () => {
     const direct = extractThrownIssues([{ message: 'x' }]);
     expect(direct).toEqual([{ message: 'x' }]);

@@ -54,8 +54,12 @@ function normalizedSegmentCount(path: string): number {
 /** True when the regex can match pathnames with a different segment count (`*` or `:x+`). */
 function isMultiSegmentMatcher(regex: RegExp): boolean {
   const source = regex.source;
-  // `RegExp.prototype.source` escapes `/` as `\/`, so check both spellings.
-  return source.includes('(/.*)?') || source.includes('(\\/.*)?') || source.includes('[\\s\\S]+');
+  // Unescaped `.*` only comes from wildcard segments (`(/.*)?` or `/*suffix`); `:x+` emits `[\s\S]+`.
+  return /(?<!\\)\.\*/.test(source) || source.includes('[\\s\\S]+');
+}
+
+function isLiteralStaticPath(path: string): boolean {
+  return !path.includes(':') && !path.includes('*');
 }
 
 /**
@@ -65,6 +69,9 @@ function isMultiSegmentMatcher(regex: RegExp): boolean {
  */
 export class RouteTable {
   private entries: BunRouteTable = Object.create(null) as BunRouteTable;
+  // Literal static method maps and static `Response` entries eligible for exact-path O(1) lookup.
+  // Pattern keys (`:` / `*`) stay out so requests like `/a/*` go through specificity-sorted matchers.
+  private exactEntries: BunRouteTable = Object.create(null) as BunRouteTable;
   private matchers: RouteMatcher[] = [];
   // VEC-16 index (separate from the flat `matchers` list tests read): matchers whose regex
   // matches exactly one segment count, bucketed by that count, plus one bucket for
@@ -95,6 +102,9 @@ export class RouteTable {
 
     const methodMap = Object.create(null) as BunMethodMap;
     this.entries[path] = methodMap;
+    if (isLiteralStaticPath(path)) {
+      this.exactEntries[path] = methodMap;
+    }
     this.addRouteMatcher(path);
     return methodMap;
   }
@@ -105,6 +115,7 @@ export class RouteTable {
       throw new Error(`Cannot register static route for path "${path}" because method routes already exist.`);
     }
     this.entries[path] = response;
+    this.exactEntries[path] = response;
     this.removeRouteMatcher(path);
   }
 
@@ -114,6 +125,7 @@ export class RouteTable {
 
   clear(): void {
     this.entries = Object.create(null) as BunRouteTable;
+    this.exactEntries = Object.create(null) as BunRouteTable;
     this.matchers = [];
     this.matchersBySegmentCount = new Map();
     this.multiSegmentMatchers = [];
@@ -134,9 +146,9 @@ export class RouteTable {
     pathname: string,
     method: string
   ): Generator<{ handler: RoutingAwareHandler; groups?: Record<string, string> } | { staticResponse: Response }> {
-    // Fast path: exact route lookup avoids scanning regex matchers for common static/method routes.
+    // Fast path: exact lookup only for registered literal static paths and static Response entries.
     let triedExactPath = false;
-    const exactPathRoute = this.entries[pathname];
+    const exactPathRoute = this.exactEntries[pathname];
 
     if (exactPathRoute) {
       if (exactPathRoute instanceof Response) {
@@ -248,22 +260,27 @@ export class RouteTable {
    * the selected subset always resolves to the route the JS router would pick.
    */
   selectNativeRoutes(options: { corsEnabled: boolean }): BunRouteTable {
-    const nativeRoutes = Object.create(null) as BunRouteTable;
-    const selectedPaths = selectNativePaths(Object.keys(this.entries));
+    const candidateEntries = new Map<string, Response | BunMethodMap>();
+    const nativeCandidatePaths: string[] = [];
+    const jsOnlyPaths: string[] = [];
 
-    for (const path of selectedPaths) {
-      const entry = this.entries[path];
+    for (const [path, entry] of Object.entries(this.entries)) {
       if (entry instanceof Response) {
         // The JS router adds CORS headers to static responses; Bun would serve them untouched.
-        if (!options.corsEnabled) {
-          nativeRoutes[path] = entry;
+        if (options.corsEnabled) {
+          jsOnlyPaths.push(path);
+        } else {
+          candidateEntries.set(path, entry);
+          nativeCandidatePaths.push(path);
         }
         continue;
       }
 
       const methods = Object.create(null) as BunMethodMap;
+      let hasJsOnlyHandler = false;
       for (const [method, handler] of Object.entries(entry as BunMethodMap)) {
         if (!this.nativeEligibleHandlers.has(handler)) {
+          hasJsOnlyHandler = true;
           continue;
         }
         // With CORS on, the server answers every OPTIONS request with a preflight first.
@@ -273,8 +290,21 @@ export class RouteTable {
         methods[method] = handler;
       }
 
-      if (Object.keys(methods).length > 0) {
-        nativeRoutes[path] = methods;
+      if (hasJsOnlyHandler || Object.keys(methods).length === 0) {
+        jsOnlyPaths.push(path);
+      } else {
+        candidateEntries.set(path, methods);
+        nativeCandidatePaths.push(path);
+      }
+    }
+
+    const nativeRoutes = Object.create(null) as BunRouteTable;
+    const selectedPaths = selectNativePaths(nativeCandidatePaths, jsOnlyPaths);
+
+    for (const path of selectedPaths) {
+      const candidate = candidateEntries.get(path);
+      if (candidate) {
+        nativeRoutes[path] = candidate;
       }
     }
 

@@ -222,4 +222,15 @@ describe('ConfigLoader error paths', () => {
     expect(config.port).toBe(8080);
     expect(config.routesDir).toBe('./routes');
   });
+
+  it('rejects empty or whitespace port strings instead of coercing them to 0', async () => {
+    for (const rawPort of ['', '   ', '3000abc']) {
+      const tempPath = join(process.cwd(), `.tmp.vector.config.bad-port.${Date.now()}.${Math.random()}.mjs`);
+      tempFiles.push(tempPath);
+      await Bun.write(tempPath, `export default { port: ${JSON.stringify(rawPort)} };\n`);
+
+      const loader = new ConfigLoader(tempPath);
+      await expect(loader.load()).rejects.toThrow(/Invalid port/);
+    }
+  });
 });

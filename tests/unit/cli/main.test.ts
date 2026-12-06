@@ -1,8 +1,9 @@
 import { afterEach, describe, expect, it, spyOn } from 'bun:test';
+import { existsSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { CHILD_ENV_FLAG } from '../../../src/cli/dev-supervisor';
-import { type CliDeps, main } from '../../../src/cli/main';
+import { CHILD_ENV_FLAG, type SupervisorDeps } from '../../../src/cli/dev-supervisor';
+import { type CliDeps, extractStaticRoutesDir, main, resolveStartupTimeout } from '../../../src/cli/main';
 import type { StartedVectorApp, StartVectorOptions } from '../../../src/types';
 
 interface StartCall {
@@ -250,5 +251,226 @@ describe('cli main(): dispatch and argument resolution (injected deps)', () => {
     withEnv('VECTOR_STARTUP_TIMEOUT_MS', 'not-a-number');
     const invalid = makeDeps();
     expect(await main(['dev'], invalid.deps)).toBe(0);
+  });
+
+  it('resolveStartupTimeout rejects trailing garbage, floats, scientific notation, and non-positive values', () => {
+    expect(resolveStartupTimeout('5000')).toBe(5000);
+    expect(resolveStartupTimeout(' 2500 ')).toBe(2500);
+    for (const bad of [undefined, '', '   ', '0', '-100', '30s', '1000.5', '1e4', '0x10', 'not-a-number']) {
+      expect(resolveStartupTimeout(bad)).toBe(10_000);
+    }
+  });
+
+  it('extracts routesDir statically in supervisor mode without executing config top-level side effects', async () => {
+    withEnv(CHILD_ENV_FLAG, '');
+    const stamp = `${Date.now()}-${Math.random().toString(36).slice(2)}`;
+    const configPath = join(process.cwd(), `.tmp.vector.cli-routes.${stamp}.ts`);
+    const sentinelPath = join(process.cwd(), `.tmp.vector.sentinel.${stamp}`);
+    const jsonConfigPath = join(process.cwd(), `.tmp.vector.cli-routes.${stamp}.json`);
+    const sideEffectKey = `__vec82SupervisorSideEffect_${stamp}`;
+
+    await Bun.write(
+      configPath,
+      `
+      import { writeFileSync } from 'node:fs';
+      // routesDir: '../commented-out'
+      /* routesDir: '../block-commented' */
+      writeFileSync(${JSON.stringify(sentinelPath)}, 'ran');
+      (globalThis as any)[${JSON.stringify(sideEffectKey)}] = true;
+      throw new Error('must not execute in supervisor');
+      export default {
+        port: '',
+        note: 'https://example.com // not a comment',
+        routesDir: '../external-routes',
+      };
+      `
+    );
+    await Bun.write(jsonConfigPath, JSON.stringify({ routesDir: '../json-routes' }));
+
+    const captured: SupervisorDeps[] = [];
+    try {
+      const code = await main(['dev', '--config', configPath, '--port', '4123'], {
+        log: () => {},
+        exit: () => {},
+        runDevSupervisor: async (supervisorDeps) => {
+          captured.push(supervisorDeps);
+        },
+      });
+      expect(code).toBe(0);
+      expect(captured).toHaveLength(1);
+      expect(captured[0]!.routesDir).toBe('../external-routes');
+      // Zero execution: neither the sentinel file nor global mutation ran in the supervisor.
+      expect(existsSync(sentinelPath)).toBe(false);
+      expect((globalThis as Record<string, unknown>)[sideEffectKey]).toBeUndefined();
+
+      // JSON config files are also parsed statically.
+      const jsonCode = await main(['dev', '--config', jsonConfigPath], {
+        log: () => {},
+        exit: () => {},
+        runDevSupervisor: async (supervisorDeps) => {
+          captured.push(supervisorDeps);
+        },
+      });
+      expect(jsonCode).toBe(0);
+      expect(captured[1]!.routesDir).toBe('../json-routes');
+
+      // Explicit --routes overrides the config routesDir.
+      const overrideCode = await main(['dev', '--config', configPath, '--routes', './cli-routes'], {
+        log: () => {},
+        exit: () => {},
+        runDevSupervisor: async (supervisorDeps) => {
+          captured.push(supervisorDeps);
+        },
+      });
+      expect(overrideCode).toBe(0);
+      expect(captured[2]!.routesDir).toBe('./cli-routes');
+
+      // Static extractor handles template literals, quoted keys, and rejects interpolated templates.
+      expect(extractStaticRoutesDir('export default { "routesDir": `../tpl-routes` };')).toBe('../tpl-routes');
+      expect(extractStaticRoutesDir('export default { routesDir: `${base}/routes` };')).toBeUndefined();
+      expect(extractStaticRoutesDir('const x = routesDir === "../nope";')).toBeUndefined();
+    } finally {
+      delete (globalThis as Record<string, unknown>)[sideEffectKey];
+      rmSync(configPath, { force: true });
+      rmSync(sentinelPath, { force: true });
+      rmSync(jsonConfigPath, { force: true });
+    }
+  });
+
+  it('tears down cleanly if SIGINT arrives while startVector() is still in flight', async () => {
+    withEnv(CHILD_ENV_FLAG, '1');
+    const signalListeners = new Map<string, Array<() => void>>();
+    const exitCodes: number[] = [];
+    let shutdownCalls = 0;
+    let resolveStart!: (app: StartedVectorApp) => void;
+
+    const mainPromise = main(['start'], {
+      log: () => {},
+      exit: (code) => {
+        exitCodes.push(code);
+      },
+      onSignal: (event, listener) => {
+        signalListeners.set(event, [...(signalListeners.get(event) ?? []), listener]);
+      },
+      offSignal: (event, listener) => {
+        signalListeners.set(
+          event,
+          (signalListeners.get(event) ?? []).filter((l) => l !== listener)
+        );
+      },
+      startVector: (() =>
+        new Promise<StartedVectorApp>((resolve) => {
+          resolveStart = resolve;
+        })) as CliDeps['startVector'],
+    });
+
+    // Signal arrives while startVector() has not settled yet.
+    expect(signalListeners.get('SIGINT')).toHaveLength(1);
+    signalListeners.get('SIGINT')![0]!();
+
+    resolveStart({
+      server: { port: 3000, hostname: 'localhost' },
+      config: { port: 3000, hostname: 'localhost' },
+      stop: () => {},
+      shutdown: async () => {
+        shutdownCalls += 1;
+      },
+    } as unknown as StartedVectorApp);
+
+    const code = await mainPromise;
+    expect(code).toBe(0);
+    expect(shutdownCalls).toBe(1);
+    expect(exitCodes).toEqual([130]);
+    expect(signalListeners.get('SIGINT')).toHaveLength(0);
+    expect(signalListeners.get('SIGTERM')).toHaveLength(0);
+  });
+
+  it('does not log a startup error or double-exit if SIGTERM arrives before startVector() rejects', async () => {
+    withEnv(CHILD_ENV_FLAG, '1');
+    const signalListeners = new Map<string, Array<() => void>>();
+    const exitCodes: number[] = [];
+    const logged: LogLine[] = [];
+    let rejectStart!: (error: Error) => void;
+
+    const mainPromise = main(['start'], {
+      log: (message, level = 'info') => {
+        logged.push({ message, level });
+      },
+      exit: (code) => {
+        exitCodes.push(code);
+      },
+      onSignal: (event, listener) => {
+        signalListeners.set(event, [...(signalListeners.get(event) ?? []), listener]);
+      },
+      offSignal: (event, listener) => {
+        signalListeners.set(
+          event,
+          (signalListeners.get(event) ?? []).filter((l) => l !== listener)
+        );
+      },
+      startVector: (() =>
+        new Promise<StartedVectorApp>((_resolve, reject) => {
+          rejectStart = reject;
+        })) as CliDeps['startVector'],
+    });
+
+    signalListeners.get('SIGTERM')![0]!();
+    rejectStart(new Error('aborted during startup'));
+
+    const code = await mainPromise;
+    expect(code).toBe(0);
+    expect(exitCodes).toEqual([143]);
+    expect(logged.filter((l) => l.level === 'error')).toEqual([]);
+    expect(signalListeners.get('SIGTERM')).toHaveLength(0);
+  });
+
+  it('captures synchronous throws from app.shutdown() inside shutdownAppOnce', async () => {
+    withEnv(CHILD_ENV_FLAG, '1');
+    const signalListeners = new Map<string, Array<() => void>>();
+    const exitCodes: number[] = [];
+    let shutdownCalls = 0;
+    let resolveStart!: (app: StartedVectorApp) => void;
+    const errorSpy = spyOn(console, 'error').mockImplementation(() => {});
+
+    try {
+      const mainPromise = main(['start'], {
+        log: () => {},
+        exit: (code) => {
+          exitCodes.push(code);
+        },
+        onSignal: (event, listener) => {
+          signalListeners.set(event, [...(signalListeners.get(event) ?? []), listener]);
+        },
+        offSignal: (event, listener) => {
+          signalListeners.set(
+            event,
+            (signalListeners.get(event) ?? []).filter((l) => l !== listener)
+          );
+        },
+        startVector: (() =>
+          new Promise<StartedVectorApp>((resolve) => {
+            resolveStart = resolve;
+          })) as CliDeps['startVector'],
+      });
+
+      signalListeners.get('SIGINT')![0]!();
+      resolveStart({
+        server: { port: 3000, hostname: 'localhost' },
+        config: { port: 3000, hostname: 'localhost' },
+        stop: () => {},
+        shutdown: () => {
+          shutdownCalls += 1;
+          throw new Error('sync shutdown failure');
+        },
+      } as unknown as StartedVectorApp);
+
+      const code = await mainPromise;
+      expect(code).toBe(0);
+      expect(shutdownCalls).toBe(1);
+      expect(exitCodes).toEqual([1]);
+      expect(signalListeners.get('SIGINT')).toHaveLength(0);
+    } finally {
+      errorSpy.mockRestore();
+    }
   });
 });

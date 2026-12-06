@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'bun:test';
-import { buildRouteRegex, normalizePath } from '../../../src/utils/path';
+import { buildRouteRegex, normalizePath, toFileUrl } from '../../../src/utils/path';
 
 describe('buildRouteRegex', () => {
   const matches = (path: string, url: string) => url.match(buildRouteRegex(path)) !== null;
@@ -62,6 +62,24 @@ describe('buildRouteRegex', () => {
 
     it('matches wildcard with no trailing segment', () => {
       expect(matches('/files/*', '/files')).toBe(true);
+    });
+
+    it('matches wildcard with suffix (/*suffix) across single and nested paths', () => {
+      expect(matches('/*.js', '/app.js')).toBe(true);
+      expect(matches('/*.js', '/dir/app.js')).toBe(true);
+      expect(matches('/*.js', '/app.ts')).toBe(false);
+      expect(matches('/*.js', '/')).toBe(false);
+
+      expect(matches('/assets/*.css', '/assets/site.css')).toBe(true);
+      expect(matches('/assets/*.css', '/assets/v1/site.css')).toBe(true);
+      expect(matches('/assets/*.css', '/assets/site.js')).toBe(false);
+    });
+  });
+
+  describe('underscore-leading param names', () => {
+    it('captures named groups for :_id and other underscore-leading params', () => {
+      const match = '/items/abc-123'.match(buildRouteRegex('/items/:_id'));
+      expect(match?.groups?._id).toBe('abc-123');
     });
   });
 
@@ -138,5 +156,16 @@ describe('normalizePath', () => {
 
   it('leaves already normalized paths unchanged', () => {
     expect(normalizePath('src/utils/path')).toBe('src/utils/path');
+  });
+});
+
+describe('toFileUrl', () => {
+  it('encodes #, ?, %, and spaces safely using file:// URLs', () => {
+    const url = toFileUrl('/tmp/dir #1/file?name=100%.ts');
+    expect(url).toStartWith('file://');
+    expect(url).toContain('%231');
+    expect(url).toContain('%3Fname');
+    expect(url).toContain('100%25.ts');
+    expect(url).toContain('%20');
   });
 });

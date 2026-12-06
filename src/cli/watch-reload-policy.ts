@@ -1,4 +1,4 @@
-import { type Dirent, readdirSync } from 'node:fs';
+import { type Dirent, readdirSync, statSync } from 'node:fs';
 import { dirname, isAbsolute, relative, resolve, sep } from 'node:path';
 
 const WATCHED_SUFFIXES = ['.ts', '.js', '.json', '.tsx', '.mts', '.mjs', '.cts', '.cjs'];
@@ -43,8 +43,7 @@ export function computeWatchRoots({ cwd, routesDir, configPath }: WatchRootsInpu
 
     if (isInside) {
       const firstSegment = rel.split(sep)[0] ?? '';
-      const coveredByTopLevelScan =
-        firstSegment === '' || (!firstSegment.startsWith('.') && !EXCLUDED_WATCH_DIRS.has(firstSegment));
+      const coveredByTopLevelScan = firstSegment === '' || seen.has(resolve(cwd, firstSegment));
       if (coveredByTopLevelScan) {
         return;
       }
@@ -65,13 +64,22 @@ export function computeWatchRoots({ cwd, routesDir, configPath }: WatchRootsInpu
   }
 
   for (const entry of entries) {
-    if (!entry.isDirectory()) {
-      continue;
-    }
     if (entry.name.startsWith('.') || EXCLUDED_WATCH_DIRS.has(entry.name)) {
       continue;
     }
     const dirPath = resolve(cwd, entry.name);
+    let isDir = entry.isDirectory();
+    if (!isDir && entry.isSymbolicLink()) {
+      try {
+        isDir = statSync(dirPath).isDirectory();
+      } catch {
+        // Broken symlink; skip without failing watch setup.
+        continue;
+      }
+    }
+    if (!isDir) {
+      continue;
+    }
     if (seen.has(dirPath)) {
       continue;
     }

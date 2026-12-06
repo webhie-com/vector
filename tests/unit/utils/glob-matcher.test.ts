@@ -67,6 +67,26 @@ describe('toRegExp escaping', () => {
       expect(toRegExp(name).test(name)).toBe(true);
     }
   });
+
+  it('compiles ? to [^/] so it never matches path separators', () => {
+    const regex = toRegExp('a?b.ts');
+    expect(regex.test('axb.ts')).toBe(true);
+    expect(regex.test('a/b.ts')).toBe(false);
+  });
+
+  it('collapses repeated * and **/ to prevent ReDoS backtracking', () => {
+    const starRegex = toRegExp(`${'*'.repeat(40)}x`);
+    const globstarRegex = toRegExp(`${'**/'.repeat(25)}x`);
+    const input = `${'a/'.repeat(30)}y`;
+
+    const start = performance.now();
+    expect(starRegex.test(input)).toBe(false);
+    expect(globstarRegex.test(input)).toBe(false);
+    expect(performance.now() - start).toBeLessThan(50);
+
+    expect(toRegExp('a***b').test('a/mid/b')).toBe(true);
+    expect(toRegExp('**/**/__tests__/**/**').test('a/b/__tests__/c/d.ts')).toBe(true);
+  });
 });
 
 describe('normalizePattern / isWindowsPlatform', () => {

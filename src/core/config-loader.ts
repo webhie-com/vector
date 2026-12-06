@@ -47,14 +47,14 @@ export class ConfigLoader<TTypes extends VectorTypes = DefaultVectorTypes> {
     }
 
     // Convert new config schema to legacy VectorConfig format
-    return await this.buildLegacyConfig();
+    return this.buildLegacyConfig();
   }
 
   getConfigSource(): 'user' | 'default' {
     return this.configSource;
   }
 
-  private async buildLegacyConfig(): Promise<VectorConfig<TTypes>> {
+  private buildLegacyConfig(): VectorConfig<TTypes> {
     const config: VectorConfig<TTypes> = {};
 
     // Direct mapping - schemas are now the same (flat)
@@ -111,17 +111,32 @@ export class ConfigLoader<TTypes extends VectorTypes = DefaultVectorTypes> {
   }
 
   private normalizePort(port: number | string | undefined): number | undefined {
-    if (port === undefined) {
+    if (port === undefined || port === null) {
       return undefined;
     }
-    return Number(port);
+    let normalized: number;
+    if (typeof port === 'string') {
+      const trimmed = port.trim();
+      if (!/^\d+$/.test(trimmed)) {
+        throw new Error(`Invalid port: ${port}. Port must be an integer between 0 and 65535.`);
+      }
+      normalized = Number(trimmed);
+    } else if (typeof port === 'number') {
+      normalized = port;
+    } else {
+      throw new Error(`Invalid port: ${String(port)}. Port must be an integer between 0 and 65535.`);
+    }
+    if (!Number.isInteger(normalized) || normalized < 0 || normalized > 65535) {
+      throw new Error(`Invalid port: ${String(port)}. Port must be an integer between 0 and 65535.`);
+    }
+    return normalized;
   }
 
-  async loadAuthHandler(): Promise<ProtectedHandler<TTypes> | null> {
+  loadAuthHandler(): ProtectedHandler<TTypes> | null {
     return this.config?.auth || null;
   }
 
-  async loadCacheHandler(): Promise<CacheHandler | null> {
+  loadCacheHandler(): CacheHandler | null {
     return this.config?.cache || null;
   }
 

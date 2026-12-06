@@ -41,6 +41,11 @@ describe('selectNativePaths', () => {
     const selected = selectNativePaths(['*', '/users/:id', '/health']);
     expect([...selected].sort()).toEqual(['/health', '/users/:id']);
   });
+
+  it('excludes native routes overlapped and outranked by forced JS-only paths', () => {
+    const selected = selectNativePaths(['/users/:id', '/health'], ['/users/me']);
+    expect([...selected]).toEqual(['/health']);
+  });
 });
 
 describe('native routing through Bun.serve', () => {
@@ -149,5 +154,52 @@ describe('native routing through Bun.serve', () => {
     const doc = (await (await fetch(`${baseUrl}/openapi.json`)).json()) as { openapi: string };
     expect(doc.openapi).toBeDefined();
     expect(await (await fetch(`${baseUrl}/about`)).json()).toEqual({ route: 'slug' });
+  });
+
+  it('keeps overlapping param routes off Bun native when a static Response stays on JS under CORS', async () => {
+    expect.hasAssertions();
+    await start(
+      () => {
+        app.vector.getRouter().addStaticRoute('/users/me', new Response('static-me'));
+        app.vector.addRoute({ method: 'GET', path: '/users/:id', auth: false }, async (ctx: any) => ({
+          id: ctx.params.id,
+        }));
+        app.vector.addRoute({ method: 'GET', path: '/health', auth: false }, async () => ({ ok: true }));
+      },
+      { cors: { origin: 'https://app.example.com' } }
+    );
+
+    const nativeWithCors = app.vector.getRouter().getNativeRoutes({ corsEnabled: true });
+    expect(Object.keys(nativeWithCors)).toEqual(['/health']);
+
+    const nativeWithoutCors = app.vector.getRouter().getNativeRoutes({ corsEnabled: false });
+    expect(Object.keys(nativeWithoutCors).sort()).toEqual(['/health', '/users/:id', '/users/me']);
+
+    const staticRes = await fetch(`${baseUrl}/users/me`, {
+      headers: { origin: 'https://app.example.com' },
+    });
+    expect(staticRes.status).toBe(200);
+    expect(await staticRes.text()).toBe('static-me');
+    expect(staticRes.headers.get('access-control-allow-origin')).toBe('https://app.example.com');
+
+    const paramRes = await fetch(`${baseUrl}/users/42`, {
+      headers: { origin: 'https://app.example.com' },
+    });
+    expect(paramRes.status).toBe(200);
+    expect(await paramRes.json()).toEqual({ id: '42' });
+    expect(paramRes.headers.get('access-control-allow-origin')).toBe('https://app.example.com');
+  });
+
+  it('excludes overlapping param routes when a more specific route has non-native-eligible handlers', () => {
+    const router = app.vector.getRouter();
+    router.route({ method: 'GET', path: '/items/:id', auth: false }, async () => ({ route: 'param' }));
+    router.route({ method: 'GET', path: '/health', auth: false }, async () => ({ ok: true }));
+
+    // Simulate a legacy (non-native-eligible) method entry registered directly in the route table.
+    const table = router.getRouteTable();
+    table['/items/special'] = { GET: () => new Response('legacy') } as any;
+
+    const native = router.getNativeRoutes({ corsEnabled: false });
+    expect(Object.keys(native)).toEqual(['/health']);
   });
 });
