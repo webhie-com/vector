@@ -30,6 +30,28 @@ async function collectFiles(root: string): Promise<string[]> {
   return files.filter((filePath) => relative(root, filePath).replace(/\\/g, '/') !== 'manifest.json');
 }
 
+async function hasExecutableFile(files: string[]): Promise<boolean> {
+  if (process.platform === 'win32') {
+    return false;
+  }
+  for (const filePath of files) {
+    const stats = await fs.stat(filePath);
+    if ((stats.mode & 0o111) !== 0) {
+      return true;
+    }
+  }
+  return false;
+}
+
+async function hashArchiveFile(archivePath: string): Promise<{ hash: string; size: number }> {
+  const stats = await fs.stat(archivePath);
+  const hasher = new Bun.CryptoHasher('sha256');
+  for await (const chunk of Bun.file(archivePath).stream()) {
+    hasher.update(chunk);
+  }
+  return { hash: hasher.digest('hex'), size: stats.size };
+}
+
 export class CheckpointPackager {
   private storageDir: string;
   private codec: CheckpointCompressionCodec;
@@ -59,12 +81,12 @@ export class CheckpointPackager {
     const stagedPath = join(archiveDir, `.${version}.${randomBytes(6).toString('hex')}${suffix}.tmp`);
     try {
       const files = await collectFiles(versionDir);
-      const archiveBytes = await this.buildArchiveBytes(versionDir, stagedPath, files);
+      const { hash, size } = await this.writeArchive(versionDir, stagedPath, files);
 
       return {
         archivePath: archiveRelPath,
-        archiveHash: sha256Hex(archiveBytes),
-        archiveSize: archiveBytes.byteLength,
+        archiveHash: hash,
+        archiveSize: size,
         codec: this.codec,
         stagedPath,
         finalPath,
@@ -99,7 +121,11 @@ export class CheckpointPackager {
     };
   }
 
-  private async buildArchiveBytes(versionDir: string, archivePath: string, files: string[]): Promise<Uint8Array> {
+  private async writeArchive(
+    versionDir: string,
+    archivePath: string,
+    files: string[]
+  ): Promise<{ hash: string; size: number }> {
     if (files.length === 0) {
       throw new Error(`Cannot package checkpoint: no files found in "${versionDir}"`);
     }
@@ -110,24 +136,30 @@ export class CheckpointPackager {
       bytes: () => Promise<ArrayBuffer | Uint8Array>;
     };
     const ArchiveCtor = (Bun as unknown as { Archive?: BunArchiveConstructor }).Archive;
-    if (typeof ArchiveCtor === 'function') {
-      const archiveEntries = Object.fromEntries(
-        files.map((filePath) => {
+    // `Bun.Archive` writes all entries with mode 0644; use `tar` whenever any file carries
+    // POSIX execute bits (e.g. AOT `checkpoint` binary with 0755) so permissions survive archiving.
+    const preserveExecutableMode = await hasExecutableFile(files);
+    if (!preserveExecutableMode && typeof ArchiveCtor === 'function') {
+      const entries = await Promise.all(
+        files.map(async (filePath) => {
           const rel = relative(versionDir, filePath).replace(/\\/g, '/');
-          return [rel, Bun.file(filePath)];
+          const bytes = await Bun.file(filePath).bytes();
+          return [rel, bytes] as const;
         })
       );
 
-      const archive = new ArchiveCtor(archiveEntries);
+      const archive = new ArchiveCtor(Object.fromEntries(entries));
       const tarBytes = new Uint8Array(await archive.bytes());
       const archiveBytes = this.codec === 'gzip' ? Bun.gzipSync(tarBytes) : tarBytes;
       await Bun.write(archivePath, archiveBytes);
-      return archiveBytes;
+      return {
+        hash: sha256Hex(archiveBytes),
+        size: archiveBytes.byteLength,
+      };
     }
 
     await this.buildArchiveWithTar(versionDir, archivePath, files);
-    const bytes = await fs.readFile(archivePath);
-    return new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    return hashArchiveFile(archivePath);
   }
 
   private async buildArchiveWithTar(versionDir: string, archivePath: string, files: string[]): Promise<void> {

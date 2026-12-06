@@ -14,6 +14,42 @@ function toAbsolute(dir: string): string {
   return isAbsolute(dir) ? dir : resolve(dir);
 }
 
+/**
+ * Validates that an AOT checkpoint manifest declares target `platform` and `arch`
+ * matching the current host before attempting to execute its native binary.
+ * Legacy / `'js'` checkpoints are platform-independent and pass unchanged.
+ */
+export function assertCheckpointPlatformCompatibility(
+  manifest: CheckpointManifest,
+  hostPlatform: NodeJS.Platform = process.platform,
+  hostArch: string = process.arch
+): void {
+  if (manifest.compileMode !== 'aot') {
+    return;
+  }
+  if (!manifest.platform || !manifest.arch || manifest.platform !== hostPlatform || manifest.arch !== hostArch) {
+    throw new Error(
+      `Cannot spawn AOT checkpoint "${manifest.version}": built for ${manifest.platform ?? 'unknown'}/${manifest.arch ?? 'unknown'}, ` +
+        `but host is ${hostPlatform}/${hostArch}. Rebuild the checkpoint on this platform or publish with compileMode: "js".`
+    );
+  }
+}
+
+/**
+ * Builds the `Bun.spawn` argv for a checkpoint child: direct native execution for
+ * `compileMode: 'aot'`, or `[execPath, 'run', bundlePath]` for `'js'` / legacy manifests.
+ */
+export function buildCheckpointSpawnCommand(
+  manifest: CheckpointManifest,
+  bundlePath: string,
+  execPath: string = process.execPath
+): string[] {
+  if (manifest.compileMode === 'aot') {
+    return [bundlePath];
+  }
+  return [execPath, 'run', bundlePath];
+}
+
 export interface SpawnedCheckpoint {
   version: string;
   socketPath: string;
@@ -105,6 +141,8 @@ export class CheckpointProcessManager {
       throw new Error(`Invalid checkpoint entrypoint for ${manifest.version}: ${JSON.stringify(manifest.entrypoint)}`);
     }
 
+    assertCheckpointPlatformCompatibility(manifest);
+
     // Serialize with an in-progress stop of the same version (CKPT-06/13a).
     const stopping = this.stopping.get(manifest.version);
     if (stopping) {
@@ -152,8 +190,11 @@ export class CheckpointProcessManager {
     }
 
     // `stdin: 'pipe'` lets the child detect parent death via stdin EOF (CKPT-13b);
-    // `process.execPath` avoids PATH lookups for the `bun` binary (CKPT-26).
-    const proc = Bun.spawn([process.execPath, 'run', bundlePath], {
+    // `process.execPath` avoids PATH lookups for the `bun` binary (CKPT-26), while
+    // AOT checkpoints execute their verified native binary path directly.
+    const spawnBundlePath = manifest.compileMode === 'aot' ? toAbsolute(bundlePath) : bundlePath;
+    const spawnCommand = buildCheckpointSpawnCommand(manifest, spawnBundlePath);
+    const proc = Bun.spawn(spawnCommand, {
       env: {
         ...process.env,
         VECTOR_CHECKPOINT_SOCKET: socketPath,

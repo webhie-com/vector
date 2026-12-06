@@ -1,11 +1,19 @@
 import { parseArgs } from 'node:util';
 import { CheckpointManager } from './manager';
+import type { CheckpointConfig } from './types';
 import { formatBytes } from './utils';
 import { isValidCheckpointVersion } from './version';
+
+export type CheckpointCliManager = Pick<
+  CheckpointManager,
+  'publish' | 'listVersions' | 'getActive' | 'setActive' | 'remove'
+>;
 
 export interface CheckpointCliDeps {
   /** Injectable for tests (VEC-41); defaults to `console.log`/`console.error`. */
   log?: (message: string, level?: 'info' | 'error') => void;
+  /** Injectable manager factory for unit tests; defaults to `new CheckpointManager(config)`. */
+  createManager?: (config?: CheckpointConfig) => CheckpointCliManager;
 }
 
 function defaultLog(message: string, level: 'info' | 'error' = 'info'): void {
@@ -16,9 +24,14 @@ function defaultLog(message: string, level: 'info' | 'error' = 'info'): void {
   console.log(message);
 }
 
+function defaultCreateManager(config?: CheckpointConfig): CheckpointCliManager {
+  return new CheckpointManager(config);
+}
+
 /** Runs `vector checkpoint ...`; resolves with the process exit code (VEC-41). */
 export async function runCheckpointCli(argv: string[], deps: CheckpointCliDeps = {}): Promise<number> {
   const log = deps.log ?? defaultLog;
+  const createManager = deps.createManager ?? defaultCreateManager;
   const subcommand = argv[0];
 
   switch (subcommand) {
@@ -27,15 +40,15 @@ export async function runCheckpointCli(argv: string[], deps: CheckpointCliDeps =
       printCheckpointHelp(log);
       return 0;
     case 'publish':
-      return await cliPublish(argv.slice(1), log);
+      return await cliPublish(argv.slice(1), log, createManager);
     case 'list':
-      return await cliList(argv.slice(1), log);
+      return await cliList(argv.slice(1), log, createManager);
     case 'activate':
-      return await cliActivate(argv.slice(1), false, log);
+      return await cliActivate(argv.slice(1), false, log, createManager);
     case 'rollback':
-      return await cliActivate(argv.slice(1), true, log);
+      return await cliActivate(argv.slice(1), true, log, createManager);
     case 'remove':
-      return await cliRemove(argv.slice(1), log);
+      return await cliRemove(argv.slice(1), log, createManager);
     default:
       printCheckpointHelp(log);
       if (subcommand) {
@@ -60,13 +73,18 @@ function formatCreatedAt(raw: string): string {
   return parsed.toISOString().replace('T', ' ').slice(0, 19);
 }
 
-async function cliPublish(args: string[], log: NonNullable<CheckpointCliDeps['log']>): Promise<number> {
+async function cliPublish(
+  args: string[],
+  log: NonNullable<CheckpointCliDeps['log']>,
+  createManager: NonNullable<CheckpointCliDeps['createManager']>
+): Promise<number> {
   const usage =
-    'Usage: vector checkpoint publish --version <ver> [--routes <dir>] [--storage <dir>] [--embed <path>] [--sidecar <path>] [--force]';
+    'Usage: vector checkpoint publish --version <ver> [--routes <dir>] [--storage <dir>] [--embed <path>] [--sidecar <path>] [--aot] [--force]';
   let values: {
     version?: string;
     routes?: string;
     storage?: string;
+    aot?: boolean;
     force?: boolean;
     embed?: string[];
     sidecar?: string[];
@@ -79,6 +97,7 @@ async function cliPublish(args: string[], log: NonNullable<CheckpointCliDeps['lo
         version: { type: 'string', short: 'v' },
         routes: { type: 'string', short: 'r', default: './routes' },
         storage: { type: 'string', short: 's' },
+        aot: { type: 'boolean', default: false },
         force: { type: 'boolean', default: false },
         embed: { type: 'string', multiple: true, default: [] },
         sidecar: { type: 'string', multiple: true, default: [] },
@@ -108,7 +127,7 @@ async function cliPublish(args: string[], log: NonNullable<CheckpointCliDeps['lo
     return 1;
   }
 
-  const manager = new CheckpointManager(values.storage ? { storageDir: values.storage } : undefined);
+  const manager = createManager(values.storage ? { storageDir: values.storage } : undefined);
 
   try {
     log(`Publishing checkpoint ${values.version}...`);
@@ -117,11 +136,13 @@ async function cliPublish(args: string[], log: NonNullable<CheckpointCliDeps['lo
       version: values.version,
       routesDir: values.routes ?? './routes',
       force: values.force,
+      compileMode: values.aot ? 'aot' : undefined,
       embeddedAssetPaths: values.embed as string[],
       sidecarAssetPaths: values.sidecar as string[],
     });
 
     log(`Checkpoint ${manifest.version} published successfully.`);
+    log(`  Compile mode: ${manifest.compileMode ?? 'js'}`);
     log(`  Bundle hash: ${manifest.bundleHash.slice(0, 12)}...`);
     log(`  Bundle size: ${formatBytes(manifest.bundleSize)}`);
     log(`  Routes: ${manifest.routes.length}`);
@@ -133,7 +154,11 @@ async function cliPublish(args: string[], log: NonNullable<CheckpointCliDeps['lo
   }
 }
 
-async function cliList(args: string[], log: NonNullable<CheckpointCliDeps['log']>): Promise<number> {
+async function cliList(
+  args: string[],
+  log: NonNullable<CheckpointCliDeps['log']>,
+  createManager: NonNullable<CheckpointCliDeps['createManager']>
+): Promise<number> {
   const usage = 'Usage: vector checkpoint list [--storage <dir>]';
   let values: { storage?: string; help?: boolean };
   try {
@@ -154,7 +179,7 @@ async function cliList(args: string[], log: NonNullable<CheckpointCliDeps['log']
     return 0;
   }
 
-  const manager = new CheckpointManager(values.storage ? { storageDir: values.storage } : undefined);
+  const manager = createManager(values.storage ? { storageDir: values.storage } : undefined);
 
   const manifests = await manager.listVersions();
   const active = await manager.getActive();
@@ -185,7 +210,8 @@ async function cliList(args: string[], log: NonNullable<CheckpointCliDeps['log']
 async function cliActivate(
   args: string[],
   deprecated: boolean,
-  log: NonNullable<CheckpointCliDeps['log']>
+  log: NonNullable<CheckpointCliDeps['log']>,
+  createManager: NonNullable<CheckpointCliDeps['createManager']>
 ): Promise<number> {
   const usage = `Usage: vector checkpoint ${deprecated ? 'rollback' : 'activate'} <version>`;
   let positionals: string[];
@@ -227,7 +253,7 @@ async function cliActivate(
     log('"rollback" is deprecated; use "activate"');
   }
 
-  const manager = new CheckpointManager(values.storage ? { storageDir: values.storage } : undefined);
+  const manager = createManager(values.storage ? { storageDir: values.storage } : undefined);
 
   try {
     await manager.setActive(version);
@@ -242,7 +268,11 @@ async function cliActivate(
   }
 }
 
-async function cliRemove(args: string[], log: NonNullable<CheckpointCliDeps['log']>): Promise<number> {
+async function cliRemove(
+  args: string[],
+  log: NonNullable<CheckpointCliDeps['log']>,
+  createManager: NonNullable<CheckpointCliDeps['createManager']>
+): Promise<number> {
   const usage = 'Usage: vector checkpoint remove <version>';
   let positionals: string[];
   let values: { storage?: string; help?: boolean };
@@ -279,7 +309,7 @@ async function cliRemove(args: string[], log: NonNullable<CheckpointCliDeps['log
     return 1;
   }
 
-  const manager = new CheckpointManager(values.storage ? { storageDir: values.storage } : undefined);
+  const manager = createManager(values.storage ? { storageDir: values.storage } : undefined);
 
   try {
     await manager.remove(version);
@@ -296,7 +326,7 @@ function printCheckpointHelp(log: NonNullable<CheckpointCliDeps['log']>): void {
 Usage: vector checkpoint <command>
 
 Commands:
-  publish   --version <ver> [--routes <dir>] [--embed <path>] [--sidecar <path>] [--force]
+  publish   --version <ver> [--routes <dir>] [--embed <path>] [--sidecar <path>] [--aot] [--force]
                                               Build and store a checkpoint
   list                                          List all stored checkpoints
   activate  <version>                           Set the active checkpoint (pre-started and kept warm on next server start)
@@ -307,6 +337,7 @@ Options:
   -v, --version   Semver version string (e.g. 1.2.0)
   -r, --routes    Routes directory (default: ./routes)
   -s, --storage   Checkpoint storage dir (default: .vector/checkpoints)
+      --aot       Compile checkpoint as a native standalone binary (compileMode: "aot")
       --force     Replace an existing version (dir + archive) instead of failing
       --embed     Embed an asset file (repeatable)
       --sidecar   Publish an asset as a sidecar blob (repeatable)

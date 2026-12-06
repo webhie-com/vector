@@ -98,6 +98,7 @@ const DECLARATION_CONSUMER_TS = `
 import {
   APIError,
   type ApiOptions,
+  type CheckpointCompileMode,
   type CheckpointConfig,
   type CreateResponseOptions,
   createResponse,
@@ -121,7 +122,10 @@ import {
 import { createRedisCache } from 'vector-framework/cache/redis';
 import { isVectorError, mapErrorToResponse, VectorError } from 'vector-framework/errors';
 import { startVector as startStaticVector } from 'vector-framework/static';
-import type { CheckpointConfig as SubpathCheckpointConfig } from 'vector-framework/types';
+import type {
+  CheckpointCompileMode as SubpathCheckpointCompileMode,
+  CheckpointConfig as SubpathCheckpointConfig,
+} from 'vector-framework/types';
 
 export interface AppTypes extends VectorTypes {
   auth: { id: string; role: 'admin' | 'member' };
@@ -177,10 +181,14 @@ export const cookie: ResponseCookie = {
 export const makeResponse = (options?: CreateResponseOptions) =>
   createResponse(200, { ok: true }, { headers: responseHeaders, cookies: [cookie], ...options });
 
+export const checkpointCompileMode: CheckpointCompileMode = 'aot';
+export const subpathCheckpointCompileMode: SubpathCheckpointCompileMode = checkpointCompileMode;
+
 export const checkpointConfig: CheckpointConfig = {
   enabled: true,
   storageDir: './.vector/checkpoints',
   forwardTimeoutMs: 5000,
+  compileMode: checkpointCompileMode,
 };
 
 export const subpathCheckpointConfig: SubpathCheckpointConfig = checkpointConfig;

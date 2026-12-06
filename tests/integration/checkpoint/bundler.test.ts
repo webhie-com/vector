@@ -115,4 +115,15 @@ describe('CheckpointBundler error reporting', () => {
     expect(err.message).toContain('broken.ts');
     expect(err.cause).toBeDefined();
   });
+
+  it('throws a clear error when AOT bundling fails on an invalid entrypoint', async () => {
+    const bundler = new CheckpointBundler();
+    await expect(
+      bundler.bundle({
+        entrypointPath: '/nonexistent/path/aot-entrypoint.ts',
+        outputDir: TEST_OUTPUT_DIR,
+        compileMode: 'aot',
+      })
+    ).rejects.toThrow(/Checkpoint AOT bundle failed/);
+  });
 });

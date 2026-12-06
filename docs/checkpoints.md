@@ -4,7 +4,7 @@ Checkpoints let a Vector server run **frozen, versioned snapshots of your route 
 
 ## Concept
 
-When you run `vector checkpoint publish`, Vector compiles your route modules into a self-contained ESM bundle (`checkpoint.js`) and stores it under `storageDir`. At runtime, your live Vector process remains the single entry point and gateway:
+When you run `vector checkpoint publish`, Vector compiles your route modules into a self-contained ESM bundle (`checkpoint.js`, default `compileMode: "js"`) or an opt-in native standalone executable (`checkpoint` with `--aot` / `compileMode: "aot"`) and stores it under `storageDir`. At runtime, your live Vector process remains the single entry point and gateway:
 
 - **Frozen at publish time (runs in the checkpoint child):** `route()` handlers, their static route options (`rawRequest`, `rawResponse`, `bodyLimit`, `responseContentType`, fallback `metadata`), their imported route code, and any published `--embed` / `--sidecar` assets.
 - **Live in the parent server:** `vector.config.ts`, `before` and `after` middleware, `auth`, `cache`, `cors`, `expose` checks, `schema.input` validation, `maxRequestBodySize`, and the live route table.
@@ -74,6 +74,7 @@ The `checkpoint` block lives in `vector.config.ts` (see [Configuration](./config
 | `idleTimeoutMs` | `number` | `600000` (10 min) | Milliseconds of inactivity before an unpinned child is stopped (`SIGTERM`, then `SIGKILL` after 5 s). Deferred while requests or streams are in flight; set `<= 0` to disable idle shutdown. |
 | `forwardTimeoutMs` | `number` | `30000` (30 s) | Milliseconds to wait for response **headers** from the child before returning JSON `504` (`Checkpoint timed out`). Cleared once headers arrive so SSE and streaming responses flow indefinitely. Set `0` to disable. |
 | `cacheKeyOverride` | `boolean` | `false` | Controls whether explicit string route cache keys (`cache: { ttl, key: "..." }`) include the checkpoint version on version-tagged requests (details below). |
+| `compileMode` | `"js" \| "aot"` | `"js"` | Default compilation mode for `CheckpointManager.publish()`. `"js"` emits minified ESM `checkpoint.js`; `"aot"` compiles a native standalone executable (`checkpoint`) pinned to the build host's `platform` and `arch`. |
 
 ### Full checkpoint config example
 
@@ -92,6 +93,7 @@ const config: VectorConfigSchema = {
     idleTimeoutMs: 600_000,
     forwardTimeoutMs: 30_000,
     cacheKeyOverride: true,
+    compileMode: "js",
   },
 };
 
@@ -115,7 +117,7 @@ Running `bun vector checkpoint --help` (or `bun vector checkpoint`) prints:
 Usage: vector checkpoint <command>
 
 Commands:
-  publish   --version <ver> [--routes <dir>] [--embed <path>] [--sidecar <path>] [--force]
+  publish   --version <ver> [--routes <dir>] [--embed <path>] [--sidecar <path>] [--aot] [--force]
                                               Build and store a checkpoint
   list                                          List all stored checkpoints
   activate  <version>                           Set the active checkpoint (pre-started and kept warm on next server start)
@@ -126,6 +128,7 @@ Options:
   -v, --version   Semver version string (e.g. 1.2.0)
   -r, --routes    Routes directory (default: ./routes)
   -s, --storage   Checkpoint storage dir (default: .vector/checkpoints)
+      --aot       Compile checkpoint as a native standalone binary (compileMode: "aot")
       --force     Replace an existing version (dir + archive) instead of failing
       --embed     Embed an asset file (repeatable)
       --sidecar   Publish an asset as a sidecar blob (repeatable)
@@ -137,14 +140,15 @@ Options:
 #### `publish`
 
 ```bash
-bun vector checkpoint publish --version <ver> [--routes <dir>] [--storage <dir>] [--embed <path>] [--sidecar <path>] [--force]
+bun vector checkpoint publish --version <ver> [--routes <dir>] [--storage <dir>] [--embed <path>] [--sidecar <path>] [--aot] [--force]
 ```
 
-Discovers `route()` exports under `--routes` (default `./routes`), generates an entrypoint, bundles it with `Bun.build` into `checkpoint.js`, collects declared assets, stages `_archives/<version>.tar.gz`, writes `manifest.json` (`readyProtocol: 4`), atomically swaps the version directory into place, and prunes versions beyond `maxCheckpoints` (default `10`).
+Discovers `route()` exports under `--routes` (default `./routes`), generates an entrypoint, bundles it with `Bun.build` into `checkpoint.js` (or compiles a native standalone executable `checkpoint` when `--aot` is passed), collects declared assets, stages `_archives/<version>.tar.gz`, writes `manifest.json` (`readyProtocol: 4`), atomically swaps the version directory into place, and prunes versions beyond `maxCheckpoints` (default `10`).
 
 - `-v, --version <ver>` (required): Version identifier matching the [version-format rules](#version-format-rules).
 - `-r, --routes <dir>` (default: `./routes`): Route discovery directory. Default-export function routes are skipped; only `route()` definitions are registered in checkpoint bundles.
 - `-s, --storage <dir>` (default: `.vector/checkpoints`): Checkpoint storage directory.
+- `--aot` (default: `false`): Sets `compileMode: "aot"`, compiling the checkpoint into a native standalone binary (`checkpoint`, chmod `0755`, using Bun AOT when supported or `bun build --compile --minify` on stable Bun) and recording `platform` and `arch` in `manifest.json`. At spawn time, `CheckpointProcessManager` verifies `platform`/`arch` match the host and verifies the binary's SHA-256 identically to `checkpoint.js`.
 - `--force` (default: `false`): Atomically replaces an existing version directory and archive instead of failing. Still refuses if a live child process is currently running for that version.
 - `--embed <path>` (repeatable): Publishes a small asset file with budget checks (**64 KB** per file, **512 KB** total across all embedded assets in the checkpoint).
 - `--sidecar <path>` (repeatable): Publishes an asset file as a sidecar blob (not subject to the 64 KB / 512 KB embedded budgets).
@@ -214,6 +218,9 @@ bun vector checkpoint publish \
   --embed ./config/defaults.json \
   --sidecar ./data/lookup.bin
 
+# Publish a compiled native checkpoint binary (compileMode: "aot")
+bun vector checkpoint publish --version 1.2.0 --routes ./routes --aot
+
 # Re-publish an existing stopped version in place
 bun vector checkpoint publish --version 1.2.0 --force
 
@@ -272,8 +279,8 @@ All checkpoint artifacts live under `storageDir` (default `.vector/checkpoints`)
 .vector/checkpoints/
 ├── active.json                       # { "version": "1.2.0", "activatedAt": "..." }
 ├── 1.2.0/                            # Immutable directory per published version
-│   ├── checkpoint.js                 # Minified ESM bundle (routes + inlined child runtime)
-│   ├── manifest.json                 # Format, routes, assets, SHA-256 hashes, readyProtocol: 4
+│   ├── checkpoint.js                 # Minified ESM bundle (or native `checkpoint` binary with `--aot`)
+│   ├── manifest.json                 # Format, compileMode, platform/arch (AOT), routes, assets, SHA-256 hashes, readyProtocol: 4
 │   ├── run-<pid>-<8hex>.sock         # Per-spawn Unix socket (when full path <= 103 bytes)
 │   ├── _materialized/                # Materialized assets (exposed via VECTOR_CHECKPOINT_ASSETS_DIR)
 │   ├── .assets.ready.json            # Asset fingerprint readiness marker
@@ -288,7 +295,7 @@ All checkpoint artifacts live under `storageDir` (default `.vector/checkpoints`)
 ### Atomic Publish and Integrity Verification
 
 - **Atomic publish:** `publish` builds into `.staging-<nonce>/` at the same directory depth as `<version>/` (keeping relative route imports intact), writes a temporary archive under `_archives/`, writes `manifest.json` atomically, swaps `.staging-<nonce>/` into `<version>/` (moving any previous directory to `.trash-<nonce>/` under `--force`), and commits the archive. Failures roll back without leaving half-written versions.
-- **Pre-spawn integrity check:** before starting a child, `CheckpointProcessManager` verifies `checkpoint.js` size and streaming SHA-256 against `manifest.bundleSize` and `manifest.bundleHash` (cached in a 64-entry LRU keyed by `(path, size, mtimeMs)`). This detects accidental corruption or partial writes on disk; it is not a defense against an attacker who can also modify `manifest.json`.
+- **Pre-spawn integrity check:** before starting a child, `CheckpointProcessManager` verifies the manifest's entrypoint (`checkpoint.js` or native `checkpoint`) size and streaming SHA-256 against `manifest.bundleSize` and `manifest.bundleHash` (cached in a 64-entry LRU keyed by `(path, size, mtimeMs)`). For `compileMode: "aot"` manifests, it also verifies `manifest.platform` and `manifest.arch` match the host before spawning. This detects accidental corruption or partial writes on disk; it is not a defense against an attacker who can also modify `manifest.json`.
 
 ### Pruning and Asset Garbage Collection
 
@@ -371,6 +378,7 @@ Each child spawn receives a random 256-bit hex secret in `VECTOR_CHECKPOINT_SECR
 | `504 Checkpoint timed out` | Child did not return response headers within `forwardTimeoutMs`. | Raise `checkpoint.forwardTimeoutMs` (or set `0`), or flush headers earlier for long streams. |
 | `Unable to resolve a checkpoint socket path within 103 bytes` | Long `storageDir` and temp root paths exceed `AF_UNIX` limit. | Set `VECTOR_CHECKPOINT_SOCKET_DIR` to a short owned directory (e.g. `/tmp/v`). |
 | `Checkpoints are not supported on Windows yet` | Running on `win32`. | Run checkpoints on Linux or macOS, or disable `checkpoint` on Windows. |
+| `Cannot spawn AOT checkpoint "<ver>": built for ...` | An AOT checkpoint (`compileMode: "aot"`) was built on a different OS/architecture (or lacks `platform`/`arch` metadata). | Rebuild the checkpoint on the target host platform/arch, or publish with `compileMode: "js"`. |
 | `Checkpoint gateway is not available in 'vector-framework/static'` | Imported `startVector` from `vector-framework/static`. | Import `startVector` from `vector-framework` (or use `vector start`). |
 
 For contributor details on child IPC, socket lifecycle, and module boundaries, see [Checkpoints Architecture](./checkpoints-architecture.md).

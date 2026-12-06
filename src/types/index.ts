@@ -1,5 +1,5 @@
 import type { Server } from 'bun';
-import type { CheckpointConfig } from '../checkpoint/types';
+import type { CheckpointCompileMode, CheckpointConfig } from '../checkpoint/types';
 import type { StandardJSONSchemaV1, StandardSchemaV1, StandardTypedV1 } from './standard-schema';
 
 // Default AuthUser type - users can override this with their own type
@@ -465,4 +465,4 @@ export interface GeneratedRoute<TTypes extends VectorTypes = DefaultVectorTypes>
   module?: Record<string, unknown>;
 }
 
-export type { CheckpointConfig, StandardJSONSchemaV1, StandardSchemaV1, StandardTypedV1 };
+export type { CheckpointCompileMode, CheckpointConfig, StandardJSONSchemaV1, StandardSchemaV1, StandardTypedV1 };

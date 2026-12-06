@@ -1,10 +1,32 @@
-import { existsSync } from 'node:fs';
+import { existsSync, promises as fs } from 'node:fs';
 import { join } from 'node:path';
+import {
+  type BunCompilerCapabilities,
+  buildCheckpointAotCompileArgs,
+  detectBunAotSupport,
+} from '../utils/bun-compiler';
+import type { CheckpointCompileMode } from './types';
 
 export interface BundleOptions {
   entrypointPath: string;
   outputDir: string;
   outputFile?: string;
+  /** Compilation mode: `'js'` (minified ESM bundle, default) or `'aot'` (native standalone executable). */
+  compileMode?: CheckpointCompileMode;
+  /** Optional injectable Bun compiler capabilities (for deterministic unit tests). */
+  compilerCapabilities?: BunCompilerCapabilities;
+  /** Optional Bun executable path (defaults to `process.execPath`). */
+  bunExecPath?: string;
+}
+
+export function defaultCheckpointEntrypoint(
+  compileMode: CheckpointCompileMode = 'js',
+  platform: NodeJS.Platform = process.platform
+): string {
+  if (compileMode === 'aot') {
+    return platform === 'win32' ? 'checkpoint.exe' : 'checkpoint';
+  }
+  return 'checkpoint.js';
 }
 
 function formatBuildErrors(err: unknown, fallbackFile: string): string {
@@ -32,7 +54,12 @@ export interface BundleResult {
 
 export class CheckpointBundler {
   async bundle(options: BundleOptions): Promise<BundleResult> {
-    const outfile = options.outputFile ?? 'checkpoint.js';
+    const compileMode = options.compileMode ?? 'js';
+    if (compileMode === 'aot') {
+      return this.bundleAot(options);
+    }
+
+    const outfile = options.outputFile ?? defaultCheckpointEntrypoint('js');
 
     let result: Awaited<ReturnType<typeof Bun.build>>;
     try {
@@ -71,17 +98,69 @@ export class CheckpointBundler {
     return this.hashFile(outputPath);
   }
 
+  private async bundleAot(options: BundleOptions): Promise<BundleResult> {
+    const outfile = options.outputFile ?? defaultCheckpointEntrypoint('aot');
+    const outputPath = join(options.outputDir, outfile);
+    await fs.mkdir(options.outputDir, { recursive: true });
+
+    const bunExecPath = options.bunExecPath ?? process.execPath;
+    const capabilities = options.compilerCapabilities ?? detectBunAotSupport(bunExecPath);
+    const cmd = buildCheckpointAotCompileArgs(
+      {
+        bunExecPath,
+        entrypointPath: options.entrypointPath,
+        outputPath,
+      },
+      capabilities
+    );
+
+    const proc = Bun.spawn(cmd, {
+      stdout: 'pipe',
+      stderr: 'pipe',
+    });
+
+    const [stdout, stderr, exitCode] = await Promise.all([
+      new Response(proc.stdout).text(),
+      new Response(proc.stderr).text(),
+      proc.exited,
+    ]);
+
+    if (exitCode !== 0) {
+      const details = [stderr.trim(), stdout.trim()].filter((part) => part.length > 0).join('\n');
+      throw new Error(`Checkpoint AOT bundle failed (exit ${exitCode})${details ? `:\n${details}` : ''}`);
+    }
+
+    let resolvedOutputPath = outputPath;
+    if (!existsSync(resolvedOutputPath)) {
+      if (
+        process.platform === 'win32' &&
+        !resolvedOutputPath.endsWith('.exe') &&
+        existsSync(`${resolvedOutputPath}.exe`)
+      ) {
+        resolvedOutputPath = `${resolvedOutputPath}.exe`;
+      } else {
+        throw new Error(`Bundle output not found at expected path: ${outputPath}`);
+      }
+    }
+
+    if (process.platform !== 'win32') {
+      await fs.chmod(resolvedOutputPath, 0o755);
+    }
+
+    return this.hashFile(resolvedOutputPath);
+  }
+
   private async hashFile(path: string): Promise<BundleResult> {
-    const file = Bun.file(path);
-    const content = await file.arrayBuffer();
-    const hashBuffer = Bun.SHA256.hash(new Uint8Array(content));
-    const hashBytes = new Uint8Array(hashBuffer.buffer, hashBuffer.byteOffset, hashBuffer.byteLength);
-    const hash = Buffer.from(hashBytes).toString('hex');
+    const stats = await fs.stat(path);
+    const hasher = new Bun.CryptoHasher('sha256');
+    for await (const chunk of Bun.file(path).stream()) {
+      hasher.update(chunk);
+    }
 
     return {
       outputPath: path,
-      hash,
-      size: content.byteLength,
+      hash: hasher.digest('hex'),
+      size: stats.size,
     };
   }
 }
