@@ -1,5 +1,5 @@
-import { existsSync, promises as fs } from 'node:fs';
-import { join, relative, sep } from 'node:path';
+import { existsSync, promises as fs, realpathSync } from 'node:fs';
+import { join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { compileExcludePatterns, toRegExp } from '../utils/glob-matcher';
 import { logger } from '../utils/logger';
@@ -256,10 +256,22 @@ setInterval(() => {
   }
 
   private toImportSpecifier(filePath: string, outputDir: string): string {
-    const normalized = relative(outputDir, filePath).split(sep).join('/');
+    // Canonicalize symlinked prefixes (e.g. macOS `/var` -> `/private/var`) so
+    // `relative()` matches the realpath `Bun.build` resolves for `entrypoint.ts`.
+    const canonicalOutputDir = resolveCanonicalPath(outputDir);
+    const canonicalFilePath = resolveCanonicalPath(filePath);
+    const normalized = relative(canonicalOutputDir, canonicalFilePath).split(sep).join('/');
     if (normalized.startsWith('.') || normalized.startsWith('/')) {
       return normalized;
     }
     return `./${normalized}`;
+  }
+}
+
+function resolveCanonicalPath(targetPath: string): string {
+  try {
+    return realpathSync(targetPath);
+  } catch {
+    return resolve(targetPath);
   }
 }

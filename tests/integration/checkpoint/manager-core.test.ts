@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
 import { existsSync, promises as fs } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { sha256Hex } from '../../../src/checkpoint/artifacts/hasher';
 import { CheckpointManager, parseManifest } from '../../../src/checkpoint/manager';
@@ -50,14 +51,22 @@ describe('CheckpointManager', () => {
     });
   });
   describe('socketPath', () => {
-    it('returns a per-spawn socket path inside the version dir', () => {
-      const manager = createManager();
-      const socketPath = manager.socketPath('1.0.0');
-      // Same version-dir root the resolver derives for short storage dirs.
-      expect(dirname(resolveCheckpointSocketPath(TEST_STORAGE_DIR, '1.0.0'))).toBe(manager.versionDir('1.0.0'));
-      expect(dirname(socketPath)).toBe(manager.versionDir('1.0.0'));
-      expect(socketPath).toMatch(/run-\d+-[0-9a-f]{8}\.sock$/);
-      expect(manager.socketPath('1.0.0')).not.toBe(socketPath);
+    it('returns a per-spawn socket path inside the version dir', async () => {
+      // Use a short POSIX root so macOS's 49-char $TMPDIR doesn't push the
+      // default `<storageDir>/1.0.0/run-<pid>-<hex>.sock` path past 103 bytes.
+      const shortRoot = process.platform === 'win32' ? tmpdir() : '/tmp';
+      const shortStorageDir = await fs.mkdtemp(join(shortRoot, 'v-mgr-'));
+      try {
+        const manager = new CheckpointManager({ storageDir: shortStorageDir });
+        const socketPath = manager.socketPath('1.0.0');
+        // Same version-dir root the resolver derives for short storage dirs.
+        expect(dirname(resolveCheckpointSocketPath(shortStorageDir, '1.0.0'))).toBe(manager.versionDir('1.0.0'));
+        expect(dirname(socketPath)).toBe(manager.versionDir('1.0.0'));
+        expect(socketPath).toMatch(/run-\d+-[0-9a-f]{8}\.sock$/);
+        expect(manager.socketPath('1.0.0')).not.toBe(socketPath);
+      } finally {
+        await fs.rm(shortStorageDir, { recursive: true, force: true });
+      }
     });
     it('falls back to a short socket path when default path is too long', () => {
       const longStorageDir = join(TEST_STORAGE_DIR, 'a'.repeat(120), 'b'.repeat(120));

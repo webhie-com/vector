@@ -34,7 +34,7 @@ describe('CheckpointProcessManager', () => {
       expect(spawned.version).toBe('1.0.0');
       expect(spawned.pid).toBeGreaterThan(0);
       expect(dirname(spawned.socketPath)).toBe(dirname(resolveCheckpointSocketPath(TEST_STORAGE_DIR, '1.0.0')));
-      expect(spawned.socketPath).toMatch(/run-\d+-[0-9a-f]{8}\.sock$/);
+      expect(spawned.socketPath).toMatch(/(?:run|vector-[0-9a-f]{16})-\d+-[0-9a-f]{8}\.sock$/);
       expect(spawned.secret).toMatch(/^[0-9a-f]{64}$/);
     });
 

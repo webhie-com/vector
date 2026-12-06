@@ -52,7 +52,14 @@ export function getCandidateCheckpointSocketRoots(): string[] {
   // `getconf DARWIN_USER_TEMP_DIR` returns a trailing slash on macOS; a
   // doubled separator would push the candidate past the 103-byte limit.
   const uid = typeof process.getuid === 'function' ? process.getuid() : undefined;
-  roots.add(join(toAbsolute(tmpdir().replace(/\/+$/, '')), uid === undefined ? 'vector' : `vector-${uid}`));
+  const suffix = uid === undefined ? 'vector' : `vector-${uid}`;
+  const osTmp = toAbsolute(tmpdir().replace(/\/+$/, ''));
+  roots.add(join(osTmp, suffix));
+  // On macOS `$TMPDIR` (`/var/folders/.../T`, ~49 bytes) + `/vector-<uid>/` can
+  // exceed 103 bytes for 5+ digit PIDs; fall back to `/tmp/vector-<uid>`.
+  if (process.platform !== 'win32' && osTmp !== '/tmp') {
+    roots.add(join('/tmp', suffix));
+  }
   return [...roots];
 }
 

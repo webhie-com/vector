@@ -7,6 +7,9 @@ import { makeTempDir } from '../../helpers/tmp';
 
 const SPAWN_ID = '1234-deadbeef';
 const SOCKET_PATH_MAX_BYTES = 103;
+// macOS `os.tmpdir()` (`/var/folders/.../T`, ~49 bytes) pushes override dirs past
+// the 103-byte AF_UNIX limit; use `/tmp` on POSIX for tests asserting short roots.
+const SHORT_TMP_ROOT = process.platform === 'win32' ? tmpdir() : '/tmp';
 
 describe('resolveCheckpointSocketPath', () => {
   const originalSocketDir = process.env.VECTOR_CHECKPOINT_SOCKET_DIR;
@@ -58,7 +61,7 @@ describe('resolveCheckpointSocketPath', () => {
   });
 
   it('honours the VECTOR_CHECKPOINT_SOCKET_DIR override for the fallback root', async () => {
-    const overrideRoot = await mkdtemp(join(tmpdir(), 'vec-socket-override-'));
+    const overrideRoot = await mkdtemp(join(SHORT_TMP_ROOT, 'v-sock-'));
     process.env.VECTOR_CHECKPOINT_SOCKET_DIR = overrideRoot;
     try {
       const longDirName = 'a'.repeat(120);
@@ -89,9 +92,9 @@ describe('resolveCheckpointSocketPath', () => {
   });
 
   it('rejects a symlink socket root without clobbering the target directory permissions (VEC-79)', async () => {
-    const scratch = await mkdtemp(join(tmpdir(), 'vec-sock-sym-'));
-    const targetDir = join(scratch, 'target');
-    const symlinkRoot = join(scratch, 'link');
+    const scratch = await mkdtemp(join(SHORT_TMP_ROOT, 'v-sym-'));
+    const targetDir = join(scratch, 't');
+    const symlinkRoot = join(scratch, 'l');
     await mkdir(targetDir, { mode: 0o755 });
     await chmod(targetDir, 0o755);
     await symlink(targetDir, symlinkRoot);
@@ -115,9 +118,9 @@ describe('resolveCheckpointSocketPath', () => {
   });
 
   it('rejects a regular file or dangling symlink as the fallback socket root (VEC-79)', async () => {
-    const scratch = await mkdtemp(join(tmpdir(), 'vec-sock-file-'));
-    const regularFile = join(scratch, 'not-a-dir');
-    const danglingLink = join(scratch, 'dangling');
+    const scratch = await mkdtemp(join(SHORT_TMP_ROOT, 'v-fil-'));
+    const regularFile = join(scratch, 'f');
+    const danglingLink = join(scratch, 'd');
     await writeFile(regularFile, 'hi', 'utf-8');
     await chmod(regularFile, 0o644);
     await symlink(join(scratch, 'missing-target'), danglingLink);
@@ -138,6 +141,28 @@ describe('resolveCheckpointSocketPath', () => {
       );
     } finally {
       await rm(scratch, { recursive: true, force: true });
+    }
+  });
+
+  it('falls back to /tmp/vector-<uid> when TMPDIR is too long for a 6-digit PID (VEC-86)', () => {
+    const savedTmpdir = process.env.TMPDIR;
+    process.env.TMPDIR = '/var/folders/q2/p1t6rgxj5fj32g1dc7dmd49r0000gn/T/long-runner/';
+    try {
+      const uid = typeof process.getuid === 'function' ? process.getuid() : undefined;
+      const suffix = uid === undefined ? 'vector' : `vector-${uid}`;
+      const longDirName = 'a'.repeat(120);
+      const storageDir = join('/tmp', longDirName, longDirName);
+      const longPidSpawnId = '123456-deadbeef';
+
+      const socketPath = resolveCheckpointSocketPath(storageDir, '1.0.0', longPidSpawnId);
+      expect(Buffer.byteLength(socketPath, 'utf8')).toBeLessThanOrEqual(SOCKET_PATH_MAX_BYTES);
+      expect(socketPath.startsWith(join('/tmp', suffix, 'vector-'))).toBe(true);
+    } finally {
+      if (savedTmpdir === undefined) {
+        delete process.env.TMPDIR;
+      } else {
+        process.env.TMPDIR = savedTmpdir;
+      }
     }
   });
 });
