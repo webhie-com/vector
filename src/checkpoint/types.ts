@@ -13,12 +13,16 @@ export interface BunFetchInit extends RequestInit {
 }
 
 export type CheckpointCompressionCodec = 'none' | 'gzip';
+export type CheckpointCompileMode = 'js' | 'aot';
 
 export interface CheckpointManifest {
   formatVersion: number;
   version: string;
   createdAt: string;
   entrypoint: string;
+  compileMode?: CheckpointCompileMode;
+  platform?: NodeJS.Platform;
+  arch?: string;
   routes: CheckpointRouteRecord[];
   assets: CheckpointAssetRecord[];
   bundleHash: string;
@@ -68,6 +72,8 @@ export interface CheckpointConfig {
    * arrive. `0` disables the timeout. Default: 30000.
    */
   forwardTimeoutMs?: number;
+  /** Checkpoint compilation mode: 'js' (minified ESM bundle, default) or 'aot' (native standalone executable). */
+  compileMode?: CheckpointCompileMode;
 }
 
 export interface CheckpointPublishOptions {
@@ -79,6 +85,8 @@ export interface CheckpointPublishOptions {
   routeExcludePatterns?: string[];
   /** Replace an existing immutable version (and its archive) instead of failing (CKPT-17). */
   force?: boolean;
+  /** Compilation mode override for this checkpoint publish ('js' or 'aot'). */
+  compileMode?: CheckpointCompileMode;
 }
 
 export interface ActivePointer {

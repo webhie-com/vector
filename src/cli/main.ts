@@ -2,8 +2,9 @@ import { existsSync, readFileSync, watch } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { startVector as defaultStartVector } from '../start-vector';
 import type { StartedVectorApp, VectorConfig } from '../types';
+import type { BunCompilerCapabilities } from '../utils/bun-compiler';
 import { CHILD_ENV_FLAG, runDevSupervisor as defaultRunDevSupervisor, type SupervisorChild } from './dev-supervisor';
-import { type BuildSpawnFn, runBuildCli, runGenerateCli } from './generate-build';
+import { type BuildSpawnFn, runBuildCli, runCompileCli, runGenerateCli } from './generate-build';
 import { installGracefulShutdownHandlers } from './graceful-shutdown';
 import { parseCliArgs, resolveCors, resolveHost, resolvePort, resolveRoutesDir } from './option-resolution';
 import { startWithTimeout } from './startup-timeout';
@@ -24,13 +25,15 @@ export interface CliDeps {
   offSignal?: (event: 'SIGINT' | 'SIGTERM', listener: () => void) => void;
   /** Injectable for tests; defaults to `runDevSupervisor`. */
   runDevSupervisor?: typeof defaultRunDevSupervisor;
-  /** Injectable for tests; defaults to `Bun.spawnSync` for `vector build`. */
+  /** Injectable for tests; defaults to `Bun.spawnSync` for `vector build` / `vector compile`. */
   spawn?: BuildSpawnFn;
-  /** Injectable working directory for `vector generate` / `vector build` tests. */
+  /** Injectable Bun compiler capabilities for `vector compile` tests. */
+  compilerCapabilities?: BunCompilerCapabilities;
+  /** Injectable working directory for `vector generate` / `vector build` / `vector compile` tests. */
   cwd?: string;
 }
 
-const KNOWN_COMMANDS = new Set(['dev', 'start', 'generate', 'build', 'checkpoint']);
+const KNOWN_COMMANDS = new Set(['dev', 'start', 'generate', 'build', 'compile', 'checkpoint']);
 
 const DEFAULT_STARTUP_TIMEOUT_MS = 10_000;
 
@@ -42,6 +45,7 @@ Commands:
   start       Start production server
   generate    Generate static route manifest (.vector/routes.generated.ts)
   build       Generate static route manifest and compile with \`bun build --compile\`
+  compile     Generate static route manifest and compile standalone binary (AOT when supported)
   checkpoint  Manage versioned checkpoints (publish, list, activate, rollback, remove)
 
 Options:
@@ -134,6 +138,14 @@ export async function main(argv: string[], deps: CliDeps = {}): Promise<number> 
   }
   if (argv[0] === 'build') {
     return await runBuildCli(argv.slice(1), { log, cwd: deps.cwd, spawn: deps.spawn });
+  }
+  if (argv[0] === 'compile') {
+    return await runCompileCli(argv.slice(1), {
+      log,
+      cwd: deps.cwd,
+      spawn: deps.spawn,
+      capabilities: deps.compilerCapabilities,
+    });
   }
 
   const parsed = parseCliArgs(argv);

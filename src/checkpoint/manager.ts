@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { existsSync, promises as fs, readdirSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { basename, join, resolve } from 'node:path';
 import { writeJsonAtomic } from './artifacts/atomic-json';
 import {
   isAbsolutePathPortable,
@@ -23,6 +23,7 @@ import {
   type ActivePointer,
   CHECKPOINT_FORMAT_VERSION,
   type CheckpointAssetRecord,
+  type CheckpointCompileMode,
   type CheckpointConfig,
   type CheckpointManifest,
   type CheckpointPublishOptions,
@@ -124,6 +125,23 @@ export function parseManifest(json: unknown): CheckpointManifest {
     throw new Error(`Invalid checkpoint manifest for ${version}: assets must be an array`);
   }
 
+  if (manifest.compileMode !== undefined && manifest.compileMode !== 'js' && manifest.compileMode !== 'aot') {
+    throw new Error(
+      `Invalid checkpoint manifest for ${version}: compileMode must be "js" or "aot" (got ${JSON.stringify(manifest.compileMode)})`
+    );
+  }
+
+  if (
+    manifest.platform !== undefined &&
+    (typeof manifest.platform !== 'string' || manifest.platform.trim().length === 0)
+  ) {
+    throw new Error(`Invalid checkpoint manifest for ${version}: platform must be a non-empty string`);
+  }
+
+  if (manifest.arch !== undefined && (typeof manifest.arch !== 'string' || manifest.arch.trim().length === 0)) {
+    throw new Error(`Invalid checkpoint manifest for ${version}: arch must be a non-empty string`);
+  }
+
   const normalizedAssets = (manifest.assets ?? []).map((asset) => normalizeAndValidateAsset(version, asset));
 
   return {
@@ -131,6 +149,9 @@ export function parseManifest(json: unknown): CheckpointManifest {
     version,
     createdAt: typeof manifest.createdAt === 'string' ? manifest.createdAt : new Date(0).toISOString(),
     entrypoint,
+    compileMode: manifest.compileMode,
+    platform: manifest.platform,
+    arch: manifest.arch,
     routes: Array.isArray(manifest.routes) ? manifest.routes : [],
     assets: normalizedAssets,
     bundleHash: manifest.bundleHash,
@@ -159,10 +180,12 @@ function isPidAlive(pid: number): boolean {
 export class CheckpointManager {
   private storageDir: string;
   private maxCheckpoints: number;
+  private compileMode: CheckpointCompileMode;
 
   constructor(config: CheckpointConfig = {}) {
     this.storageDir = resolve(process.cwd(), config.storageDir ?? DEFAULT_STORAGE_DIR);
     this.maxCheckpoints = config.maxCheckpoints ?? 10;
+    this.compileMode = config.compileMode ?? 'js';
   }
 
   getStorageDir(): string {
@@ -212,6 +235,11 @@ export class CheckpointManager {
       }
     }
 
+    const compileMode: CheckpointCompileMode = options.compileMode ?? this.compileMode;
+    if (compileMode !== 'js' && compileMode !== 'aot') {
+      throw new Error(`Invalid checkpoint compileMode ${JSON.stringify(compileMode)}: expected "js" or "aot"`);
+    }
+
     const nonce = randomUUID().replace(/-/g, '').slice(0, 12);
     const stagingDir = join(this.storageDir, `.staging-${nonce}`);
     const trashDir = join(this.storageDir, `.trash-${nonce}`);
@@ -238,6 +266,7 @@ export class CheckpointManager {
       const bundleResult = await bundler.bundle({
         entrypointPath,
         outputDir: stagingDir,
+        compileMode,
       });
 
       // Collect assets
@@ -257,11 +286,14 @@ export class CheckpointManager {
       stagedArchive = await packager.stageVersion(options.version, stagingDir);
 
       // Build and write final manifest once (packager excludes manifest.json).
+      const entrypoint = basename(bundleResult.outputPath);
       const manifest: CheckpointManifest = {
         formatVersion: CHECKPOINT_FORMAT_VERSION,
         version: options.version,
         createdAt: new Date().toISOString(),
-        entrypoint: 'checkpoint.js',
+        entrypoint,
+        compileMode,
+        ...(compileMode === 'aot' ? { platform: process.platform, arch: process.arch } : {}),
         routes: generator.getDiscoveredRoutes(),
         assets,
         bundleHash: bundleResult.hash,

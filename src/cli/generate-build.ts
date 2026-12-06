@@ -3,6 +3,7 @@ import { isAbsolute, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { ConfigLoader } from '../core/config-loader';
 import { RouteGenerator } from '../dev/route-generator';
+import { type BunCompilerCapabilities, buildCompileArgs, detectBunAotSupport } from '../utils/bun-compiler';
 import { readStaticConfigMetadata } from './static-config-extract';
 
 export interface BuildSpawnResult {
@@ -16,6 +17,8 @@ export interface GenerateBuildCliDeps {
   cwd?: string;
   bunExecPath?: string;
   spawn?: BuildSpawnFn;
+  /** Optional injectable Bun compiler capabilities (for deterministic unit tests). */
+  capabilities?: BunCompilerCapabilities;
 }
 
 const GENERATE_USAGE = `
@@ -57,6 +60,33 @@ Options:
 
 Extra flags (e.g. --external sharp, --asset ./public, --aot-allow-code-from-disk)
 are forwarded directly to \`bun build\`.
+`;
+
+const COMPILE_USAGE = `
+Usage: vector compile [entry] [options] [-- <extra bun compile flags>]
+
+Generates the static route manifest and compiles a standalone executable using Bun's compiler
+(\`bun compile\` / \`bun build --compile --aot\` on AOT-capable Bun, falling back to
+\`bun build --compile\` on stable Bun).
+
+Options:
+  -c, --config <path>         Path to config file (default: vector.config.ts)
+  -r, --routes <dir>          Routes directory (overrides config routesDir)
+  -o, --outfile <path>        Output executable path (default: dist/server)
+      --out <path>            Generated routes manifest path (default: .vector/routes.generated.ts)
+      --routes-out <path>     Alias for --out
+      --entry <path>          Custom entrypoint file (e.g. ./src/api.ts)
+      --entry-out <path>      Generated entrypoint path when no custom entry is given (default: .vector/entry.generated.ts)
+  -e, --exclude <glob>        Additional exclude glob pattern (repeatable)
+      --aot / --no-aot        Require Bun AOT mode (--aot) or force non-AOT \`bun build --compile\` (--no-aot)
+      --record-order          Record AOT execution order profile (--aot-record-order; requires AOT Bun)
+      --order <file>          Apply execution order profile (--order on AOT Bun, --bytecode --format esm --bytecode-order on stable Bun)
+      --explain[=<val>]       Emit AOT compiler explanations (requires AOT Bun)
+      --vector-import <spec>  Import specifier for generated entrypoint (default: vector-framework/static)
+  -h, --help                  Show this help and exit
+
+Extra flags (e.g. --external sharp, --asset ./public, --minify, --target bun-linux-x64)
+are forwarded directly to Bun's compiler.
 `;
 
 /**
@@ -625,6 +655,400 @@ export async function runBuildCli(argv: string[], deps: GenerateBuildCliDeps = {
 
     const buildResult = await spawn(cmd, { cwd });
     return buildResult.exitCode;
+  } catch (error) {
+    log(`Error: ${error instanceof Error ? error.message : String(error)}`, 'error');
+    return 1;
+  }
+}
+
+export interface ParsedCompileArgs {
+  help: boolean;
+  configPath?: string;
+  routesDir?: string;
+  outfile: string;
+  routesOut: string;
+  customEntry?: string;
+  entryOut: string;
+  exclude: string[];
+  /** `undefined` = auto-detect AOT, `true` = require `--aot`, `false` = force non-AOT (`--no-aot`). */
+  aot?: boolean;
+  recordOrder: boolean;
+  orderFile?: string;
+  explain?: boolean | string;
+  vectorImport?: string;
+  forwardedFlags: string[];
+}
+
+function readNextCompileOptionValue(
+  argv: string[],
+  index: number,
+  flagName: string
+): { value: string; nextIndex: number } {
+  const next = argv[index + 1];
+  if (next === undefined || next.length === 0 || next.startsWith('-')) {
+    throw new Error(`Option '${flagName}' requires a non-empty value`);
+  }
+  return { value: next, nextIndex: index + 1 };
+}
+
+export function parseCompileCliArgs(
+  argv: string[]
+): { ok: true; args: ParsedCompileArgs } | { ok: false; message: string } {
+  const parsed: ParsedCompileArgs = {
+    help: false,
+    outfile: 'dist/server',
+    routesOut: '.vector/routes.generated.ts',
+    entryOut: '.vector/entry.generated.ts',
+    exclude: [],
+    recordOrder: false,
+    forwardedFlags: [],
+  };
+
+  try {
+    for (let i = 0; i < argv.length; i += 1) {
+      const token = argv[i] ?? '';
+
+      if (token === '--') {
+        parsed.forwardedFlags.push(...argv.slice(i + 1));
+        break;
+      }
+
+      if (token === '-h' || token === '--help') {
+        parsed.help = true;
+        continue;
+      }
+
+      if (token === '--outdir' || token.startsWith('--outdir=')) {
+        throw new Error(
+          "Option '--outdir' is not supported by 'vector compile' (standalone compilation outputs a single executable); use '-o, --outfile <path>' instead."
+        );
+      }
+
+      if (token === '--no-compile') {
+        throw new Error(
+          "Option '--no-compile' is not supported by 'vector compile'; use 'vector build --no-compile' to bundle JS without compiling."
+        );
+      }
+      if (token === '--compile') {
+        continue;
+      }
+      if (token.startsWith('--compile=')) {
+        const enabled = parseBooleanOptionValue(token.slice('--compile='.length), '--compile');
+        if (!enabled) {
+          throw new Error(
+            "Option '--compile=false' is not supported by 'vector compile'; use 'vector build --no-compile' to bundle JS without compiling."
+          );
+        }
+        continue;
+      }
+
+      if (token === '--aot') {
+        parsed.aot = true;
+        continue;
+      }
+      if (token === '--no-aot') {
+        parsed.aot = false;
+        continue;
+      }
+      if (token.startsWith('--aot=')) {
+        parsed.aot = parseBooleanOptionValue(token.slice('--aot='.length), '--aot');
+        continue;
+      }
+
+      if (token === '--record-order' || token === '--aot-record-order') {
+        parsed.recordOrder = true;
+        continue;
+      }
+      if (token === '--no-record-order' || token === '--no-aot-record-order') {
+        parsed.recordOrder = false;
+        continue;
+      }
+      if (token.startsWith('--record-order=')) {
+        parsed.recordOrder = parseBooleanOptionValue(token.slice('--record-order='.length), '--record-order');
+        continue;
+      }
+      if (token.startsWith('--aot-record-order=')) {
+        parsed.recordOrder = parseBooleanOptionValue(token.slice('--aot-record-order='.length), '--aot-record-order');
+        continue;
+      }
+
+      if (token === '--order' || token === '--aot-order') {
+        const res = readNextCompileOptionValue(argv, i, token);
+        parsed.orderFile = res.value;
+        i = res.nextIndex;
+        continue;
+      }
+      if (token.startsWith('--order=')) {
+        parsed.orderFile = readEqualsOptionValue(token, '--order=', '--order');
+        continue;
+      }
+      if (token.startsWith('--aot-order=')) {
+        parsed.orderFile = readEqualsOptionValue(token, '--aot-order=', '--aot-order');
+        continue;
+      }
+
+      if (token === '--explain') {
+        parsed.explain = true;
+        continue;
+      }
+      if (token === '--no-explain') {
+        parsed.explain = false;
+        continue;
+      }
+      if (token.startsWith('--explain=')) {
+        const rawExplain = readEqualsOptionValue(token, '--explain=', '--explain');
+        if (rawExplain === 'true') {
+          parsed.explain = true;
+        } else if (rawExplain === 'false') {
+          parsed.explain = false;
+        } else {
+          parsed.explain = rawExplain;
+        }
+        continue;
+      }
+
+      if (token === '-c' || token === '--config') {
+        const res = readNextCompileOptionValue(argv, i, token);
+        parsed.configPath = res.value;
+        i = res.nextIndex;
+        continue;
+      }
+      if (token.startsWith('--config=')) {
+        parsed.configPath = readEqualsOptionValue(token, '--config=', '--config');
+        continue;
+      }
+      if (token.startsWith('-c=')) {
+        parsed.configPath = readEqualsOptionValue(token, '-c=', '-c');
+        continue;
+      }
+
+      if (token === '-r' || token === '--routes') {
+        const res = readNextCompileOptionValue(argv, i, token);
+        parsed.routesDir = res.value;
+        i = res.nextIndex;
+        continue;
+      }
+      if (token.startsWith('--routes=')) {
+        parsed.routesDir = readEqualsOptionValue(token, '--routes=', '--routes');
+        continue;
+      }
+      if (token.startsWith('-r=')) {
+        parsed.routesDir = readEqualsOptionValue(token, '-r=', '-r');
+        continue;
+      }
+
+      if (token === '-o' || token === '--outfile') {
+        const res = readNextCompileOptionValue(argv, i, token);
+        parsed.outfile = res.value;
+        i = res.nextIndex;
+        continue;
+      }
+      if (token.startsWith('--outfile=')) {
+        parsed.outfile = readEqualsOptionValue(token, '--outfile=', '--outfile');
+        continue;
+      }
+      if (token.startsWith('-o=')) {
+        parsed.outfile = readEqualsOptionValue(token, '-o=', '-o');
+        continue;
+      }
+
+      if (token === '--out' || token === '--routes-out') {
+        const res = readNextCompileOptionValue(argv, i, token);
+        parsed.routesOut = res.value;
+        i = res.nextIndex;
+        continue;
+      }
+      if (token.startsWith('--out=')) {
+        parsed.routesOut = readEqualsOptionValue(token, '--out=', '--out');
+        continue;
+      }
+      if (token.startsWith('--routes-out=')) {
+        parsed.routesOut = readEqualsOptionValue(token, '--routes-out=', '--routes-out');
+        continue;
+      }
+
+      if (token === '--entry') {
+        const res = readNextCompileOptionValue(argv, i, token);
+        parsed.customEntry = res.value;
+        i = res.nextIndex;
+        continue;
+      }
+      if (token.startsWith('--entry=')) {
+        parsed.customEntry = readEqualsOptionValue(token, '--entry=', '--entry');
+        continue;
+      }
+
+      if (token === '--entry-out') {
+        const res = readNextCompileOptionValue(argv, i, token);
+        parsed.entryOut = res.value;
+        i = res.nextIndex;
+        continue;
+      }
+      if (token.startsWith('--entry-out=')) {
+        parsed.entryOut = readEqualsOptionValue(token, '--entry-out=', '--entry-out');
+        continue;
+      }
+
+      if (token === '-e' || token === '--exclude') {
+        const res = readNextCompileOptionValue(argv, i, token);
+        parsed.exclude.push(res.value);
+        i = res.nextIndex;
+        continue;
+      }
+      if (token.startsWith('--exclude=')) {
+        parsed.exclude.push(readEqualsOptionValue(token, '--exclude=', '--exclude'));
+        continue;
+      }
+      if (token.startsWith('-e=')) {
+        parsed.exclude.push(readEqualsOptionValue(token, '-e=', '-e'));
+        continue;
+      }
+
+      if (token === '--vector-import') {
+        const res = readNextCompileOptionValue(argv, i, token);
+        parsed.vectorImport = res.value;
+        i = res.nextIndex;
+        continue;
+      }
+      if (token.startsWith('--vector-import=')) {
+        parsed.vectorImport = readEqualsOptionValue(token, '--vector-import=', '--vector-import');
+        continue;
+      }
+
+      if (!token.startsWith('-') && parsed.customEntry === undefined) {
+        parsed.customEntry = token;
+        continue;
+      }
+
+      // Forward any extra Bun compiler flags (e.g. --external sharp, --asset ./public, --minify, --target bun-linux-x64)
+      parsed.forwardedFlags.push(token);
+      if (BUN_BUILD_VALUE_FLAGS.has(token) && i + 1 < argv.length) {
+        const nextVal = argv[i + 1];
+        if (nextVal !== undefined) {
+          parsed.forwardedFlags.push(nextVal);
+          i += 1;
+        }
+      }
+    }
+
+    if (!parsed.help && parsed.recordOrder && parsed.orderFile) {
+      return {
+        ok: false,
+        message:
+          "Cannot combine '--record-order' with '--order': record an order file first with '--record-order', then recompile with '--order <file>'.",
+      };
+    }
+
+    if (!parsed.help && parsed.aot === false) {
+      if (parsed.recordOrder) {
+        return {
+          ok: false,
+          message: "Cannot combine '--record-order' with '--no-aot': '--record-order' requires AOT compilation.",
+        };
+      }
+      if (parsed.explain !== undefined && parsed.explain !== false) {
+        return {
+          ok: false,
+          message: "Cannot combine '--explain' with '--no-aot': '--explain' requires AOT compilation.",
+        };
+      }
+    }
+  } catch (error) {
+    return { ok: false, message: error instanceof Error ? error.message : String(error) };
+  }
+
+  return { ok: true, args: parsed };
+}
+
+export async function runCompileCli(argv: string[], deps: GenerateBuildCliDeps = {}): Promise<number> {
+  const log = deps.log ?? defaultLog;
+  const cwd = deps.cwd ? resolve(deps.cwd) : process.cwd();
+  const bunExecPath = deps.bunExecPath ?? process.execPath;
+  const spawn = deps.spawn ?? defaultSpawn;
+
+  const parsedResult = parseCompileCliArgs(argv);
+  if (!parsedResult.ok) {
+    log(`Error: ${parsedResult.message}`, 'error');
+    log(COMPILE_USAGE, 'error');
+    return 2;
+  }
+
+  const parsed = parsedResult.args;
+  if (parsed.help) {
+    log(COMPILE_USAGE);
+    return 0;
+  }
+
+  try {
+    const capabilities = deps.capabilities ?? detectBunAotSupport(bunExecPath);
+
+    // Fail fast on unsupported AOT-only flags before generating files or spawning Bun.
+    buildCompileArgs(
+      {
+        bunExecPath,
+        entrypoint: parsed.customEntry ?? parsed.entryOut,
+        outfile: parsed.outfile,
+        aot: parsed.aot,
+        recordOrder: parsed.recordOrder,
+        orderFile: parsed.orderFile,
+        explain: parsed.explain,
+        forwardedFlags: parsed.forwardedFlags,
+      },
+      capabilities
+    );
+
+    if (parsed.customEntry !== undefined) {
+      const resolvedCustomEntry = isAbsolute(parsed.customEntry)
+        ? parsed.customEntry
+        : resolve(cwd, parsed.customEntry);
+      if (!existsSync(resolvedCustomEntry)) {
+        log(`Error: entrypoint not found: ${parsed.customEntry}`, 'error');
+        return 1;
+      }
+    }
+
+    const resolvedConfig = await resolveRouteGenConfig({
+      configPath: parsed.configPath,
+      cliRoutesDir: parsed.routesDir,
+      cliExcludePatterns: parsed.exclude,
+      cwd,
+    });
+
+    const generator = new RouteGenerator({
+      cwd,
+      routesDir: resolvedConfig.routesDir,
+      outputPath: parsed.routesOut,
+      routeExcludePatterns: resolvedConfig.routeExcludePatterns,
+      entryOutputPath: parsed.customEntry === undefined ? parsed.entryOut : undefined,
+      configPath: parsed.configPath,
+      vectorImport: parsed.vectorImport,
+    });
+
+    const manifest = await generator.generate();
+    log(
+      `Generated ${manifest.outputPath} (${manifest.files.length} route module${manifest.files.length === 1 ? '' : 's'})`
+    );
+    if (manifest.entryOutputPath) {
+      log(`Generated ${manifest.entryOutputPath}`);
+    }
+
+    const compileEntry = parsed.customEntry ?? manifest.entryOutputPath ?? parsed.entryOut;
+    const cmd = buildCompileArgs(
+      {
+        bunExecPath,
+        entrypoint: compileEntry,
+        outfile: parsed.outfile,
+        aot: parsed.aot,
+        recordOrder: parsed.recordOrder,
+        orderFile: parsed.orderFile,
+        explain: parsed.explain,
+        forwardedFlags: parsed.forwardedFlags,
+      },
+      capabilities
+    );
+
+    const compileResult = await spawn(cmd, { cwd });
+    return compileResult.exitCode;
   } catch (error) {
     log(`Error: ${error instanceof Error ? error.message : String(error)}`, 'error');
     return 1;
