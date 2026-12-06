@@ -23,11 +23,16 @@
  * checkpoint child, even when the header names that version.
  */
 import { CheckpointConnectionError, type CheckpointContextPayload, type CheckpointForwarder } from './forwarder';
-import { CheckpointInvalidVersionError, type CheckpointResolver, CheckpointUnknownVersionError } from './resolver';
+import {
+  CheckpointInvalidVersionError,
+  type CheckpointResolvedTarget,
+  type CheckpointResolver,
+  CheckpointUnknownVersionError,
+} from './resolver';
 
 export interface CheckpointLifecycle {
-  acquire(version: string): void;
-  release(version: string): void;
+  acquire(version: string, pid?: number): void;
+  release(version: string, pid?: number): void;
 }
 
 export class CheckpointGateway {
@@ -51,7 +56,7 @@ export class CheckpointGateway {
 
   async handle(request: Request, contextPayload?: CheckpointContextPayload): Promise<Response | null> {
     const requestedVersion = this.getRequestedVersion(request);
-    let target: { socketPath: string; secret: string } | null;
+    let target: CheckpointResolvedTarget | null;
     try {
       target = await this.resolver.resolve(request);
     } catch (err) {
@@ -73,47 +78,54 @@ export class CheckpointGateway {
     }
     const { socketPath, secret } = target;
 
-    const version = requestedVersion!;
-    this.lifecycle?.acquire(version);
-    let released = false;
-    const release = () => {
-      if (released) return;
-      released = true;
-      this.lifecycle?.release(version);
+    const version = target.version ?? requestedVersion;
+    const acquireSlot = (slotVersion: string | null, slotPid: number | undefined): (() => void) => {
+      if (slotVersion) {
+        this.lifecycle?.acquire(slotVersion, slotPid);
+      }
+      let released = false;
+      return () => {
+        if (released) return;
+        released = true;
+        if (slotVersion) {
+          this.lifecycle?.release(slotVersion, slotPid);
+        }
+      };
     };
+
+    const release = acquireSlot(version, target.pid);
 
     try {
       try {
-        const contextProtocol = requestedVersion ? this.resolver.getContextProtocol?.(requestedVersion) : undefined;
+        const contextProtocol =
+          target.contextProtocol ?? (version ? this.resolver.getContextProtocol?.(version) : undefined);
         const response = await this.forwarder.forward(request, socketPath, contextPayload, { contextProtocol, secret });
         return this.trackResponseBody(response, release);
       } catch (err) {
-        if (err instanceof CheckpointConnectionError && requestedVersion) {
-          this.resolver.invalidate(requestedVersion);
+        if (err instanceof CheckpointConnectionError && version) {
+          this.resolver.invalidate(version, target.pid);
+          release();
           const method = request.method.toUpperCase();
           if (method === 'GET' || method === 'HEAD') {
             const retryTarget = await this.resolver.resolve(request).catch(() => null);
             if (retryTarget) {
+              const retryVersion = retryTarget.version ?? version;
+              const retryRelease = acquireSlot(retryVersion, retryTarget.pid);
               try {
                 const retryResponse = await this.forwarder.forward(request, retryTarget.socketPath, contextPayload, {
-                  contextProtocol: this.resolver.getContextProtocol?.(requestedVersion),
+                  contextProtocol: retryTarget.contextProtocol ?? this.resolver.getContextProtocol?.(retryVersion),
                   secret: retryTarget.secret,
                 });
-                return this.trackResponseBody(retryResponse, release);
+                return this.trackResponseBody(retryResponse, retryRelease);
               } catch {
+                retryRelease();
                 // Retry also failed; fall through to 503 below.
               }
             }
           }
-          release();
-          return new Response(
-            JSON.stringify({
-              error: true,
-              message: `Requested checkpoint version "${requestedVersion}" is unavailable`,
-              statusCode: 503,
-            }),
-            { status: 503, headers: { 'content-type': 'application/json', 'retry-after': '1' } }
-          );
+          return jsonError(503, `Requested checkpoint version "${version}" is unavailable`, {
+            'retry-after': '1',
+          });
         }
         throw err;
       }

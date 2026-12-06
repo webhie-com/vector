@@ -1,5 +1,5 @@
-import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
-import { promises as fs } from 'node:fs';
+import { afterEach, beforeEach, describe, expect, it, spyOn } from 'bun:test';
+import { existsSync, promises as fs } from 'node:fs';
 import { join } from 'node:path';
 import { CheckpointProcessManager } from '../../../src/checkpoint/process-manager';
 import { cleanupDir, createManifest } from '../../helpers/checkpoint';
@@ -117,5 +117,89 @@ describe('CheckpointProcessManager regression', () => {
       ).rejects.toThrow(/Invalid checkpoint entrypoint/);
     }
     expect(spawnCallCount).toBe(0);
+  });
+
+  it('clears the STOP_TIMEOUT_MS timer when a child exits cleanly during stop()', async () => {
+    expect.hasAssertions();
+    const manifest = await createManifest('timer-clear', TEST_STORAGE_DIR);
+    (Bun as any).spawn = () => createMockSpawnProcess(createChunkedReadyStdout(['READY\n']));
+
+    await processManager.spawn(manifest, TEST_STORAGE_DIR);
+
+    const clearSpy = spyOn(globalThis, 'clearTimeout');
+    try {
+      await processManager.stop('timer-clear');
+      // At least the idle timer and the STOP_TIMEOUT_MS termination timer are cleared.
+      expect(clearSpy.mock.calls.length).toBeGreaterThanOrEqual(2);
+    } finally {
+      clearSpy.mockRestore();
+    }
+  });
+
+  it('does not call Bun.spawn when stopAll() closes the manager during pre-spawn async work', async () => {
+    expect.hasAssertions();
+    const manifest = await createManifest('closed-before-spawn', TEST_STORAGE_DIR);
+
+    let releaseExit!: (code: number) => void;
+    let spawnCallCount = 0;
+    (Bun as any).spawn = () => {
+      spawnCallCount += 1;
+      const exited = new Promise<number>((resolve) => {
+        releaseExit = resolve;
+      });
+      return {
+        pid: 4242 + spawnCallCount,
+        stdout: createChunkedReadyStdout(['READY\n']),
+        stderr: null,
+        exited,
+        kill() {
+          // Intentionally keep exit pending until test releases it.
+        },
+      };
+    };
+
+    await processManager.spawn(manifest, TEST_STORAGE_DIR);
+    expect(spawnCallCount).toBe(1);
+
+    // Start stopping the first child (exit stays pending).
+    const stopPromise = processManager.stop('closed-before-spawn');
+    // Start a respawn that blocks awaiting `this.stopping.get(version)`.
+    const respawnPromise = processManager.spawn(manifest, TEST_STORAGE_DIR).catch((err) => err);
+    await Bun.sleep(10);
+
+    // Close the manager while `doSpawn` is still waiting before `Bun.spawn()`.
+    const stopAllPromise = processManager.stopAll();
+    releaseExit(0);
+    await Promise.all([stopPromise, stopAllPromise]);
+
+    const result = await respawnPromise;
+    expect(result).toBeInstanceOf(Error);
+    expect((result as Error).message).toContain('closed');
+    // Crucial: the second spawn must have aborted BEFORE calling Bun.spawn().
+    expect(spawnCallCount).toBe(1);
+  });
+
+  it('sweepStaleSockets refuses symlinked directories via lstatSync', async () => {
+    expect.hasAssertions();
+    const realTargetDir = join(TEST_STORAGE_DIR, 'real-socket-target');
+    const symlinkDir = join(TEST_STORAGE_DIR, 'symlink-socket-dir');
+    await fs.mkdir(realTargetDir, { recursive: true });
+    const protectedSocket = join(realTargetDir, 'vector-sym-0123456789abcdef-999999-deadbeef.sock');
+    await fs.writeFile(protectedSocket, 'do-not-delete');
+    await fs.symlink(realTargetDir, symlinkDir);
+
+    const savedOverride = process.env.VECTOR_CHECKPOINT_SOCKET_DIR;
+    process.env.VECTOR_CHECKPOINT_SOCKET_DIR = symlinkDir;
+    try {
+      const symlinkManager = new CheckpointProcessManager({ readyTimeoutMs: 1000 });
+      await symlinkManager.stopAll();
+      expect(existsSync(protectedSocket)).toBe(true);
+    } finally {
+      if (savedOverride === undefined) {
+        delete process.env.VECTOR_CHECKPOINT_SOCKET_DIR;
+      } else {
+        process.env.VECTOR_CHECKPOINT_SOCKET_DIR = savedOverride;
+      }
+    }
   });
 });

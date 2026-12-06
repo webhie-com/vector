@@ -1,5 +1,7 @@
+import { logger } from '../utils/logger';
 import type { CheckpointManager } from './manager';
 import type { CheckpointProcessManager } from './process-manager';
+import type { CheckpointManifest } from './types';
 import { isValidCheckpointVersion } from './version';
 
 const DEFAULT_VERSION_HEADER = 'x-vector-checkpoint-version';
@@ -36,10 +38,13 @@ export interface CheckpointResolverOptions {
   cacheKeyOverride?: boolean;
 }
 
-/** Where a request should be forwarded: the per-spawn socket and its context-auth secret (CKPT-10). */
+/** Where a request should be forwarded: the per-spawn socket, pid, context protocol, and auth secret (CKPT-10). */
 export interface CheckpointResolvedTarget {
+  version: string;
   socketPath: string;
   secret: string;
+  pid: number;
+  contextProtocol: number;
 }
 
 export class CheckpointResolver {
@@ -136,14 +141,9 @@ export class CheckpointResolver {
       }
 
       const pendingResolve = (async (): Promise<CheckpointResolvedTarget | null> => {
+        let manifest: CheckpointManifest;
         try {
-          const manifest = await this.manager.readManifest(version);
-          if (manifest.version !== version) {
-            throw new CheckpointUnknownVersionError(version);
-          }
-          const spawned = await this.processManager.spawn(manifest, this.manager.getStorageDir());
-          this.startFailures.delete(version);
-          return { socketPath: spawned.socketPath, secret: spawned.secret };
+          manifest = await this.manager.readManifest(version);
         } catch (err) {
           if (err instanceof CheckpointUnknownVersionError) {
             throw err;
@@ -151,6 +151,25 @@ export class CheckpointResolver {
           if (isNotFoundError(err)) {
             throw new CheckpointUnknownVersionError(version);
           }
+          this.recordStartFailure(version, err);
+          return null;
+        }
+
+        if (manifest.version !== version) {
+          throw new CheckpointUnknownVersionError(version);
+        }
+
+        try {
+          const spawned = await this.processManager.spawn(manifest, this.manager.getStorageDir());
+          this.startFailures.delete(version);
+          return {
+            version,
+            socketPath: spawned.socketPath,
+            secret: spawned.secret,
+            pid: spawned.pid,
+            contextProtocol: spawned.contextProtocol ?? 1,
+          };
+        } catch (err) {
           this.recordStartFailure(version, err);
           return null;
         }
@@ -173,16 +192,21 @@ export class CheckpointResolver {
     }
 
     this.processManager.markUsed(version);
-    return { socketPath: running.socketPath, secret: running.secret };
+    return {
+      version,
+      socketPath: running.socketPath,
+      secret: running.secret,
+      pid: running.pid,
+      contextProtocol: running.contextProtocol ?? 1,
+    };
   }
 
   /**
-   * Drop a stale running entry (e.g. after the child died) so the next
-   * request respawns it.
+   * Drop a specific stale running entry (matching `pid`) so the next request
+   * respawns it without touching a healthy child already respawned by another request.
    */
-  invalidate(version: string): void {
-    const running = this.processManager.getRunning(version);
-    this.processManager.invalidate(version, running?.pid ?? -1);
+  invalidate(version: string, pid: number): void {
+    this.processManager.invalidate(version, pid);
   }
 
   private isBackingOff(version: string): boolean {
@@ -196,7 +220,7 @@ export class CheckpointResolver {
     const backoffMs = Math.min(INITIAL_BACKOFF_MS * 2 ** (attempts - 1), MAX_BACKOFF_MS);
     this.startFailures.set(version, { attempts, backoffMs, until: Date.now() + backoffMs });
     const message = err instanceof Error ? err.message : String(err);
-    console.error(`[Checkpoint] Failed to start version ${version}: ${message}`);
+    logger.error(`[Checkpoint] Failed to start version ${version}: ${message}`);
   }
 }
 

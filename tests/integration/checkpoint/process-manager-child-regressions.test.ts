@@ -504,4 +504,78 @@ process.on('SIGTERM', () => {
       await fs.rm(rootDir, { recursive: true, force: true });
     }
   });
+
+  it('stopAll stops running children concurrently and awaits in-progress stops', async () => {
+    const slowExitBody = `${socketPathNonce}const server = Bun.serve({
+  unix: socketPath,
+  routes: { '/_vector/health': { GET: () => Response.json({ status: 'ok' }) } },
+  fetch: () => Response.json({ error: true }, { status: 404 }),
+});
+process.stdout.write(JSON.stringify({ type: 'ready', nonce }) + '\\n');
+process.on('SIGTERM', () => {
+  setTimeout(() => {
+    try { server.stop(); } catch {}
+    process.exit(0);
+  }, 350);
+});`;
+
+    const m1 = await createRawCheckpoint('conc-1', slowExitBody);
+    const m2 = await createRawCheckpoint('conc-2', slowExitBody);
+    const m3 = await createRawCheckpoint('conc-3', slowExitBody);
+
+    const s1 = await liveManager.spawn(m1, TEST_STORAGE_DIR);
+    const s2 = await liveManager.spawn(m2, TEST_STORAGE_DIR);
+    const s3 = await liveManager.spawn(m3, TEST_STORAGE_DIR);
+    childPids.push(s1.pid, s2.pid, s3.pid);
+
+    // Begin an in-progress stop for conc-1 (removes it from `running`, puts it in `stopping`).
+    const inProgressStop = liveManager.stop('conc-1');
+    const started = Date.now();
+    await liveManager.stopAll();
+    const elapsed = Date.now() - started;
+    await inProgressStop;
+
+    // 3 children x 350ms sequential would be >= 1050ms; concurrent stopAll finishes well under 900ms.
+    expect(elapsed).toBeLessThan(900);
+
+    // Crucially, conc-1 (which was already in `stopping`) MUST have finished exiting before stopAll returned.
+    for (const pid of [s1.pid, s2.pid, s3.pid]) {
+      let alive = true;
+      try {
+        process.kill(pid, 0);
+      } catch {
+        alive = false;
+      }
+      expect(alive).toBe(false);
+    }
+  });
+
+  it('invalidate(version, pid) best-effort SIGTERMs the invalidated child so it is not orphaned', async () => {
+    const manifest = await createProtocol2Checkpoint(
+      'orphan-check',
+      `const server = Bun.serve({
+  unix: socketPath,
+  routes: { '/_vector/health': { GET: () => Response.json({ status: 'ok' }) } },
+  fetch: () => Response.json({ error: true }, { status: 404 }),
+});`
+    );
+    const spawned = await liveManager.spawn(manifest, TEST_STORAGE_DIR);
+    childPids.push(spawned.pid);
+
+    liveManager.invalidate('orphan-check', spawned.pid);
+    expect(liveManager.isRunning('orphan-check')).toBe(false);
+
+    const deadline = Date.now() + 2_000;
+    let alive = true;
+    while (Date.now() < deadline) {
+      try {
+        process.kill(spawned.pid, 0);
+        await Bun.sleep(15);
+      } catch {
+        alive = false;
+        break;
+      }
+    }
+    expect(alive).toBe(false);
+  });
 });

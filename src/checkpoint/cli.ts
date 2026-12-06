@@ -22,6 +22,10 @@ export async function runCheckpointCli(argv: string[], deps: CheckpointCliDeps =
   const subcommand = argv[0];
 
   switch (subcommand) {
+    case '-h':
+    case '--help':
+      printCheckpointHelp(log);
+      return 0;
     case 'publish':
       return await cliPublish(argv.slice(1), log);
     case 'list':
@@ -41,19 +45,55 @@ export async function runCheckpointCli(argv: string[], deps: CheckpointCliDeps =
   }
 }
 
+function logParseArgsError(err: unknown, usage: string, log: NonNullable<CheckpointCliDeps['log']>): number {
+  const message = err instanceof Error ? err.message : String(err);
+  log(`Error: ${message}`, 'error');
+  log(usage, 'error');
+  return 2;
+}
+
+function formatCreatedAt(raw: string): string {
+  const parsed = new Date(raw);
+  if (Number.isNaN(parsed.getTime())) {
+    return 'unknown'.padEnd(19);
+  }
+  return parsed.toISOString().replace('T', ' ').slice(0, 19);
+}
+
 async function cliPublish(args: string[], log: NonNullable<CheckpointCliDeps['log']>): Promise<number> {
-  const { values } = parseArgs({
-    args,
-    options: {
-      version: { type: 'string', short: 'v' },
-      routes: { type: 'string', short: 'r', default: './routes' },
-      storage: { type: 'string', short: 's' },
-      force: { type: 'boolean', default: false },
-      embed: { type: 'string', multiple: true, default: [] },
-      sidecar: { type: 'string', multiple: true, default: [] },
-    },
-    strict: true,
-  });
+  const usage =
+    'Usage: vector checkpoint publish --version <ver> [--routes <dir>] [--storage <dir>] [--embed <path>] [--sidecar <path>] [--force]';
+  let values: {
+    version?: string;
+    routes?: string;
+    storage?: string;
+    force?: boolean;
+    embed?: string[];
+    sidecar?: string[];
+    help?: boolean;
+  };
+  try {
+    ({ values } = parseArgs({
+      args,
+      options: {
+        version: { type: 'string', short: 'v' },
+        routes: { type: 'string', short: 'r', default: './routes' },
+        storage: { type: 'string', short: 's' },
+        force: { type: 'boolean', default: false },
+        embed: { type: 'string', multiple: true, default: [] },
+        sidecar: { type: 'string', multiple: true, default: [] },
+        help: { type: 'boolean', short: 'h', default: false },
+      },
+      strict: true,
+    }));
+  } catch (err) {
+    return logParseArgsError(err, usage, log);
+  }
+
+  if (values.help) {
+    printCheckpointHelp(log);
+    return 0;
+  }
 
   if (!values.version) {
     log('Error: --version is required for publish', 'error');
@@ -94,13 +134,25 @@ async function cliPublish(args: string[], log: NonNullable<CheckpointCliDeps['lo
 }
 
 async function cliList(args: string[], log: NonNullable<CheckpointCliDeps['log']>): Promise<number> {
-  const { values } = parseArgs({
-    args,
-    options: {
-      storage: { type: 'string', short: 's' },
-    },
-    strict: true,
-  });
+  const usage = 'Usage: vector checkpoint list [--storage <dir>]';
+  let values: { storage?: string; help?: boolean };
+  try {
+    ({ values } = parseArgs({
+      args,
+      options: {
+        storage: { type: 'string', short: 's' },
+        help: { type: 'boolean', short: 'h', default: false },
+      },
+      strict: true,
+    }));
+  } catch (err) {
+    return logParseArgsError(err, usage, log);
+  }
+
+  if (values.help) {
+    printCheckpointHelp(log);
+    return 0;
+  }
 
   const manager = new CheckpointManager(values.storage ? { storageDir: values.storage } : undefined);
 
@@ -121,7 +173,7 @@ async function cliList(args: string[], log: NonNullable<CheckpointCliDeps['log']
     const status = isActive ? '● active' : '  ';
     const hash = m.bundleHash.slice(0, 12);
     const size = formatBytes(m.bundleSize).padEnd(10);
-    const created = new Date(m.createdAt).toISOString().replace('T', ' ').slice(0, 19);
+    const created = formatCreatedAt(m.createdAt);
 
     log(`  ${m.version.padEnd(12)} ${created}   ${hash}...   ${size} ${status}`);
   }
@@ -135,16 +187,28 @@ async function cliActivate(
   deprecated: boolean,
   log: NonNullable<CheckpointCliDeps['log']>
 ): Promise<number> {
-  const { positionals, values } = parseArgs({
-    args,
-    options: {
-      storage: { type: 'string', short: 's' },
-    },
-    strict: true,
-    allowPositionals: true,
-  });
-
   const usage = `Usage: vector checkpoint ${deprecated ? 'rollback' : 'activate'} <version>`;
+  let positionals: string[];
+  let values: { storage?: string; help?: boolean };
+  try {
+    ({ positionals, values } = parseArgs({
+      args,
+      options: {
+        storage: { type: 'string', short: 's' },
+        help: { type: 'boolean', short: 'h', default: false },
+      },
+      strict: true,
+      allowPositionals: true,
+    }));
+  } catch (err) {
+    return logParseArgsError(err, usage, log);
+  }
+
+  if (values.help) {
+    printCheckpointHelp(log);
+    return 0;
+  }
+
   const version = positionals[0];
   if (!version) {
     log('Error: version argument is required', 'error');
@@ -179,26 +243,39 @@ async function cliActivate(
 }
 
 async function cliRemove(args: string[], log: NonNullable<CheckpointCliDeps['log']>): Promise<number> {
-  const { positionals, values } = parseArgs({
-    args,
-    options: {
-      storage: { type: 'string', short: 's' },
-    },
-    strict: true,
-    allowPositionals: true,
-  });
+  const usage = 'Usage: vector checkpoint remove <version>';
+  let positionals: string[];
+  let values: { storage?: string; help?: boolean };
+  try {
+    ({ positionals, values } = parseArgs({
+      args,
+      options: {
+        storage: { type: 'string', short: 's' },
+        help: { type: 'boolean', short: 'h', default: false },
+      },
+      strict: true,
+      allowPositionals: true,
+    }));
+  } catch (err) {
+    return logParseArgsError(err, usage, log);
+  }
+
+  if (values.help) {
+    printCheckpointHelp(log);
+    return 0;
+  }
 
   const version = positionals[0];
   if (!version) {
     log('Error: version argument is required', 'error');
-    log('Usage: vector checkpoint remove <version>', 'error');
+    log(usage, 'error');
     return 1;
   }
 
   if (!isValidCheckpointVersion(version)) {
     log(`Error: invalid version ${JSON.stringify(version)}.`, 'error');
     log('Version must be 1-64 characters [A-Za-z0-9._-], start with a letter or digit, and not contain "..".', 'error');
-    log('Usage: vector checkpoint remove <version>', 'error');
+    log(usage, 'error');
     return 1;
   }
 
@@ -233,5 +310,6 @@ Options:
       --force     Replace an existing version (dir + archive) instead of failing
       --embed     Embed an asset file (repeatable)
       --sidecar   Publish an asset as a sidecar blob (repeatable)
+  -h, --help      Show this help and exit
 `);
 }

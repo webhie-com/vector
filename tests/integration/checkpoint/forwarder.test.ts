@@ -8,6 +8,7 @@ import {
   CheckpointConnectionError,
   CheckpointForwarder,
 } from '../../../src/checkpoint/forwarder';
+import { CheckpointGateway } from '../../../src/checkpoint/gateway';
 import { createResponse } from '../../../src/http';
 import { cleanupDir } from '../../helpers/checkpoint';
 import { withTempDir } from '../../helpers/tmp';
@@ -435,6 +436,269 @@ describe('CheckpointForwarder', () => {
         statusCode: 500,
       });
       expect(fetchSpy).not.toHaveBeenCalled();
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it('does not follow external 302 redirects (no SSRF or auth/context leak)', async () => {
+    expect.hasAssertions();
+    let externalHits = 0;
+    const externalServer = Bun.serve({
+      port: 0,
+      hostname: '127.0.0.1',
+      fetch() {
+        externalHits += 1;
+        return new Response('external-secret-sink', { status: 200 });
+      },
+    });
+
+    try {
+      const externalUrl = `http://127.0.0.1:${externalServer.port}/leak`;
+      if (existsSync(SOCKET_PATH)) unlinkSync(SOCKET_PATH);
+      server = Bun.serve({
+        unix: SOCKET_PATH,
+        routes: {
+          '/redirect-external': {
+            GET: () => new Response(null, { status: 302, headers: { location: externalUrl } }),
+          },
+        },
+        fetch() {
+          return new Response('not found', { status: 404 });
+        },
+      });
+
+      const response = await forwarder.forward(
+        new Request('http://localhost/redirect-external'),
+        SOCKET_PATH,
+        { authUser: { id: 'u1' }, metadata: { token: 'sensitive' } },
+        { contextProtocol: 4, secret: 'per-spawn-secret' }
+      );
+
+      expect(response.status).toBe(302);
+      expect(response.headers.get('location')).toBe(externalUrl);
+      expect(externalHits).toBe(0);
+    } finally {
+      externalServer.stop(true);
+    }
+  });
+
+  it('returns relative 302 Location: /dest directly without invalidating the child', async () => {
+    expect.hasAssertions();
+    if (existsSync(SOCKET_PATH)) unlinkSync(SOCKET_PATH);
+    server = Bun.serve({
+      unix: SOCKET_PATH,
+      routes: {
+        '/redirect-relative': {
+          GET: () => new Response(null, { status: 302, headers: { location: '/dest' } }),
+        },
+      },
+      fetch() {
+        return new Response('not found', { status: 404 });
+      },
+    });
+
+    const invalidated: Array<{ version: string; pid: number }> = [];
+    const resolver = {
+      getRequestedVersion: () => '1.0.0',
+      getCacheKeyOverrideValue: () => null,
+      resolve: async () => ({
+        version: '1.0.0',
+        socketPath: SOCKET_PATH,
+        secret: 's',
+        pid: 1234,
+        contextProtocol: 4,
+      }),
+      invalidate: (version: string, pid: number) => invalidated.push({ version, pid }),
+      getContextProtocol: () => 4,
+    };
+    const gateway = new CheckpointGateway(resolver as any, forwarder);
+
+    const response = await gateway.handle(
+      new Request('http://localhost/redirect-relative', {
+        headers: { 'x-vector-checkpoint-version': '1.0.0' },
+      })
+    );
+
+    expect(response).not.toBeNull();
+    expect(response!.status).toBe(302);
+    expect(response!.headers.get('location')).toBe('/dest');
+    expect(invalidated).toEqual([]);
+  });
+
+  it('rewrites https: scheme to http: before forwarding over the Unix socket', async () => {
+    if (existsSync(SOCKET_PATH)) unlinkSync(SOCKET_PATH);
+    server = Bun.serve({
+      unix: SOCKET_PATH,
+      routes: {
+        '/path': {
+          GET: (req: Request) =>
+            Response.json({
+              url: req.url,
+              host: req.headers.get('host'),
+            }),
+        },
+      },
+      fetch() {
+        return new Response('not found', { status: 404 });
+      },
+    });
+
+    const response = await forwarder.forward(new Request('https://example.com/path?x=1'), SOCKET_PATH);
+    expect(response.status).toBe(200);
+    const body = (await response.json()) as { url: string; host: string | null };
+    expect(body.url).toContain('/path?x=1');
+    expect(body.host).toBe('example.com');
+  });
+
+  it('rejects blank and fractional content-length in frame forwarding while keeping valid integer lengths', async () => {
+    expect.hasAssertions();
+    const seenLengths: Array<string | null> = [];
+    const fetchSpy = spyOn(globalThis, 'fetch').mockImplementation((async (
+      _url: Parameters<typeof fetch>[0],
+      init?: Parameters<typeof fetch>[1]
+    ) => {
+      seenLengths.push(new Headers(init?.headers).get('content-length'));
+      return new Response('ok', { status: 200 });
+    }) as typeof fetch);
+
+    try {
+      for (const bad of ['', '1.5', '1e2', '-3']) {
+        const res = await forwarder.forward(
+          new Request('http://localhost/test', {
+            method: 'POST',
+            headers: { 'content-length': bad },
+            body: 'abc',
+          }),
+          SOCKET_PATH,
+          { metadata: { ok: true } },
+          { contextProtocol: 3 }
+        );
+        expect(res.status).toBe(200);
+      }
+
+      const validRes = await forwarder.forward(
+        new Request('http://localhost/test', {
+          method: 'POST',
+          headers: { 'content-length': '3' },
+          body: 'abc',
+        }),
+        SOCKET_PATH,
+        { metadata: { ok: true } },
+        { contextProtocol: 3 }
+      );
+      expect(validRes.status).toBe(200);
+
+      const expectedFrameBytes = new TextEncoder().encode(JSON.stringify({ metadata: { ok: true } })).byteLength;
+      expect(seenLengths).toEqual([null, null, null, null, String(3 + expectedFrameBytes)]);
+    } finally {
+      fetchSpy.mockRestore();
+    }
+  });
+
+  it('keeps SSE/streaming responses alive past forwardTimeoutMs while still timing out stalled headers', async () => {
+    if (existsSync(SOCKET_PATH)) unlinkSync(SOCKET_PATH);
+    server = Bun.serve({
+      unix: SOCKET_PATH,
+      routes: {
+        '/sse': {
+          GET: () =>
+            new Response(
+              new ReadableStream<Uint8Array>({
+                async start(controller) {
+                  const enc = new TextEncoder();
+                  await Bun.sleep(10);
+                  controller.enqueue(enc.encode('data: first\n\n'));
+                  await Bun.sleep(150);
+                  controller.enqueue(enc.encode('data: second\n\n'));
+                  await Bun.sleep(60);
+                  controller.enqueue(enc.encode('data: third\n\n'));
+                  controller.close();
+                },
+              }),
+              {
+                status: 200,
+                headers: { 'content-type': 'text/event-stream' },
+              }
+            ),
+        },
+        '/slow-headers': {
+          GET: async () => {
+            await Bun.sleep(250);
+            return new Response('too late', { status: 200 });
+          },
+        },
+      },
+      fetch() {
+        return new Response('not found', { status: 404 });
+      },
+    });
+
+    const shortTimeoutForwarder = new CheckpointForwarder({ forwardTimeoutMs: 80 });
+
+    const sseResponse = await shortTimeoutForwarder.forward(new Request('http://localhost/sse'), SOCKET_PATH);
+    expect(sseResponse.status).toBe(200);
+    const sseText = await sseResponse.text();
+    expect(sseText).toBe('data: first\n\ndata: second\n\ndata: third\n\n');
+
+    const stalledResponse = await shortTimeoutForwarder.forward(
+      new Request('http://localhost/slow-headers'),
+      SOCKET_PATH
+    );
+    expect(stalledResponse.status).toBe(504);
+    expect(await stalledResponse.json()).toEqual({
+      error: true,
+      message: 'Checkpoint timed out',
+      statusCode: 504,
+    });
+  });
+
+  it('filters GET/HEAD header context to FORWARD_FRAME_KEYS on readyProtocol >= 3 (ignores circular/BigInt/huge state)', async () => {
+    expect.hasAssertions();
+    const capturedHeaders: Array<string | null> = [];
+    const fetchSpy = spyOn(globalThis, 'fetch').mockImplementation((async (
+      _url: Parameters<typeof fetch>[0],
+      init?: Parameters<typeof fetch>[1]
+    ) => {
+      capturedHeaders.push(new Headers(init?.headers).get(CHECKPOINT_CONTEXT_HEADER));
+      return new Response('ok', { status: 200 });
+    }) as typeof fetch);
+
+    try {
+      const circular: Record<string, unknown> = { big: 99n, huge: 'x'.repeat(30_000) };
+      circular.self = circular;
+
+      for (const method of ['GET', 'HEAD'] as const) {
+        const res = await forwarder.forward(
+          new Request('http://localhost/test', { method }),
+          SOCKET_PATH,
+          {
+            state: circular,
+            content: { ignored: 123n },
+            metadata: { tenant: 'acme' },
+            authUser: { id: 'u7' },
+          },
+          { contextProtocol: 4 }
+        );
+        expect(res.status).toBe(200);
+      }
+
+      expect(capturedHeaders).toHaveLength(2);
+      for (const raw of capturedHeaders) {
+        expect(raw).not.toBeNull();
+        const decoded = JSON.parse(Buffer.from(raw!, 'base64url').toString('utf-8'));
+        expect(decoded).toEqual({ metadata: { tenant: 'acme' }, authUser: { id: 'u7' } });
+      }
+
+      // Only non-forwarded keys (`state`) -> no header sent and no 500/413.
+      const stateOnlyRes = await forwarder.forward(
+        new Request('http://localhost/test', { method: 'GET' }),
+        SOCKET_PATH,
+        { state: circular },
+        { contextProtocol: 3 }
+      );
+      expect(stateOnlyRes.status).toBe(200);
+      expect(capturedHeaders[2]).toBeNull();
     } finally {
       fetchSpy.mockRestore();
     }

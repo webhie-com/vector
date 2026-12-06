@@ -169,6 +169,74 @@ describe('CheckpointProcessManager', () => {
       const healthy = await processManager.health('1.0.0');
       expect(healthy).toBe(false);
     });
+
+    it('sends x-vector-checkpoint-auth to auth-enforcing children and does not follow redirects', async () => {
+      let externalHits = 0;
+      const externalServer = Bun.serve({
+        port: 0,
+        hostname: '127.0.0.1',
+        fetch() {
+          externalHits += 1;
+          return new Response('ok', { status: 200 });
+        },
+      });
+
+      try {
+        const authBundle = `
+const socketPath = process.env.VECTOR_CHECKPOINT_SOCKET;
+const secret = process.env.VECTOR_CHECKPOINT_SECRET;
+const nonce = process.env.VECTOR_CHECKPOINT_READY_NONCE;
+const server = Bun.serve({
+  unix: socketPath,
+  routes: {
+    '/_vector/health': {
+      GET: (req) => {
+        if (req.headers.get('x-vector-checkpoint-auth') !== secret) {
+          return new Response('Forbidden', { status: 403 });
+        }
+        return Response.json({ status: 'ok' });
+      },
+    },
+  },
+  fetch: () => new Response('not found', { status: 404 }),
+});
+process.stdout.write(JSON.stringify({ type: 'ready', nonce }) + '\\n');
+process.on('SIGTERM', () => { server.stop(); process.exit(0); });
+`;
+        const authManifest = await createTestCheckpoint(TEST_STORAGE_DIR, '1.0.0', {
+          bundle: authBundle,
+          readyProtocol: 4,
+        });
+        await processManager.spawn(authManifest, TEST_STORAGE_DIR);
+        expect(await processManager.health('1.0.0')).toBe(true);
+
+        const redirectUrl = `http://127.0.0.1:${externalServer.port}/leak`;
+        const redirectBundle = `
+const socketPath = process.env.VECTOR_CHECKPOINT_SOCKET;
+const nonce = process.env.VECTOR_CHECKPOINT_READY_NONCE;
+const server = Bun.serve({
+  unix: socketPath,
+  routes: {
+    '/_vector/health': {
+      GET: () => new Response(null, { status: 302, headers: { location: ${JSON.stringify(redirectUrl)} } }),
+    },
+  },
+  fetch: () => new Response('not found', { status: 404 }),
+});
+process.stdout.write(JSON.stringify({ type: 'ready', nonce }) + '\\n');
+process.on('SIGTERM', () => { server.stop(); process.exit(0); });
+`;
+        const redirectManifest = await createTestCheckpoint(TEST_STORAGE_DIR, '2.0.0', {
+          bundle: redirectBundle,
+          readyProtocol: 4,
+        });
+        await processManager.spawn(redirectManifest, TEST_STORAGE_DIR);
+        expect(await processManager.health('2.0.0')).toBe(false);
+        expect(externalHits).toBe(0);
+      } finally {
+        externalServer.stop(true);
+      }
+    });
   });
 
   describe('getRunning', () => {

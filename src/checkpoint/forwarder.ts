@@ -23,6 +23,7 @@ export type CheckpointContextPayload = Record<string, unknown>;
 const DEFAULT_FORWARD_TIMEOUT_MS = 30_000;
 const UNREACHABLE_CODES = new Set(['ECONNREFUSED', 'ENOENT']);
 const FORWARD_FRAME_KEYS = ['metadata', 'authUser', 'validatedInput'] as const;
+const STRICT_NON_NEGATIVE_INT = /^\d+$/;
 
 export class CheckpointConnectionError extends Error {
   readonly code: string;
@@ -61,14 +62,18 @@ export class CheckpointForwarder {
     contextPayload?: CheckpointContextPayload,
     forwardOptions: CheckpointForwardOptions = {}
   ): Promise<Response> {
-    const useFrameContext =
-      (forwardOptions.contextProtocol ?? 1) >= CHECKPOINT_FRAME_CONTEXT_PROTOCOL &&
-      request.method !== 'GET' &&
-      request.method !== 'HEAD';
+    const isFrameCapable = (forwardOptions.contextProtocol ?? 1) >= CHECKPOINT_FRAME_CONTEXT_PROTOCOL;
+    const useFrameContext = isFrameCapable && request.method !== 'GET' && request.method !== 'HEAD';
 
-    // `content` never travels in a header: frame-capable bundles re-parse the forwarded
-    // body; legacy bundles keep the old header payload (guarded by the 12 KiB 413 below).
-    const headerPayload = useFrameContext ? undefined : contextPayload;
+    // `content` and `state` never travel to frame-capable bundles: POST/PUT/etc. use the
+    // body frame (filtered to `FORWARD_FRAME_KEYS`), and GET/HEAD use the header filtered
+    // to the same keys so non-serializable or large `ctx.state` cannot break GET/HEAD.
+    // Legacy bundles (`contextProtocol < 3`) keep the full header payload (guarded by the 12 KiB 413 below).
+    const headerPayload = useFrameContext
+      ? undefined
+      : isFrameCapable
+        ? pickForwardContextPayload(contextPayload)
+        : contextPayload;
     let encodedContext: string | null;
     let frame: Uint8Array | null = null;
 
@@ -97,8 +102,24 @@ export class CheckpointForwarder {
       duplex = 'half';
     }
 
-    const timeoutSignal = this.forwardTimeoutMs > 0 ? AbortSignal.timeout(this.forwardTimeoutMs) : undefined;
-    const signal = timeoutSignal ? AbortSignal.any([timeoutSignal, request.signal]) : request.signal;
+    let timeoutController: AbortController | undefined;
+    let timeoutTimer: ReturnType<typeof setTimeout> | undefined;
+    let timedOut = false;
+
+    if (this.forwardTimeoutMs > 0) {
+      const controller = new AbortController();
+      timeoutController = controller;
+      timeoutTimer = setTimeout(() => {
+        timedOut = true;
+        controller.abort();
+      }, this.forwardTimeoutMs);
+      if (typeof timeoutTimer.unref === 'function') {
+        timeoutTimer.unref();
+      }
+    }
+
+    const signal = timeoutController ? AbortSignal.any([timeoutController.signal, request.signal]) : request.signal;
+    const forwardUrl = toForwardUrl(request.url);
 
     try {
       const init: BunFetchInit = {
@@ -106,13 +127,22 @@ export class CheckpointForwarder {
         headers,
         body,
         unix: socketPath,
+        // Never follow redirects from the child: following would leak internal auth/context
+        // headers (SSRF) or fail on relative Location headers over a Unix socket.
+        redirect: 'manual',
         // Keep the child's `content-encoding`/`content-length` intact: auto-decompression
         // would rewrite the body but not the headers.
         decompress: false,
         signal,
         duplex,
       };
-      const response = await fetch(request.url, init);
+      const response = await fetch(forwardUrl, init);
+      // Clear the headers timeout as soon as response headers arrive so SSE/streaming
+      // bodies can flow indefinitely without being aborted mid-stream.
+      if (timeoutTimer !== undefined) {
+        clearTimeout(timeoutTimer);
+        timeoutTimer = undefined;
+      }
 
       // Clone the response so headers are mutable (fetch returns immutable headers).
       // This is required because the parent server applies CORS headers after forwarding.
@@ -125,7 +155,7 @@ export class CheckpointForwarder {
         headers: responseHeaders,
       });
     } catch (error) {
-      if (timeoutSignal?.aborted && !request.signal.aborted) {
+      if (timedOut && !request.signal.aborted) {
         return jsonError(504, 'Checkpoint timed out');
       }
 
@@ -137,6 +167,11 @@ export class CheckpointForwarder {
       }
       logger.error('[CheckpointForwarder] Forward failed:', error);
       return jsonError(503, 'Checkpoint unavailable');
+    } finally {
+      if (timeoutTimer !== undefined) {
+        clearTimeout(timeoutTimer);
+        timeoutTimer = undefined;
+      }
     }
   }
 }
@@ -215,29 +250,48 @@ function encodeCheckpointContext(contextPayload?: CheckpointContextPayload): str
 }
 
 /**
+ * Rewrites `https:` to `http:` before forwarding over the plain-HTTP Unix domain socket
+ * so TLS-terminated incoming requests do not fail with `EPROTO`.
+ */
+function toForwardUrl(url: string): string {
+  return url.replace(/^https:/i, 'http:');
+}
+
+function pickForwardContextPayload(contextPayload?: CheckpointContextPayload): Record<string, unknown> {
+  const picked: Record<string, unknown> = {};
+  if (!contextPayload) {
+    return picked;
+  }
+  for (const key of FORWARD_FRAME_KEYS) {
+    if (Object.prototype.hasOwnProperty.call(contextPayload, key) && isSerializableContextValue(contextPayload[key])) {
+      picked[key] = contextPayload[key];
+    }
+  }
+  return picked;
+}
+
+/**
  * Encodes the parent-side context (`metadata`/`authUser`/`validatedInput`, never `content`)
  * as the length-prefixed JSON frame placed at the start of the forwarded body.
  */
 function encodeContextFrame(contextPayload?: CheckpointContextPayload): Uint8Array {
-  const framePayload: Record<string, unknown> = {};
-  if (contextPayload) {
-    for (const key of FORWARD_FRAME_KEYS) {
-      if (
-        Object.prototype.hasOwnProperty.call(contextPayload, key) &&
-        isSerializableContextValue(contextPayload[key])
-      ) {
-        framePayload[key] = contextPayload[key];
-      }
-    }
-  }
+  const framePayload = pickForwardContextPayload(contextPayload);
 
   // Throws on BigInt/cycles: `forward()` maps this to a 500 and never forwards (CKPT-10).
   return new TextEncoder().encode(JSON.stringify(framePayload));
 }
 
+function parseStrictContentLength(raw: string | null): number | null {
+  if (raw === null || !STRICT_NON_NEGATIVE_INT.test(raw)) {
+    return null;
+  }
+  const parsed = Number(raw);
+  return Number.isSafeInteger(parsed) ? parsed : null;
+}
+
 function setForwardedContentLength(headers: Headers, originalLength: string | null, frameLength: number): void {
-  const declared = originalLength === null ? Number.NaN : Number(originalLength);
-  if (Number.isFinite(declared) && declared >= 0) {
+  const declared = parseStrictContentLength(originalLength);
+  if (declared !== null && Number.isSafeInteger(declared + frameLength)) {
     headers.set('content-length', String(declared + frameLength));
   } else {
     headers.delete('content-length');
