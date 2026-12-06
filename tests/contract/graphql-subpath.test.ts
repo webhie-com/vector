@@ -1,0 +1,363 @@
+import { afterAll, beforeAll, describe, expect, it } from 'bun:test';
+import { existsSync } from 'node:fs';
+import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { DIST_DIR, getConsumer, PACKAGE_ROOT, type PackedConsumer, releaseConsumer, SPAWN_TIMEOUT_MS } from './setup';
+
+const EXPECTED_MISSING_PEER_MESSAGE = 'vector-framework/graphql requires the "graphql" package: bun add graphql';
+const MAX_GRAPHQL_BUNDLE_BYTES = 100 * 1024;
+
+let consumer: PackedConsumer;
+let tarballEntries: string[];
+let isolatedRoot: string;
+let withGraphqlDir: string;
+let withoutGraphqlDir: string;
+
+async function extractTarballConsumer(targetDir: string, options: { withGraphql: boolean }): Promise<void> {
+  const nodeModules = join(targetDir, 'node_modules');
+  const packageDir = join(nodeModules, 'vector-framework');
+  await mkdir(packageDir, { recursive: true });
+
+  const extract = Bun.spawnSync(['tar', '-xzf', consumer.tarball, '--strip-components=1', '-C', packageDir], {
+    timeout: SPAWN_TIMEOUT_MS,
+  });
+  if (extract.exitCode !== 0) {
+    throw new Error(`tar extraction failed: ${extract.stderr.toString()}`);
+  }
+
+  await writeFile(
+    join(targetDir, 'package.json'),
+    JSON.stringify({ name: options.withGraphql ? 'consumer-with-graphql' : 'consumer-without-graphql', private: true })
+  );
+
+  if (options.withGraphql) {
+    const repoGraphql = join(PACKAGE_ROOT, 'node_modules', 'graphql');
+    if (!existsSync(repoGraphql)) {
+      throw new Error(`Expected devDependency graphql in ${repoGraphql}; run bun install first`);
+    }
+    await symlink(repoGraphql, join(nodeModules, 'graphql'));
+    for (const dep of ['typescript', '@types/bun', 'bun-types']) {
+      const source = join(PACKAGE_ROOT, 'node_modules', dep);
+      if (!existsSync(source)) {
+        continue;
+      }
+      const dest = join(nodeModules, dep);
+      await mkdir(join(dest, '..'), { recursive: true });
+      await symlink(source, dest);
+    }
+  }
+}
+
+beforeAll(async () => {
+  if (!existsSync(DIST_DIR)) {
+    throw new Error('run bun run build first');
+  }
+
+  consumer = await getConsumer();
+  const list = Bun.spawnSync(['tar', '-tzf', consumer.tarball], { timeout: SPAWN_TIMEOUT_MS });
+  expect(list.exitCode).toBe(0);
+  tarballEntries = list.stdout
+    .toString()
+    .split('\n')
+    .filter((entry) => entry.length > 0);
+
+  isolatedRoot = await mkdtemp(join(tmpdir(), 'vector-graphql-contract-'));
+  withGraphqlDir = join(isolatedRoot, 'with-graphql');
+  withoutGraphqlDir = join(isolatedRoot, 'without-graphql');
+  await extractTarballConsumer(withGraphqlDir, { withGraphql: true });
+  await extractTarballConsumer(withoutGraphqlDir, { withGraphql: false });
+}, SPAWN_TIMEOUT_MS);
+
+afterAll(async () => {
+  if (isolatedRoot) {
+    await rm(isolatedRoot, { recursive: true, force: true });
+  }
+  await releaseConsumer();
+}, SPAWN_TIMEOUT_MS);
+
+describe('vector-framework/graphql subpath contract', () => {
+  it('declares graphql only as an optional peerDependency and devDependency while keeping dependencies empty', async () => {
+    const pkg = await Bun.file(join(consumer.packageDir, 'package.json')).json();
+
+    expect(pkg.dependencies).toEqual({});
+    expect(pkg.peerDependencies?.graphql).toBe('^16.9.0 || ^17.0.0');
+    expect(pkg.peerDependenciesMeta?.graphql).toEqual({ optional: true });
+    expect(pkg.devDependencies?.graphql).toBe('17.1.0');
+    expect(pkg.devDependencies?.['graphql-http']).toBe('1.23.1');
+    expect(pkg.exports?.['./graphql']).toEqual({
+      import: {
+        types: './dist/graphql/index.d.ts',
+        default: './dist/graphql/index.mjs',
+      },
+      require: {
+        types: './dist/graphql/index.d.cts',
+        default: './dist/graphql/index.cjs',
+      },
+      default: './dist/graphql/index.mjs',
+    });
+  });
+
+  it('packs dist/graphql artifacts in the tarball', () => {
+    expect(tarballEntries).toContain('package/dist/graphql/index.mjs');
+    expect(tarballEntries).toContain('package/dist/graphql/index.cjs');
+    expect(tarballEntries).toContain('package/dist/graphql/index.d.ts');
+    expect(tarballEntries).toContain('package/dist/graphql/index.d.cts');
+  });
+
+  it('keeps main, static, and CLI bundles completely free of graphql references', async () => {
+    const nonGraphqlBundles = ['index.mjs', 'index.cjs', 'static.js', 'cli.js'];
+    const forbiddenPatterns = [
+      /graphql/i,
+      /from\s*["']graphql["']/,
+      /require\s*\(\s*["']graphql["']\s*\)/,
+      /import\s*\(\s*["']graphql["']\s*\)/,
+    ];
+
+    for (const relPath of nonGraphqlBundles) {
+      const content = await Bun.file(join(consumer.packageDir, 'dist', relPath)).text();
+      for (const pattern of forbiddenPatterns) {
+        expect(pattern.test(content)).toBe(false);
+      }
+    }
+  });
+
+  it('keeps graphql external without static runtime imports in dist/graphql/index.mjs and keeps bundle size well under 100 KB', async () => {
+    const file = Bun.file(join(consumer.packageDir, 'dist', 'graphql', 'index.mjs'));
+    const content = await file.text();
+
+    expect(file.size).toBeGreaterThan(0);
+    expect(file.size).toBeLessThan(MAX_GRAPHQL_BUNDLE_BYTES);
+    expect(/from\s*["']graphql["']/.test(content)).toBe(false);
+    expect(content).toContain('import("graphql")');
+    expect(content).not.toContain('GraphQLSchema');
+    expect(content).not.toContain('buildASTSchema');
+  });
+
+  it('ESM import of vector-framework/graphql succeeds and shares a single GraphQLSchema realm when graphql@17.1.0 is installed', () => {
+    const script = `import { GraphQLObjectType, GraphQLSchema, GraphQLString } from 'graphql';
+import * as gql from 'vector-framework/graphql';
+const peer = gql.requireGraphqlPeer();
+const asyncPeer = await gql.importGraphqlPeer();
+const schema = new GraphQLSchema({
+  query: new GraphQLObjectType({
+    name: 'Query',
+    fields: {
+      hello: {
+        type: GraphQLString,
+        resolve: () => 'world',
+      },
+    },
+  }),
+});
+console.log(JSON.stringify({
+  version: gql.GRAPHQL_SUPPORT_VERSION,
+  graphqlVersion: peer.version,
+  sameSyncCtor: GraphQLSchema === peer.GraphQLSchema,
+  sameAsyncCtor: GraphQLSchema === asyncPeer.GraphQLSchema,
+  instanceofSync: schema instanceof peer.GraphQLSchema,
+  instanceofAsync: schema instanceof asyncPeer.GraphQLSchema,
+}));`;
+
+    const result = Bun.spawnSync(['bun', '-e', script], { cwd: withGraphqlDir, timeout: SPAWN_TIMEOUT_MS });
+    expect(result.stderr.toString()).toBe('');
+    expect(result.exitCode).toBe(0);
+    expect(JSON.parse(result.stdout.toString().trim())).toEqual({
+      version: 1,
+      graphqlVersion: '17.1.0',
+      sameSyncCtor: true,
+      sameAsyncCtor: true,
+      instanceofSync: true,
+      instanceofAsync: true,
+    });
+  });
+
+  it('CJS require of vector-framework/graphql succeeds and shares a single GraphQLSchema realm when graphql@17.1.0 is installed', () => {
+    const script = `const { GraphQLObjectType, GraphQLSchema, GraphQLString } = require('graphql');
+const gql = require('vector-framework/graphql');
+const peer = gql.requireGraphqlPeer();
+const schema = new GraphQLSchema({
+  query: new GraphQLObjectType({
+    name: 'Query',
+    fields: {
+      hello: {
+        type: GraphQLString,
+        resolve: () => 'world',
+      },
+    },
+  }),
+});
+console.log(JSON.stringify({
+  version: gql.GRAPHQL_SUPPORT_VERSION,
+  graphqlVersion: peer.version,
+  sameCtor: GraphQLSchema === peer.GraphQLSchema,
+  instanceofPeer: schema instanceof peer.GraphQLSchema,
+}));`;
+
+    const result = Bun.spawnSync(['bun', '-e', script], { cwd: withGraphqlDir, timeout: SPAWN_TIMEOUT_MS });
+    expect(result.stderr.toString()).toBe('');
+    expect(result.exitCode).toBe(0);
+    expect(JSON.parse(result.stdout.toString().trim())).toEqual({
+      version: 1,
+      graphqlVersion: '17.1.0',
+      sameCtor: true,
+      instanceofPeer: true,
+    });
+  });
+
+  it('ESM import of vector-framework/graphql fails with ConfigurationError when graphql is not installed', () => {
+    const script = `import { isVectorError } from 'vector-framework/errors';
+try {
+  await import('vector-framework/graphql');
+  console.log(JSON.stringify({ threw: false }));
+} catch (error) {
+  console.log(JSON.stringify({
+    threw: true,
+    name: error?.name,
+    code: error?.code,
+    message: error?.message,
+    isVectorError: isVectorError(error),
+  }));
+}`;
+
+    const result = Bun.spawnSync(['bun', '-e', script], { cwd: withoutGraphqlDir, timeout: SPAWN_TIMEOUT_MS });
+    expect(result.stderr.toString()).toBe('');
+    expect(result.exitCode).toBe(0);
+    expect(JSON.parse(result.stdout.toString().trim())).toEqual({
+      threw: true,
+      name: 'ConfigurationError',
+      code: 'CONFIG_ERROR',
+      message: EXPECTED_MISSING_PEER_MESSAGE,
+      isVectorError: true,
+    });
+  });
+
+  it('static ESM import of vector-framework/graphql fails with ConfigurationError when graphql is not installed', () => {
+    const script = `import { GRAPHQL_SUPPORT_VERSION } from 'vector-framework/graphql';
+console.log(GRAPHQL_SUPPORT_VERSION);`;
+
+    const result = Bun.spawnSync(['bun', '-e', script], { cwd: withoutGraphqlDir, timeout: SPAWN_TIMEOUT_MS });
+    const output = `${result.stdout.toString()}\n${result.stderr.toString()}`;
+    expect(result.exitCode).not.toBe(0);
+    expect(output).toContain('ConfigurationError');
+    expect(output).toContain(EXPECTED_MISSING_PEER_MESSAGE);
+  });
+
+  it('CJS require of vector-framework/graphql fails with ConfigurationError when graphql is not installed', () => {
+    const script = `const { isVectorError } = require('vector-framework/errors');
+try {
+  require('vector-framework/graphql');
+  console.log(JSON.stringify({ threw: false }));
+} catch (error) {
+  console.log(JSON.stringify({
+    threw: true,
+    name: error?.name,
+    code: error?.code,
+    message: error?.message,
+    isVectorError: isVectorError(error),
+  }));
+}`;
+
+    const result = Bun.spawnSync(['bun', '-e', script], { cwd: withoutGraphqlDir, timeout: SPAWN_TIMEOUT_MS });
+    expect(result.stderr.toString()).toBe('');
+    expect(result.exitCode).toBe(0);
+    expect(JSON.parse(result.stdout.toString().trim())).toEqual({
+      threw: true,
+      name: 'ConfigurationError',
+      code: 'CONFIG_ERROR',
+      message: EXPECTED_MISSING_PEER_MESSAGE,
+      isVectorError: true,
+    });
+  });
+
+  it('typechecks vector-framework/graphql under node16 (.mts + .cts) and bundler declaration emit when graphql is installed', async () => {
+    const tscScript = join(withGraphqlDir, 'node_modules', 'typescript', 'bin', 'tsc');
+
+    const node16Dir = join(withGraphqlDir, 'typings-node16');
+    await mkdir(node16Dir, { recursive: true });
+    await writeFile(
+      join(node16Dir, 'consumer.mts'),
+      `import { GRAPHQL_SUPPORT_VERSION, type GraphQLPeerModule, importGraphqlPeer, requireGraphqlPeer } from 'vector-framework/graphql';
+export const version: 1 = GRAPHQL_SUPPORT_VERSION;
+export const peer: GraphQLPeerModule = requireGraphqlPeer();
+export const load = (): Promise<GraphQLPeerModule> => importGraphqlPeer();
+`
+    );
+    await writeFile(
+      join(node16Dir, 'consumer.cts'),
+      `import { GRAPHQL_SUPPORT_VERSION, requireGraphqlPeer } from 'vector-framework/graphql';
+const version: 1 = GRAPHQL_SUPPORT_VERSION;
+const peer = requireGraphqlPeer();
+export { peer, version };
+`
+    );
+    await writeFile(
+      join(node16Dir, 'tsconfig.json'),
+      JSON.stringify(
+        {
+          compilerOptions: {
+            target: 'esnext',
+            module: 'node16',
+            moduleResolution: 'node16',
+            strict: true,
+            noEmit: true,
+            skipLibCheck: true,
+            types: ['bun'],
+          },
+          include: ['consumer.mts', 'consumer.cts'],
+        },
+        null,
+        2
+      )
+    );
+
+    const node16Result = Bun.spawnSync(['node', tscScript, '--noEmit', '--project', node16Dir], {
+      cwd: withGraphqlDir,
+      timeout: SPAWN_TIMEOUT_MS,
+    });
+    expect(
+      node16Result.exitCode,
+      `tsc (node16) failed:\n${node16Result.stdout.toString()}\n${node16Result.stderr.toString()}`
+    ).toBe(0);
+
+    const declDir = join(withGraphqlDir, 'typings-declaration');
+    await mkdir(declDir, { recursive: true });
+    await writeFile(
+      join(declDir, 'consumer.ts'),
+      `import { GRAPHQL_SUPPORT_VERSION, importGraphqlPeer, requireGraphqlPeer } from 'vector-framework/graphql';
+export const version = GRAPHQL_SUPPORT_VERSION;
+export const getPeer = () => requireGraphqlPeer();
+export const loadPeer = () => importGraphqlPeer();
+`
+    );
+    await writeFile(
+      join(declDir, 'tsconfig.json'),
+      JSON.stringify(
+        {
+          compilerOptions: {
+            target: 'esnext',
+            module: 'esnext',
+            moduleResolution: 'bundler',
+            strict: true,
+            declaration: true,
+            emitDeclarationOnly: true,
+            outDir: './types-out',
+            skipLibCheck: true,
+            types: ['bun'],
+          },
+          include: ['consumer.ts'],
+        },
+        null,
+        2
+      )
+    );
+
+    const declResult = Bun.spawnSync(['node', tscScript, '--project', declDir], {
+      cwd: withGraphqlDir,
+      timeout: SPAWN_TIMEOUT_MS,
+    });
+    const declOutput = `${declResult.stdout.toString()}\n${declResult.stderr.toString()}`;
+    expect(declResult.exitCode, `tsc (declaration) failed:\n${declOutput}`).toBe(0);
+    expect(declOutput).not.toContain('TS4023');
+  });
+});
