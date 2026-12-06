@@ -205,6 +205,65 @@ console.log(JSON.stringify({
     });
   });
 
+  it('exports working defineLoaders in both ESM and CJS from the packed tarball', () => {
+    const esmScript = `import { defineLoaders } from 'vector-framework/graphql';
+const batches = [];
+const defs = defineLoaders({
+  userById: async (keys) => {
+    batches.push([...keys]);
+    return keys.map((id) => (id === 'missing' ? null : { id }));
+  },
+});
+const req1 = defs.create();
+const req2 = defs.create();
+const p1 = req1.userById.load('u1');
+const p2 = req1.userById.load('u1');
+const many = await req1.userById.loadMany(['u1', 'u2', 'missing']);
+const req2Val = await req2.userById.load('u1');
+console.log(JSON.stringify({
+  samePromise: p1 === p2,
+  many,
+  req2Val,
+  batches,
+}));`;
+
+    const esmResult = Bun.spawnSync(['bun', '-e', esmScript], { cwd: withGraphqlDir, timeout: SPAWN_TIMEOUT_MS });
+    expect(esmResult.stderr.toString()).toBe('');
+    expect(esmResult.exitCode).toBe(0);
+    expect(JSON.parse(esmResult.stdout.toString().trim())).toEqual({
+      samePromise: true,
+      many: [{ id: 'u1' }, { id: 'u2' }, null],
+      req2Val: { id: 'u1' },
+      batches: [['u1', 'u2', 'missing'], ['u1']],
+    });
+
+    const cjsScript = `const { defineLoaders } = require('vector-framework/graphql');
+(async () => {
+  const batches = [];
+  const defs = defineLoaders({
+    itemById: async (keys) => {
+      batches.push([...keys]);
+      return keys.map((id) => id * 10);
+    },
+  });
+  const loaders = defs.create();
+  const [a, b, aAgain] = await Promise.all([
+    loaders.itemById.load(1),
+    loaders.itemById.load(2),
+    loaders.itemById.load(1),
+  ]);
+  console.log(JSON.stringify({ values: [a, b, aAgain], batches }));
+})();`;
+
+    const cjsResult = Bun.spawnSync(['bun', '-e', cjsScript], { cwd: withGraphqlDir, timeout: SPAWN_TIMEOUT_MS });
+    expect(cjsResult.stderr.toString()).toBe('');
+    expect(cjsResult.exitCode).toBe(0);
+    expect(JSON.parse(cjsResult.stdout.toString().trim())).toEqual({
+      values: [10, 20, 10],
+      batches: [[1, 2]],
+    });
+  });
+
   it('ESM import of vector-framework/graphql fails with ConfigurationError when graphql is not installed', () => {
     const script = `import { isVectorError } from 'vector-framework/errors';
 try {
@@ -277,18 +336,40 @@ try {
     await mkdir(node16Dir, { recursive: true });
     await writeFile(
       join(node16Dir, 'consumer.mts'),
-      `import { GRAPHQL_SUPPORT_VERSION, type GraphQLPeerModule, importGraphqlPeer, requireGraphqlPeer } from 'vector-framework/graphql';
+      `import {
+  defineLoaders,
+  GRAPHQL_SUPPORT_VERSION,
+  type GraphQLPeerModule,
+  importGraphqlPeer,
+  type Loader,
+  type LoaderDefinitions,
+  type LoaderDefinitionSet,
+  type Loaders,
+  requireGraphqlPeer,
+} from 'vector-framework/graphql';
 export const version: 1 = GRAPHQL_SUPPORT_VERSION;
 export const peer: GraphQLPeerModule = requireGraphqlPeer();
 export const load = (): Promise<GraphQLPeerModule> => importGraphqlPeer();
+export const userLoaders = defineLoaders({
+  userById: async (keys: readonly string[]) => keys.map((id) => ({ id })),
+  postById: async (keys: readonly number[]) => keys.map((id) => (id > 0 ? { id } : null)),
+});
+export type AppLoaders = Loaders<typeof userLoaders.defs>;
+export type UserLoader = Loader<string, { id: string }>;
+export type DefsConstraint = LoaderDefinitions;
+export type DefsSet = LoaderDefinitionSet<typeof userLoaders.defs>;
 `
     );
     await writeFile(
       join(node16Dir, 'consumer.cts'),
-      `import { GRAPHQL_SUPPORT_VERSION, requireGraphqlPeer } from 'vector-framework/graphql';
+      `import { defineLoaders, GRAPHQL_SUPPORT_VERSION, requireGraphqlPeer } from 'vector-framework/graphql';
 const version: 1 = GRAPHQL_SUPPORT_VERSION;
 const peer = requireGraphqlPeer();
-export { peer, version };
+const defs = defineLoaders({
+  byId: async (keys: readonly string[]) => keys.map((id) => ({ id })),
+});
+const loaders = defs.create();
+export { defs, loaders, peer, version };
 `
     );
     await writeFile(
@@ -324,10 +405,15 @@ export { peer, version };
     await mkdir(declDir, { recursive: true });
     await writeFile(
       join(declDir, 'consumer.ts'),
-      `import { GRAPHQL_SUPPORT_VERSION, importGraphqlPeer, requireGraphqlPeer } from 'vector-framework/graphql';
+      `import { defineLoaders, GRAPHQL_SUPPORT_VERSION, importGraphqlPeer, requireGraphqlPeer } from 'vector-framework/graphql';
 export const version = GRAPHQL_SUPPORT_VERSION;
 export const getPeer = () => requireGraphqlPeer();
 export const loadPeer = () => importGraphqlPeer();
+export const loaderDefs = defineLoaders({
+  users: async (keys: readonly string[]) => keys.map((id) => ({ id })),
+  posts: async (keys: readonly number[]) => keys.map((id) => (id > 0 ? { id } : null)),
+});
+export const createLoaders = () => loaderDefs.create();
 `
     );
     await writeFile(

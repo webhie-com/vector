@@ -25,6 +25,17 @@ import './ensure-peer';
 export const GRAPHQL_SUPPORT_VERSION = 1 as const;
 
 export {
+  type AnyLoaderBatchFn,
+  defineLoaders,
+  type Loader,
+  type LoaderBatchFn,
+  type LoaderDefinitionSet,
+  type LoaderDefinitions,
+  type LoaderKey,
+  type Loaders,
+  type LoaderValue,
+} from './loaders';
+export {
   type GraphQLPeerModule,
   importGraphqlPeer,
   isMissingGraphqlPeerError,
