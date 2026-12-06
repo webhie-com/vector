@@ -10,7 +10,28 @@
  * document from the internal `${docs.path}/openapi.json` endpoint advertised
  * via `data-spec-url` on the boot `<script>` tag.
  */
-import { buildCurl, escapeHtml, escapeHtmlAttribute, renderMarkdown, resolvePath } from './lib';
+import {
+  buildCurl,
+  buildHttpAuthHeaderValue,
+  buildRequiredBodyPrefill,
+  buildSchemaExtra,
+  escapeHtml,
+  escapeHtmlAttribute,
+  findOperationByHash,
+  getOperationHashId,
+  getSchemaTypeLabel,
+  groupOperationParameters,
+  type HeaderInputEntry,
+  hasMeaningfulRequestBodySchema,
+  highlightJson,
+  mergeDeclaredHeaderParameters,
+  renderMarkdown,
+  renderRequestBodySchemaHtml,
+  renderResponseSchemasHtml,
+  resolvePath,
+  resolveSchemaRef,
+  type SchemaObject,
+} from './lib';
 
 type Spec = Record<string, any>;
 
@@ -136,13 +157,17 @@ function boot(spec: Spec) {
     }
   }
 
-  function stateStorage(): Storage {
-    return rememberOnThisDevice ? localStorage : sessionStorage;
+  function stateStorage(): Storage | null {
+    try {
+      return rememberOnThisDevice ? localStorage : sessionStorage;
+    } catch {
+      return null;
+    }
   }
 
-  function loadSavedHeaders(): Array<{ key: string; value: string }> {
+  function loadSavedHeaders(): HeaderInputEntry[] {
     try {
-      const raw = stateStorage().getItem(HEADERS_STATE_KEY);
+      const raw = stateStorage()?.getItem(HEADERS_STATE_KEY);
       if (raw) {
         const parsed = JSON.parse(raw);
         if (Array.isArray(parsed) && parsed.length > 0) return parsed;
@@ -155,7 +180,13 @@ function boot(spec: Spec) {
 
   function saveHeaders() {
     try {
-      stateStorage().setItem(HEADERS_STATE_KEY, JSON.stringify(requestHeaders));
+      const persisted = requestHeaders
+        .filter((entry) => !entry.autoPopulated)
+        .map(({ key, value }) => ({ key, value }));
+      stateStorage()?.setItem(
+        HEADERS_STATE_KEY,
+        JSON.stringify(persisted.length > 0 ? persisted : [{ key: '', value: '' }])
+      );
     } catch {
       /* ignore */
     }
@@ -163,7 +194,7 @@ function boot(spec: Spec) {
 
   function loadAuthState(): Spec {
     try {
-      const raw = stateStorage().getItem(AUTH_STATE_KEY);
+      const raw = stateStorage()?.getItem(AUTH_STATE_KEY);
       if (raw) return JSON.parse(raw);
     } catch {
       /* ignore */
@@ -173,7 +204,7 @@ function boot(spec: Spec) {
 
   function saveAuthState() {
     try {
-      stateStorage().setItem(AUTH_STATE_KEY, JSON.stringify(authState));
+      stateStorage()?.setItem(AUTH_STATE_KEY, JSON.stringify(authState));
     } catch {
       /* ignore */
     }
@@ -181,7 +212,7 @@ function boot(spec: Spec) {
 
   function loadAuthSelectionState(): Spec {
     try {
-      const raw = stateStorage().getItem(AUTH_SELECTION_KEY);
+      const raw = stateStorage()?.getItem(AUTH_SELECTION_KEY);
       if (raw) {
         const parsed = JSON.parse(raw);
         if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
@@ -196,7 +227,7 @@ function boot(spec: Spec) {
 
   function saveAuthSelectionState() {
     try {
-      stateStorage().setItem(AUTH_SELECTION_KEY, JSON.stringify(authSelectionState));
+      stateStorage()?.setItem(AUTH_SELECTION_KEY, JSON.stringify(authSelectionState));
     } catch {
       /* ignore */
     }
@@ -215,15 +246,20 @@ function boot(spec: Spec) {
     // other store so credentials never linger in both places.
     const nextStorage = stateStorage();
     for (const key of LEGACY_STORAGE_KEYS) {
-      const raw = previousStorage.getItem(key);
+      let raw: string | null = null;
       try {
-        previousStorage.removeItem(key);
+        raw = previousStorage ? previousStorage.getItem(key) : null;
+      } catch {
+        /* ignore */
+      }
+      try {
+        previousStorage?.removeItem(key);
       } catch {
         /* ignore */
       }
       if (raw !== null) {
         try {
-          nextStorage.setItem(key, raw);
+          nextStorage?.setItem(key, raw);
         } catch {
           /* ignore */
         }
@@ -231,6 +267,7 @@ function boot(spec: Spec) {
     }
   }
 
+  const componentSchemas: Record<string, SchemaObject> = (spec.components && spec.components.schemas) || {};
   const authSchemes: Record<string, Spec> = (spec.components && spec.components.securitySchemes) || {};
   const authState: Spec = loadAuthState();
   const authSelectionState: Spec = loadAuthSelectionState();
@@ -270,41 +307,16 @@ function boot(spec: Spec) {
 
   function getOpHash(op: NonNullable<typeof selected>) {
     const tag = op.tag || 'default';
-    const id =
-      op.operation && op.operation.operationId
-        ? op.operation.operationId
-        : `${op.method.toLowerCase()}_${op.path.split('/').filter(Boolean).join('_').replace(/[{}]/g, '')}`;
+    const id = getOperationHashId(op);
     return `#/${encodeURIComponent(tag)}/${encodeURIComponent(id)}`;
   }
 
   function findOpByHash(hash: string) {
-    if (!hash || hash.length <= 1) return null;
-    const parts = hash.slice(1).split('/').filter(Boolean);
-    if (parts.length < 2) return null;
-    const hashTag = decodeURIComponent(parts[0] as string);
-    const hashId = decodeURIComponent(parts[1] as string);
-    return (
-      operations.find(function (op) {
-        if (op.tag !== hashTag) return false;
-        const id =
-          op.operation && op.operation.operationId
-            ? op.operation.operationId
-            : `${op.method.toLowerCase()}_${op.path.split('/').filter(Boolean).join('_').replace(/[{}]/g, '')}`;
-        return id === hashId;
-      }) || null
-    );
+    return findOperationByHash(operations, hash);
   }
 
   function getOperationParameterGroups(op: NonNullable<typeof selected>) {
-    const params =
-      op && op.operation && Array.isArray(op.operation.parameters) ? (op.operation.parameters as Spec[]) : [];
-
-    return {
-      all: params,
-      path: params.filter((p) => p.in === 'path'),
-      query: params.filter((p) => p.in === 'query'),
-      headers: params.filter((p) => p.in === 'header'),
-    };
+    return groupOperationParameters<Spec>(op && op.operation ? op.operation.parameters : undefined);
   }
 
   function getParameterValues(op: NonNullable<typeof selected>) {
@@ -352,77 +364,6 @@ function boot(spec: Spec) {
 
     const queryString = query.toString();
     return queryString ? `${resolvedPath}?${queryString}` : resolvedPath;
-  }
-
-  function schemaDefaultValue(schema: Spec | undefined | null): any {
-    if (!schema || typeof schema !== 'object') return null;
-    if (schema.default !== undefined) return schema.default;
-    if (schema.example !== undefined) return schema.example;
-    if (Array.isArray(schema.enum) && schema.enum.length > 0) return schema.enum[0];
-    if (Array.isArray(schema.oneOf) && schema.oneOf.length > 0) {
-      return schemaDefaultValue(schema.oneOf[0]);
-    }
-    if (Array.isArray(schema.anyOf) && schema.anyOf.length > 0) {
-      return schemaDefaultValue(schema.anyOf[0]);
-    }
-    if (Array.isArray(schema.allOf) && schema.allOf.length > 0) {
-      return schemaDefaultValue(schema.allOf[0]);
-    }
-
-    switch (schema.type) {
-      case 'string':
-        return '';
-      case 'number':
-      case 'integer':
-        return 0;
-      case 'boolean':
-        return false;
-      case 'array':
-        return [];
-      case 'object': {
-        const required = Array.isArray(schema.required) ? schema.required : [];
-        const properties = schema.properties && typeof schema.properties === 'object' ? schema.properties : {};
-        const obj: Record<string, unknown> = {};
-        for (const fieldName of required) {
-          obj[fieldName] = schemaDefaultValue(properties[fieldName]);
-        }
-        return obj;
-      }
-      default:
-        return null;
-    }
-  }
-
-  function buildRequiredBodyPrefill(schema: Spec | undefined | null): string {
-    if (!schema || typeof schema !== 'object') return '';
-    const prefillValue = schemaDefaultValue(schema);
-    if (
-      prefillValue &&
-      typeof prefillValue === 'object' &&
-      !Array.isArray(prefillValue) &&
-      Object.keys(prefillValue).length === 0
-    ) {
-      return '';
-    }
-    try {
-      return JSON.stringify(prefillValue, null, 2);
-    } catch {
-      return '';
-    }
-  }
-
-  function hasMeaningfulRequestBodySchema(schema: Spec | undefined | null): boolean {
-    if (!schema || typeof schema !== 'object') return false;
-    if (Array.isArray(schema.oneOf) && schema.oneOf.length > 0) return true;
-    if (Array.isArray(schema.anyOf) && schema.anyOf.length > 0) return true;
-    if (Array.isArray(schema.allOf) && schema.allOf.length > 0) return true;
-    if (schema.type && schema.type !== 'object') return true;
-    if (schema.additionalProperties !== undefined) return true;
-    if (Array.isArray(schema.required) && schema.required.length > 0) return true;
-    if (schema.properties && typeof schema.properties === 'object') {
-      return Object.keys(schema.properties).length > 0;
-    }
-    return false;
   }
 
   function renderSidebar() {
@@ -636,8 +577,8 @@ function boot(spec: Spec) {
     if (!params.length) return '';
     let rows = '';
     for (const p of params) {
-      const schema = resolveSchemaRef(p.schema || {});
-      const typeRaw = getSchemaTypeLabel(schema);
+      const schema = resolveSchemaRef(p.schema || {}, componentSchemas);
+      const typeRaw = getSchemaTypeLabel(schema, componentSchemas);
       const type = escapeHtml(typeRaw);
       const nameRaw = p.name || '';
       const name = escapeHtml(nameRaw);
@@ -653,7 +594,7 @@ function boot(spec: Spec) {
         typeof p.description === 'string' && p.description.trim()
           ? `<p class="text-xs opacity-60 mt-0.5 leading-snug">${renderMarkdown(p.description.trim(), window.location.href)}</p>`
           : '';
-      const extra = buildSchemaExtra(schema);
+      const extra = buildSchemaExtra(schema, componentSchemas);
       rows += `<div class="param-row py-2 border-b border-light-border/50 dark:border-dark-border/50">
         <div class="param-row-head">
           <div class="param-row-main">
@@ -673,248 +614,12 @@ function boot(spec: Spec) {
     return `<div><h3 class="text-sm font-semibold mb-3 flex items-center border-b border-light-border dark:border-dark-border pb-2">${escapeHtml(title)}</h3>${rows}</div>`;
   }
 
-  function getSchemaTypeLabel(schema: Spec | undefined | null): string {
-    const resolved = resolveSchemaRef(schema);
-    if (!resolved || typeof resolved !== 'object') return 'unknown';
-    if (Array.isArray(resolved.type)) return resolved.type.join(' | ');
-    if (resolved.type) return String(resolved.type);
-    if (resolved.properties) return 'object';
-    if (resolved.items) return 'array';
-    if (Array.isArray(resolved.oneOf)) return 'oneOf';
-    if (Array.isArray(resolved.anyOf)) return 'anyOf';
-    if (Array.isArray(resolved.allOf)) return 'allOf';
-    return 'unknown';
-  }
-
-  function buildSchemaExtra(schema: Spec | undefined | null) {
-    const resolved = resolveSchemaRef(schema);
-    if (!resolved || typeof resolved !== 'object') return '';
-    const chips: string[] = [];
-    if (resolved.format) chips.push(escapeHtml(String(resolved.format)));
-    if (Array.isArray(resolved.enum) && resolved.enum.length > 0) {
-      const shown = resolved.enum.slice(0, 5).map(function (v: unknown) {
-        return escapeHtml(JSON.stringify(v));
-      });
-      chips.push(`${shown.join(' | ')}${resolved.enum.length > 5 ? ' …' : ''}`);
-    }
-    if (resolved.minimum !== undefined) chips.push(`min: ${String(resolved.minimum)}`);
-    if (resolved.maximum !== undefined) chips.push(`max: ${String(resolved.maximum)}`);
-    if (typeof resolved.exclusiveMinimum === 'number') chips.push(`&gt;${String(resolved.exclusiveMinimum)}`);
-    if (typeof resolved.exclusiveMaximum === 'number') chips.push(`&lt;${String(resolved.exclusiveMaximum)}`);
-    if (resolved.minLength !== undefined) chips.push(`minLen: ${String(resolved.minLength)}`);
-    if (resolved.maxLength !== undefined) chips.push(`maxLen: ${String(resolved.maxLength)}`);
-    if (resolved.minItems !== undefined) chips.push(`minItems: ${String(resolved.minItems)}`);
-    if (resolved.maxItems !== undefined) chips.push(`maxItems: ${String(resolved.maxItems)}`);
-    if (resolved.uniqueItems) chips.push('unique');
-    if (resolved.pattern) chips.push(`/${escapeHtml(String(resolved.pattern))}/`);
-    if (!chips.length) return '';
-    return `<div class="flex flex-wrap gap-1 mt-1.5">${chips
-      .map(function (c) {
-        return `<span class="text-[10px] px-1.5 py-0.5 rounded bg-black/5 dark:bg-white/5 font-mono opacity-80">${c}</span>`;
-      })
-      .join('')}</div>`;
-  }
-
-  function resolveSchemaRef(schema: Spec | undefined | null, visitedRefs?: Set<string>): Spec {
-    if (!schema || typeof schema !== 'object') return (schema ?? {}) as Spec;
-    const ref = typeof schema.$ref === 'string' ? schema.$ref : '';
-    if (!ref || !ref.startsWith('#/components/schemas/')) {
-      return schema;
-    }
-
-    const seen = visitedRefs || new Set<string>();
-    if (seen.has(ref)) return schema;
-    seen.add(ref);
-
-    const parts = ref.split('/');
-    const schemaName = parts[parts.length - 1] as string;
-    const referenced = spec && spec.components && spec.components.schemas && spec.components.schemas[schemaName];
-    if (!referenced || typeof referenced !== 'object') return schema;
-
-    const merged = Object.assign({}, referenced, schema);
-    delete merged.$ref;
-    return resolveSchemaRef(merged, seen);
-  }
-
-  function buildSchemaChildren(schema: Spec | undefined | null) {
-    const resolved = resolveSchemaRef(schema);
-    if (!resolved || typeof resolved !== 'object') return [];
-
-    const children: Array<{ name: string; schema: Spec; required: boolean }> = [];
-
-    if (resolved.properties && typeof resolved.properties === 'object') {
-      const requiredSet = new Set<string>(Array.isArray(resolved.required) ? resolved.required : []);
-      for (const [name, childSchema] of Object.entries(resolved.properties)) {
-        const childDef = (childSchema || {}) as Spec;
-        const isArrayType = Array.isArray(childDef.type) ? childDef.type.includes('array') : childDef.type === 'array';
-        const isArrayLike = isArrayType || childDef.items !== undefined;
-        children.push({
-          name: isArrayLike ? `${name}[]` : name,
-          schema: childDef,
-          required: requiredSet.has(name),
-        });
-      }
-    }
-
-    if (resolved.items) {
-      children.push({
-        name: getArrayItemNodeName(resolved.items),
-        schema: resolved.items,
-        required: true,
-      });
-    }
-
-    return children;
-  }
-
-  function getArrayItemNodeName(itemSchema: Spec | undefined | null) {
-    if (!itemSchema || typeof itemSchema !== 'object') return 'item';
-    const title = typeof itemSchema.title === 'string' && itemSchema.title.trim() ? itemSchema.title.trim() : '';
-    if (title) return title;
-
-    const ref = typeof itemSchema.$ref === 'string' && itemSchema.$ref.trim() ? itemSchema.$ref.trim() : '';
-    if (ref) {
-      const parts = ref.split('/').filter(Boolean);
-      const last = parts[parts.length - 1];
-      if (last) return last;
-    }
-
-    const typeLabel = getSchemaTypeLabel(itemSchema);
-    if (typeLabel && typeLabel !== 'unknown') return typeLabel;
-    return 'type';
-  }
-
-  function renderSchemaFieldNode(
-    field: { name: string; schema: Spec; required: boolean },
-    depth: number,
-    parentPath: string
-  ): string {
-    const schema = resolveSchemaRef(field.schema || {});
-    const nameRaw = field.name || 'field';
-    const name = escapeHtml(nameRaw);
-    const requiredLabel = field.required ? 'required' : 'optional';
-    const typeRaw = getSchemaTypeLabel(schema);
-    const type = escapeHtml(typeRaw);
-    const tooltipName = escapeHtmlAttribute(nameRaw);
-    const tooltipType = escapeHtmlAttribute(typeRaw);
-    const fieldPath = parentPath ? `${parentPath}.${nameRaw}` : nameRaw;
-    const tooltipPath = escapeHtmlAttribute(fieldPath);
-    const tooltipDescription =
-      typeof schema.description === 'string' && schema.description.trim()
-        ? escapeHtmlAttribute(schema.description.trim())
-        : '';
-    const children = buildSchemaChildren(schema);
-    const padding = depth * 14;
-    const extra = buildSchemaExtra(schema);
-
-    if (!children.length) {
-      return `<div class="param-row py-2 border-b border-light-border/50 dark:border-dark-border/50" style="padding-left:${String(padding)}px">
-        <div class="param-row-head">
-          <div class="param-row-main">
-            <button type="button" class="param-tooltip-trigger param-name-trigger" data-param-tooltip-label="Field" data-param-tooltip-value="${tooltipName}" data-param-tooltip-related="${tooltipPath}" data-param-tooltip-description="${tooltipDescription}" aria-expanded="false">
-              <code class="text-sm font-mono param-name-text">${name}</code>
-            </button>
-            <span class="text-xs text-brand shrink-0">${requiredLabel}</span>
-          </div>
-          <button type="button" class="param-tooltip-trigger param-type-fade text-xs font-mono opacity-60" data-param-tooltip-label="Type" data-param-tooltip-value="${tooltipType}" data-param-tooltip-description="${tooltipDescription}" aria-expanded="false">
-            ${type}
-          </button>
-        </div>
-        ${extra}
-      </div>`;
-    }
-
-    let nested = '';
-    for (const child of children) {
-      nested += renderSchemaFieldNode(child, depth + 1, fieldPath);
-    }
-
-    return `<details open>
-      <summary class="list-none cursor-pointer py-2 border-b border-light-border/50 dark:border-dark-border/50" style="padding-left:${String(padding)}px">
-        <div class="param-row-head">
-          <div class="param-row-main">
-            <span class="text-xs opacity-70 shrink-0">▾</span>
-            <button type="button" class="param-tooltip-trigger param-name-trigger" data-param-tooltip-label="Field" data-param-tooltip-value="${tooltipName}" data-param-tooltip-related="${tooltipPath}" data-param-tooltip-description="${tooltipDescription}" aria-expanded="false">
-              <code class="text-sm font-mono param-name-text">${name}</code>
-            </button>
-            <span class="text-xs text-brand shrink-0">${requiredLabel}</span>
-          </div>
-          <button type="button" class="param-tooltip-trigger param-type-fade text-xs font-mono opacity-60" data-param-tooltip-label="Type" data-param-tooltip-value="${tooltipType}" data-param-tooltip-description="${tooltipDescription}" aria-expanded="false">
-            ${type}
-          </button>
-        </div>
-        ${extra}
-      </summary>
-      <div>${nested}</div>
-    </details>`;
-  }
-
   function renderRequestBodySchemaSection(schema: Spec | undefined | null) {
-    if (!schema || typeof schema !== 'object') return '';
-    const rootChildren = buildSchemaChildren(schema);
-    if (!rootChildren.length) return '';
-
-    let rows = '';
-    for (const child of rootChildren) {
-      rows += renderSchemaFieldNode(child, 0, '');
-    }
-
-    return `<div><h3 class="text-sm font-semibold mb-3 flex items-center border-b border-light-border dark:border-dark-border pb-2">Request Body</h3>${rows}</div>`;
+    return renderRequestBodySchemaHtml(schema, componentSchemas);
   }
 
   function renderResponseSchemasSection(responses: Spec | undefined | null) {
-    if (!responses || typeof responses !== 'object') return '';
-
-    const statusCodes = Object.keys(responses).sort((a, b) => {
-      const aNum = Number(a);
-      const bNum = Number(b);
-      if (Number.isInteger(aNum) && Number.isInteger(bNum)) return aNum - bNum;
-      if (Number.isInteger(aNum)) return -1;
-      if (Number.isInteger(bNum)) return 1;
-      return a.localeCompare(b);
-    });
-
-    let sections = '';
-    for (const statusCode of statusCodes) {
-      const responseDef = responses[statusCode];
-      if (!responseDef || typeof responseDef !== 'object') continue;
-
-      const responseDesc =
-        typeof responseDef.description === 'string' && responseDef.description.trim()
-          ? responseDef.description.trim()
-          : '';
-
-      const jsonSchema =
-        responseDef.content &&
-        responseDef.content['application/json'] &&
-        responseDef.content['application/json'].schema;
-
-      let rows = '';
-      if (jsonSchema && typeof jsonSchema === 'object') {
-        const rootChildren = buildSchemaChildren(jsonSchema);
-        for (const child of rootChildren) {
-          rows += renderSchemaFieldNode(child, 0, '');
-        }
-      }
-
-      if (!responseDesc && !rows) continue;
-
-      const descHtml = responseDesc
-        ? ` <span class="normal-case font-sans opacity-70 ml-1">— ${escapeHtml(responseDesc)}</span>`
-        : '';
-      const contentHtml = rows || '<p class="text-xs opacity-60 mt-1">No schema fields</p>';
-
-      sections += `<details class="mb-4">
-        <summary class="list-none cursor-pointer">
-          <h4 class="text-xs font-mono uppercase tracking-wider opacity-70 mb-2">Status ${escapeHtml(statusCode)}${descHtml}</h4>
-        </summary>
-        ${contentHtml}
-      </details>`;
-    }
-
-    if (!sections) return '';
-
-    return `<div><h3 class="text-sm font-semibold mb-3 flex items-center border-b border-light-border dark:border-dark-border pb-2">Response Schemas</h3>${sections}</div>`;
+    return renderResponseSchemasHtml(responses, componentSchemas);
   }
 
   function renderTryItParameterInputs(pathParams: Spec[], queryParams: Spec[]) {
@@ -996,6 +701,7 @@ function boot(spec: Spec) {
         'w-full text-xs px-2.5 py-2 rounded border border-light-border dark:border-dark-border bg-light-bg dark:bg-dark-bg focus:outline-none focus:border-brand dark:focus:border-brand transition-colors font-mono';
       keyInput.addEventListener('input', () => {
         entry.key = keyInput.value;
+        entry.autoPopulated = false;
         saveHeaders();
         updateRequestPreview();
       });
@@ -1008,6 +714,7 @@ function boot(spec: Spec) {
         'w-full text-xs px-2.5 py-2 rounded border border-light-border dark:border-dark-border bg-light-bg dark:bg-dark-bg focus:outline-none focus:border-brand dark:focus:border-brand transition-colors font-mono';
       valueInput.addEventListener('input', () => {
         entry.value = valueInput.value;
+        entry.autoPopulated = false;
         saveHeaders();
         updateRequestPreview();
       });
@@ -1088,24 +795,6 @@ function boot(spec: Spec) {
     } catch {
       return null;
     }
-  }
-
-  function highlightJson(jsonText: string) {
-    const escaped = escapeHtml(jsonText);
-    return escaped.replace(
-      /("(\\u[a-zA-Z0-9]{4}|\\[^u]|[^\\"])*"(\s*:)?|\btrue\b|\bfalse\b|\bnull\b|-?\d+(?:\.\d+)?(?:[eE][+\-]?\d+)?)/g,
-      (match) => {
-        let cls = 'json-number';
-        if (match.startsWith('"')) {
-          cls = match.endsWith(':') ? 'json-key' : 'json-string';
-        } else if (match === 'true' || match === 'false') {
-          cls = 'json-boolean';
-        } else if (match === 'null') {
-          cls = 'json-null';
-        }
-        return `<span class="${cls}">${match}</span>`;
-      }
-    );
   }
 
   function updateBodyJsonPresentation() {
@@ -1248,7 +937,7 @@ function boot(spec: Spec) {
     const requestBodySection = getElement('request-body-section');
     const bodyInput = getElement<HTMLTextAreaElement>('body-input');
     const expandBodyBtn = getElement<HTMLButtonElement>('expand-body-btn');
-    const supportsBody = hasMeaningfulRequestBodySchema(reqSchema);
+    const supportsBody = hasMeaningfulRequestBodySchema(reqSchema, componentSchemas);
 
     if (requestBodySection) {
       requestBodySection.classList.toggle('hidden', !supportsBody);
@@ -1258,7 +947,7 @@ function boot(spec: Spec) {
       if (typeof existingDraft === 'string') {
         bodyInput.value = existingDraft;
       } else {
-        const prefill = buildRequiredBodyPrefill(reqSchema);
+        const prefill = buildRequiredBodyPrefill(reqSchema, componentSchemas);
         bodyInput.value = prefill;
         setBodyDraft(selected, prefill);
       }
@@ -1293,12 +982,13 @@ function boot(spec: Spec) {
     const endpointPath = getElement('endpoint-path');
     if (endpointPath) endpointPath.textContent = selected.path;
 
-    const { query, path, headers } = getOperationParameterGroups(selected);
+    const { query, path, headers, cookies } = getOperationParameterGroups(selected);
 
     let html = '';
     html += renderParamSection('Path Parameters', path);
     html += renderParamSection('Query Parameters', query);
     html += renderParamSection('Header Parameters', headers);
+    html += renderParamSection('Cookie Parameters', cookies);
 
     html += renderRequestBodySchemaSection(reqSchema);
     html += renderResponseSchemasSection(op.responses);
@@ -1308,6 +998,8 @@ function boot(spec: Spec) {
       paramsColumn.innerHTML = html || '<div class="text-sm opacity-70">No parameters</div>';
       registerParamTooltipTargets(paramsColumn);
     }
+    const mergedHeaders = mergeDeclaredHeaderParameters(requestHeaders, headers, componentSchemas);
+    requestHeaders.splice(0, requestHeaders.length, ...mergedHeaders);
     renderAuthPanel();
     renderTryItParameterInputs(path, query);
     renderHeaderInputs();
@@ -1356,8 +1048,9 @@ function boot(spec: Spec) {
   if (sendBtn) {
     sendBtn.addEventListener('click', async () => {
       if (!selected) return;
-      const { path, query } = getOperationParameterGroups(selected);
-      const values = getParameterValues(selected);
+      const targetOp = selected;
+      const { path, query } = getOperationParameterGroups(targetOp);
+      const values = getParameterValues(targetOp);
       const missingPathParams = path.filter((param) => {
         if (param.required === false) return false;
         const value = values[param.name];
@@ -1373,19 +1066,19 @@ function boot(spec: Spec) {
         return;
       }
 
-      const requestPath = buildRequestPath(selected, path, query, values, getAuthQueryParams(selected));
+      const requestPath = buildRequestPath(targetOp, path, query, values, getAuthQueryParams(targetOp));
       formatBodyJsonInput();
       updateBodyJsonPresentation();
-      const op = selected.operation || {};
+      const op = targetOp.operation || {};
       const reqSchema =
         op.requestBody &&
         op.requestBody.content &&
         op.requestBody.content['application/json'] &&
         op.requestBody.content['application/json'].schema;
-      const supportsBody = hasMeaningfulRequestBodySchema(reqSchema);
+      const supportsBody = hasMeaningfulRequestBodySchema(reqSchema, componentSchemas);
       const bodyInput = getElement<HTMLTextAreaElement>('body-input');
       const body = supportsBody && bodyInput ? bodyInput.value.trim() : '';
-      const headers = getRequestHeadersObject(selected);
+      const headers = getRequestHeadersObject(targetOp);
       if (body && !hasHeaderName(headers, 'Content-Type')) {
         headers['Content-Type'] = 'application/json';
       }
@@ -1393,9 +1086,9 @@ function boot(spec: Spec) {
       setSubmitLoading(true);
       try {
         const requestStart = performance.now();
-        applyAuthCookies(selected);
+        applyAuthCookies(targetOp);
         const fetchOptions: RequestInit = {
-          method: selected.method,
+          method: targetOp.method,
           headers,
           credentials: 'same-origin',
         };
@@ -1408,13 +1101,17 @@ function boot(spec: Spec) {
         const contentType = response.headers.get('content-type') || 'unknown';
         const formattedResponse = formatResponseText(text);
         const headerText = `Status: ${String(response.status)} ${response.statusText}\nContent-Type: ${contentType}\nResponse Time: ${String(responseTimeMs)} ms\n\n`;
-        setResponseContent(headerText, formattedResponse.text, formattedResponse.isJson);
+        if (selected === targetOp) {
+          setResponseContent(headerText, formattedResponse.text, formattedResponse.isJson);
+        }
       } catch (error) {
-        setResponseContent('', `Request failed: ${String(error)}`, false);
+        if (selected === targetOp) {
+          setResponseContent('', `Request failed: ${String(error)}`, false);
+        }
       } finally {
         // Cookie-based auth uses page cookies: remove the temporary cookies
         // the moment the request completes (OAPI-12).
-        clearAuthCookies(selected);
+        clearAuthCookies(targetOp);
         setSubmitLoading(false);
       }
     });
@@ -1866,16 +1563,13 @@ function boot(spec: Spec) {
       const type = (scheme.type || '').toLowerCase();
       const httpScheme = (scheme.scheme || '').toLowerCase();
 
-      if (type === 'http' && httpScheme === 'basic') {
-        if (state.username && state.password) {
-          try {
-            headers['Authorization'] = `Basic ${btoa(`${String(state.username)}:${String(state.password)}`)}`;
-          } catch {
-            /* ignore */
-          }
+      if (type === 'http') {
+        try {
+          const authValue = buildHttpAuthHeaderValue(httpScheme, state);
+          if (authValue) headers['Authorization'] = authValue;
+        } catch {
+          /* ignore */
         }
-      } else if (type === 'http') {
-        if (state.token) headers['Authorization'] = `Bearer ${String(state.token)}`;
       } else if (type === 'apikey' && (scheme.in || '').toLowerCase() === 'header') {
         if (state.value && scheme.name) headers[scheme.name] = state.value;
       } else if (type === 'oauth2' || type === 'openidconnect') {
@@ -1963,11 +1657,13 @@ function boot(spec: Spec) {
       return schemeName;
     }
 
-    function makeInput(placeholder: string, value: string | undefined, onInput: (e: Event) => void, type?: string) {
+    function makeInput(placeholder: string, value: string | undefined, onInput: (e: Event) => void, type = 'text') {
       const inp = document.createElement('input');
-      inp.type = type || 'text';
+      inp.type = type;
       inp.value = value || '';
       inp.placeholder = placeholder;
+      inp.autocomplete = 'off';
+      inp.spellcheck = false;
       inp.className =
         'w-full text-xs px-2.5 py-2 rounded-md border border-light-border dark:border-dark-border bg-light-bg dark:bg-dark-bg focus:outline-none focus:border-brand dark:focus:border-brand transition-colors font-mono';
       inp.addEventListener('input', onInput);
@@ -2039,11 +1735,16 @@ function boot(spec: Spec) {
       defaultCard.appendChild(
         makeField(
           'Token',
-          makeInput('Enter token…', authState['__default__'].token, function (e) {
-            authState['__default__'].token = (e.target as HTMLInputElement).value;
-            saveAuthState();
-            updateRequestPreview();
-          })
+          makeInput(
+            'Enter token…',
+            authState['__default__'].token,
+            function (e) {
+              authState['__default__'].token = (e.target as HTMLInputElement).value;
+              saveAuthState();
+              updateRequestPreview();
+            },
+            'password'
+          )
         )
       );
       fields.appendChild(defaultCard);
@@ -2132,55 +1833,80 @@ function boot(spec: Spec) {
         card.appendChild(
           makeField(
             'API Key',
-            makeInput(`${paramName} (${location})`, state.value, function (e) {
-              authState[schemeName].value = persistAuthChange((e.target as HTMLInputElement).value);
-              saveAuthState();
-              updateRequestPreview();
-            })
+            makeInput(
+              `${paramName} (${location})`,
+              state.value,
+              function (e) {
+                authState[schemeName].value = persistAuthChange((e.target as HTMLInputElement).value);
+                saveAuthState();
+                updateRequestPreview();
+              },
+              'password'
+            )
           )
         );
       } else if (type === 'oauth2') {
         card.appendChild(
           makeField(
             'Access Token',
-            makeInput('OAuth2 access token…', state.token, function (e) {
-              authState[schemeName].token = persistAuthChange((e.target as HTMLInputElement).value);
-              saveAuthState();
-              updateRequestPreview();
-            })
+            makeInput(
+              'OAuth2 access token…',
+              state.token,
+              function (e) {
+                authState[schemeName].token = persistAuthChange((e.target as HTMLInputElement).value);
+                saveAuthState();
+                updateRequestPreview();
+              },
+              'password'
+            )
           )
         );
       } else if (type === 'openidconnect') {
         card.appendChild(
           makeField(
             'ID Token / Access Token',
-            makeInput('OpenID Connect token…', state.token, function (e) {
-              authState[schemeName].token = persistAuthChange((e.target as HTMLInputElement).value);
-              saveAuthState();
-              updateRequestPreview();
-            })
+            makeInput(
+              'OpenID Connect token…',
+              state.token,
+              function (e) {
+                authState[schemeName].token = persistAuthChange((e.target as HTMLInputElement).value);
+                saveAuthState();
+                updateRequestPreview();
+              },
+              'password'
+            )
           )
         );
       } else if (type === 'http' && httpScheme === 'digest') {
         card.appendChild(
           makeField(
             'Digest Credential',
-            makeInput('Digest token…', state.token, function (e) {
-              authState[schemeName].token = persistAuthChange((e.target as HTMLInputElement).value);
-              saveAuthState();
-              updateRequestPreview();
-            })
+            makeInput(
+              'Digest token…',
+              state.token,
+              function (e) {
+                authState[schemeName].token = persistAuthChange((e.target as HTMLInputElement).value);
+                saveAuthState();
+                updateRequestPreview();
+              },
+              'password'
+            )
           )
         );
       } else if (type === 'http' && httpScheme === 'bearer') {
         card.appendChild(
           makeField(
             'Bearer Token',
-            makeInput('Bearer token…', state.token, function (e) {
-              authState[schemeName].token = persistAuthChange((e.target as HTMLInputElement).value);
-              saveAuthState();
-              updateRequestPreview();
-            })
+            makeInput(
+              'Bearer token…',
+              state.token,
+              function (e) {
+                authState[schemeName].token = persistAuthChange((e.target as HTMLInputElement).value);
+                saveAuthState();
+                updateRequestPreview();
+              },
+              'password'
+            )
           )
         );
       } else if (type === 'mutualtls') {
@@ -2192,11 +1918,16 @@ function boot(spec: Spec) {
         card.appendChild(
           makeField(
             'Token',
-            makeInput('Token…', state.token, function (e) {
-              authState[schemeName].token = persistAuthChange((e.target as HTMLInputElement).value);
-              saveAuthState();
-              updateRequestPreview();
-            })
+            makeInput(
+              'Token…',
+              state.token,
+              function (e) {
+                authState[schemeName].token = persistAuthChange((e.target as HTMLInputElement).value);
+                saveAuthState();
+                updateRequestPreview();
+              },
+              'password'
+            )
           )
         );
       }
