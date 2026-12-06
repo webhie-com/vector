@@ -20,7 +20,7 @@ bun add vector-framework
 Requirements:
 
 - Bun `>=1.4.0`
-- `@types/bun` (`>= 1.2.3`) is an optional peer dependency for TypeScript typings (required when compiling consumers with `moduleResolution: node16`/`node16next`)
+- `@types/bun` (`>= 1.2.3`) is an optional peer dependency for TypeScript typings (required when compiling consumers with `moduleResolution: node16`/`nodenext`)
 
 ## Quick Start
 
@@ -35,7 +35,7 @@ const config: VectorConfigSchema = {
   // string: host/interface to bind
   hostname: "localhost",
   // boolean: enables dev-oriented defaults (OpenAPI JSON on by default)
-  development: process.env.NODE_ENV !== "production",
+  development: process.env.NODE_ENV === "development",
   // string: route discovery directory
   routesDir: "./routes",
   // number (seconds): keep-alive timeout for idle connections
@@ -112,7 +112,7 @@ Notes:
 ## Optional: Validation + OpenAPI
 
 ```bash
-bun add -d zod
+bun add zod
 ```
 
 Vector is not tied to Zod. It supports any validation library that implements the
@@ -124,9 +124,11 @@ Common compatible choices include:
 - Valibot
 - ArkType
 
-For OpenAPI schema conversion, your library also needs `StandardJSONSchemaV1`
-(`~standard.jsonSchema.input/output`). If those converters are missing, runtime
-validation still works, but schema conversion is skipped.
+For full OpenAPI schema conversion, your library should also implement
+`StandardJSONSchemaV1` (`~standard.jsonSchema.input/output`). When those
+converters are absent (or fail to convert a schema), runtime validation still
+works and OpenAPI generation falls back to best-effort schema introspection
+for supported validators (or omits the schema when it cannot be introspected).
 
 ```ts
 import { route } from "vector-framework";
@@ -180,8 +182,8 @@ Start here for deeper guides:
 - [examples/routes/health.ts](examples/routes/health.ts)
 - [examples/routes/events.ts](examples/routes/events.ts)
 - [examples/routes/commerce.ts](examples/routes/commerce.ts)
-- [tests/e2e/test-routes.ts](tests/e2e/test-routes.ts) (broader endpoint patterns)
-- [tests/e2e/test-zod-routes.ts](tests/e2e/test-zod-routes.ts) (Zod + I/O validation flows)
+- [tests/e2e/support/test-routes.ts](tests/e2e/support/test-routes.ts) (broader endpoint patterns)
+- [tests/e2e/support/test-zod-routes.ts](tests/e2e/support/test-zod-routes.ts) (Zod + I/O validation flows)
 
 ## Contributing
 

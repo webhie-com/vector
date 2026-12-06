@@ -5,7 +5,7 @@ Vector uses standards-based schema interfaces.
 ## Compatibility
 
 - `schema.input` and `schema.output` must implement `StandardSchemaV1`
-- OpenAPI conversion is attempted when schemas also expose `StandardJSONSchemaV1`
+- Full OpenAPI conversion uses `StandardJSONSchemaV1` when exposed, with best-effort fallback schema introspection when absent
 - No framework-specific adapters are required
 
 Vector checks for the standard interface at runtime:
@@ -13,12 +13,12 @@ Vector checks for the standard interface at runtime:
 - `schema['~standard'].version === 1`
 - `schema['~standard'].validate(...)`
 
-For OpenAPI conversion, it also needs:
+For full OpenAPI conversion, it also checks for:
 
 - `schema['~standard'].jsonSchema.input(...)`
 - `schema['~standard'].jsonSchema.output(...)`
 
-If JSON Schema converters are not present, validation still runs, but OpenAPI schema conversion is skipped.
+If JSON Schema converters are not present (or throw during conversion), runtime validation still runs normally and OpenAPI generation falls back to best-effort schema introspection for supported validator shapes (or omits the schema when it cannot be introspected).
 
 Libraries like Zod, Valibot, and ArkType are usable when the version you use exposes these standard interfaces.
 
@@ -54,7 +54,7 @@ Performance note:
 
 `schema.output` can be:
 
-- a status map, e.g. `{ 200: schemaA, 201: schemaB }`
+- a status map, e.g. `{ 200: schemaA, 201: schemaB, '4XX': errorSchema, default: fallbackSchema }` (numeric/string codes, `'1XX'`–`'5XX'` ranges, or `'default'`)
 - a shorthand schema (treated as default success output)
 
 ## Validation Error Shape

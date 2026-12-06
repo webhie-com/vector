@@ -47,7 +47,7 @@ export class MetricsCollector {
   }
 
   getMetrics(): Metrics {
-    const duration = (this.endTime || Date.now()) - this.startTime;
+    const duration = this.startTime > 0 ? Math.max(0, (this.endTime || Date.now()) - this.startTime) : 0;
     const totalRequests = this.statusCodes.length;
     const successfulRequests = this.statusCodes.filter((code) => code >= 200 && code < 400).length;
     const failedRequests = totalRequests - successfulRequests;
@@ -67,8 +67,8 @@ export class MetricsCollector {
         p95: this.calculatePercentile(sortedTimes, 95),
         p99: this.calculatePercentile(sortedTimes, 99),
       },
-      throughput: totalRequests / (duration / 1000),
-      errorRate: (failedRequests / totalRequests) * 100,
+      throughput: duration > 0 ? totalRequests / (duration / 1000) : 0,
+      errorRate: totalRequests > 0 ? (failedRequests / totalRequests) * 100 : 0,
       startTime: this.startTime,
       endTime: this.endTime,
       duration,
@@ -213,33 +213,39 @@ export class MemoryMonitor {
 
 // CPU monitoring
 export class CPUMonitor {
-  private startUsage: NodeJS.CpuUsage | null = null;
+  private lastUsage: NodeJS.CpuUsage | null = null;
   private samples: number[] = [];
 
   start(): void {
-    this.startUsage = process.cpuUsage();
+    this.lastUsage = process.cpuUsage();
     this.samples = [];
   }
 
   sample(): void {
-    if (!this.startUsage) return;
+    if (!this.lastUsage) return;
 
-    const usage = process.cpuUsage(this.startUsage);
-    const total = (usage.user + usage.system) / 1000; // Convert to ms
-    this.samples.push(total);
+    const current = process.cpuUsage();
+    const deltaUser = Math.max(0, current.user - this.lastUsage.user);
+    const deltaSystem = Math.max(0, current.system - this.lastUsage.system);
+    this.lastUsage = current;
+    const deltaMs = (deltaUser + deltaSystem) / 1000; // Convert to ms
+    this.samples.push(deltaMs);
   }
 
   getMetrics(): {
     totalCPUTime: number;
     averageCPUTime: number;
+    maxCPUTime: number;
     samples: number[];
   } {
     const totalCPUTime = this.samples.reduce((sum, val) => sum + val, 0);
     const averageCPUTime = this.samples.length > 0 ? totalCPUTime / this.samples.length : 0;
+    const maxCPUTime = this.samples.reduce((max, val) => (val > max ? val : max), 0);
 
     return {
       totalCPUTime,
       averageCPUTime,
+      maxCPUTime,
       samples: this.samples,
     };
   }

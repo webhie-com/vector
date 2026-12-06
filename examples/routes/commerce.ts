@@ -1,5 +1,10 @@
 import { z } from 'zod';
-import { APIError, createResponse, route } from '../../src/index';
+import { createResponse, route } from '../../src/index';
+
+const queryBoolean = z.preprocess(
+  (value) => (value === 'true' || value === '1' ? true : value === 'false' || value === '0' ? false : value),
+  z.boolean()
+);
 
 const checkoutValidationError = z.object({
   error: z.literal(true),
@@ -20,6 +25,7 @@ const checkoutValidationError = z.object({
 const checkoutOutput = z.object({
   checkoutId: z.string(),
   paymentIntentId: z.string(),
+  dryRun: z.boolean(),
   currency: z.literal('usd'),
   subtotalCents: z.number().int(),
   serviceFeeCents: z.number().int(),
@@ -39,7 +45,7 @@ const inventoryConflict = z.object({
 const checkoutSchema = {
   input: z.object({
     params: z.object({ tenantId: z.string().min(2) }),
-    query: z.object({ dryRun: z.coerce.boolean().default(false) }),
+    query: z.object({ dryRun: queryBoolean.default(false) }),
     body: z.object({
       eventId: z.string().min(3),
       promoCode: z.string().min(3).optional(),
@@ -65,12 +71,19 @@ export const createFestivalCheckoutSession = route(
   async (ctx) => {
     const body = ctx.validatedInput.body;
     const { tenantId } = ctx.validatedInput.params;
+    const { dryRun } = ctx.validatedInput.query;
 
     // Simulated inventory domain error: seat `SOLD-OUT` is always taken.
-    // Throwing `APIError.conflict` returns the documented 409 error shape,
-    // never a `{ error: true }` payload with status 200.
-    if (body.items.some((item) => item.seatId === 'SOLD-OUT')) {
-      throw APIError.conflict(`One or more seats are no longer available for tenant ${tenantId}`);
+    // Return a 409 JSON response matching the declared `inventoryConflict` schema.
+    const unavailableSeatIds = body.items.filter((item) => item.seatId === 'SOLD-OUT').map((item) => item.seatId);
+    if (unavailableSeatIds.length > 0) {
+      return createResponse(409, {
+        error: true as const,
+        statusCode: 409 as const,
+        message: `One or more seats are no longer available for tenant ${tenantId}`,
+        unavailableSeatIds,
+        retryable: true,
+      });
     }
 
     const subtotalCents = body.items.reduce((sum, item) => sum + item.quantity * item.unitPriceCents, 0);
@@ -78,10 +91,12 @@ export const createFestivalCheckoutSession = route(
     const totalCents = subtotalCents + serviceFeeCents;
 
     // `output` declares 201, so the success response is sent with that status.
+    // When `dryRun` is true, return a quote preview with deterministic dry-run IDs.
     return createResponse(201, {
-      checkoutId: `chk_${crypto.randomUUID().slice(0, 12)}`,
-      paymentIntentId: `pi_${crypto.randomUUID().slice(0, 12)}`,
-      currency: 'usd',
+      checkoutId: dryRun ? 'chk_dry_run' : `chk_${crypto.randomUUID().slice(0, 12)}`,
+      paymentIntentId: dryRun ? 'pi_dry_run' : `pi_${crypto.randomUUID().slice(0, 12)}`,
+      dryRun,
+      currency: 'usd' as const,
       subtotalCents,
       serviceFeeCents,
       totalCents,

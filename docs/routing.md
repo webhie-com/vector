@@ -34,8 +34,12 @@ interface RouteOptions {
   path: string;
   expose?: boolean;
   openapi?: boolean;
+  deprecated?: boolean;
   auth?: boolean | AuthKind;
-  cache?: number | { ttl: number; key?: string | ((ctx: VectorContext) => string); shared?: boolean };
+  cache?:
+    | number
+    | { ttl?: number; key?: string | ((ctx: VectorContext) => string); shared?: boolean }
+    | null;
   rawRequest?: boolean;
   validate?: boolean;
   rawResponse?: boolean;
@@ -45,14 +49,27 @@ interface RouteOptions {
   schema?: {
     input?: StandardSchemaV1;
     output?:
-      | Record<number | `${number}` | "default", StandardSchemaV1>
+      | Partial<
+          Record<
+            number | `${number}` | "1XX" | "2XX" | "3XX" | "4XX" | "5XX" | "default",
+            StandardSchemaV1
+          >
+        >
       | StandardSchemaV1;
+    tag?: string;
+    summary?: string;
+    description?: string;
+    operationId?: string;
   };
 }
 ```
 
 - `expose: false`: route is hidden from OpenAPI/docs and returns `403 Forbidden` at runtime
 - `openapi: false` (default `true`): route is omitted from `/openapi.json` and `/docs` but still served normally (see [OpenAPI and Docs UI](./openapi.md))
+- `deprecated: true`: marks the operation `deprecated: true` in the OpenAPI document and `/docs` UI (you can also use the `depRoute()` shorthand)
+- `cache: null`: explicitly disables caching for the route
+- `schema.tag`, `schema.summary`, `schema.description`, `schema.operationId`: OpenAPI operation metadata (`operationId` must be unique across generated routes; duplicates throw during OpenAPI generation)
+- `schema.output` map keys accept specific status codes (`200`, `"201"`), OpenAPI status ranges (`"1XX"`–`"5XX"`), or `"default"`
 
 ## Request Fields
 
@@ -69,8 +86,9 @@ Each handler receives a `VectorContext` object:
 - `ctx.content`: parsed request body (non-raw, non-GET/HEAD)
 - `ctx.validatedInput`: validator output (`schema.input`)
 - `ctx.authUser`: auth payload for `auth: true` routes
-- `ctx.metadata`: route metadata from options (always present; defaults to `{}`)
-- `ctx.<customField>`: your own per-request values set in middleware/hooks
+- `ctx.state`: request-scoped state bag (always present; initialized to a fresh `{}` per request; recommended place for `before`/`after` middleware to store per-request values, typed via `VectorTypes["state"]`)
+- `ctx.metadata`: static route metadata from route options (cloned per request; defaults to `{}`)
+- `ctx.<customField>`: legacy top-level properties (prefer `ctx.state` for per-request values)
 
 ## Raw Request and Raw Response
 
@@ -188,6 +206,7 @@ lowercased and `;` parameters are stripped before matching:
 
 - `cache: 60` caches handler output for 60 seconds.
 - `cache: { ttl: 60 }` is equivalent to `cache: 60`.
+- `cache: null` explicitly disables caching for the route.
 - Only `GET` and `HEAD` routes are cached by default. Other methods bypass the cache unless `cache.key` is a function (a one-time `[vector] cache ignored for ...` warning is logged at registration).
 
 ### What is (and is not) stored

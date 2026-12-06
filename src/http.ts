@@ -437,7 +437,7 @@ export function createResponse(
     }
     const contentType = explicitContentType ?? CONTENT_TYPES.JSON;
     const body = isJsonContentType(contentType) ? stringifyData(data) : data;
-    return new Response(body as any, {
+    return new Response(body as ConstructorParameters<typeof Response>[0], {
       status: statusCode,
       headers: { 'content-type': contentType },
     });
@@ -471,7 +471,7 @@ export function createResponse(
 
   const body = isJsonContentType(contentType) ? stringifyData(data) : data;
 
-  return new Response(body as any, {
+  return new Response(body as ConstructorParameters<typeof Response>[0], {
     status: statusCode,
     statusText: options.statusText,
     headers,

@@ -5,7 +5,7 @@ Vector apps are configured with `vector.config.ts` using `VectorConfigSchema`.
 ## Config Schema
 
 ```ts
-import type { VectorContext } from "vector-framework";
+import type { VectorContext, VectorTypes } from "vector-framework";
 
 interface VectorConfigSchema {
   // Server
@@ -73,7 +73,7 @@ interface VectorConfigSchema {
     | {
         enabled?: boolean;
         path?: string;
-        target?: "openapi-3.0" | "draft-2020-12" | "draft-07" | string;
+        target?: "openapi-3.0" | "draft-2020-12" | "draft-07";
         docs?:
           | boolean
           | {
@@ -87,6 +87,16 @@ interface VectorConfigSchema {
           description?: string;
         };
         auth?: {
+          // Scheme used for `auth: true` routes when neither the route nor
+          // `defaults.route.auth` specifies an AuthKind (default: "HttpBearer").
+          defaultKind?:
+            | "ApiKey"
+            | "HttpBasic"
+            | "HttpBearer"
+            | "HttpDigest"
+            | "OAuth2"
+            | "OpenIdConnect"
+            | "MutualTls";
           securitySchemeNames?: Partial<
             Record<
               | "ApiKey"
@@ -156,6 +166,9 @@ interface VectorConfigSchema {
   after?: Array<
     (response: Response, context: VectorContext) => Promise<Response> | Response
   >;
+
+  // Custom TypeScript types (`auth`, `state`, `metadata`, `cache`)
+  types?: VectorTypes;
 }
 ```
 
@@ -203,10 +216,10 @@ Example precedence:
 - Route handlers, `before`, `after`, and `auth` all receive `context` (not a mutable request object).
 - Use `context.request` for the native `Request`.
 - Use `context.params`, `context.query`, and `context.cookies` for baseline route/query/cookie access. Repeated query keys become arrays, cookies keep the last duplicate, and prototype-named keys (`__proto__`, `constructor`, `toString`) are plain own properties.
-- Use `context.content`, `context.validatedInput`, `context.authUser`, and `context.metadata` for framework values (`metadata` always exists and defaults to `{}`).
+- Use `context.content`, `context.validatedInput`, `context.authUser`, `context.state`, and `context.metadata` for framework values (`state` and `metadata` always exist and default to `{}`).
 - Body parsing by media type: `application/json` and `*/*+json` parse as JSON (empty body → `content: undefined`, malformed → `400 "Malformed JSON body"`), urlencoded repeats become arrays, `multipart/form-data` stays a `FormData`, `text/*` or missing content types become text, and any other type (e.g. `application/octet-stream`) is left **unread** (`content: undefined`; read `context.request` in the handler) so binary data is never corrupted.
 - `maxRequestBodySize` (default 10 MB) rejects oversized requests with `413` before any handler runs; per-route `bodyLimit` adds a tighter cap (`Content-Length` is checked up front, chunked bodies while reading).
-- Do not mutate `context.request`; store custom per-request values in `context.metadata` (for example, `context.metadata.startTime`).
+- Do not mutate `context.request`; store per-request middleware values in `context.state` (for example, `context.state.startTime`), and reserve `context.metadata` for static route metadata declared in route options.
 - For checkpoint compatibility, avoid adding custom top-level fields on `context`; checkpoint forwarding preserves `metadata`, `content`, `validatedInput`, and `authUser`.
 
 ## Hook Execution Semantics
@@ -442,7 +455,7 @@ const config: VectorConfigSchema = {
     // (context) => void | Response
     // Return a Response to short-circuit the request.
     async (context) => {
-      context.metadata.startTime = Date.now();
+      context.state.startTime = Date.now();
     },
   ],
   // Array of middleware run after handlers; receives handler response.
@@ -451,8 +464,8 @@ const config: VectorConfigSchema = {
     // Must return the Response to be sent to the client.
     async (response, context) => {
       const start =
-        typeof context.metadata.startTime === "number"
-          ? context.metadata.startTime
+        typeof context.state.startTime === "number"
+          ? context.state.startTime
           : Date.now();
       response.headers.set("x-response-time", `${Date.now() - start}ms`);
       return response;

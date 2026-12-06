@@ -39,6 +39,7 @@ async function runLoadTest() {
 
   let server: Server<any> | null = null;
   const client = createClient(CONFIG.baseUrl);
+  let allPassed = true;
 
   try {
     // Start test server
@@ -164,6 +165,9 @@ async function runLoadTest() {
 
       checks.forEach((check) => {
         Reporter.printTestResult(check.passed, `${check.name} (actual: ${check.actual})`);
+        if (!check.passed) {
+          allPassed = false;
+        }
       });
 
       // Cool down between scenarios
@@ -174,7 +178,12 @@ async function runLoadTest() {
     }
 
     console.log(`\n${'─'.repeat(60)}`);
-    console.log('Load testing completed successfully');
+    if (allPassed) {
+      console.log('Load testing completed successfully');
+    } else {
+      console.log('❌ Load testing FAILED - one or more performance checks did not pass');
+      process.exitCode = 1;
+    }
     console.log('─'.repeat(60));
   } catch (error) {
     console.error('❌ Load test failed:', error);

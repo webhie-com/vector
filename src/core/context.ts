@@ -27,10 +27,10 @@ function cloneMetadata<T>(value: T, seen?: WeakMap<object, unknown>): T {
 
   if (Array.isArray(value)) {
     const map = seen ?? new WeakMap<object, unknown>();
-    const copy = new Array<unknown>(value.length);
+    const copy: unknown[] = [];
     map.set(obj, copy);
     for (let i = 0; i < value.length; i += 1) {
-      copy[i] = cloneMetadata(value[i], map);
+      copy.push(cloneMetadata(value[i], map));
     }
     return copy as unknown as T;
   }

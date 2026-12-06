@@ -74,13 +74,15 @@ export class CheckpointProcessManager {
     }
 
     // Return already-running checkpoint
-    if (this.running.has(manifest.version)) {
-      return this.running.get(manifest.version)!;
+    const running = this.running.get(manifest.version);
+    if (running) {
+      return running;
     }
 
     // Return in-flight spawn to prevent duplicate processes for same version
-    if (this.pending.has(manifest.version)) {
-      return this.pending.get(manifest.version)!;
+    const pending = this.pending.get(manifest.version);
+    if (pending) {
+      return pending;
     }
 
     const promise = this.doSpawn(manifest, storageDir);

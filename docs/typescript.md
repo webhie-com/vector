@@ -1,6 +1,6 @@
 # TypeScript Types
 
-Vector supports typed auth/context/metadata via `VectorTypes`.
+Vector supports typed auth/state/metadata/cache via `VectorTypes`.
 
 ## Define App Types
 
@@ -88,23 +88,64 @@ const config: VectorConfigSchema<AppTypes> = {
 };
 ```
 
-If you want custom app fields to stay strongly typed (for example `authUser` shape), type the helper with your own `AppTypes`:
+If you want custom app fields to stay strongly typed (for example `authUser`, `state`, or `metadata` shapes), type the helper with `VectorContext<AppTypes>`:
 
 ```ts
 // @doc-skip: imports AppTypes from the user's own vector.config.ts (not in the published package)
-import type { VectorRequest } from "vector-framework";
+import type { VectorContext } from "vector-framework";
 import type { AppTypes } from "../vector.config";
 
-export function sendNewRelicEvent(request: VectorRequest<AppTypes>) {
-  // request.authUser is typed from your AppTypes.auth
+export function sendNewRelicEvent(context: VectorContext<AppTypes>) {
+  // context.authUser is typed from your AppTypes["auth"]
+  // context.state is typed from your AppTypes["state"]
+  // context.metadata is typed from your AppTypes["metadata"]
 }
 ```
 
 Why this matters:
 
-- `VectorRequest<AppTypes>` is not assignable to `VectorRequest<DefaultVectorTypes>`.
-- If you want your custom typed data, use `AppTypes` in your function signature.
+- `VectorContext<AppTypes>` and `VectorRequest<AppTypes>` are not assignable to `VectorContext<DefaultVectorTypes>` / `VectorRequest<DefaultVectorTypes>`.
+- `authUser`, `state`, and `metadata` live on `VectorContext` (not `VectorRequest`), so helpers needing those fields should accept `VectorContext<AppTypes>`.
 - Generic helpers (`<TTypes extends VectorTypes>`) work with both default and custom app types.
+
+## Request-Scoped State (`context.state`)
+
+Use `context.state` to pass per-request values from `before` middleware to route handlers and `after` middleware (initialized to a fresh `{}` on every request). Type it via `VectorTypes["state"]` (defaults to `Record<string, unknown>`):
+
+```ts
+import { route, type VectorConfigSchema, type VectorTypes } from "vector-framework";
+
+interface RequestState {
+  requestId?: string;
+  startedAt?: number;
+}
+
+interface StatefulAppTypes extends VectorTypes {
+  state: RequestState;
+}
+
+export const statefulConfig: VectorConfigSchema<StatefulAppTypes> = {
+  before: [
+    (context) => {
+      context.state.requestId = crypto.randomUUID();
+      context.state.startedAt = Date.now();
+    },
+  ],
+  after: [
+    (response, context) => {
+      if (context.state.requestId) {
+        response.headers.set("x-request-id", context.state.requestId);
+      }
+      return response;
+    },
+  ],
+};
+
+export const status = route<StatefulAppTypes>(
+  { method: "GET", path: "/status" },
+  (ctx) => ({ requestId: ctx.state.requestId }),
+);
+```
 
 ## Schema-Inferred Input Types
 

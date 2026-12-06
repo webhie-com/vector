@@ -224,9 +224,11 @@ async function runBenchmark() {
       // Progress reporting
       const progressTimer = setInterval(() => {
         const elapsed = Date.now() - startTime;
-        const progress = (elapsed / CONFIG.benchmarkDuration) * 100;
+        const progress = Math.max(0, Math.min(100, (elapsed / CONFIG.benchmarkDuration) * 100));
+        const filled = Math.max(0, Math.min(50, Math.floor(progress / 2)));
+        const empty = Math.max(0, 50 - filled);
 
-        const progressBar = '█'.repeat(Math.floor(progress / 2)) + '░'.repeat(50 - Math.floor(progress / 2));
+        const progressBar = '█'.repeat(filled) + '░'.repeat(empty);
         process.stdout.write(
           `\r[${progressBar}] ${progress.toFixed(1)}% | ` +
             `Requests: ${totalRequests} | ` +
@@ -321,10 +323,18 @@ async function runBenchmark() {
 
       const workerPromises = Array.from({ length: activeWorkerCount }, () => {
         const w = new Worker(new URL('./benchmark-worker.ts', import.meta.url).href);
-        return new Promise<WorkerResult>((resolve) => {
+        return new Promise<WorkerResult>((resolve, reject) => {
           w.onmessage = (msg: MessageEvent<WorkerResult>) => {
             resolve(msg.data);
             w.terminate();
+          };
+          w.onerror = (event: ErrorEvent) => {
+            w.terminate();
+            reject(event.error instanceof Error ? event.error : new Error(event.message || 'Benchmark worker crashed'));
+          };
+          w.onmessageerror = () => {
+            w.terminate();
+            reject(new Error('Benchmark worker message deserialization failed'));
           };
           w.postMessage({
             baseUrl: CONFIG.baseUrl,
@@ -428,9 +438,9 @@ async function runBenchmark() {
     console.log('\nResource Efficiency');
     results.forEach((result) => {
       const efficiency = result.metrics.throughput / (result.cpu.average || 1);
+      const memPerReq = result.metrics.throughput > 0 ? result.memory.average / result.metrics.throughput : 0;
       console.log(
-        `  ${result.rps} RPS: ${efficiency.toFixed(2)} req/ms CPU` +
-          ` (${Reporter.formatBytes(result.memory.average / result.metrics.throughput)}/req)`
+        `  ${result.rps} RPS: ${efficiency.toFixed(2)} req/ms CPU` + ` (${Reporter.formatBytes(memPerReq)}/req)`
       );
     });
 
@@ -440,7 +450,7 @@ async function runBenchmark() {
     // Check if performance scales linearly
     const scalingFactors = results.slice(1).map((r, i) => {
       const prev = results[i]!;
-      return r.metrics.throughput / prev.metrics.throughput;
+      return prev.metrics.throughput > 0 ? r.metrics.throughput / prev.metrics.throughput : 0;
     });
 
     const avgScaling = scalingFactors.reduce((sum, f) => sum + f, 0) / scalingFactors.length;

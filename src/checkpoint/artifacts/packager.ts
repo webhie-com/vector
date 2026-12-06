@@ -104,7 +104,12 @@ export class CheckpointPackager {
       throw new Error(`Cannot package checkpoint: no files found in "${versionDir}"`);
     }
 
-    const ArchiveCtor = (Bun as any).Archive;
+    type BunArchiveConstructor = new (
+      entries: Record<string, unknown>
+    ) => {
+      bytes: () => Promise<ArrayBuffer | Uint8Array>;
+    };
+    const ArchiveCtor = (Bun as unknown as { Archive?: BunArchiveConstructor }).Archive;
     if (typeof ArchiveCtor === 'function') {
       const archiveEntries = Object.fromEntries(
         files.map((filePath) => {

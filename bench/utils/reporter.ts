@@ -8,9 +8,8 @@ export class Reporter {
 
     console.log('\n Summary');
     console.log(`  Requests:   ${metrics.totalRequests} total`);
-    console.log(
-      `  Success:    ${metrics.successfulRequests} (${((metrics.successfulRequests / metrics.totalRequests) * 100).toFixed(1)}%)`
-    );
+    const successRate = metrics.totalRequests > 0 ? (metrics.successfulRequests / metrics.totalRequests) * 100 : 0;
+    console.log(`  Success:    ${metrics.successfulRequests} (${successRate.toFixed(1)}%)`);
     console.log(`  Failed:     ${metrics.failedRequests} (${metrics.errorRate.toFixed(1)}%)`);
     console.log(`  Duration:   ${(metrics.duration / 1000).toFixed(2)}s`);
 
@@ -127,10 +126,10 @@ export class Reporter {
   }
 
   static printProgress(current: number, total: number, label = 'Progress'): void {
-    const percentage = (current / total) * 100;
+    const percentage = total > 0 ? Math.max(0, Math.min(100, (current / total) * 100)) : 100;
     const barLength = 40;
-    const filled = Math.round((percentage / 100) * barLength);
-    const bar = '█'.repeat(filled) + '░'.repeat(barLength - filled);
+    const filled = Math.max(0, Math.min(barLength, Math.round((percentage / 100) * barLength)));
+    const bar = '█'.repeat(filled) + '░'.repeat(Math.max(0, barLength - filled));
 
     process.stdout.write(`\r${label}: [${bar}] ${percentage.toFixed(1)}% (${current}/${total})`);
 
