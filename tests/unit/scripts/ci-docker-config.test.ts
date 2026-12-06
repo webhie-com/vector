@@ -68,6 +68,8 @@ describe('CI, Dependabot, Docker, and tsconfig hygiene (VEC-83)', () => {
     expect(content).toContain("if: matrix.os == 'ubuntu-latest'");
     expect(content).toContain("if: matrix.os != 'ubuntu-latest'");
     expect(content).toContain('docker run --rm vector:test');
+    expect(content).toContain('uses: codecov/codecov-action@303a32d7a59b442fa8d48b6a1cc6825c09c847a5');
+    expect(content).not.toContain('codecov/codecov-action@4650159d642e33fdc30954ca22638caf0df6cac8');
   });
 
   test('dependabot.yml uses the bun package ecosystem', () => {

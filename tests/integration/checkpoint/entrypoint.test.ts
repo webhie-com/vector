@@ -1,6 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, spyOn } from 'bun:test';
-import { existsSync, promises as fs } from 'node:fs';
+import { existsSync, promises as fs, realpathSync } from 'node:fs';
 import { join, relative, sep } from 'node:path';
+import { CheckpointBundler } from '../../../src/checkpoint/bundler';
 import { CheckpointEntrypointGenerator } from '../../../src/checkpoint/entrypoint-generator';
 import { cleanupDir } from '../../helpers/checkpoint';
 import { withTempDir } from '../../helpers/tmp';
@@ -9,7 +10,7 @@ const TEST_OUTPUT_DIR = await withTempDir('vec-test-entrypoint-');
 const TEST_ROUTES_DIR = join(process.cwd(), 'tests/fixtures/routes');
 
 function toImportSpecifier(fromDir: string, toFile: string): string {
-  const normalized = relative(fromDir, toFile).split(sep).join('/');
+  const normalized = relative(realpathSync(fromDir), realpathSync(toFile)).split(sep).join('/');
   if (normalized.startsWith('.') || normalized.startsWith('/')) {
     return normalized;
   }
@@ -391,5 +392,35 @@ describe('CheckpointEntrypointGenerator', () => {
     });
 
     expect(generator.getDiscoveredRoutes()).toEqual([{ method: 'POST', path: '/declared' }]);
+  });
+
+  it('canonicalizes symlinked outputDir prefixes so Bun.build resolves relative route imports (VEC-86)', async () => {
+    // Mirrors macOS `/var` -> `/private/var`: the symlinked outputDir is 1 segment shallower
+    // than its realpath, which broke `relative(outputDir, file)` when Bun.build resolved the realpath.
+    const realOut = join(TEST_OUTPUT_DIR, 'private', 'var', 'staging');
+    const symParent = join(TEST_OUTPUT_DIR, 'var');
+    const routesDir = join(TEST_OUTPUT_DIR, 'routes');
+    await fs.mkdir(realOut, { recursive: true });
+    await fs.mkdir(routesDir, { recursive: true });
+    await fs.symlink(join(TEST_OUTPUT_DIR, 'private', 'var'), symParent);
+    await fs.writeFile(
+      join(routesDir, 'ping.ts'),
+      `export const ping = { entry: true, options: { method: 'GET', path: '/ping' }, handler: () => ({ ok: true }) };\n`,
+      'utf-8'
+    );
+
+    const symOut = join(symParent, 'staging');
+    const generator = new CheckpointEntrypointGenerator();
+    const entrypointPath = await generator.generate({
+      version: '1.0.0',
+      outputDir: symOut,
+      routesDir,
+      socketPath: '/tmp/test-checkpoint.sock',
+    });
+
+    const bundler = new CheckpointBundler();
+    const result = await bundler.bundle({ entrypointPath, outputDir: symOut });
+    expect(existsSync(result.outputPath)).toBe(true);
+    expect(generator.getDiscoveredRoutes()).toEqual([{ method: 'GET', path: '/ping' }]);
   });
 });
