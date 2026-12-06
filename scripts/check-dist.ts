@@ -22,6 +22,10 @@ export const REQUIRED_DIST_FILES: readonly string[] = [
   'cache/redis.cjs',
   'cache/redis.d.ts',
   'cache/redis.d.cts',
+  'graphql/index.mjs',
+  'graphql/index.cjs',
+  'graphql/index.d.ts',
+  'graphql/index.d.cts',
   'cli.js',
   'checkpoint-child-runtime.js',
   'openapi/ui/docs.html',
@@ -49,6 +53,8 @@ export const ALLOWED_DECLARATION_FILES: ReadonlySet<string> = new Set([
   'types/index.d.cts',
   'cache/redis.d.ts',
   'cache/redis.d.cts',
+  'graphql/index.d.ts',
+  'graphql/index.d.cts',
 ]);
 
 export const FORBIDDEN_INTERNAL_DIRS: readonly string[] = [

@@ -10,6 +10,7 @@ const entries: ReadonlyArray<readonly [string, string]> = [
   ['src/errors/index.ts', 'dist/errors/index.d.ts'],
   ['src/types/index.ts', 'dist/types/index.d.ts'],
   ['src/cache/redis.ts', 'dist/cache/redis.d.ts'],
+  ['src/graphql/index.ts', 'dist/graphql/index.d.ts'],
 ];
 
 const results = await Promise.allSettled(
@@ -24,6 +25,7 @@ const results = await Promise.allSettled(
         dtsTsConfig,
         '--external-imports',
         'bun',
+        'graphql',
         '--no-check',
         '--out-file',
         outFile,

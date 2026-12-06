@@ -185,6 +185,8 @@ if (process.env.NEVER_RUN === '1') {
       'dist/types/index.d.cts',
       'dist/cache/redis.d.ts',
       'dist/cache/redis.d.cts',
+      'dist/graphql/index.d.ts',
+      'dist/graphql/index.d.cts',
     ]);
     const violations: string[] = [];
     for (const entry of tarballEntries) {

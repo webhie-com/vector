@@ -20,6 +20,8 @@
     "dts-bundle-generator": "^10.0.0",
     "expect-type": "^1.4.0",
     "fast-check": "^4.11.0",
+    "graphql": "17.1.0",
+    "graphql-http": "1.23.1",
     "oxlint": "1.15.0",
     "publint": "^0.3.25",
     "tailwindcss": "^4.1.0",
@@ -83,13 +85,28 @@
       },
       "default": "./dist/cache/redis.js"
     },
+    "./graphql": {
+      "import": {
+        "types": "./dist/graphql/index.d.ts",
+        "default": "./dist/graphql/index.mjs"
+      },
+      "require": {
+        "types": "./dist/graphql/index.d.cts",
+        "default": "./dist/graphql/index.cjs"
+      },
+      "default": "./dist/graphql/index.mjs"
+    },
     "./package.json": "./package.json"
   },
   "peerDependencies": {
-    "@types/bun": ">=1.4.0"
+    "@types/bun": ">=1.4.0",
+    "graphql": "^16.9.0 || ^17.0.0"
   },
   "peerDependenciesMeta": {
     "@types/bun": {
+      "optional": true
+    },
+    "graphql": {
       "optional": true
     }
   },

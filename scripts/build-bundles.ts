@@ -4,6 +4,7 @@ import { basename, dirname } from 'node:path';
 interface BundleTarget {
   entrypoint: string;
   outfile: string;
+  external?: string[];
 }
 
 const targets: readonly BundleTarget[] = [
@@ -12,10 +13,11 @@ const targets: readonly BundleTarget[] = [
   { entrypoint: 'src/errors/index.ts', outfile: 'dist/errors/index.js' },
   { entrypoint: 'src/types/index.ts', outfile: 'dist/types/index.js' },
   { entrypoint: 'src/cache/redis.ts', outfile: 'dist/cache/redis.js' },
+  { entrypoint: 'src/graphql/index.ts', outfile: 'dist/graphql/index.mjs', external: ['graphql'] },
 ];
 
 await Promise.all(
-  targets.map(async ({ entrypoint, outfile }) => {
+  targets.map(async ({ entrypoint, outfile, external }) => {
     const outdir = dirname(outfile);
     mkdirSync(outdir, { recursive: true });
 
@@ -26,6 +28,7 @@ await Promise.all(
       minify: true,
       outdir,
       naming: basename(outfile),
+      ...(external ? { external } : {}),
     });
 
     if (!result.success) {

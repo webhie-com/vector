@@ -7,6 +7,7 @@ const shims: ReadonlyArray<readonly [string, string]> = [
   ['dist/errors/index.cjs', "module.exports = require('./index.js');\n"],
   ['dist/types/index.cjs', "module.exports = require('./index.js');\n"],
   ['dist/cache/redis.cjs', "module.exports = require('./redis.js');\n"],
+  ['dist/graphql/index.cjs', "module.exports = require('./index.mjs');\n"],
 ];
 
 for (const [target, contents] of shims) {
