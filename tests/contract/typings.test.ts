@@ -52,10 +52,121 @@ const vectorError: VectorError = new VectorError('boom', 'CONTRACT_BOOM', 500);
 export { apiError, definition, startVector, vectorError };
 `;
 
-async function runTsc(projectDir: string): Promise<{ exitCode: number; output: string }> {
+const DECLARATION_CONSUMER_TS = `
+import {
+  APIError,
+  type ApiOptions,
+  type CheckpointConfig,
+  type CreateResponseOptions,
+  createResponse,
+  depRoute,
+  type ExtendedApiOptions,
+  type RedisCacheHandler,
+  type ResponseCookie,
+  type ResponseCookiePriority,
+  type ResponseCookieSameSite,
+  type ResponseHeadersInit,
+  route,
+  startVector,
+  UncacheableResult,
+  type VectorConfig,
+  type VectorConfigSchema,
+  type VectorContext,
+  type VectorTypes,
+} from 'vector-framework';
+import { createRedisCache } from 'vector-framework/cache/redis';
+import { isVectorError, mapErrorToResponse, VectorError } from 'vector-framework/errors';
+import type { CheckpointConfig as SubpathCheckpointConfig } from 'vector-framework/types';
+
+export interface AppTypes extends VectorTypes {
+  auth: { id: string; role: 'admin' | 'member' };
+  metadata: { traceId: string };
+}
+
+export const defaultRoute = route(
+  {
+    method: 'GET',
+    path: '/items',
+    metadata: { scope: 'public' },
+    cache: { ttl: 30, key: (ctx) => ctx.params.id ?? 'all' },
+  },
+  (ctx) => createResponse(200, { id: ctx.params.id, state: ctx.state })
+);
+
+export const typedRoute = route<AppTypes>(
+  {
+    method: 'GET',
+    path: '/me',
+    metadata: { traceId: 'trace-1' },
+    cache: { ttl: 60, key: (ctx) => \`\${ctx.authUser?.role ?? 'anon'}:\${ctx.metadata.traceId}\` },
+  },
+  (ctx) => ({ user: ctx.authUser, metadata: ctx.metadata, state: ctx.state })
+);
+
+export const deprecatedRoute = depRoute<AppTypes>(
+  { method: 'DELETE', path: '/me/legacy', metadata: { traceId: 'legacy' } },
+  () => APIError.gone('removed')
+);
+
+export const apiOptions: ApiOptions<AppTypes> = {
+  metadata: { traceId: 'opt' },
+  cache: { ttl: 15, key: (ctx) => ctx.authUser?.id ?? 'anon' },
+};
+
+export const extendedApiOptions: ExtendedApiOptions<AppTypes> = {
+  method: 'POST',
+  path: '/orders',
+  ...apiOptions,
+};
+
+export const cookieSameSite: ResponseCookieSameSite = 'Strict';
+export const cookiePriority: ResponseCookiePriority = 'High';
+export const responseHeaders: ResponseHeadersInit = { 'x-request-id': 'req-1' };
+export const cookie: ResponseCookie = {
+  name: 'sid',
+  value: 'abc',
+  sameSite: cookieSameSite,
+  priority: cookiePriority,
+};
+
+export const makeResponse = (options?: CreateResponseOptions) =>
+  createResponse(200, { ok: true }, { headers: responseHeaders, cookies: [cookie], ...options });
+
+export const checkpointConfig: CheckpointConfig = {
+  enabled: true,
+  storageDir: './.vector/checkpoints',
+  forwardTimeoutMs: 5000,
+};
+
+export const subpathCheckpointConfig: SubpathCheckpointConfig = checkpointConfig;
+export const vectorConfig: VectorConfig<AppTypes> = { checkpoint: checkpointConfig };
+export const vectorConfigSchema: VectorConfigSchema<AppTypes> = { checkpoint: checkpointConfig };
+
+export const startApp = () => startVector<AppTypes>({ config: vectorConfig });
+export const getRouteOptions = () => typedRoute.options;
+export const getCheckpointConfig = () => vectorConfig.checkpoint;
+export const getCookieSameSite = () => cookie.sameSite;
+export const getCookiePriority = () => cookie.priority;
+export const getResponseHeaders = (opts: CreateResponseOptions) => opts.headers;
+export const redisCache = createRedisCache({ keyPrefix: 'decl:' });
+export const typedRedisCache: RedisCacheHandler = redisCache;
+export const uncacheable = new UncacheableResult(createResponse(200, 'ok'));
+export const vectorError = new VectorError('boom', 'DECL_BOOM', 500);
+export const mapErr = (error: unknown) => mapErrorToResponse(error);
+export const checkErr = (error: unknown) => isVectorError(error);
+
+export function inspectContext<T extends VectorTypes>(ctx: VectorContext<T>) {
+  return { auth: ctx.authUser, metadata: ctx.metadata, state: ctx.state };
+}
+`;
+
+async function runTsc(
+  projectDir: string,
+  extraArgs: string[] = ['--noEmit']
+): Promise<{ exitCode: number; output: string }> {
   const consumer = await peekConsumer();
   const tscScript = join(consumer.root, 'node_modules', 'typescript', 'bin', 'tsc');
-  const result = Bun.spawnSync(['node', tscScript, '--noEmit', '--project', projectDir], {
+  const result = Bun.spawnSync(['node', tscScript, ...extraArgs, '--project', projectDir], {
     cwd: consumer.root,
     timeout: 60_000,
   });
@@ -132,5 +243,51 @@ describe('packed package typings', () => {
       throw new Error(`tsc (node16) exited ${exitCode}:\n${output}`);
     }
     expect(exitCode).toBe(0);
+  }, 60_000);
+
+  it('emits consumer .d.ts cleanly under declaration: true with zero TS4023 errors', async () => {
+    const consumer = await peekConsumer();
+    const projectDir = join(consumer.root, 'typings-declaration');
+    const outDir = join(projectDir, 'types-out');
+    await mkdir(projectDir, { recursive: true });
+    await writeFile(join(projectDir, 'consumer.ts'), DECLARATION_CONSUMER_TS);
+    await writeFile(
+      join(projectDir, 'tsconfig.json'),
+      JSON.stringify(
+        {
+          compilerOptions: {
+            target: 'esnext',
+            module: 'esnext',
+            moduleResolution: 'bundler',
+            strict: true,
+            declaration: true,
+            emitDeclarationOnly: true,
+            outDir: './types-out',
+            skipLibCheck: true,
+            types: ['bun'],
+          },
+          include: ['consumer.ts'],
+        },
+        null,
+        2
+      )
+    );
+
+    const { exitCode, output } = await runTsc(projectDir, []);
+    if (exitCode !== 0) {
+      throw new Error(`tsc (declaration) exited ${exitCode}:\n${output}`);
+    }
+    expect(exitCode).toBe(0);
+    expect(output).not.toContain('TS4023');
+
+    const emittedDts = await Bun.file(join(outDir, 'consumer.d.ts')).text();
+    expect(emittedDts).toContain('export declare const defaultRoute');
+    expect(emittedDts).toContain('export declare const typedRoute');
+    expect(emittedDts).toContain('export declare const getRouteOptions');
+    expect(emittedDts).toContain('export declare const getCheckpointConfig');
+    expect(emittedDts).toContain(
+      'export declare const redisCache: import("vector-framework/cache/redis").RedisCacheHandler'
+    );
+    expect(emittedDts).toContain('export declare const typedRedisCache: RedisCacheHandler');
   }, 60_000);
 });

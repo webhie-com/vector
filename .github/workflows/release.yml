@@ -49,10 +49,18 @@ jobs:
         run: bun install --frozen-lockfile
 
       - name: Check version matches package.json
+        env:
+          INPUT_VERSION: ${{ github.event.inputs.version }}
+        shell: bash
         run: |
+          set -euo pipefail
+          if [[ ! "$INPUT_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::Invalid semver input version '$INPUT_VERSION'."
+            exit 1
+          fi
           CURRENT=$(node -p "require('./package.json').version")
-          if [ "$CURRENT" != "${{ github.event.inputs.version }}" ]; then
-            echo "::error::Input version '${{ github.event.inputs.version }}' does not match package.json version '$CURRENT'."
+          if [ "$CURRENT" != "$INPUT_VERSION" ]; then
+            echo "::error::Input version '$INPUT_VERSION' does not match package.json version '$CURRENT'."
             exit 1
           fi
 
@@ -140,14 +148,22 @@ jobs:
           # in all workflows keep persist-credentials: false.
 
       - name: Create and push tag
+        env:
+          INPUT_VERSION: ${{ github.event.inputs.version }}
+        shell: bash
         run: |
-          if git rev-parse "v${{ github.event.inputs.version }}" >/dev/null 2>&1; then
-            echo "Tag v${{ github.event.inputs.version }} already exists, skipping tag creation"
+          set -euo pipefail
+          if [[ ! "$INPUT_VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]; then
+            echo "::error::Invalid semver input version '$INPUT_VERSION'."
+            exit 1
+          fi
+          if git rev-parse "v$INPUT_VERSION" >/dev/null 2>&1; then
+            echo "Tag v$INPUT_VERSION already exists, skipping tag creation"
           else
             git config user.name "github-actions[bot]"
             git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-            git tag -a "v${{ github.event.inputs.version }}" -m "Release v${{ github.event.inputs.version }}"
-            git push origin "v${{ github.event.inputs.version }}"
+            git tag -a "v$INPUT_VERSION" -m "Release v$INPUT_VERSION"
+            git push origin "v$INPUT_VERSION"
           fi
 
       - name: Create GitHub Release

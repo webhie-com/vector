@@ -60,7 +60,7 @@ describe('VEC-16 single URL parse on the JS routing path', () => {
       { method: 'GET', path: '/users/:id', expose: true, cache: 60 },
       async (context) => new Response(String(context.params.id))
     );
-    const server = new VectorServer(router, { port: 0, openapi: false });
+    const server = new VectorServer(router, { hostname: '127.0.0.1', port: 0, openapi: false });
     const started = await server.start();
     const port = started.port;
 

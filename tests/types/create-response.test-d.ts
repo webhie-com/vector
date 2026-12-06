@@ -1,5 +1,14 @@
 import { expectTypeOf } from 'expect-type';
-import { APIError, type CreateResponseOptions, createResponse, type ResponseCookieInput } from '../../src/http';
+import {
+  APIError,
+  type CreateResponseOptions,
+  createResponse,
+  type ResponseCookie,
+  type ResponseCookieInput,
+  type ResponseCookiePriority,
+  type ResponseCookieSameSite,
+  type ResponseHeadersInit,
+} from '../../src/index';
 
 // createResponse(): data optional, string content-type overload
 {
@@ -10,15 +19,20 @@ import { APIError, type CreateResponseOptions, createResponse, type ResponseCook
 
 // createResponse(): options overload (contentType/headers/cookies/statusText)
 {
+  const sameSite: ResponseCookieSameSite = 'Strict';
+  const priority: ResponseCookiePriority = 'High';
+  const headers: ResponseHeadersInit = { 'x-request-id': '1' };
+  const cookie: ResponseCookie = { name: 'session', value: 'abc', sameSite, priority };
   const options: CreateResponseOptions = {
     contentType: 'application/json',
-    headers: { 'x-request-id': '1' },
-    cookies: ['session=abc'],
+    headers,
+    cookies: ['raw=1', cookie],
     statusText: 'Created',
   };
 
   expectTypeOf(createResponse(201, { id: 1 }, options)).toEqualTypeOf<Response>();
   expectTypeOf(options.cookies).toEqualTypeOf<ResponseCookieInput[] | undefined>();
+  expectTypeOf(options.headers).toEqualTypeOf<ResponseHeadersInit | undefined>();
 }
 
 // APIError helpers return Response for every status family

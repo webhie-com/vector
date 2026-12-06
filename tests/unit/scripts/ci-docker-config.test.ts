@@ -1,0 +1,100 @@
+import { describe, expect, test } from 'bun:test';
+import { readFileSync } from 'node:fs';
+import { join, resolve } from 'node:path';
+
+const REPO_ROOT = resolve(import.meta.dir, '../../..');
+
+function readRepoFile(relPath: string): string {
+  return readFileSync(join(REPO_ROOT, relPath), 'utf8');
+}
+
+describe('CI, Dependabot, Docker, and tsconfig hygiene (VEC-83)', () => {
+  test('release.yml never interpolates github.event.inputs.version inside run blocks and validates semver', () => {
+    const content = readRepoFile('.github/workflows/release.yml');
+    const lines = content.split('\n');
+
+    // Inspect every `run:` block to ensure untrusted workflow_dispatch inputs are never interpolated directly.
+    let inRunBlock = false;
+    let runIndent = 0;
+    for (let i = 0; i < lines.length; i += 1) {
+      const line = lines[i] ?? '';
+      const runMatch = /^(\s*)run:\s*(.*)$/.exec(line);
+      if (runMatch) {
+        const inline = (runMatch[2] ?? '').trim();
+        if (inline === '|' || inline === '>') {
+          inRunBlock = true;
+          runIndent = (runMatch[1] ?? '').length;
+          continue;
+        }
+        expect(inline).not.toContain('github.event.inputs.version');
+        inRunBlock = false;
+        continue;
+      }
+      if (inRunBlock) {
+        const trimmed = line.trim();
+        const indent = line.length - line.trimStart().length;
+        if (trimmed.length > 0 && indent <= runIndent) {
+          inRunBlock = false;
+        } else {
+          expect(line).not.toContain('github.event.inputs.version');
+        }
+      }
+    }
+
+    // Both verify and release jobs pass INPUT_VERSION via env and enforce strict semver.
+    const envMatches = content.match(/INPUT_VERSION:\s*\$\{\{\s*github\.event\.inputs\.version\s*\}\}/g) ?? [];
+    expect(envMatches.length).toBe(2);
+    const semverCount = content.split('^[0-9]+\\.[0-9]+\\.[0-9]+(-[0-9A-Za-z.-]+)?$').length - 1;
+    expect(semverCount).toBe(2);
+  });
+
+  test('bench.yml uses colon-free artifact names and pipefail on tee pipelines', () => {
+    const content = readRepoFile('.github/workflows/bench.yml');
+    expect(content).not.toContain('name: bench-${{ matrix.script }}');
+    expect(content).toContain('name: bench-${{ matrix.id }}');
+    expect(content).toContain('- id: load');
+    expect(content).toContain('- id: soak');
+    expect(content).toContain('- id: bench');
+    const pipefailMatches = content.match(/set -euo pipefail/g) ?? [];
+    expect(pipefailMatches.length).toBeGreaterThanOrEqual(2);
+  });
+
+  test('ci.yml fixes engines-floor non-blocking semantics, avoids duplicate test runs, and runs vector:test container', () => {
+    const content = readRepoFile('.github/workflows/ci.yml');
+    expect(content).not.toContain('bun run test || exit 0');
+    expect(content).toContain('continue-on-error: true');
+    expect(content).not.toContain('bun run test:unit');
+    expect(content).not.toContain('bun run test:integration');
+    expect(content).toContain("if: matrix.os == 'ubuntu-latest'");
+    expect(content).toContain("if: matrix.os != 'ubuntu-latest'");
+    expect(content).toContain('docker run --rm vector:test');
+  });
+
+  test('dependabot.yml uses the bun package ecosystem', () => {
+    const content = readRepoFile('.github/dependabot.yml');
+    expect(content).toContain('package-ecosystem: "bun"');
+    expect(content).not.toContain('package-ecosystem: "npm"');
+  });
+
+  test('Dockerfile test stage ships built dist/ and example stage keeps app code read-only without devDependencies', () => {
+    const content = readRepoFile('Dockerfile');
+    const testStage = content.slice(content.indexOf('FROM base AS test'), content.indexOf('FROM base AS example'));
+    const exampleStage = content.slice(content.indexOf('FROM base AS example'));
+
+    expect(testStage).toContain('COPY --from=build /source/dist ./dist');
+
+    // Example stage must not copy full devDependencies or chown app code to nodejs.
+    expect(exampleStage).not.toContain('/source/node_modules ./node_modules');
+    expect(exampleStage).toContain('/source/node_modules/zod ./node_modules/zod');
+    expect(exampleStage).not.toContain('--chown=nodejs:nodejs');
+    expect(exampleStage).not.toContain('chown nodejs:nodejs /source\n');
+    expect(exampleStage).toContain('chown -R nodejs:nodejs /source/.vector');
+  });
+
+  test('tsconfig.ui.json clears types so browser UI code does not inherit Bun globals', () => {
+    const uiConfig = JSON.parse(readRepoFile('tsconfig.ui.json')) as {
+      compilerOptions?: { types?: string[] };
+    };
+    expect(uiConfig.compilerOptions?.types).toEqual([]);
+  });
+});

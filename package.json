@@ -75,7 +75,7 @@
     "./package.json": "./package.json"
   },
   "peerDependencies": {
-    "@types/bun": ">=1.2.3"
+    "@types/bun": ">=1.4.0"
   },
   "peerDependenciesMeta": {
     "@types/bun": {
@@ -115,8 +115,8 @@
     "start": "bun run src/cli/index.ts start",
     "build": "bun run build:lib",
     "build:lib": "bun run build:clean && bun run build:ts && bun run build:bundle && bun run build:assets && bun run build:ui && bun run build:shims && bun run build:dts && bun run build:cli && bun run build:child-runtime && bun run check:dist",
-    "build:clean": "rm -rf dist",
-    "build:ts": "tsc -p tsconfig.build.json",
+    "build:clean": "rm -rf dist .build-dts",
+    "build:ts": "rm -rf .build-dts && tsc -p tsconfig.build.json && rm -rf .build-dts",
     "build:bundle": "bun build src/index.ts --target bun --format esm --minify --outfile dist/index.mjs && bun build src/errors/index.ts --target bun --format esm --minify --outfile dist/errors/index.js && bun build src/types/index.ts --target bun --format esm --minify --outfile dist/types/index.js && bun build src/cache/redis.ts --target bun --format esm --minify --outfile dist/cache/redis.js",
     "build:assets": "mkdir -p dist/openapi && cp -r src/openapi/assets dist/openapi/assets",
     "build:ui": "bun build src/openapi/ui/docs.ts --target browser --minify-whitespace --outfile dist/openapi/assets/docs.js && bunx tailwindcss -i src/openapi/ui/docs.css -o dist/openapi/assets/docs.css --minify && mkdir -p dist/openapi/ui && cp src/openapi/ui/docs.html dist/openapi/ui/docs.html",
@@ -151,7 +151,7 @@
     "format:fix": "biome check --write .",
     "lint": "oxlint -c .oxlintrc.json --max-warnings 166",
     "lint:fix": "oxlint -c .oxlintrc.json --fix",
-    "typecheck": "tsc --noEmit && tsc -p tsconfig.ui.json && tsc -p tsconfig.test.json",
+    "typecheck": "tsc --noEmit && tsc -p tsconfig.ui.json && tsc -p tsconfig.scripts.json && tsc -p tsconfig.test.json",
     "typecheck:tests": "tsc -p tsconfig.test.json",
     "test:integration": "bun test ./tests/integration"
   },

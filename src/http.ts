@@ -2,6 +2,7 @@ import { CONTENT_TYPES, HTTP_STATUS } from './constants';
 import type {
   CacheOptions,
   DefaultVectorTypes,
+  GetMetadataType,
   InferRouteInputFromSchemaDefinition,
   RouteAuthOption,
   RouteSchemaDefinition,
@@ -9,8 +10,10 @@ import type {
   VectorTypes,
 } from './types';
 
-interface ExtendedApiOptions<TSchemaDef extends RouteSchemaDefinition | undefined = RouteSchemaDefinition | undefined>
-  extends ApiOptions<TSchemaDef> {
+export interface ExtendedApiOptions<
+  TTypes extends VectorTypes = DefaultVectorTypes,
+  TSchemaDef extends RouteSchemaDefinition | undefined = RouteSchemaDefinition | undefined,
+> extends ApiOptions<TTypes, TSchemaDef> {
   method: string;
   path: string;
 }
@@ -21,7 +24,7 @@ export interface RouteDefinition<
   TSchemaDef extends RouteSchemaDefinition | undefined = RouteSchemaDefinition | undefined,
 > {
   entry: { method: string; path: string };
-  options: ExtendedApiOptions<TSchemaDef>;
+  options: ExtendedApiOptions<TTypes, TSchemaDef>;
   handler: (ctx: VectorContext<TTypes, TValidatedInput>) => Promise<unknown> | unknown;
 }
 
@@ -29,7 +32,7 @@ export function route<
   TTypes extends VectorTypes = DefaultVectorTypes,
   TSchemaDef extends RouteSchemaDefinition | undefined = RouteSchemaDefinition | undefined,
 >(
-  options: ExtendedApiOptions<TSchemaDef>,
+  options: ExtendedApiOptions<TTypes, TSchemaDef>,
   fn: (ctx: VectorContext<TTypes, InferRouteInputFromSchemaDefinition<TSchemaDef>>) => Promise<unknown> | unknown
 ): RouteDefinition<TTypes, InferRouteInputFromSchemaDefinition<TSchemaDef>, TSchemaDef> {
   return {
@@ -46,7 +49,7 @@ export function depRoute<
   TTypes extends VectorTypes = DefaultVectorTypes,
   TSchemaDef extends RouteSchemaDefinition | undefined = RouteSchemaDefinition | undefined,
 >(
-  options: ExtendedApiOptions<TSchemaDef>,
+  options: ExtendedApiOptions<TTypes, TSchemaDef>,
   fn: (ctx: VectorContext<TTypes, InferRouteInputFromSchemaDefinition<TSchemaDef>>) => Promise<unknown> | unknown
 ): RouteDefinition<TTypes, InferRouteInputFromSchemaDefinition<TSchemaDef>, TSchemaDef> {
   return route<TTypes, TSchemaDef>(
@@ -475,7 +478,10 @@ export function createResponse(
   });
 }
 
-export interface ApiOptions<TSchemaDef extends RouteSchemaDefinition | undefined = RouteSchemaDefinition | undefined> {
+export interface ApiOptions<
+  TTypes extends VectorTypes = DefaultVectorTypes,
+  TSchemaDef extends RouteSchemaDefinition | undefined = RouteSchemaDefinition | undefined,
+> {
   auth?: RouteAuthOption;
   expose?: boolean;
   openapi?: boolean; // set `false` to omit from the OpenAPI document and docs UI; still served
@@ -483,9 +489,10 @@ export interface ApiOptions<TSchemaDef extends RouteSchemaDefinition | undefined
   rawRequest?: boolean;
   validate?: boolean;
   rawResponse?: boolean;
-  cache?: CacheOptions | number | null;
+  cache?: CacheOptions<TTypes> | number | null;
   responseContentType?: string;
   bodyLimit?: number;
+  metadata?: GetMetadataType<TTypes>;
   schema?: TSchemaDef;
 }
 

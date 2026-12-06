@@ -1,10 +1,68 @@
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, relative, resolve, sep } from 'node:path';
 
-const DIST_DIR = 'dist';
-const BUILD_DIR = process.env.PWD ?? process.cwd();
+export const REQUIRED_DIST_FILES: readonly string[] = [
+  'index.mjs',
+  'index.cjs',
+  'index.d.ts',
+  'index.d.cts',
+  'errors/index.js',
+  'errors/index.cjs',
+  'errors/index.d.ts',
+  'errors/index.d.cts',
+  'types/index.js',
+  'types/index.cjs',
+  'types/index.d.ts',
+  'types/index.d.cts',
+  'cache/redis.js',
+  'cache/redis.cjs',
+  'cache/redis.d.ts',
+  'cache/redis.d.cts',
+  'cli.js',
+  'checkpoint-child-runtime.js',
+  'openapi/ui/docs.html',
+  'openapi/assets/docs.js',
+  'openapi/assets/docs.css',
+  'openapi/assets/logo_dark.svg',
+  'openapi/assets/logo_white.svg',
+  'openapi/assets/favicon/android-chrome-192x192.png',
+  'openapi/assets/favicon/android-chrome-512x512.png',
+  'openapi/assets/favicon/apple-touch-icon.png',
+  'openapi/assets/favicon/favicon-16x16.png',
+  'openapi/assets/favicon/favicon-32x32.png',
+  'openapi/assets/favicon/favicon.ico',
+  'openapi/assets/favicon/site.webmanifest',
+];
 
-const failures: string[] = [];
+export const ALLOWED_DECLARATION_FILES: ReadonlySet<string> = new Set([
+  'index.d.ts',
+  'index.d.cts',
+  'errors/index.d.ts',
+  'errors/index.d.cts',
+  'types/index.d.ts',
+  'types/index.d.cts',
+  'cache/redis.d.ts',
+  'cache/redis.d.cts',
+]);
+
+export const FORBIDDEN_INTERNAL_DIRS: readonly string[] = [
+  'auth',
+  'checkpoint',
+  'cli',
+  'constants',
+  'core',
+  'dev',
+  'middleware',
+  'utils',
+];
+
+function escapeRegex(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function toPosix(filePath: string): string {
+  return sep === '/' ? filePath : filePath.split(sep).join('/');
+}
 
 function walk(dir: string): string[] {
   const files: string[] = [];
@@ -20,69 +78,100 @@ function walk(dir: string): string[] {
   return files;
 }
 
-if (!existsSync(DIST_DIR)) {
-  console.error(`[check-dist] Missing build output directory "${DIST_DIR}". Run \`bun run build\` first.`);
-  process.exit(1);
+/**
+ * Checks for absolute workspace path leaks anchored to the build directory
+ * (e.g. `<buildDir>/src/...`, `<buildDir>/node_modules/...`, `file://<buildDir>/...`),
+ * avoiding false positives on short container paths like `/app` matching
+ * `favicon/apple-touch-icon.png` or `/vector` matching `/vector-checkpoints`.
+ */
+export function hasAbsoluteBuildPathLeak(text: string, buildDir: string): boolean {
+  const normalized = resolve(buildDir).replace(/\\/g, '/').replace(/\/+$/, '');
+  if (!normalized) {
+    return false;
+  }
+  const escaped = escapeRegex(normalized);
+  const leakPattern = new RegExp(
+    `file:///?${escaped}[/\\\\]|${escaped}[/\\\\](?:src|node_modules|scripts|dist|examples|tests|package\\.json)(?:[/\\\\"'\\s):]|$)`
+  );
+  return leakPattern.test(text);
 }
 
-const requiredFiles = [
-  'dist/index.mjs',
-  'dist/index.cjs',
-  'dist/index.d.ts',
-  'dist/index.d.cts',
-  'dist/errors/index.js',
-  'dist/errors/index.cjs',
-  'dist/errors/index.d.ts',
-  'dist/errors/index.d.cts',
-  'dist/types/index.js',
-  'dist/types/index.cjs',
-  'dist/types/index.d.ts',
-  'dist/types/index.d.cts',
-  'dist/cache/redis.js',
-  'dist/cache/redis.cjs',
-  'dist/cache/redis.d.ts',
-  'dist/cache/redis.d.cts',
-  'dist/openapi/assets/docs.js',
-  'dist/openapi/assets/docs.css',
-  'dist/openapi/ui/docs.html',
-  'dist/checkpoint-child-runtime.js',
-];
-
-for (const file of requiredFiles) {
-  if (!existsSync(file)) {
-    failures.push(`Missing required file: ${file}`);
-  }
+export interface CheckDistOptions {
+  distDir?: string;
+  buildDir?: string;
 }
 
-const distFiles = walk(DIST_DIR);
-
-for (const file of distFiles) {
-  if (file.endsWith('.map')) {
-    failures.push(`Found source map in dist: ${file}`);
-  }
-
-  const data = readFileSync(file);
-  const text = data.toString('latin1');
-
-  if (text.includes(BUILD_DIR)) {
-    failures.push(`Found absolute build path in ${file}: ${BUILD_DIR}`);
-  }
-
-  if (file.endsWith('.cjs') && text.includes('import.meta')) {
-    failures.push(`Found import.meta in ${file}`);
-  }
-
-  if (text.includes('./decompress-worker.js')) {
-    failures.push(`Found stale worker reference in ${file}: ./decompress-worker.js`);
-  }
+export interface CheckDistResult {
+  checkedFiles: number;
+  failures: string[];
 }
 
-if (failures.length > 0) {
-  console.error('[check-dist] Verification failed:');
-  for (const failure of failures) {
-    console.error(`  - ${failure}`);
+export function checkDist(options: CheckDistOptions = {}): CheckDistResult {
+  const distDir = options.distDir ?? 'dist';
+  const buildDir = resolve(options.buildDir ?? process.cwd());
+  const failures: string[] = [];
+
+  if (!existsSync(distDir)) {
+    return {
+      checkedFiles: 0,
+      failures: [`Missing build output directory "${distDir}". Run \`bun run build\` first.`],
+    };
   }
-  process.exit(1);
+
+  for (const relFile of REQUIRED_DIST_FILES) {
+    if (!existsSync(join(distDir, relFile))) {
+      failures.push(`Missing required file: ${distDir}/${relFile}`);
+    }
+  }
+
+  for (const forbiddenDir of FORBIDDEN_INTERNAL_DIRS) {
+    if (existsSync(join(distDir, forbiddenDir))) {
+      failures.push(`Found unexpected internal directory in dist: ${distDir}/${forbiddenDir}`);
+    }
+  }
+
+  const distFiles = walk(distDir);
+
+  for (const file of distFiles) {
+    const relPath = toPosix(relative(distDir, file));
+
+    if (relPath.endsWith('.map')) {
+      failures.push(`Found source map in dist: ${distDir}/${relPath}`);
+    }
+
+    if ((relPath.endsWith('.d.ts') || relPath.endsWith('.d.cts')) && !ALLOWED_DECLARATION_FILES.has(relPath)) {
+      failures.push(`Found unexpected internal declaration file in dist: ${distDir}/${relPath}`);
+    }
+
+    const data = readFileSync(file);
+    const text = data.toString('latin1');
+
+    if (hasAbsoluteBuildPathLeak(text, buildDir)) {
+      failures.push(`Found absolute build path in ${distDir}/${relPath}: ${buildDir}`);
+    }
+
+    if (relPath.endsWith('.cjs') && text.includes('import.meta')) {
+      failures.push(`Found import.meta in ${distDir}/${relPath}`);
+    }
+
+    if (text.includes('./decompress-worker.js')) {
+      failures.push(`Found stale worker reference in ${distDir}/${relPath}: ./decompress-worker.js`);
+    }
+  }
+
+  return { checkedFiles: distFiles.length, failures };
 }
 
-console.log(`[check-dist] Verified ${distFiles.length} files in ${DIST_DIR}/.`);
+if (import.meta.main) {
+  const result = checkDist();
+
+  if (result.failures.length > 0) {
+    console.error('[check-dist] Verification failed:');
+    for (const failure of result.failures) {
+      console.error(`  - ${failure}`);
+    }
+    process.exit(1);
+  }
+
+  console.log(`[check-dist] Verified ${result.checkedFiles} files in dist/.`);
+}

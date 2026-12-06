@@ -1,6 +1,8 @@
 import { RedisClient, type RedisOptions } from 'bun';
 import type { CacheHandler } from '../types';
 
+export type { CacheHandler };
+
 /** Minimal typed view of the `Bun.redis` default client, accessed only lazily. */
 interface BunWithRedis {
   redis: RedisClient;

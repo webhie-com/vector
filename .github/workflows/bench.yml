@@ -25,7 +25,13 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        script: [bench, bench:load, bench:soak]
+        include:
+          - id: bench
+            script: bench
+          - id: load
+            script: bench:load
+          - id: soak
+            script: bench:soak
 
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
@@ -47,18 +53,21 @@ jobs:
         run: bun install --frozen-lockfile
 
       - name: Run ${{ matrix.script }}
-        run: bun run ${{ matrix.script }} | tee "bench-${{ matrix.script }}.txt"
+        shell: bash
+        run: |
+          set -euo pipefail
+          bun run "${{ matrix.script }}" | tee "bench-${{ matrix.id }}.txt"
 
       # benchmark.ts writes benchmark-results/, soak.ts writes
       # soak-test-results.json; load.ts only reports to stdout, captured here.
       - name: Upload results
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: bench-${{ matrix.script }}
+          name: bench-${{ matrix.id }}
           path: |
             benchmark-results/
             soak-test-results.json
-            bench-${{ matrix.script }}.txt
+            bench-${{ matrix.id }}.txt
           if-no-files-found: warn
           retention-days: 30
 
@@ -82,7 +91,10 @@ jobs:
         run: bun install --frozen-lockfile
 
       - name: Run benchmark
-        run: bun run bench | tee bench-latest.txt
+        shell: bash
+        run: |
+          set -euo pipefail
+          bun run bench | tee bench-latest.txt
 
       - name: Upload results
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2

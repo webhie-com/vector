@@ -120,7 +120,17 @@ console.log('OK');`;
     expect(output).toContain('Usage: vector');
   });
 
-  it('tarball contains only packaged files (no src/, tests/, .map)', () => {
+  it('tarball contains only packaged files (no src/, tests/, .map, or orphaned internal .d.ts)', () => {
+    const allowedDts = new Set([
+      'dist/index.d.ts',
+      'dist/index.d.cts',
+      'dist/errors/index.d.ts',
+      'dist/errors/index.d.cts',
+      'dist/types/index.d.ts',
+      'dist/types/index.d.cts',
+      'dist/cache/redis.d.ts',
+      'dist/cache/redis.d.cts',
+    ]);
     const violations: string[] = [];
     for (const entry of tarballEntries) {
       const relative = entry.replace(/^package\//, '');
@@ -133,11 +143,25 @@ console.log('OK');`;
       if (relative.endsWith('.map')) {
         violations.push(entry);
       }
+      if ((relative.endsWith('.d.ts') || relative.endsWith('.d.cts')) && !allowedDts.has(relative)) {
+        violations.push(entry);
+      }
     }
 
     expect(violations).toEqual([]);
     expect(tarballEntries).toContain('package/dist/index.mjs');
+    expect(tarballEntries).toContain('package/dist/cli.js');
+    expect(tarballEntries).toContain('package/dist/openapi/assets/logo_dark.svg');
+    expect(tarballEntries).toContain('package/dist/openapi/assets/logo_white.svg');
+    expect(tarballEntries).toContain('package/dist/openapi/assets/favicon/favicon.ico');
+    expect(tarballEntries).toContain('package/dist/openapi/assets/favicon/site.webmanifest');
     expect(tarballEntries).toContain('package/package.json');
+  });
+
+  it('peerDependencies["@types/bun"] matches engines.bun floor (>=1.4.0)', async () => {
+    const pkg = await Bun.file(join(consumer.packageDir, 'package.json')).json();
+    expect(pkg.engines?.bun).toBe('>=1.4.0');
+    expect(pkg.peerDependencies?.['@types/bun']).toBe('>=1.4.0');
   });
 
   it('arethetypeswrong reports no errors for the packed tarball (node16 profile)', () => {
