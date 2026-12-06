@@ -1,0 +1,188 @@
+/**
+ * Request-scoped typed batching loaders for `vector-framework/graphql`.
+ *
+ * Pure zero-dependency implementation: imports nothing from `graphql`,
+ * `src/core/*`, or router internals, so it is completely safe across all
+ * bundle boundaries and checkpoint child processes.
+ */
+
+export type LoaderBatchFn<K = string, V = unknown> = (keys: readonly K[]) => Promise<readonly (V | null | undefined)[]>;
+
+export type AnyLoaderBatchFn = (keys: never[]) => Promise<readonly unknown[]>;
+
+export type LoaderDefinitions = Record<string, AnyLoaderBatchFn>;
+
+export type LoaderKey<F> = F extends (...args: never[]) => Promise<readonly unknown[]>
+  ? Required<Parameters<F>> extends readonly [readonly (infer K)[], ...unknown[]]
+    ? K
+    : string
+  : string;
+
+export type LoaderValue<F> = F extends AnyLoaderBatchFn
+  ? F extends (keys: never[]) => Promise<readonly (infer V)[]>
+    ? Exclude<V, undefined | null>
+    : never
+  : never;
+
+export interface Loader<K = string, V = unknown> {
+  load(key: K): Promise<Exclude<V, undefined> | null>;
+  loadMany(keys: readonly K[]): Promise<(Exclude<V, undefined> | null)[]>;
+}
+
+export type Loaders<S extends { [Name in keyof S]: AnyLoaderBatchFn }> = {
+  -readonly [Name in keyof S]: Loader<LoaderKey<S[Name]>, LoaderValue<S[Name]>>;
+};
+
+export interface LoaderDefinitionSet<S extends { [Name in keyof S]: AnyLoaderBatchFn }> {
+  readonly defs: Readonly<S>;
+  create(): Loaders<S>;
+}
+
+interface PendingEntry<K, R> {
+  readonly key: K;
+  readonly promise: Promise<R>;
+  readonly resolve: (value: R) => void;
+  readonly reject: (reason: unknown) => void;
+}
+
+function createLoader<K, V>(batchFn: LoaderBatchFn<K, V>): Loader<K, V> {
+  type Result = Exclude<V, undefined> | null;
+
+  const cache = new Map<K, Promise<Result>>();
+  let pendingBatch: PendingEntry<K, Result>[] = [];
+  let scheduled = false;
+
+  const failBatch = (batch: readonly PendingEntry<K, Result>[], error: unknown): void => {
+    for (const entry of batch) {
+      if (cache.get(entry.key) === entry.promise) {
+        cache.delete(entry.key);
+      }
+    }
+    for (const entry of batch) {
+      entry.reject(error);
+    }
+  };
+
+  const dispatch = (): void => {
+    const batch = pendingBatch;
+    pendingBatch = [];
+    scheduled = false;
+
+    const keys = batch.map((entry) => entry.key);
+
+    let batchPromise: Promise<readonly (V | null | undefined)[]>;
+    try {
+      batchPromise = batchFn(keys);
+    } catch (error) {
+      failBatch(batch, error);
+      return;
+    }
+
+    Promise.resolve(batchPromise).then(
+      (results) => {
+        if (!Array.isArray(results)) {
+          const actualType = results === null ? 'null' : typeof results;
+          failBatch(batch, new TypeError(`Loader batch function must resolve to an array, received ${actualType}`));
+          return;
+        }
+
+        let index = 0;
+        for (const entry of batch) {
+          const rawValue = index < results.length ? results[index] : undefined;
+          entry.resolve((rawValue === undefined ? null : rawValue) as Result);
+          index += 1;
+        }
+      },
+      (error: unknown) => {
+        failBatch(batch, error);
+      }
+    );
+  };
+
+  const load = (key: K): Promise<Result> => {
+    const cached = cache.get(key);
+    if (cached !== undefined) {
+      return cached;
+    }
+
+    let resolve!: (value: Result) => void;
+    let reject!: (reason: unknown) => void;
+    const promise = new Promise<Result>((res, rej) => {
+      resolve = res;
+      reject = rej;
+    });
+
+    cache.set(key, promise);
+    pendingBatch.push({ key, promise, resolve, reject });
+
+    if (!scheduled) {
+      scheduled = true;
+      queueMicrotask(dispatch);
+    }
+
+    return promise;
+  };
+
+  const loadMany = (keys: readonly K[]): Promise<Result[]> => {
+    if (keys.length === 0) {
+      return Promise.resolve([]);
+    }
+    return Promise.all(keys.map((key) => load(key)));
+  };
+
+  return { load, loadMany };
+}
+
+/**
+ * Defines a reusable set of typed, request-scoped batch loaders.
+ *
+ * Call `create()` once per request to obtain isolated loader instances with
+ * fresh per-request caches and microtask batching.
+ */
+export function defineLoaders<S extends Record<string, LoaderBatchFn<string, unknown>>>(
+  defs: S
+): LoaderDefinitionSet<S>;
+export function defineLoaders<S extends { [Name in keyof S]: AnyLoaderBatchFn }>(defs: S): LoaderDefinitionSet<S>;
+export function defineLoaders<S extends { [Name in keyof S]: AnyLoaderBatchFn }>(defs: S): LoaderDefinitionSet<S> {
+  if (!defs || typeof defs !== 'object' || Array.isArray(defs)) {
+    throw new TypeError('defineLoaders expects an object mapping loader names to batch functions');
+  }
+
+  const entries: Array<readonly [string, LoaderBatchFn<unknown, unknown>]> = [];
+  const frozenDefs: Record<string, AnyLoaderBatchFn> = {};
+
+  for (const name of Object.keys(defs)) {
+    const batchFn = (defs as Record<string, unknown>)[name];
+    if (typeof batchFn !== 'function') {
+      throw new TypeError(`Loader "${name}" must be a batch function`);
+    }
+    const typedFn = batchFn as LoaderBatchFn<unknown, unknown>;
+    entries.push([name, typedFn]);
+    Object.defineProperty(frozenDefs, name, {
+      value: typedFn,
+      enumerable: true,
+      writable: false,
+      configurable: false,
+    });
+  }
+
+  Object.freeze(frozenDefs);
+
+  const create = (): Loaders<S> => {
+    const loaders: Record<string, Loader<unknown, unknown>> = {};
+    for (const [name, batchFn] of entries) {
+      Object.defineProperty(loaders, name, {
+        value: createLoader(batchFn),
+        enumerable: true,
+        writable: true,
+        configurable: true,
+      });
+    }
+    return loaders as Loaders<S>;
+  };
+
+  return Object.freeze({
+    defs: frozenDefs as Readonly<S>,
+    create,
+  });
+}
