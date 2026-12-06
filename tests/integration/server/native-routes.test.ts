@@ -156,7 +156,48 @@ describe('native routing through Bun.serve', () => {
     expect(await (await fetch(`${baseUrl}/about`)).json()).toEqual({ route: 'slug' });
   });
 
-  it('keeps overlapping param routes off Bun native when a static Response stays on JS under CORS', async () => {
+  it('keeps static Response and overlapping param routes native under static CORS without mutating the stored original', async () => {
+    expect.hasAssertions();
+    const originalStatic = new Response('static-me', { headers: { vary: 'Accept-Encoding' } });
+    await start(
+      () => {
+        app.vector.getRouter().addStaticRoute('/users/me', originalStatic);
+        app.vector.addRoute({ method: 'GET', path: '/users/:id', auth: false }, async (ctx: any) => ({
+          id: ctx.params.id,
+        }));
+        app.vector.addRoute({ method: 'GET', path: '/health', auth: false }, async () => ({ ok: true }));
+      },
+      { cors: { origin: 'https://app.example.com' } }
+    );
+
+    const nativeWithCors = app.vector.getRouter().getNativeRoutes({ corsEnabled: true });
+    expect(Object.keys(nativeWithCors).sort()).toEqual(['/health', '/users/:id', '/users/me']);
+    expect(nativeWithCors['/users/me']).toBeInstanceOf(Response);
+    const stamped = nativeWithCors['/users/me'] as Response;
+    expect(stamped).not.toBe(originalStatic);
+    expect(stamped.headers.get('access-control-allow-origin')).toBe('https://app.example.com');
+    expect(stamped.headers.get('vary')).toBe('Accept-Encoding, Origin');
+    // Original static response stays untouched for non-CORS callers.
+    expect(originalStatic.headers.get('access-control-allow-origin')).toBeNull();
+    expect(originalStatic.headers.get('vary')).toBe('Accept-Encoding');
+
+    const staticRes = await fetch(`${baseUrl}/users/me`, {
+      headers: { origin: 'https://app.example.com' },
+    });
+    expect(staticRes.status).toBe(200);
+    expect(await staticRes.text()).toBe('static-me');
+    expect(staticRes.headers.get('access-control-allow-origin')).toBe('https://app.example.com');
+    expect(staticRes.headers.get('vary')).toBe('Accept-Encoding, Origin');
+
+    const paramRes = await fetch(`${baseUrl}/users/42`, {
+      headers: { origin: 'https://app.example.com' },
+    });
+    expect(paramRes.status).toBe(200);
+    expect(await paramRes.json()).toEqual({ id: '42' });
+    expect(paramRes.headers.get('access-control-allow-origin')).toBe('https://app.example.com');
+  });
+
+  it('keeps overlapping param routes off Bun native when a static Response stays on JS under dynamic CORS', async () => {
     expect.hasAssertions();
     await start(
       () => {
@@ -166,7 +207,7 @@ describe('native routing through Bun.serve', () => {
         }));
         app.vector.addRoute({ method: 'GET', path: '/health', auth: false }, async () => ({ ok: true }));
       },
-      { cors: { origin: 'https://app.example.com' } }
+      { cors: { origin: ['https://app.example.com', 'https://other.example.com'] } }
     );
 
     const nativeWithCors = app.vector.getRouter().getNativeRoutes({ corsEnabled: true });
@@ -183,11 +224,11 @@ describe('native routing through Bun.serve', () => {
     expect(staticRes.headers.get('access-control-allow-origin')).toBe('https://app.example.com');
 
     const paramRes = await fetch(`${baseUrl}/users/42`, {
-      headers: { origin: 'https://app.example.com' },
+      headers: { origin: 'https://other.example.com' },
     });
     expect(paramRes.status).toBe(200);
     expect(await paramRes.json()).toEqual({ id: '42' });
-    expect(paramRes.headers.get('access-control-allow-origin')).toBe('https://app.example.com');
+    expect(paramRes.headers.get('access-control-allow-origin')).toBe('https://other.example.com');
   });
 
   it('excludes overlapping param routes when a more specific route has non-native-eligible handlers', () => {

@@ -44,6 +44,7 @@ export class VectorRouter<TTypes extends VectorTypes = DefaultVectorTypes> {
   private routeBooleanDefaults: RouteBooleanDefaults = {};
   private developmentMode: boolean | undefined = undefined;
   private routeDefinitions: RegisteredRouteDefinition<TTypes>[] = [];
+  private routeHandlers = new WeakMap<RouteOptions<TTypes>, RouteHandler<TTypes>>();
   private routeTable = new RouteTable();
   private corsHeadersEntries: [string, string][] | null = null;
   private corsHandler: ((response: Response, request: Request) => Response) | null = null;
@@ -99,10 +100,35 @@ export class VectorRouter<TTypes extends VectorTypes = DefaultVectorTypes> {
     this.routeBooleanDefaults = { ...defaults };
     const resolvedDefaults = this.routeBooleanDefaults;
 
-    // Re-apply to routes registered before startServer(): wrapHandler closures hold this
-    // same options object, so mutating it updates the live route resolution too.
+    // Re-apply to routes registered before startServer() and re-wrap any route whose
+    // boolean/`auth` options changed so its specialized pipeline matches the live flags.
+    let rewrapped = false;
     for (const route of this.routeDefinitions) {
+      const prevAuth = route.options.auth;
+      const prevExpose = route.options.expose;
+      const prevRawRequest = route.options.rawRequest;
+      const prevValidate = route.options.validate;
+      const prevRawResponse = route.options.rawResponse;
       this.applyBooleanDefault(route.options, resolvedDefaults);
+      if (
+        route.options.auth !== prevAuth ||
+        route.options.expose !== prevExpose ||
+        route.options.rawRequest !== prevRawRequest ||
+        route.options.validate !== prevValidate ||
+        route.options.rawResponse !== prevRawResponse
+      ) {
+        const handler = this.routeHandlers.get(route.options);
+        if (handler) {
+          const wrappedHandler = createRequestHandler(route.options, handler, this.requestHandlerDeps);
+          this.routeTable.markNativeEligible(wrappedHandler);
+          const methodMap = this.routeTable.getOrCreateMethodMap(route.path);
+          methodMap[route.method] = wrappedHandler;
+          rewrapped = true;
+        }
+      }
+    }
+    if (rewrapped) {
+      this.notifyRoutesChanged();
     }
   }
 
@@ -155,6 +181,7 @@ export class VectorRouter<TTypes extends VectorTypes = DefaultVectorTypes> {
     const path = resolvedOptions.path;
     warnIfCacheIgnored(method, path, resolvedOptions.cache);
     const wrappedHandler = createRequestHandler(resolvedOptions, handler, this.requestHandlerDeps);
+    this.routeHandlers.set(resolvedOptions, handler);
     this.routeTable.markNativeEligible(wrappedHandler);
     const methodMap = this.routeTable.getOrCreateMethodMap(path);
     methodMap[method] = wrappedHandler;
@@ -192,7 +219,10 @@ export class VectorRouter<TTypes extends VectorTypes = DefaultVectorTypes> {
   }
 
   getNativeRoutes(options: { corsEnabled: boolean }): BunRouteTable {
-    return this.routeTable.selectNativeRoutes(options);
+    return this.routeTable.selectNativeRoutes({
+      corsEnabled: options.corsEnabled,
+      staticCorsEntries: options.corsEnabled ? this.corsHeadersEntries : null,
+    });
   }
 
   addStaticRoute(path: string, response: Response): void {

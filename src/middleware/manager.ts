@@ -20,6 +20,14 @@ export class MiddlewareManager<TTypes extends VectorTypes = DefaultVectorTypes> 
     this.finallyHandlers.push(...handlers);
   }
 
+  hasBefore(): boolean {
+    return this.beforeHandlers.length > 0;
+  }
+
+  hasFinally(): boolean {
+    return this.finallyHandlers.length > 0;
+  }
+
   async executeBefore(context: VectorContext<TTypes>): Promise<Response | null> {
     if (this.beforeHandlers.length === 0) return null;
 

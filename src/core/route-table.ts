@@ -6,6 +6,7 @@ import {
   type VectorTypes,
 } from '../types';
 import { buildRouteRegex } from '../utils/path';
+import { applyCors } from './cors-runtime';
 import { routeSpecificityScore, selectNativePaths } from './native-routes';
 import type { RequestRoutingInfo } from './request-input';
 
@@ -282,17 +283,26 @@ export class RouteTable {
    * through to `fetch`, which must call `VectorRouter.handle`; see ./native-routes.ts for why
    * the selected subset always resolves to the route the JS router would pick.
    */
-  selectNativeRoutes(options: { corsEnabled: boolean }): BunRouteTable {
+  selectNativeRoutes(options: { corsEnabled: boolean; staticCorsEntries?: [string, string][] | null }): BunRouteTable {
     this.ensureMatchersReady();
     const candidateEntries = new Map<string, Response | BunMethodMap>();
     const nativeCandidatePaths: string[] = [];
     const jsOnlyPaths: string[] = [];
+    const staticCorsState = options.staticCorsEntries ? { entries: options.staticCorsEntries, handler: null } : null;
 
     for (const [path, entry] of Object.entries(this.entries)) {
       if (entry instanceof Response) {
-        // The JS router adds CORS headers to static responses; Bun would serve them untouched.
         if (options.corsEnabled) {
-          jsOnlyPaths.push(path);
+          if (staticCorsState) {
+            // Static (non-reflecting) CORS headers can be stamped once onto a clone so Bun
+            // serves the static response natively without mutating the stored original.
+            const cloned = entry.clone() as unknown as Response;
+            candidateEntries.set(path, applyCors(cloned, undefined, staticCorsState));
+            nativeCandidatePaths.push(path);
+          } else {
+            // Dynamic/reflecting CORS requires per-request Origin inspection on the JS path.
+            jsOnlyPaths.push(path);
+          }
         } else {
           candidateEntries.set(path, entry);
           nativeCandidatePaths.push(path);
