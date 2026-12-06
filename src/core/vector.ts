@@ -1,56 +1,19 @@
-import type { Server } from 'bun';
-import { AuthManager } from '../auth/protected';
-import { CacheManager } from '../cache/manager';
 import type { CheckpointConfig } from '../checkpoint/types';
 import { type RouteScanError, RouteScanner } from '../dev/route-scanner';
-import type { RouteDefinition } from '../http';
-import { MiddlewareManager } from '../middleware/manager';
-import type {
-  CacheHandler,
-  DefaultVectorTypes,
-  InferRouteInputFromSchemaDefinition,
-  ProtectedHandler,
-  RouteHandler,
-  RouteOptions,
-  RouteSchemaDefinition,
-  VectorConfig,
-  VectorTypes,
-} from '../types';
+import type { DefaultVectorTypes, RouteHandler, RouteOptions, VectorTypes } from '../types';
 import { resolveDevelopmentMode } from '../utils/environment';
 import { logger } from '../utils/logger';
 import { toFileUrl } from '../utils/path';
-import { VectorRouter } from './router';
-import { VectorServer } from './server';
-
-/**
- * An imported route module export shaped like `route()`'s return value: the unified
- * `RouteDefinition` from `src/http.ts` (`entry`/`handler`) with router-side `RouteOptions`.
- */
-interface LoadedRouteDefinition<TTypes extends VectorTypes = DefaultVectorTypes>
-  extends Omit<RouteDefinition<TTypes>, 'options'> {
-  options: RouteOptions<TTypes>;
-}
+import { isRouteDefinition } from './static-routes';
+import { VectorRuntime } from './vector-runtime';
 
 // Internal-only class - not exposed to users
-export class Vector<TTypes extends VectorTypes = DefaultVectorTypes> {
+export class Vector<TTypes extends VectorTypes = DefaultVectorTypes> extends VectorRuntime<TTypes> {
   private static instance: Vector<VectorTypes> | null;
-  private router: VectorRouter<TTypes>;
-  private server: VectorServer<TTypes> | null = null;
-  private middlewareManager: MiddlewareManager<TTypes>;
-  private authManager: AuthManager<TTypes>;
-  private cacheManager: CacheManager<TTypes>;
-  private config: VectorConfig<TTypes> = {};
   private routeScanner: RouteScanner | null = null;
-  private _protectedHandler: ProtectedHandler<TTypes> | null = null;
-  private _cacheHandler: CacheHandler | null = null;
-  private shutdownPromise: Promise<void> | null = null;
-  private checkpointProcessManager: { stopAll: () => Promise<void> } | null = null;
 
   private constructor() {
-    this.middlewareManager = new MiddlewareManager<TTypes>();
-    this.authManager = new AuthManager<TTypes>();
-    this.cacheManager = new CacheManager<TTypes>();
-    this.router = new VectorRouter<TTypes>(this.middlewareManager, this.authManager, this.cacheManager);
+    super();
   }
 
   // Internal use only - not exposed to users
@@ -61,122 +24,7 @@ export class Vector<TTypes extends VectorTypes = DefaultVectorTypes> {
     return Vector.instance as unknown as Vector<T>;
   }
 
-  // Internal method to set protected handler
-  setProtectedHandler(handler: ProtectedHandler<TTypes> | null) {
-    this._protectedHandler = handler;
-    if (handler) {
-      this.authManager.setProtectedHandler(handler);
-      return;
-    }
-    this.authManager.clearProtectedHandler();
-  }
-
-  getProtectedHandler(): ProtectedHandler<TTypes> | null {
-    return this._protectedHandler;
-  }
-
-  // Internal method to set cache handler
-  setCacheHandler(handler: CacheHandler | null) {
-    this._cacheHandler = handler;
-    if (handler) {
-      this.cacheManager.setCacheHandler(handler);
-      return;
-    }
-    this.cacheManager.clearCacheHandler();
-  }
-
-  getCacheHandler(): CacheHandler | null {
-    return this._cacheHandler;
-  }
-
-  // Internal method to add route
-  addRoute<TSchemaDef extends RouteSchemaDefinition | undefined>(
-    options: Omit<RouteOptions<TTypes>, 'schema'> & { schema?: TSchemaDef },
-    handler: RouteHandler<TTypes, InferRouteInputFromSchemaDefinition<TSchemaDef>>
-  ): void;
-  addRoute(options: RouteOptions<TTypes>, handler: RouteHandler<TTypes>): void {
-    this.router.route(options, handler);
-  }
-
-  // Internal method to start server - only called by CLI
-  async startServer(config?: VectorConfig<TTypes>): Promise<Server<undefined>> {
-    if (this.server) {
-      const previousServer = this.server;
-      this.server = null;
-      await previousServer.stop();
-    }
-
-    await this.stopCheckpointGateway();
-
-    // Replace config on explicit calls so omitted options from a prior start never bleed in;
-    // keep the previous config when called with no argument (`startServer()`).
-    if (config !== undefined) {
-      this.config = { ...config };
-    }
-    const routeDefaults = { ...this.config.defaults?.route };
-    this.router.setRouteBooleanDefaults(routeDefaults);
-    this.router.setDevelopmentMode(this.config.development);
-    this.router.setCacheIdentity(this.config.cacheIdentity);
-    this.cacheManager.configure(this.config.memoryCache);
-
-    // Clear previous middleware to avoid accumulation across multiple starts
-    this.middlewareManager.clear();
-
-    // Only clear routes if we're doing auto-discovery
-    if (this.config.autoDiscover !== false) {
-      this.router.clearRoutes();
-    }
-
-    // Use the merged config so a second startServer() without a config argument
-    // keeps the before/finally middleware registered by an earlier call.
-    if (this.config.before) {
-      this.middlewareManager.addBefore(...this.config.before);
-    }
-
-    if (this.config.finally) {
-      this.middlewareManager.addFinally(...this.config.finally);
-    }
-
-    if (typeof this.config.startup === 'function') {
-      await this.config.startup();
-    }
-
-    if (this.config.autoDiscover !== false) {
-      await this.discoverRoutes();
-    }
-
-    // Fail fast on misconfiguration instead of returning a per-request 401 for every auth route.
-    // Routes registered on the router after startup keep the per-request 401 fallback.
-    if (!this.authManager.hasProtectedHandler()) {
-      for (const route of this.router.getRouteDefinitions()) {
-        if (route.options.auth) {
-          throw new Error(
-            `Route ${route.method} ${route.path} has auth enabled but no auth handler is configured (vector.config.ts → auth)`
-          );
-        }
-      }
-    }
-
-    const nextServer = new VectorServer<TTypes>(this.router, this.config);
-    const bunServer = await nextServer.start();
-    this.server = nextServer;
-    if (this.config.checkpoint && this.config.checkpoint.enabled !== false) {
-      try {
-        await this.enableCheckpointGateway(this.config.checkpoint);
-      } catch (error) {
-        await this.stopCheckpointGateway().catch(() => {});
-        if (this.server === nextServer) {
-          this.server = null;
-        }
-        await nextServer.stop();
-        throw error;
-      }
-    }
-
-    return bunServer;
-  }
-
-  private async discoverRoutes() {
+  protected override async discoverRoutes(): Promise<void> {
     const routesDir = this.config.routesDir || './routes';
     const excludePatterns = this.config.routeExcludePatterns;
 
@@ -199,7 +47,7 @@ export class Vector<TTypes extends VectorTypes = DefaultVectorTypes> {
             const exported = route.name === 'default' ? module.default : module[route.name];
 
             if (exported) {
-              if (this.isRouteDefinition(exported)) {
+              if (isRouteDefinition<TTypes>(exported)) {
                 // Use router.route() to ensure middleware is applied
                 this.router.route(exported.options, exported.handler);
               } else if (typeof exported === 'function') {
@@ -250,23 +98,7 @@ export class Vector<TTypes extends VectorTypes = DefaultVectorTypes> {
     );
   }
 
-  private isRouteDefinition(value: unknown): value is LoadedRouteDefinition<TTypes> {
-    if (!value || typeof value !== 'object') {
-      return false;
-    }
-    const candidate = value as Record<string, unknown>;
-    if (!('entry' in candidate) || typeof candidate.handler !== 'function') {
-      return false;
-    }
-    const options = candidate.options;
-    if (!options || typeof options !== 'object') {
-      return false;
-    }
-    const opts = options as Record<string, unknown>;
-    return typeof opts.method === 'string' && typeof opts.path === 'string';
-  }
-
-  async enableCheckpointGateway(checkpointConfig?: CheckpointConfig): Promise<void> {
+  override async enableCheckpointGateway(checkpointConfig?: CheckpointConfig): Promise<void> {
     if (!this.server) {
       throw new Error('Cannot enable checkpoint gateway before server is started. Call startServer() first.');
     }
@@ -312,69 +144,6 @@ export class Vector<TTypes extends VectorTypes = DefaultVectorTypes> {
         logger.error(`[Checkpoint] Failed to start active checkpoint ${active.version}:`, err);
       }
     }
-  }
-
-  private async stopCheckpointGateway(): Promise<void> {
-    this.router.setCheckpointGateway(null);
-    const manager = this.checkpointProcessManager;
-    this.checkpointProcessManager = null;
-    if (manager) {
-      await manager.stopAll();
-    }
-  }
-
-  stop(): void {
-    if (this.server) {
-      // Fire-and-forget: callers of `stop()` do not wait for in-flight
-      // requests to drain. Use `shutdown()` to await the drain first.
-      void this.server.stop();
-      this.server = null;
-    }
-    // Don't reset managers or routes - they persist for the singleton
-    // Routes will be cleared on next startServer() call
-  }
-
-  async shutdown(): Promise<void> {
-    if (this.shutdownPromise) {
-      return this.shutdownPromise;
-    }
-
-    this.shutdownPromise = (async () => {
-      // Stop accepting new traffic first and wait for in-flight requests to
-      // drain BEFORE checkpoint `stopAll()` and `shutdown` hooks run.
-      const drain = this.server ? this.server.stop() : undefined;
-      this.server = null;
-      await drain;
-
-      // Clear gateway reference and stop all checkpoint child processes
-      await this.stopCheckpointGateway();
-
-      if (typeof this.config.shutdown === 'function') {
-        await this.config.shutdown();
-      }
-    })();
-
-    try {
-      await this.shutdownPromise;
-    } finally {
-      this.shutdownPromise = null;
-    }
-  }
-
-  getServer(): VectorServer<TTypes> | null {
-    return this.server;
-  }
-
-  getRouter(): VectorRouter<TTypes> {
-    return this.router;
-  }
-
-  getCacheManager(): CacheManager<TTypes> {
-    return this.cacheManager;
-  }
-
-  getAuthManager(): AuthManager<TTypes> {
-    return this.authManager;
   }
 
   // Reset instance for testing purposes only

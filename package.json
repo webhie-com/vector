@@ -39,6 +39,17 @@
       },
       "default": "./dist/index.mjs"
     },
+    "./static": {
+      "import": {
+        "types": "./dist/static.d.ts",
+        "default": "./dist/static.js"
+      },
+      "require": {
+        "types": "./dist/static.d.cts",
+        "default": "./dist/static.cjs"
+      },
+      "default": "./dist/static.js"
+    },
     "./types": {
       "import": {
         "types": "./dist/types/index.d.ts",

@@ -109,6 +109,59 @@ console.log('OK');`;
     expect(result.exitCode).toBe(0);
   });
 
+  it('ESM import exposes vector-framework/static with all public runtime exports', () => {
+    const names = NAMED_EXPORTS.join(',');
+    const script = `import * as m from 'vector-framework/static';
+const missing = ${JSON.stringify(names)}.split(',').filter((name) => !(name in m));
+if (missing.length) { console.error('missing: ' + missing.join(',')); process.exit(1); }
+console.log('OK');`;
+
+    const result = Bun.spawnSync(['bun', '-e', script], { cwd: consumer.root, timeout: 60_000 });
+    expect(result.stderr.toString()).toBe('');
+    expect(result.stdout.toString().trim()).toBe('OK');
+    expect(result.exitCode).toBe(0);
+  });
+
+  it('CJS require exposes vector-framework/static with all public runtime exports', () => {
+    const script = `const m = require('vector-framework/static');
+const missing = ${JSON.stringify(NAMED_EXPORTS.join(','))}.split(',').filter((name) => !(name in m));
+if (missing.length) { console.error('missing: ' + missing.join(',')); process.exit(1); }
+console.log('OK');`;
+
+    const result = Bun.spawnSync(['bun', '-e', script], { cwd: consumer.root, timeout: 60_000 });
+    expect(result.stderr.toString()).toBe('');
+    expect(result.stdout.toString().trim()).toBe('OK');
+    expect(result.exitCode).toBe(0);
+  });
+
+  it('dist/static.js contains zero dynamic import(), RouteScanner, ConfigLoader, CheckpointManager, or Worker references and compiles cleanly with --reject-unresolved', async () => {
+    const staticBundle = await Bun.file(join(consumer.packageDir, 'dist', 'static.js')).text();
+    expect(/\bimport\s*\(/.test(staticBundle)).toBe(false);
+    expect(/\bnew\s+Worker\b/.test(staticBundle)).toBe(false);
+    expect(/\beval\s*\(/.test(staticBundle)).toBe(false);
+    expect(/new\s+Function\b/.test(staticBundle)).toBe(false);
+    expect(staticBundle).not.toContain('RouteScanner');
+    expect(staticBundle).not.toContain('ConfigLoader');
+    expect(staticBundle).not.toContain('CheckpointManager');
+
+    const probeEntry = join(consumer.root, 'static-aot-probe.ts');
+    const probeOut = join(consumer.root, process.platform === 'win32' ? 'static-aot-probe.exe' : 'static-aot-probe');
+    await Bun.write(
+      probeEntry,
+      `import { route, startVector } from 'vector-framework/static';
+export const ping = route({ method: 'GET', path: '/ping' }, () => ({ ok: true }));
+if (process.env.NEVER_RUN === '1') {
+  await startVector({ config: { port: 0 }, routes: [ping] });
+}
+`
+    );
+    const compiled = Bun.spawnSync(
+      [process.execPath, 'build', '--compile', '--reject-unresolved', '--outfile', probeOut, probeEntry],
+      { cwd: consumer.root, stdout: 'pipe', stderr: 'pipe', timeout: 60_000 }
+    );
+    expect(compiled.exitCode, compiled.stderr.toString()).toBe(0);
+  }, 60_000);
+
   it('node_modules/.bin/vector exists, is executable, and prints usage on unknown command', () => {
     expect(existsSync(consumer.binPath)).toBe(true);
 
@@ -124,6 +177,8 @@ console.log('OK');`;
     const allowedDts = new Set([
       'dist/index.d.ts',
       'dist/index.d.cts',
+      'dist/static.d.ts',
+      'dist/static.d.cts',
       'dist/errors/index.d.ts',
       'dist/errors/index.d.cts',
       'dist/types/index.d.ts',
@@ -150,6 +205,7 @@ console.log('OK');`;
 
     expect(violations).toEqual([]);
     expect(tarballEntries).toContain('package/dist/index.mjs');
+    expect(tarballEntries).toContain('package/dist/static.js');
     expect(tarballEntries).toContain('package/dist/cli.js');
     expect(tarballEntries).toContain('package/dist/openapi/assets/logo_dark.svg');
     expect(tarballEntries).toContain('package/dist/openapi/assets/logo_white.svg');

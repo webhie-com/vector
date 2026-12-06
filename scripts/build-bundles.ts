@@ -8,6 +8,7 @@ interface BundleTarget {
 
 const targets: readonly BundleTarget[] = [
   { entrypoint: 'src/index.ts', outfile: 'dist/index.mjs' },
+  { entrypoint: 'src/static.ts', outfile: 'dist/static.js' },
   { entrypoint: 'src/errors/index.ts', outfile: 'dist/errors/index.js' },
   { entrypoint: 'src/types/index.ts', outfile: 'dist/types/index.js' },
   { entrypoint: 'src/cache/redis.ts', outfile: 'dist/cache/redis.js' },

@@ -10,6 +10,7 @@ import {
   type DefaultVectorTypes,
   type GetAuthType,
   type InferRouteInputFromSchemaDefinition,
+  type LegacyRouteEntry,
   type RouteBooleanDefaults,
   type RouteHandler,
   type RouteOptions,
@@ -196,6 +197,45 @@ export class VectorRouter<TTypes extends VectorTypes = DefaultVectorTypes> {
 
   addStaticRoute(path: string, response: Response): void {
     this.routeTable.addStatic(path, response);
+    this.notifyRoutesChanged();
+  }
+
+  /**
+   * Registers a deprecated legacy tuple route `[method, regex, handlers, path]`.
+   * Legacy tuples run their raw `BunRouteHandler` directly (bypassing middleware/auth/validation)
+   * while still receiving configured CORS headers on returned responses.
+   */
+  addLegacyRoute(entry: LegacyRouteEntry): void {
+    const [method, , handlers, path] = entry;
+    if (!path || typeof method !== 'string' || !Array.isArray(handlers) || typeof handlers[0] !== 'function') {
+      return;
+    }
+    const normalizedMethod = method.toUpperCase();
+    const rawHandler = handlers[0];
+    const methodMap = this.routeTable.getOrCreateMethodMap(path);
+    methodMap[normalizedMethod] = async (request: Request) => {
+      const response = await rawHandler(request);
+      return response ? this.applyCorsResponse(response, request) : response;
+    };
+
+    const definition: RegisteredRouteDefinition<TTypes> = {
+      method: normalizedMethod,
+      path,
+      options: {
+        method: normalizedMethod,
+        path,
+        auth: false,
+        expose: true,
+      } as RouteOptions<TTypes>,
+    };
+    const existingIndex = this.routeDefinitions.findIndex(
+      (item) => item.method === normalizedMethod && item.path === path
+    );
+    if (existingIndex !== -1) {
+      this.routeDefinitions[existingIndex] = definition;
+    } else {
+      this.routeDefinitions.push(definition);
+    }
     this.notifyRoutesChanged();
   }
 

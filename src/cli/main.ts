@@ -1,11 +1,15 @@
 import { existsSync, readFileSync, watch } from 'node:fs';
-import { isAbsolute, join, resolve } from 'node:path';
+import { join, resolve } from 'node:path';
 import { startVector as defaultStartVector } from '../start-vector';
 import type { StartedVectorApp, VectorConfig } from '../types';
 import { CHILD_ENV_FLAG, runDevSupervisor as defaultRunDevSupervisor, type SupervisorChild } from './dev-supervisor';
+import { type BuildSpawnFn, runBuildCli, runGenerateCli } from './generate-build';
 import { installGracefulShutdownHandlers } from './graceful-shutdown';
 import { parseCliArgs, resolveCors, resolveHost, resolvePort, resolveRoutesDir } from './option-resolution';
 import { startWithTimeout } from './startup-timeout';
+import { extractStaticRoutesDir, readStaticConfigMetadata } from './static-config-extract';
+
+export { extractStaticRoutesDir };
 
 export interface CliDeps {
   /** Injectable for tests (VEC-41); defaults to the real `startVector`. */
@@ -20,9 +24,13 @@ export interface CliDeps {
   offSignal?: (event: 'SIGINT' | 'SIGTERM', listener: () => void) => void;
   /** Injectable for tests; defaults to `runDevSupervisor`. */
   runDevSupervisor?: typeof defaultRunDevSupervisor;
+  /** Injectable for tests; defaults to `Bun.spawnSync` for `vector build`. */
+  spawn?: BuildSpawnFn;
+  /** Injectable working directory for `vector generate` / `vector build` tests. */
+  cwd?: string;
 }
 
-const KNOWN_COMMANDS = new Set(['dev', 'start', 'checkpoint']);
+const KNOWN_COMMANDS = new Set(['dev', 'start', 'generate', 'build', 'checkpoint']);
 
 const DEFAULT_STARTUP_TIMEOUT_MS = 10_000;
 
@@ -32,6 +40,8 @@ Usage: vector [command] [options]
 Commands:
   dev         Start development server (default)
   start       Start production server
+  generate    Generate static route manifest (.vector/routes.generated.ts)
+  build       Generate static route manifest and compile with \`bun build --compile\`
   checkpoint  Manage versioned checkpoints (publish, list, activate, rollback, remove)
 
 Options:
@@ -96,200 +106,8 @@ export function resolveStartupTimeout(raw: string | undefined): number {
   return Number.isSafeInteger(parsedValue) && parsedValue > 0 ? parsedValue : DEFAULT_STARTUP_TIMEOUT_MS;
 }
 
-type StaticConfigToken =
-  | { kind: 'ident'; value: string }
-  | { kind: 'string'; value: string; interpolated: boolean }
-  | { kind: 'punct'; value: string };
-
-function decodeStringEscape(char: string): string {
-  switch (char) {
-    case 'n':
-      return '\n';
-    case 'r':
-      return '\r';
-    case 't':
-      return '\t';
-    case 'b':
-      return '\b';
-    case 'f':
-      return '\f';
-    case 'v':
-      return '\v';
-    case '0':
-      return '\0';
-    default:
-      return char;
-  }
-}
-
-function tokenizeConfigSource(source: string): StaticConfigToken[] {
-  const tokens: StaticConfigToken[] = [];
-  let i = 0;
-
-  while (i < source.length) {
-    const ch = source[i] ?? '';
-
-    if (ch === ' ' || ch === '\t' || ch === '\n' || ch === '\r' || ch === '\f' || ch === '\v') {
-      i += 1;
-      continue;
-    }
-
-    // Skip `//` line comments.
-    if (ch === '/' && source[i + 1] === '/') {
-      i += 2;
-      while (i < source.length && source[i] !== '\n') {
-        i += 1;
-      }
-      continue;
-    }
-
-    // Skip `/* ... */` block comments.
-    if (ch === '/' && source[i + 1] === '*') {
-      i += 2;
-      while (i < source.length && !(source[i] === '*' && source[i + 1] === '/')) {
-        i += 1;
-      }
-      i += 2;
-      continue;
-    }
-
-    // String and template literals.
-    if (ch === "'" || ch === '"' || ch === '`') {
-      const quote = ch;
-      i += 1;
-      let value = '';
-      let interpolated = false;
-      while (i < source.length) {
-        const current = source[i] ?? '';
-        if (current === '\\') {
-          if (i + 1 < source.length) {
-            value += decodeStringEscape(source[i + 1] ?? '');
-            i += 2;
-          } else {
-            i += 1;
-          }
-          continue;
-        }
-        if (quote === '`' && current === '$' && source[i + 1] === '{') {
-          interpolated = true;
-          i += 2;
-          let depth = 1;
-          while (i < source.length && depth > 0) {
-            const inner = source[i] ?? '';
-            if (inner === '\\') {
-              i += 2;
-              continue;
-            }
-            if (inner === "'" || inner === '"' || inner === '`') {
-              const innerQuote = inner;
-              i += 1;
-              while (i < source.length && source[i] !== innerQuote) {
-                i += source[i] === '\\' ? 2 : 1;
-              }
-              i += 1;
-              continue;
-            }
-            if (inner === '{') {
-              depth += 1;
-            } else if (inner === '}') {
-              depth -= 1;
-            }
-            i += 1;
-          }
-          continue;
-        }
-        if (current === quote) {
-          i += 1;
-          break;
-        }
-        value += current;
-        i += 1;
-      }
-      tokens.push({ kind: 'string', value, interpolated });
-      continue;
-    }
-
-    if (/[A-Za-z_$]/.test(ch)) {
-      let end = i + 1;
-      while (end < source.length && /[A-Za-z0-9_$]/.test(source[end] ?? '')) {
-        end += 1;
-      }
-      tokens.push({ kind: 'ident', value: source.slice(i, end) });
-      i = end;
-      continue;
-    }
-
-    if (ch === '=') {
-      if (source[i + 1] === '=' || source[i + 1] === '>') {
-        const len = source[i + 1] === '=' && source[i + 2] === '=' ? 3 : 2;
-        tokens.push({ kind: 'punct', value: source.slice(i, i + len) });
-        i += len;
-      } else {
-        tokens.push({ kind: 'punct', value: '=' });
-        i += 1;
-      }
-      continue;
-    }
-
-    tokens.push({ kind: 'punct', value: ch });
-    i += 1;
-  }
-
-  return tokens;
-}
-
-/**
- * Extracts a static string literal `routesDir` from a config file's text without
- * importing or executing user code (used by the long-lived dev supervisor so top-level
- * side effects, timers, or connections in `vector.config.ts` never run in the supervisor).
- */
-export function extractStaticRoutesDir(source: string): string | undefined {
-  const tokens = tokenizeConfigSource(source);
-  for (let i = 0; i + 2 < tokens.length; i += 1) {
-    const key = tokens[i];
-    const op = tokens[i + 1];
-    const val = tokens[i + 2];
-    if (!key || !op || !val) {
-      continue;
-    }
-
-    const isRoutesDirKey =
-      (key.kind === 'ident' && key.value === 'routesDir') ||
-      (key.kind === 'string' && !key.interpolated && key.value === 'routesDir');
-    if (!isRoutesDirKey) {
-      continue;
-    }
-    if (op.kind !== 'punct' || (op.value !== ':' && op.value !== '=')) {
-      continue;
-    }
-    if (val.kind === 'string' && !val.interpolated && val.value.length > 0) {
-      return val.value;
-    }
-  }
-  return undefined;
-}
-
 function resolveConfigRoutesDir(configPath?: string): string | undefined {
-  const rawPath = configPath || 'vector.config.ts';
-  const targetPath = isAbsolute(rawPath) ? rawPath : resolve(process.cwd(), rawPath);
-  if (!existsSync(targetPath)) {
-    return undefined;
-  }
-
-  try {
-    const source = readFileSync(targetPath, 'utf8');
-    if (targetPath.toLowerCase().endsWith('.json')) {
-      const parsed = JSON.parse(source) as unknown;
-      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-        const dir = (parsed as Record<string, unknown>).routesDir;
-        return typeof dir === 'string' && dir.length > 0 ? dir : undefined;
-      }
-      return undefined;
-    }
-    return extractStaticRoutesDir(source);
-  } catch {
-    return undefined;
-  }
+  return readStaticConfigMetadata(configPath).routesDir;
 }
 
 /**
@@ -305,11 +123,17 @@ export async function main(argv: string[], deps: CliDeps = {}): Promise<number> 
   const exit = deps.exit ?? ((code: number) => process.exit(code));
   const startVector = deps.startVector ?? defaultStartVector;
 
-  // Handle checkpoint subcommand early — it has its own arg format
-  // and would conflict with the main parseArgs strict mode.
+  // Handle subcommands with dedicated option grammars early so they never
+  // conflict with the main dev/start strict parseArgs table.
   if (argv[0] === 'checkpoint') {
     const { runCheckpointCli } = await import('../checkpoint/cli');
     return await runCheckpointCli(argv.slice(1), { log });
+  }
+  if (argv[0] === 'generate') {
+    return await runGenerateCli(argv.slice(1), { log, cwd: deps.cwd });
+  }
+  if (argv[0] === 'build') {
+    return await runBuildCli(argv.slice(1), { log, cwd: deps.cwd, spawn: deps.spawn });
   }
 
   const parsed = parseCliArgs(argv);

@@ -76,9 +76,11 @@ export type GetStateType<T extends VectorTypes> = T extends { state?: infer V }
 // Legacy support - keep AuthUser for backward compatibility
 export type AuthUser = DefaultAuthUser;
 
-export type InferValidatedInputValue<TValidatedInput> = [TValidatedInput] extends [undefined]
-  ? unknown
-  : TValidatedInput;
+export type InferValidatedInputValue<TValidatedInput> = [TValidatedInput] extends [never]
+  ? never
+  : [TValidatedInput] extends [undefined]
+    ? unknown
+    : TValidatedInput;
 
 export type BunRouteHandler = (req: Request) => Response | Promise<Response>;
 export type BunMethodMap = Record<string, BunRouteHandler>;
@@ -113,9 +115,11 @@ export type VectorContext<TTypes extends VectorTypes = DefaultVectorTypes, TVali
   /** Raw parsed body (unvalidated `JSON.parse()` output); the schema-typed body is `validatedInput.body`. */
   content?: unknown;
   [key: string]: any;
-} & ([TValidatedInput] extends [undefined]
-  ? { validatedInput?: InferValidatedInputValue<TValidatedInput> }
-  : { validatedInput: InferValidatedInputValue<TValidatedInput> });
+} & ([TValidatedInput] extends [never]
+  ? { validatedInput: never }
+  : [TValidatedInput] extends [undefined]
+    ? { validatedInput?: InferValidatedInputValue<TValidatedInput> }
+    : { validatedInput: InferValidatedInputValue<TValidatedInput> });
 
 export interface CacheOptions<TTypes extends VectorTypes = DefaultVectorTypes> {
   key?: string | ((context: VectorContext<TTypes>) => string);
@@ -233,6 +237,35 @@ export interface VectorDefaults {
   route?: RouteBooleanDefaults;
 }
 
+/**
+ * A route definition object returned by `route()` / `depRoute()`, accepted by
+ * static route registration regardless of its inferred schema input type.
+ */
+export interface StaticRouteDefinitionLike<TTypes extends VectorTypes = DefaultVectorTypes> {
+  entry: { method: string; path: string };
+  options: RouteOptions<TTypes>;
+  handler: (context: VectorContext<TTypes, never>) => Promise<unknown> | unknown;
+}
+
+/**
+ * Generated or explicit route module descriptor pairing a default-export route
+ * path (`/{routePath}`) with the statically imported module namespace.
+ */
+export interface StaticRouteModuleDescriptor {
+  readonly defaultPath: string;
+  readonly module: Record<string, unknown>;
+}
+
+/** A statically imported module namespace (`import * as mod from './route'`). */
+export type StaticRouteModuleNamespace = Record<string, unknown>;
+
+/** Any route input accepted by `startVector({ routes })` and `VectorConfig.routes`. */
+export type StaticRouteInput<TTypes extends VectorTypes = DefaultVectorTypes> =
+  | StaticRouteDefinitionLike<TTypes>
+  | LegacyRouteEntry
+  | StaticRouteModuleDescriptor
+  | StaticRouteModuleNamespace;
+
 // Legacy config interface - will be deprecated
 export interface VectorConfig<TTypes extends VectorTypes = DefaultVectorTypes> {
   port?: number | string;
@@ -244,6 +277,7 @@ export interface VectorConfig<TTypes extends VectorTypes = DefaultVectorTypes> {
   finally?: AfterMiddlewareHandler<TTypes>[];
   routesDir?: string;
   routeExcludePatterns?: string[];
+  routes?: readonly StaticRouteInput<TTypes>[];
   autoDiscover?: boolean;
   // Fail startup when a route file throws at import; default: !resolveDevelopmentMode(development)
   strictRouteLoading?: boolean;
@@ -268,9 +302,26 @@ export interface MemoryCacheOptions {
   maxBytes?: number;
 }
 
+/**
+ * Config accepted by `startVector({ config })`: either the normalized internal
+ * `VectorConfig` shape (`finally`, normalized `cors`) or the user-facing
+ * `VectorConfigSchema` shape (`after`, `cors: boolean`, `auth`, `cache`, string `port`).
+ */
+export type StartVectorConfigInput<TTypes extends VectorTypes = DefaultVectorTypes> =
+  | Partial<VectorConfig<TTypes>>
+  | VectorConfigSchema<TTypes>
+  | (Partial<VectorConfig<TTypes>> & Partial<VectorConfigSchema<TTypes>>);
+
 export interface StartVectorOptions<TTypes extends VectorTypes = DefaultVectorTypes> {
   configPath?: string;
-  config?: Partial<VectorConfig<TTypes>>;
+  /**
+   * Explicitly control loading `vector.config.ts` from disk.
+   * Defaults to `false` when `config` is passed without `configPath`, and `true` otherwise.
+   */
+  loadConfigFile?: boolean;
+  config?: StartVectorConfigInput<TTypes>;
+  /** Statically imported routes/modules; disables filesystem `autoDiscover` unless `autoDiscover: true` is set. */
+  routes?: readonly StaticRouteInput<TTypes>[];
   autoDiscover?: boolean;
   protectedHandler?: ProtectedHandler<TTypes> | null;
   cacheHandler?: CacheHandler | null;
@@ -296,6 +347,8 @@ export interface VectorConfigSchema<TTypes extends VectorTypes = DefaultVectorTy
   development?: boolean;
   routesDir?: string;
   routeExcludePatterns?: string[];
+  routes?: readonly StaticRouteInput<TTypes>[];
+  autoDiscover?: boolean;
   // Fail startup when a route file throws at import; default: !resolveDevelopmentMode(development)
   strictRouteLoading?: boolean;
   idleTimeout?: number;

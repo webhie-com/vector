@@ -6,6 +6,7 @@ import { cors } from '../utils/cors';
 import { resolveDevelopmentMode } from '../utils/environment';
 import { logger } from '../utils/logger';
 import { parseUrl } from '../utils/url-parse';
+import { normalizePort } from './config-normalizer';
 import { applyCors, buildStaticCorsEntries, type CorsRuntimeState, normalizeCorsOptions } from './cors-runtime';
 import type { RequestRoutingInfo } from './request-input';
 import type { VectorRouter } from './router';
@@ -23,31 +24,8 @@ interface ServerStartupError extends Error {
   hostname?: string;
 }
 
-const STRICT_PORT_STRING_RE = /^\d+$/;
-
-function normalizePort(port: number | string | undefined): number {
-  if (port === undefined) {
-    return DEFAULT_PORT;
-  }
-
-  let normalized: number;
-  if (typeof port === 'string') {
-    const trimmed = port.trim();
-    if (!STRICT_PORT_STRING_RE.test(trimmed)) {
-      throw new Error(`Invalid port: ${port}. Port must be an integer between 0 and 65535.`);
-    }
-    normalized = Number(trimmed);
-  } else if (typeof port === 'number') {
-    normalized = port;
-  } else {
-    throw new Error(`Invalid port: ${String(port)}. Port must be an integer between 0 and 65535.`);
-  }
-
-  if (!Number.isInteger(normalized) || normalized < 0 || normalized > 65535) {
-    throw new Error(`Invalid port: ${String(port)}. Port must be an integer between 0 and 65535.`);
-  }
-
-  return normalized;
+function resolveServerPort(port: number | string | undefined): number {
+  return normalizePort(port) ?? DEFAULT_PORT;
 }
 
 /**
@@ -143,7 +121,7 @@ export class VectorServer<TTypes extends VectorTypes = DefaultVectorTypes> {
   }
 
   async start(): Promise<Server<undefined>> {
-    const port = normalizePort(this.config.port);
+    const port = resolveServerPort(this.config.port);
     const hostname = this.config.hostname || 'localhost';
 
     this.validateReservedOpenAPIPaths();
@@ -296,7 +274,7 @@ export class VectorServer<TTypes extends VectorTypes = DefaultVectorTypes> {
   }
 
   getPort(): number {
-    return this.server?.port ?? normalizePort(this.config.port);
+    return this.server?.port ?? resolveServerPort(this.config.port);
   }
 
   getHostname(): string {
