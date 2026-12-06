@@ -105,9 +105,10 @@ describe('vector-framework/graphql subpath contract', () => {
     expect(tarballEntries).toContain('package/dist/graphql/index.d.cts');
   });
 
-  it('keeps main, static, and CLI bundles completely free of graphql imports', async () => {
+  it('keeps main, static, and CLI bundles completely free of graphql references', async () => {
     const nonGraphqlBundles = ['index.mjs', 'index.cjs', 'static.js', 'cli.js'];
     const forbiddenPatterns = [
+      /graphql/i,
       /from\s*["']graphql["']/,
       /require\s*\(\s*["']graphql["']\s*\)/,
       /import\s*\(\s*["']graphql["']\s*\)/,
@@ -121,25 +122,41 @@ describe('vector-framework/graphql subpath contract', () => {
     }
   });
 
-  it('keeps graphql external in dist/graphql/index.mjs and keeps bundle size well under 100 KB', async () => {
+  it('keeps graphql external without static runtime imports in dist/graphql/index.mjs and keeps bundle size well under 100 KB', async () => {
     const file = Bun.file(join(consumer.packageDir, 'dist', 'graphql', 'index.mjs'));
     const content = await file.text();
 
     expect(file.size).toBeGreaterThan(0);
     expect(file.size).toBeLessThan(MAX_GRAPHQL_BUNDLE_BYTES);
+    expect(/from\s*["']graphql["']/.test(content)).toBe(false);
     expect(content).toContain('import("graphql")');
     expect(content).not.toContain('GraphQLSchema');
     expect(content).not.toContain('buildASTSchema');
   });
 
-  it('ESM import of vector-framework/graphql succeeds when graphql@17.1.0 is installed', () => {
-    const script = `import * as gql from 'vector-framework/graphql';
+  it('ESM import of vector-framework/graphql succeeds and shares a single GraphQLSchema realm when graphql@17.1.0 is installed', () => {
+    const script = `import { GraphQLObjectType, GraphQLSchema, GraphQLString } from 'graphql';
+import * as gql from 'vector-framework/graphql';
 const peer = gql.requireGraphqlPeer();
 const asyncPeer = await gql.importGraphqlPeer();
+const schema = new GraphQLSchema({
+  query: new GraphQLObjectType({
+    name: 'Query',
+    fields: {
+      hello: {
+        type: GraphQLString,
+        resolve: () => 'world',
+      },
+    },
+  }),
+});
 console.log(JSON.stringify({
   version: gql.GRAPHQL_SUPPORT_VERSION,
   graphqlVersion: peer.version,
-  sameRealm: peer.GraphQLSchema === asyncPeer.GraphQLSchema,
+  sameSyncCtor: GraphQLSchema === peer.GraphQLSchema,
+  sameAsyncCtor: GraphQLSchema === asyncPeer.GraphQLSchema,
+  instanceofSync: schema instanceof peer.GraphQLSchema,
+  instanceofAsync: schema instanceof asyncPeer.GraphQLSchema,
 }));`;
 
     const result = Bun.spawnSync(['bun', '-e', script], { cwd: withGraphqlDir, timeout: SPAWN_TIMEOUT_MS });
@@ -148,16 +165,33 @@ console.log(JSON.stringify({
     expect(JSON.parse(result.stdout.toString().trim())).toEqual({
       version: 1,
       graphqlVersion: '17.1.0',
-      sameRealm: true,
+      sameSyncCtor: true,
+      sameAsyncCtor: true,
+      instanceofSync: true,
+      instanceofAsync: true,
     });
   });
 
-  it('CJS require of vector-framework/graphql succeeds when graphql@17.1.0 is installed', () => {
-    const script = `const gql = require('vector-framework/graphql');
+  it('CJS require of vector-framework/graphql succeeds and shares a single GraphQLSchema realm when graphql@17.1.0 is installed', () => {
+    const script = `const { GraphQLObjectType, GraphQLSchema, GraphQLString } = require('graphql');
+const gql = require('vector-framework/graphql');
 const peer = gql.requireGraphqlPeer();
+const schema = new GraphQLSchema({
+  query: new GraphQLObjectType({
+    name: 'Query',
+    fields: {
+      hello: {
+        type: GraphQLString,
+        resolve: () => 'world',
+      },
+    },
+  }),
+});
 console.log(JSON.stringify({
   version: gql.GRAPHQL_SUPPORT_VERSION,
   graphqlVersion: peer.version,
+  sameCtor: GraphQLSchema === peer.GraphQLSchema,
+  instanceofPeer: schema instanceof peer.GraphQLSchema,
 }));`;
 
     const result = Bun.spawnSync(['bun', '-e', script], { cwd: withGraphqlDir, timeout: SPAWN_TIMEOUT_MS });
@@ -166,6 +200,8 @@ console.log(JSON.stringify({
     expect(JSON.parse(result.stdout.toString().trim())).toEqual({
       version: 1,
       graphqlVersion: '17.1.0',
+      sameCtor: true,
+      instanceofPeer: true,
     });
   });
 

@@ -2,9 +2,22 @@ import { createRequire } from 'node:module';
 import type * as GraphQL from 'graphql';
 import { ConfigurationError } from '../errors';
 
+/**
+ * Pure peer-dependency resolution helpers for `vector-framework/graphql`.
+ *
+ * Invariant: modules under `src/graphql/*` MUST ONLY use `import type ... from 'graphql'`
+ * at module scope and MUST obtain runtime `graphql` exports exclusively via
+ * `requireGraphqlPeer()` or `importGraphqlPeer()`. Never add a static runtime
+ * `import { ... } from 'graphql'`, because ESM hoists static imports at link time
+ * and throws a raw `ERR_MODULE_NOT_FOUND` before `./ensure-peer` can run.
+ */
+
 export const MISSING_GRAPHQL_PEER_MESSAGE = 'vector-framework/graphql requires the "graphql" package: bun add graphql';
 
 export type GraphQLPeerModule = typeof GraphQL;
+
+let peerRequire: ReturnType<typeof createRequire> | null = null;
+let cachedGraphqlPeer: GraphQLPeerModule | null = null;
 
 export function isMissingGraphqlPeerError(error: unknown): boolean {
   if (!error || typeof error !== 'object') {
@@ -43,7 +56,12 @@ export function createMissingGraphqlPeerError(): ConfigurationError {
 }
 
 function loadGraphqlSync(): GraphQLPeerModule {
-  return createRequire(import.meta.url)('graphql') as GraphQLPeerModule;
+  if (cachedGraphqlPeer) {
+    return cachedGraphqlPeer;
+  }
+  peerRequire ??= createRequire(import.meta.url);
+  cachedGraphqlPeer = peerRequire('graphql') as GraphQLPeerModule;
+  return cachedGraphqlPeer;
 }
 
 /**
@@ -51,11 +69,19 @@ function loadGraphqlSync(): GraphQLPeerModule {
  *
  * Uses synchronous resolution so both ESM `import` and CJS `require` of
  * `vector-framework/graphql` work without top-level `await`, while failing
- * with a `ConfigurationError` when `graphql` is not installed.
+ * with a `ConfigurationError` when `graphql` is not installed. The default
+ * `createRequire` handle and resolved module are lazily memoized; passing a
+ * custom `load` callback bypasses the cache.
+ *
+ * Bundling note: when compiling a standalone consumer binary with
+ * `bun build --compile` without `--external graphql`, static consumer imports
+ * of `graphql` are inlined while `createRequire` loads from disk; pass
+ * `--external graphql` or use `importGraphqlPeer()` to preserve a single
+ * `graphql` realm.
  */
-export function requireGraphqlPeer(load: () => GraphQLPeerModule = loadGraphqlSync): GraphQLPeerModule {
+export function requireGraphqlPeer(load?: () => GraphQLPeerModule): GraphQLPeerModule {
   try {
-    return load();
+    return load ? load() : loadGraphqlSync();
   } catch (error) {
     if (isMissingGraphqlPeerError(error)) {
       throw createMissingGraphqlPeerError();
@@ -66,6 +92,11 @@ export function requireGraphqlPeer(load: () => GraphQLPeerModule = loadGraphqlSy
 
 /**
  * Asynchronously loads the optional `graphql` peer dependency via dynamic ESM `import('graphql')`.
+ *
+ * Bundling note: unlike `createRequire`, dynamic `import('graphql')` participates
+ * directly in the bundler/runtime module graph, so using `importGraphqlPeer()`
+ * (or passing `--external graphql` to `bun build --compile`) preserves a single
+ * `graphql` realm alongside consumer `graphql` imports.
  */
 export async function importGraphqlPeer(
   load: () => Promise<GraphQLPeerModule> = () => import('graphql')

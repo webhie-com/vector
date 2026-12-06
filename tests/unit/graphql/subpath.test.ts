@@ -19,8 +19,10 @@ describe('vector-framework/graphql subpath unit tests', () => {
 
   it('loads the installed graphql peer synchronously and asynchronously with single-realm identity', async () => {
     const syncModule = requireGraphqlPeer();
+    const cachedSyncModule = requireGraphqlPeer();
     const asyncModule = await importGraphqlPeer();
 
+    expect(cachedSyncModule).toBe(syncModule);
     expect(typeof syncModule.version).toBe('string');
     expect(typeof syncModule.graphql).toBe('function');
     expect(asyncModule.GraphQLSchema).toBe(syncModule.GraphQLSchema);
