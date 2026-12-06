@@ -14,6 +14,13 @@ export class AssetStore {
   }
 
   async addEmbedded(logicalPath: string, sourcePath: string): Promise<CheckpointAssetRecord> {
+    const stat = await fs.stat(sourcePath);
+    if (stat.size > EMBEDDED_PER_FILE_BUDGET) {
+      throw new Error(
+        `Embedded asset "${logicalPath}" is ${formatBytes(stat.size)} — exceeds ${formatBytes(EMBEDDED_PER_FILE_BUDGET)} per-file budget. Use sidecar instead.`
+      );
+    }
+
     const content = await fs.readFile(sourcePath);
     const contentBytes = new Uint8Array(content.buffer, content.byteOffset, content.byteLength);
     if (contentBytes.byteLength > EMBEDDED_PER_FILE_BUDGET) {

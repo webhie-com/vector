@@ -155,7 +155,7 @@ export function getSortedRouteCacheParams<TTypes extends VectorTypes>(
   if (!params) {
     return [];
   }
-  return Object.entries(params).sort(([a], [b]) => a.localeCompare(b));
+  return Object.entries(params).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
 }
 
 export function normalizeSearch(search: string): string {

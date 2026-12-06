@@ -2,6 +2,7 @@ export type JsonSchema = Record<string, unknown>;
 
 export interface ComponentRegistry {
   register(name: string, schema: JsonSchema): string;
+  get(name: string): JsonSchema | undefined;
   getSchemas(): Record<string, JsonSchema>;
   size(): number;
 }
@@ -120,6 +121,9 @@ export function createComponentRegistry(): ComponentRegistry {
       }
       return candidate;
     },
+    get(name: string): JsonSchema | undefined {
+      return schemas.get(name);
+    },
     getSchemas(): Record<string, JsonSchema> {
       const out: Record<string, JsonSchema> = {};
       for (const [name, schema] of schemas) {
@@ -197,6 +201,9 @@ function collectRootDefinitions(schema: JsonSchema): Map<string, JsonSchema> {
 function collapseTupleItemSchemas(items: unknown[]): unknown {
   if (items.length === 0) {
     return {};
+  }
+  if (items.length === 1) {
+    return items[0];
   }
   const seen = new Set<string>();
   const unique: unknown[] = [];
@@ -485,13 +492,13 @@ function computeSCCs(nodes: LocalNodeId[], adjacency: Map<LocalNodeId, Set<Local
   return sccs;
 }
 
-function getExistingCandidatesForBase(base: string, existingSchemas: Record<string, JsonSchema>): string[] {
+function getExistingCandidatesForBase(base: string, registry: ComponentRegistry): string[] {
   const candidates: string[] = [];
-  if (Object.prototype.hasOwnProperty.call(existingSchemas, base)) {
+  if (registry.get(base) !== undefined) {
     candidates.push(base);
   }
   let suffix = 2;
-  while (Object.prototype.hasOwnProperty.call(existingSchemas, `${base}_${suffix}`)) {
+  while (registry.get(`${base}_${suffix}`) !== undefined) {
     candidates.push(`${base}_${suffix}`);
     suffix += 1;
   }
@@ -502,7 +509,7 @@ function findExistingCyclicAssignment(
   scc: LocalNodeId[],
   nodeSchemas: Map<LocalNodeId, JsonSchema>,
   preferredNames: Map<LocalNodeId, string>,
-  existingSchemas: Record<string, JsonSchema>,
+  registry: ComponentRegistry,
   resolvedRefMap: Map<string, string>,
   resolvedSelfRefTarget: string | null
 ): Map<LocalNodeId, string> | null {
@@ -511,7 +518,7 @@ function findExistingCyclicAssignment(
 
   for (const nodeId of scc) {
     const base = sanitizeComponentName(preferredNames.get(nodeId) ?? 'schema');
-    const candidates = getExistingCandidatesForBase(base, existingSchemas);
+    const candidates = getExistingCandidatesForBase(base, registry);
     if (candidates.length === 0) {
       return null;
     }
@@ -526,7 +533,7 @@ function findExistingCyclicAssignment(
   const getExistingHash = (name: string): string => {
     const cached = existingHashes.get(name);
     if (cached !== undefined) return cached;
-    const computed = stableStringify(existingSchemas[name]);
+    const computed = stableStringify(registry.get(name));
     existingHashes.set(name, computed);
     return computed;
   };
@@ -665,15 +672,7 @@ export function normalizeConvertedSchema(schema: unknown, options: NormalizeOpti
       continue;
     }
 
-    const existingSchemas = registry.getSchemas();
-    const matched = findExistingCyclicAssignment(
-      scc,
-      nodeSchemas,
-      preferredNames,
-      existingSchemas,
-      refMap,
-      selfRefTarget
-    );
+    const matched = findExistingCyclicAssignment(scc, nodeSchemas, preferredNames, registry, refMap, selfRefTarget);
 
     if (matched) {
       for (const [nodeId, canonical] of matched) {
@@ -687,13 +686,13 @@ export function normalizeConvertedSchema(schema: unknown, options: NormalizeOpti
       continue;
     }
 
-    const reserved = new Set<string>(Object.keys(existingSchemas));
+    const reserved = new Set<string>();
     const assigned = new Map<LocalNodeId, string>();
     for (const nodeId of scc) {
       const base = sanitizeComponentName(preferredNames.get(nodeId) ?? safeHint);
       let candidate = base;
       let suffix = 2;
-      while (reserved.has(candidate)) {
+      while (reserved.has(candidate) || registry.get(candidate) !== undefined) {
         candidate = `${base}_${suffix}`;
         suffix += 1;
       }

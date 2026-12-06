@@ -490,4 +490,36 @@ describe('checkpoint child JS fallback routing parity (VEC-82)', () => {
     const denied = await fetch(new Request('http://localhost/files/a/b'));
     expect(denied.status).toBe(403);
   });
+
+  it('caches secret SHA-256 digest across requests and parses query without URL allocation (VEC-84)', async () => {
+    const secretA = 'a'.repeat(64);
+    const secretB = 'b'.repeat(64);
+    const reqA = new Request('http://localhost/q', { headers: { [CHECKPOINT_AUTH_HEADER]: secretA } });
+    const reqB = new Request('http://localhost/q', { headers: { [CHECKPOINT_AUTH_HEADER]: secretB } });
+
+    expect(isCheckpointRequestAuthorized(reqA, secretA)).toBe(true);
+    expect(isCheckpointRequestAuthorized(reqA, secretA)).toBe(true);
+    expect(isCheckpointRequestAuthorized(reqB, secretA)).toBe(false);
+    // Switching secrets invalidates the single-slot digest cache cleanly.
+    expect(isCheckpointRequestAuthorized(reqB, secretB)).toBe(true);
+    expect(isCheckpointRequestAuthorized(reqA, secretB)).toBe(false);
+
+    // Query parsing handles no-query, repeated params, encoded values, and fragments.
+    const handler = createCheckpointRouteHandler({ method: 'GET', path: '/q' }, async (ctx: any) =>
+      Response.json({ query: ctx.query })
+    );
+    const empty = (await handler(new Request('http://localhost/q')).then((r) => r.json())) as any;
+    expect(empty.query).toEqual({});
+
+    const parsed = (await handler(new Request('http://localhost/q?tag=a&tag=b&msg=hello%20world#ignored')).then((r) =>
+      r.json()
+    )) as any;
+    expect(parsed.query).toEqual({ tag: ['a', 'b'], msg: 'hello world' });
+
+    // A '?' inside a URL fragment is NOT a query string (matches new URL(url).searchParams).
+    const fragWithQuestion = (await handler(new Request('http://localhost/q#frag?notquery=1')).then((r) =>
+      r.json()
+    )) as any;
+    expect(fragWithQuestion.query).toEqual({});
+  });
 });

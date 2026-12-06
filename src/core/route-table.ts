@@ -73,6 +73,8 @@ export class RouteTable {
   // Pattern keys (`:` / `*`) stay out so requests like `/a/*` go through specificity-sorted matchers.
   private exactEntries: BunRouteTable = Object.create(null) as BunRouteTable;
   private matchers: RouteMatcher[] = [];
+  private matcherPaths = new Set<string>();
+  private matchersDirty = false;
   // VEC-16 index (separate from the flat `matchers` list tests read): matchers whose regex
   // matches exactly one segment count, bucketed by that count, plus one bucket for
   // wildcard/greedy (`*`, `:x+`) matchers that can span segment counts.
@@ -84,6 +86,7 @@ export class RouteTable {
 
   /** The flat, specificity-sorted matcher list (public: tests assert its order via the router). */
   get routeMatchers(): RouteMatcher[] {
+    this.ensureMatchersReady();
     return this.matchers;
   }
 
@@ -127,6 +130,8 @@ export class RouteTable {
     this.entries = Object.create(null) as BunRouteTable;
     this.exactEntries = Object.create(null) as BunRouteTable;
     this.matchers = [];
+    this.matcherPaths.clear();
+    this.matchersDirty = false;
     this.matchersBySegmentCount = new Map();
     this.multiSegmentMatchers = [];
   }
@@ -166,6 +171,7 @@ export class RouteTable {
       }
     }
 
+    this.ensureMatchersReady();
     const sameSegmentBucket = this.matchersBySegmentCount.get(normalizedSegmentCount(pathname));
     const multiSegment = this.multiSegmentMatchers;
     let bucketIndex = 0;
@@ -227,17 +233,20 @@ export class RouteTable {
    * fall-through stays 404).
    */
   collectAllowedMethods(pathname: string, requestMethod: string): string[] | null {
+    this.ensureMatchersReady();
+    const sameSegmentBucket = this.matchersBySegmentCount.get(normalizedSegmentCount(pathname));
+    const hasSameSegment = sameSegmentBucket !== undefined && sameSegmentBucket.length > 0;
+    const hasMultiSegment = this.multiSegmentMatchers.length > 0;
+    if (!hasSameSegment && !hasMultiSegment) {
+      return null;
+    }
+
     const methods = new Set<string>();
-    for (const matcher of this.matchers) {
-      const routeEntry = this.entries[matcher.path];
-      if (!routeEntry || routeEntry instanceof Response) {
-        continue;
-      }
-      if (matcher.regex.test(pathname)) {
-        for (const method of Object.keys(routeEntry as BunMethodMap)) {
-          methods.add(method);
-        }
-      }
+    if (hasSameSegment) {
+      this.collectMethodsFromMatchers(sameSegmentBucket, pathname, methods);
+    }
+    if (hasMultiSegment) {
+      this.collectMethodsFromMatchers(this.multiSegmentMatchers, pathname, methods);
     }
 
     if (methods.size === 0) {
@@ -254,12 +263,27 @@ export class RouteTable {
     return [...methods].sort();
   }
 
+  private collectMethodsFromMatchers(matchers: RouteMatcher[], pathname: string, methods: Set<string>): void {
+    for (const matcher of matchers) {
+      const routeEntry = this.entries[matcher.path];
+      if (!routeEntry || routeEntry instanceof Response) {
+        continue;
+      }
+      if (matcher.regex.test(pathname)) {
+        for (const method of Object.keys(routeEntry as BunMethodMap)) {
+          methods.add(method);
+        }
+      }
+    }
+  }
+
   /**
    * The routes to hand to Bun.serve's native router. Requests it does not match natively fall
    * through to `fetch`, which must call `VectorRouter.handle`; see ./native-routes.ts for why
    * the selected subset always resolves to the route the JS router would pick.
    */
   selectNativeRoutes(options: { corsEnabled: boolean }): BunRouteTable {
+    this.ensureMatchersReady();
     const candidateEntries = new Map<string, Response | BunMethodMap>();
     const nativeCandidatePaths: string[] = [];
     const jsOnlyPaths: string[] = [];
@@ -312,23 +336,34 @@ export class RouteTable {
   }
 
   private addRouteMatcher(path: string): void {
-    if (this.matchers.some((matcher) => matcher.path === path)) {
+    if (this.matcherPaths.has(path)) {
       return;
     }
 
+    this.matcherPaths.add(path);
     this.matchers.push({
       path,
       regex: buildRouteRegex(path),
       specificity: routeSpecificityScore(path),
     });
-
-    this.matchers.sort(compareRouteMatchers);
-    this.rebuildMatcherIndex();
+    this.matchersDirty = true;
   }
 
   private removeRouteMatcher(path: string): void {
+    if (!this.matcherPaths.delete(path)) {
+      return;
+    }
     this.matchers = this.matchers.filter((matcher) => matcher.path !== path);
+    this.matchersDirty = true;
+  }
+
+  private ensureMatchersReady(): void {
+    if (!this.matchersDirty) {
+      return;
+    }
+    this.matchers.sort(compareRouteMatchers);
     this.rebuildMatcherIndex();
+    this.matchersDirty = false;
   }
 
   /** Buckets the freshly sorted flat list; each bucket keeps the flat order (it is a subsequence). */

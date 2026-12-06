@@ -848,4 +848,55 @@ describe('normalizeConvertedSchema: openapi-3.0 down-level integration', () => {
       components: { schemas },
     });
   });
+
+  it('provides O(1) ComponentRegistry.get() and avoids getSchemas() during cyclic normalization (VEC-84)', () => {
+    const registry = createComponentRegistry();
+    const warnings: string[] = [];
+
+    expect(registry.get('Missing')).toBeUndefined();
+    const name = registry.register('Item', { type: 'object', properties: { id: { type: 'string' } } });
+    expect(name).toBe('Item');
+    expect(registry.get('Item')).toEqual({ type: 'object', properties: { id: { type: 'string' } } });
+
+    let getSchemasCalls = 0;
+    const trackedRegistry: ComponentRegistry = {
+      register: (n, s) => registry.register(n, s),
+      get: (n) => registry.get(n),
+      size: () => registry.size(),
+      getSchemas: () => {
+        getSchemasCalls += 1;
+        return registry.getSchemas();
+      },
+    };
+
+    const cyclic = {
+      $ref: '#/$defs/Node',
+      $defs: {
+        Node: {
+          $id: 'Node',
+          type: 'object',
+          properties: {
+            next: { $ref: '#/$defs/Node' },
+          },
+        },
+      },
+    };
+
+    const first = normalizeConvertedSchema(cyclic, {
+      registry: trackedRegistry,
+      hint: 'tree',
+      target: 'openapi-3.0',
+      warnings,
+    });
+    const second = normalizeConvertedSchema(cyclic, {
+      registry: trackedRegistry,
+      hint: 'tree2',
+      target: 'openapi-3.0',
+      warnings,
+    });
+
+    expect(first).toEqual({ $ref: '#/components/schemas/Node' });
+    expect(second).toEqual({ $ref: '#/components/schemas/Node' });
+    expect(getSchemasCalls).toBe(0);
+  });
 });

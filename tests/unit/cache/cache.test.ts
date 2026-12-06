@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, setSystemTime } from 'bun:test';
-import { UncacheableResult } from '../../../src/cache/envelope';
+import { responseToEnvelope, UncacheableResult } from '../../../src/cache/envelope';
 import { CacheManager } from '../../../src/cache/manager';
 import { setLogSink } from '../../../src/utils/logger';
 
@@ -745,6 +745,78 @@ describe('CacheManager', () => {
         } else {
           process.env.VECTOR_LOG_LEVEL = previousLevel;
         }
+      }
+    });
+  });
+
+  describe('Performance Invariants (VEC-84)', () => {
+    it('skips structuredClone only for internal responseToEnvelope values while still isolating user objects (even envelope-shaped)', async () => {
+      const originalClone = globalThis.structuredClone;
+      let cloneCalls = 0;
+      (globalThis as Record<string, unknown>).structuredClone = (<T>(
+        value: T,
+        options?: Parameters<typeof structuredClone>[1]
+      ) => {
+        cloneCalls += 1;
+        return originalClone(value, options);
+      }) as typeof structuredClone;
+
+      try {
+        // Internal route envelope produced by responseToEnvelope() skips structuredClone.
+        const internalEnvelope = await responseToEnvelope(
+          new Response('{"ok":true}', {
+            status: 200,
+            statusText: 'OK',
+            headers: { 'content-type': 'application/json' },
+          })
+        );
+
+        const missResult = await cacheManager.get('env-key', async () => internalEnvelope, 60);
+        const hitResult = await cacheManager.get(
+          'env-key',
+          async () => ({ ...internalEnvelope, body: '{"new":true}' }),
+          60
+        );
+        expect(missResult).toBe(internalEnvelope);
+        expect(hitResult).toBe(internalEnvelope);
+        expect(cloneCalls).toBe(0);
+
+        // User-constructed literal matching the CachedResponseEnvelope shape (with extra nested state)
+        // MUST NOT bypass structuredClone — caller mutations must stay isolated.
+        const userEnvelopeShaped = {
+          v: 1 as const,
+          status: 200,
+          statusText: 'OK',
+          headers: [['content-type', 'application/json']] as [string, string][],
+          body: '{"ok":true}',
+          bodyEncoding: 'utf8' as const,
+          extra: { nested: [1] },
+        };
+        const userMiss = await cacheManager.get('user-env-shaped', async () => userEnvelopeShaped, 60);
+        expect(userMiss).not.toBe(userEnvelopeShaped);
+        userEnvelopeShaped.headers.push(['x-mutated', '1']);
+        userEnvelopeShaped.extra.nested.push(99);
+        userMiss.extra.nested.push(42);
+
+        const userHit = await cacheManager.get(
+          'user-env-shaped',
+          async () => ({ ...userEnvelopeShaped, body: '{"recomputed":true}' }),
+          60
+        );
+        expect(userHit).not.toBe(userMiss);
+        expect(userHit.headers).toEqual([['content-type', 'application/json']]);
+        expect(userHit.extra).toEqual({ nested: [1] });
+        expect(cloneCalls).toBe(3);
+
+        // Plain user objects must still be cloned on both store and read for mutation isolation.
+        const plain = { nested: [1] };
+        const plainMiss = await cacheManager.get('plain-key', async () => plain, 60);
+        plainMiss.nested.push(2);
+        const plainHit = await cacheManager.get('plain-key', async () => ({ nested: [9] }), 60);
+        expect(plainHit).toEqual({ nested: [1] });
+        expect(cloneCalls).toBe(6);
+      } finally {
+        (globalThis as Record<string, unknown>).structuredClone = originalClone;
       }
     });
   });

@@ -226,10 +226,6 @@ function normalizeRoutePathForOpenAPI(path: string): RoutePathShape {
   };
 }
 
-function toOpenAPIPath(path: string): string {
-  return normalizeRoutePathForOpenAPI(path).openapiPath;
-}
-
 function createOperationId(method: string, path: string): string {
   const normalized = `${method.toLowerCase()}_${path}`
     .replace(/[:{}]/g, '')
@@ -267,8 +263,7 @@ function createPathParameter(name: string, shape: RoutePathShape): Record<string
   return parameter;
 }
 
-function addMissingPathParameters(operation: Record<string, any>, routePath: string): void {
-  const shape = normalizeRoutePathForOpenAPI(routePath);
+function addMissingPathParameters(operation: Record<string, any>, shape: RoutePathShape): void {
   const existingPathNames = new Set(
     (operation.parameters || []).filter((p: any) => p.in === 'path').map((p: any) => String(p.name))
   );
@@ -280,8 +275,12 @@ function addMissingPathParameters(operation: Record<string, any>, routePath: str
   }
 }
 
-function reconcilePathParameters(operation: Record<string, any>, routePath: string, warnings: string[]): void {
-  const shape = normalizeRoutePathForOpenAPI(routePath);
+function reconcilePathParameters(
+  operation: Record<string, any>,
+  routePath: string,
+  shape: RoutePathShape,
+  warnings: string[]
+): void {
   const templateNames = new Set(shape.pathParamNames);
   const parameters: any[] = Array.isArray(operation.parameters) ? operation.parameters : [];
   const kept: any[] = [];
@@ -302,7 +301,7 @@ function reconcilePathParameters(operation: Record<string, any>, routePath: stri
     delete operation.parameters;
   }
 
-  addMissingPathParameters(operation, routePath);
+  addMissingPathParameters(operation, shape);
 
   for (const parameter of Array.isArray(operation.parameters) ? operation.parameters : []) {
     if (!isRecord(parameter) || parameter.in !== 'path') continue;
@@ -328,86 +327,91 @@ function isNoBodyResponseStatus(status: string): boolean {
   );
 }
 
+const KNOWN_RESPONSE_DESCRIPTIONS = new Map<string, string>([
+  ['default', 'Default response'],
+  ['100', 'Continue'],
+  ['101', 'Switching Protocols'],
+  ['102', 'Processing'],
+  ['103', 'Early Hints'],
+  ['200', 'OK'],
+  ['201', 'Created'],
+  ['202', 'Accepted'],
+  ['203', 'Non-Authoritative Information'],
+  ['204', 'No Content'],
+  ['205', 'Reset Content'],
+  ['206', 'Partial Content'],
+  ['207', 'Multi-Status'],
+  ['208', 'Already Reported'],
+  ['226', 'IM Used'],
+  ['300', 'Multiple Choices'],
+  ['301', 'Moved Permanently'],
+  ['302', 'Found'],
+  ['303', 'See Other'],
+  ['304', 'Not Modified'],
+  ['305', 'Use Proxy'],
+  ['307', 'Temporary Redirect'],
+  ['308', 'Permanent Redirect'],
+  ['400', 'Bad Request'],
+  ['401', 'Unauthorized'],
+  ['402', 'Payment Required'],
+  ['403', 'Forbidden'],
+  ['404', 'Not Found'],
+  ['405', 'Method Not Allowed'],
+  ['406', 'Not Acceptable'],
+  ['407', 'Proxy Authentication Required'],
+  ['408', 'Request Timeout'],
+  ['409', 'Conflict'],
+  ['410', 'Gone'],
+  ['411', 'Length Required'],
+  ['412', 'Precondition Failed'],
+  ['413', 'Payload Too Large'],
+  ['414', 'URI Too Long'],
+  ['415', 'Unsupported Media Type'],
+  ['416', 'Range Not Satisfiable'],
+  ['417', 'Expectation Failed'],
+  ['418', "I'm a teapot"],
+  ['421', 'Misdirected Request'],
+  ['422', 'Unprocessable Content'],
+  ['423', 'Locked'],
+  ['424', 'Failed Dependency'],
+  ['425', 'Too Early'],
+  ['426', 'Upgrade Required'],
+  ['428', 'Precondition Required'],
+  ['429', 'Too Many Requests'],
+  ['431', 'Request Header Fields Too Large'],
+  ['451', 'Unavailable For Legal Reasons'],
+  ['500', 'Internal Server Error'],
+  ['501', 'Not Implemented'],
+  ['502', 'Bad Gateway'],
+  ['503', 'Service Unavailable'],
+  ['504', 'Gateway Timeout'],
+  ['505', 'HTTP Version Not Supported'],
+  ['506', 'Variant Also Negotiates'],
+  ['507', 'Insufficient Storage'],
+  ['508', 'Loop Detected'],
+  ['510', 'Not Extended'],
+  ['511', 'Network Authentication Required'],
+]);
+
+const STATUS_RANGE_RE = /^([1-5])XX$/;
+
+const RANGE_RESPONSE_DESCRIPTIONS = new Map<string, string>([
+  ['1', 'Informational Response'],
+  ['2', 'Successful Response'],
+  ['3', 'Redirection'],
+  ['4', 'Client Error'],
+  ['5', 'Server Error'],
+]);
+
 function getResponseDescription(status: string): string {
-  const knownDescriptions: Record<string, string> = {
-    default: 'Default response',
-    '100': 'Continue',
-    '101': 'Switching Protocols',
-    '102': 'Processing',
-    '103': 'Early Hints',
-    '200': 'OK',
-    '201': 'Created',
-    '202': 'Accepted',
-    '203': 'Non-Authoritative Information',
-    '204': 'No Content',
-    '205': 'Reset Content',
-    '206': 'Partial Content',
-    '207': 'Multi-Status',
-    '208': 'Already Reported',
-    '226': 'IM Used',
-    '300': 'Multiple Choices',
-    '301': 'Moved Permanently',
-    '302': 'Found',
-    '303': 'See Other',
-    '304': 'Not Modified',
-    '305': 'Use Proxy',
-    '307': 'Temporary Redirect',
-    '308': 'Permanent Redirect',
-    '400': 'Bad Request',
-    '401': 'Unauthorized',
-    '402': 'Payment Required',
-    '403': 'Forbidden',
-    '404': 'Not Found',
-    '405': 'Method Not Allowed',
-    '406': 'Not Acceptable',
-    '407': 'Proxy Authentication Required',
-    '408': 'Request Timeout',
-    '409': 'Conflict',
-    '410': 'Gone',
-    '411': 'Length Required',
-    '412': 'Precondition Failed',
-    '413': 'Payload Too Large',
-    '414': 'URI Too Long',
-    '415': 'Unsupported Media Type',
-    '416': 'Range Not Satisfiable',
-    '417': 'Expectation Failed',
-    '418': "I'm a teapot",
-    '421': 'Misdirected Request',
-    '422': 'Unprocessable Content',
-    '423': 'Locked',
-    '424': 'Failed Dependency',
-    '425': 'Too Early',
-    '426': 'Upgrade Required',
-    '428': 'Precondition Required',
-    '429': 'Too Many Requests',
-    '431': 'Request Header Fields Too Large',
-    '451': 'Unavailable For Legal Reasons',
-    '500': 'Internal Server Error',
-    '501': 'Not Implemented',
-    '502': 'Bad Gateway',
-    '503': 'Service Unavailable',
-    '504': 'Gateway Timeout',
-    '505': 'HTTP Version Not Supported',
-    '506': 'Variant Also Negotiates',
-    '507': 'Insufficient Storage',
-    '508': 'Loop Detected',
-    '510': 'Not Extended',
-    '511': 'Network Authentication Required',
-  };
-  if (knownDescriptions[status]) {
-    return knownDescriptions[status];
+  const known = KNOWN_RESPONSE_DESCRIPTIONS.get(status);
+  if (known !== undefined) {
+    return known;
   }
 
-  const rangeMatch = /^([1-5])XX$/.exec(status);
+  const rangeMatch = STATUS_RANGE_RE.exec(status);
   if (rangeMatch) {
-    const rangeDescriptions: Record<string, string> = {
-      '1': 'Informational Response',
-      '2': 'Successful Response',
-      '3': 'Redirection',
-      '4': 'Client Error',
-      '5': 'Server Error',
-    };
-    return rangeDescriptions[rangeMatch[1] ?? ''] ?? 'OK';
+    return RANGE_RESPONSE_DESCRIPTIONS.get(rangeMatch[1] ?? '') ?? 'OK';
   }
 
   const numericStatus = Number(status);
@@ -857,7 +861,7 @@ function resolveRootRefSchema(schema: JsonSchema, registry: ComponentRegistry): 
     if (seen.has(name)) return schema;
     seen.add(name);
 
-    const stored = registry.getSchemas()[name];
+    const stored = registry.get(name);
     if (!isRecord(stored)) return schema;
     current = structuredClone(stored);
   }
@@ -1175,7 +1179,8 @@ export function generateOpenAPIDocument<TTypes extends VectorTypes>(
     const method = route.method.toLowerCase();
     if (method === 'options') continue;
 
-    const openapiPath = toOpenAPIPath(route.path);
+    const pathShape = normalizeRoutePathForOpenAPI(route.path);
+    const openapiPath = pathShape.openapiPath;
     const routeLabel = `${method.toUpperCase()} ${route.path}`;
     const operationIdOverride = route.options.schema?.operationId;
     let operationId: string;
@@ -1258,7 +1263,7 @@ export function generateOpenAPIDocument<TTypes extends VectorTypes>(
         warnings,
       });
     }
-    reconcilePathParameters(operation, route.path, warnings);
+    reconcilePathParameters(operation, route.path, pathShape, warnings);
 
     const responseMediaType = route.options.responseContentType?.split(';', 1)[0]?.trim() || 'application/json';
     addOutputSchemasToOperation(
@@ -1320,8 +1325,7 @@ export function generateOpenAPIDocument<TTypes extends VectorTypes>(
   if (options.target === 'draft-07') {
     document.jsonSchemaDialect = 'http://json-schema.org/draft-07/schema#';
   }
-  const schemas = registry.getSchemas();
-  const hasSchemas = Object.keys(schemas).length > 0;
+  const hasSchemas = registry.size() > 0;
   if (usedAuthKinds.size > 0 || hasSchemas) {
     const components: Record<string, unknown> = {};
     if (usedAuthKinds.size > 0) {
@@ -1333,7 +1337,7 @@ export function generateOpenAPIDocument<TTypes extends VectorTypes>(
       components.securitySchemes = securitySchemes;
     }
     if (hasSchemas) {
-      components.schemas = schemas;
+      components.schemas = registry.getSchemas();
     }
     document.components = components;
   }

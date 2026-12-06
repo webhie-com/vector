@@ -68,7 +68,20 @@ export function isRouteDefinition(value: unknown): value is CheckpointRouteDefin
   return typeof opts.method === 'string' && typeof opts.path === 'string';
 }
 
+const UTF8_DECODER = new TextDecoder();
 let cachedCheckpointSecret: string | null | undefined;
+let cachedSecretValue: string | null = null;
+let cachedSecretDigest: Buffer | null = null;
+
+function getSecretDigest(secret: string): Buffer {
+  if (cachedSecretValue === secret && cachedSecretDigest !== null) {
+    return cachedSecretDigest;
+  }
+  const digest = createHash('sha256').update(secret).digest();
+  cachedSecretValue = secret;
+  cachedSecretDigest = digest;
+  return digest;
+}
 
 /**
  * Reads `VECTOR_CHECKPOINT_SECRET` ONCE at startup and deletes it from `process.env`
@@ -112,7 +125,7 @@ export function isCheckpointRequestAuthorized(request: Request, secret: string |
     return false;
   }
   const left = createHash('sha256').update(provided).digest();
-  const right = createHash('sha256').update(secret).digest();
+  const right = getSecretDigest(secret);
   return timingSafeEqual(left, right);
 }
 
@@ -288,13 +301,10 @@ function extractRouteParams(
   routeMatcher: RegExp | null = null
 ): Record<string, string> {
   const nativeParams = (request as Request & { params?: Record<string, string> }).params;
-  if (
-    nativeParams &&
-    typeof nativeParams === 'object' &&
-    !Array.isArray(nativeParams) &&
-    Object.keys(nativeParams).length > 0
-  ) {
-    return nativeParams;
+  if (nativeParams && typeof nativeParams === 'object' && !Array.isArray(nativeParams)) {
+    for (const _ in nativeParams) {
+      return nativeParams;
+    }
   }
   if (fallbackParams) {
     return fallbackParams;
@@ -310,11 +320,17 @@ function extractRouteParams(
 }
 
 function parseRequestQuery(request: Request): Record<string, string | string[]> {
-  try {
-    return parseQuery(new URL(request.url).searchParams);
-  } catch {
+  const url = request.url;
+  const queryStart = url.indexOf('?');
+  if (queryStart === -1 || queryStart === url.length - 1) {
     return {};
   }
+  const hashIndex = url.indexOf('#');
+  if (hashIndex !== -1 && hashIndex < queryStart) {
+    return {};
+  }
+  const search = hashIndex === -1 ? url.slice(queryStart + 1) : url.slice(queryStart + 1, hashIndex);
+  return search.length > 0 ? parseQuery(search) : {};
 }
 
 function parseHeaderContext(request: Request): CheckpointForwardedContext {
@@ -414,7 +430,7 @@ async function splitContextFrame(
 
   let context: CheckpointForwardedContext = {};
   try {
-    const parsed = JSON.parse(new TextDecoder().decode(frameBytes));
+    const parsed = JSON.parse(UTF8_DECODER.decode(frameBytes));
     if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
       context = pickForwardedContextKeys(parsed as Record<string, unknown>);
     }

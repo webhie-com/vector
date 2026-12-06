@@ -2,13 +2,15 @@ import { DEFAULT_CONFIG } from '../constants';
 import type { CacheHandler, DefaultVectorTypes, GetCacheType, MemoryCacheOptions, VectorTypes } from '../types';
 import { logger } from '../utils/logger';
 import { parseUrl } from '../utils/url-parse';
-import { isCachedResponseEnvelope } from './envelope';
+import { isCachedResponseEnvelope, isInternalResponseEnvelope } from './envelope';
 
 interface CacheEntry<T = unknown> {
   value: T;
   expires: number;
   /** Estimated byte size of the cached entry (envelope body + headers, or serialized payload). */
   bytes: number;
+  /** True for internal immutable values (CachedResponseEnvelope or primitives) that skip structuredClone. */
+  skipClone: boolean;
 }
 
 interface InflightEntry {
@@ -24,10 +26,22 @@ function isValidTtl(ttl: number): boolean {
   return typeof ttl === 'number' && Number.isFinite(ttl) && ttl > 0;
 }
 
-function estimateEntryBytes(value: unknown): number {
-  if (isCachedResponseEnvelope(value)) {
-    let bytes = Buffer.byteLength(value.body, 'utf8');
-    for (const [name, headerValue] of value.headers) {
+function isImmutablePrimitive(value: unknown): boolean {
+  return (
+    value === null ||
+    typeof value === 'string' ||
+    typeof value === 'number' ||
+    typeof value === 'boolean' ||
+    typeof value === 'undefined' ||
+    typeof value === 'bigint'
+  );
+}
+
+function estimateEntryBytes(value: unknown, isInternalEnvelope: boolean): number {
+  if (isInternalEnvelope || isCachedResponseEnvelope(value)) {
+    const envelope = value as { body: string; headers: [string, string][] };
+    let bytes = Buffer.byteLength(envelope.body, 'utf8');
+    for (const [name, headerValue] of envelope.headers) {
       bytes += Buffer.byteLength(name, 'utf8') + Buffer.byteLength(headerValue, 'utf8');
     }
     return bytes;
@@ -139,8 +153,8 @@ export class CacheManager<TTypes extends VectorTypes = DefaultVectorTypes> {
     const cached = this.memoryCache.get(key);
 
     if (this.isCacheValid(cached, now)) {
-      this.touch(key);
-      return this.cloneCachedValue(cached!.value as T);
+      this.touch(key, cached);
+      return cached.skipClone ? (cached.value as T) : this.cloneCachedValue(cached.value as T);
     }
 
     // Deduplicate concurrent requests for the same key (cache stampede prevention)
@@ -175,14 +189,13 @@ export class CacheManager<TTypes extends VectorTypes = DefaultVectorTypes> {
     }
   }
 
-  private isCacheValid(entry: CacheEntry | undefined, now: number): boolean {
+  private isCacheValid(entry: CacheEntry | undefined, now: number): entry is CacheEntry {
     return entry !== undefined && entry.expires > now;
   }
 
   /** Moves an existing entry to the end of the Map so insertion order tracks recency (LRU). */
-  private touch(key: string): void {
-    const entry = this.memoryCache.get(key);
-    if (!entry) {
+  private touch(key: string, entry: CacheEntry): void {
+    if (this.memoryCache.size <= 1) {
       return;
     }
     this.memoryCache.delete(key);
@@ -194,7 +207,8 @@ export class CacheManager<TTypes extends VectorTypes = DefaultVectorTypes> {
       return;
     }
 
-    const bytes = estimateEntryBytes(value);
+    const isInternalEnvelope = isInternalResponseEnvelope(value);
+    const bytes = estimateEntryBytes(value, isInternalEnvelope);
     const previous = this.memoryCache.get(key);
     if (previous) {
       this.totalBytes -= previous.bytes;
@@ -206,8 +220,14 @@ export class CacheManager<TTypes extends VectorTypes = DefaultVectorTypes> {
       return;
     }
 
+    const skipClone = isInternalEnvelope || isImmutablePrimitive(value);
     const expires = Date.now() + ttl * 1000;
-    this.memoryCache.set(key, { value: this.cloneForStore(value), expires, bytes });
+    this.memoryCache.set(key, {
+      value: skipClone ? value : this.cloneForStore(value),
+      expires,
+      bytes,
+      skipClone,
+    });
     this.totalBytes += bytes;
 
     this.evict();
@@ -257,6 +277,9 @@ export class CacheManager<TTypes extends VectorTypes = DefaultVectorTypes> {
    * passed through by reference with a one-time warning.
    */
   private cloneValue<T>(value: T): T {
+    if (isImmutablePrimitive(value) || isInternalResponseEnvelope(value)) {
+      return value;
+    }
     try {
       return structuredClone(value);
     } catch {

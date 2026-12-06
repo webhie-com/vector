@@ -94,8 +94,10 @@ export function resolveFallbackParams(
 
 export function getRequestParams(request: Request, fallbackParams?: Record<string, string>): Record<string, string> {
   const nativeParams = readRequestObjectField(request, 'params');
-  if (nativeParams && Object.keys(nativeParams).length > 0) {
-    return nativeParams as Record<string, string>;
+  if (nativeParams) {
+    for (const _ in nativeParams) {
+      return nativeParams as Record<string, string>;
+    }
   }
   return fallbackParams ?? {};
 }

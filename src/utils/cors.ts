@@ -7,7 +7,11 @@ export interface CorsConfig {
   maxAge: number;
 }
 
-function getAllowedOrigin(origin: string | undefined, config: CorsConfig): string | null {
+function getAllowedOrigin(
+  origin: string | undefined,
+  config: CorsConfig,
+  originSet: ReadonlySet<string> | null
+): string | null {
   if (!origin) {
     if (typeof config.origin === 'string' && config.origin.length > 0) {
       return config.origin;
@@ -24,8 +28,8 @@ function getAllowedOrigin(origin: string | undefined, config: CorsConfig): strin
     }
     return config.origin === origin ? origin : null;
   }
-  if (Array.isArray(config.origin)) {
-    return config.origin.includes(origin) ? origin : null;
+  if (originSet !== null) {
+    return originSet.has(origin) ? origin : null;
   }
   if (typeof config.origin === 'function') {
     return config.origin(origin) ? origin : null;
@@ -97,11 +101,12 @@ export function cors(config: CorsConfig) {
     ([name]) => name !== 'access-control-allow-origin'
   );
   const varyByOriginConfig = shouldVaryByOrigin(config);
+  const originSet = Array.isArray(config.origin) ? new Set(config.origin) : null;
 
   return {
     preflight(request: Request): Response {
       const origin = request.headers.get('origin') ?? undefined;
-      const allowed = getAllowedOrigin(origin, config);
+      const allowed = getAllowedOrigin(origin, config, originSet);
       return new Response(null, {
         status: 204,
         headers: buildCorsHeaders(allowed, config, varyByOriginConfig),
@@ -109,7 +114,7 @@ export function cors(config: CorsConfig) {
     },
     corsify(response: Response, request: Request): Response {
       const origin = request.headers.get('origin') ?? undefined;
-      const allowed = getAllowedOrigin(origin, config);
+      const allowed = getAllowedOrigin(origin, config, originSet);
       if (!allowed && !varyByOriginConfig) {
         return response;
       }

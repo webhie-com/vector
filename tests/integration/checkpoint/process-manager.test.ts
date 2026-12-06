@@ -412,4 +412,76 @@ process.on('SIGTERM', () => { server.stop(); process.exit(0); });
       }
     });
   });
+
+  describe('bundleIntegrityCache bounds & eviction (VEC-84)', () => {
+    it('caps bundleIntegrityCache at 64 LRU entries and evicts on stop, invalidate, and stopAll', async () => {
+      const cacheMap = (processManager as any).bundleIntegrityCache as Map<
+        string,
+        { size: number; mtimeMs: number; hash: string }
+      >;
+      const verify = (processManager as any).verifyBundleIntegrity.bind(processManager) as (
+        bundlePath: string,
+        manifest: CheckpointManifest
+      ) => Promise<void>;
+
+      // Verify 70 distinct bundle files: cache size must never exceed 64 and oldest entries are evicted.
+      const paths: string[] = [];
+      for (let i = 0; i < 70; i += 1) {
+        const version = `0.0.${i}`;
+        const dir = join(TEST_STORAGE_DIR, 'cap-test', version);
+        await fs.mkdir(dir, { recursive: true });
+        const content = `// bundle ${i}`;
+        const bundlePath = join(dir, 'bundle.js');
+        await fs.writeFile(bundlePath, content);
+        const bytes = new TextEncoder().encode(content);
+        const manifest: CheckpointManifest = {
+          formatVersion: 1,
+          version,
+          createdAt: new Date().toISOString(),
+          entrypoint: 'bundle.js',
+          routes: [],
+          assets: [],
+          bundleHash: sha256Hex(bytes),
+          bundleSize: bytes.byteLength,
+        };
+        await verify(bundlePath, manifest);
+        paths.push(bundlePath);
+      }
+
+      const versionPathsMap = (processManager as any).versionBundlePaths as Map<string, string>;
+      expect(cacheMap.size).toBe(64);
+      expect(versionPathsMap.size).toBe(64);
+      expect(cacheMap.has(paths[0]!)).toBe(false);
+      expect(versionPathsMap.has('0.0.0')).toBe(false);
+      expect(cacheMap.has(paths[5]!)).toBe(false);
+      expect(versionPathsMap.has('0.0.5')).toBe(false);
+      expect(cacheMap.has(paths[6]!)).toBe(true);
+      expect(versionPathsMap.has('0.0.6')).toBe(true);
+      expect(cacheMap.has(paths[69]!)).toBe(true);
+      expect(versionPathsMap.has('0.0.69')).toBe(true);
+
+      // Spawning a real checkpoint populates the cache, and stop() evicts that version's entry.
+      const manifest1 = await createTestCheckpoint(TEST_STORAGE_DIR, '8.0.0');
+      const bundlePath1 = join(TEST_STORAGE_DIR, '8.0.0', manifest1.entrypoint);
+      await processManager.spawn(manifest1, TEST_STORAGE_DIR);
+      expect(cacheMap.has(bundlePath1)).toBe(true);
+
+      await processManager.stop('8.0.0');
+      expect(cacheMap.has(bundlePath1)).toBe(false);
+
+      // invalidate() also evicts the version's cached integrity entry.
+      const manifest2 = await createTestCheckpoint(TEST_STORAGE_DIR, '8.1.0');
+      const bundlePath2 = join(TEST_STORAGE_DIR, '8.1.0', manifest2.entrypoint);
+      const spawned2 = await processManager.spawn(manifest2, TEST_STORAGE_DIR);
+      expect(cacheMap.has(bundlePath2)).toBe(true);
+
+      processManager.invalidate('8.1.0', spawned2.pid);
+      expect(cacheMap.has(bundlePath2)).toBe(false);
+
+      // stopAll() clears any remaining entries.
+      await processManager.stopAll();
+      expect(cacheMap.size).toBe(0);
+      expect(versionPathsMap.size).toBe(0);
+    });
+  });
 });

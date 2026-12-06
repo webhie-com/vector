@@ -66,14 +66,20 @@ function applyThemeFromStorage() {
   } catch {
     /* ignore */
   }
-  if (stored === 'dark' || (stored === null && window.matchMedia('(prefers-color-scheme: dark)').matches)) {
-    document.documentElement.classList.add('dark');
+  const prefersDark =
+    stored === null &&
+    typeof window !== 'undefined' &&
+    typeof window.matchMedia === 'function' &&
+    window.matchMedia('(prefers-color-scheme: dark)').matches;
+  if (stored === 'dark' || prefersDark) {
+    document.documentElement?.classList?.add('dark');
   } else {
-    document.documentElement.classList.remove('dark');
+    document.documentElement?.classList?.remove('dark');
   }
 }
 
 async function main() {
+  applyThemeFromStorage();
   let spec: Spec;
   try {
     const response = await fetch(SPEC_URL, { credentials: 'same-origin' });
@@ -366,9 +372,30 @@ function boot(spec: Spec) {
     return queryString ? `${resolvedPath}?${queryString}` : resolvedPath;
   }
 
+  const sidebarLinkActiveClass =
+    'block px-2 py-1.5 rounded-md bg-brand-soft/70 dark:bg-brand/20 text-brand-deep dark:text-brand font-medium transition-colors';
+  const sidebarLinkInactiveClass =
+    'block px-2 py-1.5 rounded-md hover:bg-black/5 dark:hover:bg-white/5 transition-colors';
+  const sidebarLinksByOp = new Map<NonNullable<typeof selected>, HTMLAnchorElement>();
+  let activeSidebarLink: HTMLAnchorElement | null = null;
+  let tooltipRepositionRafId: number | null = null;
+
+  function updateSidebarSelection(nextOp: typeof selected) {
+    const nextLink = nextOp ? (sidebarLinksByOp.get(nextOp) ?? null) : null;
+    if (activeSidebarLink && activeSidebarLink !== nextLink) {
+      activeSidebarLink.className = sidebarLinkInactiveClass;
+    }
+    if (nextLink) {
+      nextLink.className = sidebarLinkActiveClass;
+    }
+    activeSidebarLink = nextLink;
+  }
+
   function renderSidebar() {
     const nav = getElement('sidebar-nav');
     if (!nav) return;
+    sidebarLinksByOp.clear();
+    activeSidebarLink = null;
     const groups = new Map<
       string,
       Array<{ path: string; method: string; operation: Spec; tag: string; name: string }>
@@ -418,10 +445,12 @@ function boot(spec: Spec) {
         li.style.setProperty('--stagger-delay', `${String(Math.min(list.children.length * 22, 180))}ms`);
         const a = document.createElement('a');
         a.href = '#';
-        a.className =
-          op === selected
-            ? 'block px-2 py-1.5 rounded-md bg-brand-soft/70 dark:bg-brand/20 text-brand-deep dark:text-brand font-medium transition-colors'
-            : 'block px-2 py-1.5 rounded-md hover:bg-black/5 dark:hover:bg-white/5 transition-colors';
+        const isSelected = op === selected;
+        a.className = isSelected ? sidebarLinkActiveClass : sidebarLinkInactiveClass;
+        sidebarLinksByOp.set(op, a);
+        if (isSelected) {
+          activeSidebarLink = a;
+        }
 
         const row = document.createElement('span');
         row.className = 'flex items-center gap-2';
@@ -452,7 +481,7 @@ function boot(spec: Spec) {
           e.preventDefault();
           selected = op;
           history.pushState(null, '', getOpHash(op));
-          renderSidebar();
+          updateSidebarSelection(op);
           renderEndpoint();
           if (window.innerWidth < 768) {
             setMobileSidebarOpen(false);
@@ -470,6 +499,12 @@ function boot(spec: Spec) {
     if (paramTooltipHideTimer) {
       window.clearTimeout(paramTooltipHideTimer);
       paramTooltipHideTimer = null;
+    }
+    if (tooltipRepositionRafId !== null) {
+      if (typeof window.cancelAnimationFrame === 'function') {
+        window.cancelAnimationFrame(tooltipRepositionRafId);
+      }
+      tooltipRepositionRafId = null;
     }
     paramTooltipRoot.classList.remove('is-visible');
     paramTooltipRoot.setAttribute('aria-hidden', 'true');
@@ -787,13 +822,14 @@ function boot(spec: Spec) {
     }
   }
 
-  function toPrettyJson(value: string | null | undefined) {
+  function isValidJson(value: string | null | undefined): boolean {
     const trimmed = (value || '').trim();
-    if (!trimmed) return null;
+    if (!trimmed) return false;
     try {
-      return JSON.stringify(JSON.parse(trimmed), null, 2);
+      JSON.parse(trimmed);
+      return true;
     } catch {
-      return null;
+      return false;
     }
   }
 
@@ -815,8 +851,7 @@ function boot(spec: Spec) {
       return;
     }
 
-    const prettyJson = toPrettyJson(raw);
-    if (!prettyJson) {
+    if (!isValidJson(raw)) {
       highlight.innerHTML = escapeHtml(raw);
       return;
     }
@@ -841,8 +876,7 @@ function boot(spec: Spec) {
       highlight.innerHTML = '';
       return;
     }
-    const prettyJson = toPrettyJson(raw);
-    highlight.innerHTML = prettyJson ? highlightJson(raw) : escapeHtml(raw);
+    highlight.innerHTML = isValidJson(raw) ? highlightJson(raw) : escapeHtml(raw);
   }
 
   function syncExpandEditorScroll() {
@@ -1331,11 +1365,21 @@ function boot(spec: Spec) {
   window.addEventListener(
     'scroll',
     () => {
-      if (activeParamTooltipTrigger) {
+      if (!activeParamTooltipTrigger || tooltipRepositionRafId !== null) {
+        return;
+      }
+      if (typeof window.requestAnimationFrame === 'function') {
+        tooltipRepositionRafId = window.requestAnimationFrame(() => {
+          tooltipRepositionRafId = null;
+          if (activeParamTooltipTrigger) {
+            positionParamTooltip(activeParamTooltipTrigger);
+          }
+        });
+      } else {
         positionParamTooltip(activeParamTooltipTrigger);
       }
     },
-    true
+    { capture: true, passive: true }
   );
   document.addEventListener('keydown', (event) => {
     if (event.key === 'Escape') {
@@ -1959,12 +2003,11 @@ function boot(spec: Spec) {
     const match = findOpByHash(window.location.hash);
     if (match) {
       selected = match;
-      renderSidebar();
+      updateSidebarSelection(match);
       renderEndpoint();
     }
   });
 
-  applyThemeFromStorage();
   setMobileSidebarOpen(false);
   renderAuthPanel();
   renderSidebar();

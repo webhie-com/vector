@@ -190,6 +190,28 @@ describe('responseToEnvelope / envelopeToResponse', () => {
     const rebuilt = await roundTrip(make);
     expect(Array.from(new Uint8Array(await rebuilt.arrayBuffer()))).toEqual(Array.from(withBom));
   });
+
+  it('round-trips a binary subarray view without corrupting offsets and keeps null body on 204', async () => {
+    const backing = new Uint8Array([9, 8, 0, 255, 1, 2, 7, 6]);
+    const slice = backing.subarray(2, 6);
+    const envelope = await responseToEnvelope(
+      new Response(slice, { status: 200, headers: { 'content-type': 'application/octet-stream' } })
+    );
+    expect(envelope.bodyEncoding).toBe('base64');
+    const rebuilt = envelopeToResponse(envelope);
+    expect(Array.from(new Uint8Array(await rebuilt.arrayBuffer()))).toEqual([0, 255, 1, 2]);
+
+    const nullBodyRes = envelopeToResponse({
+      v: 1,
+      status: 204,
+      statusText: 'No Content',
+      headers: [],
+      body: 'not-decoded',
+      bodyEncoding: 'base64',
+    });
+    expect(nullBodyRes.status).toBe(204);
+    expect(nullBodyRes.body).toBeNull();
+  });
 });
 
 describe('isCacheableResponse', () => {

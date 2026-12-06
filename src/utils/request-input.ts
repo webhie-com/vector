@@ -1,5 +1,7 @@
 import { APIError } from '../http';
 
+const UTF8_DECODER = new TextDecoder();
+
 export type RequestBodyParseMode = 'content' | 'raw';
 
 export interface ParseBodyOptions {
@@ -23,15 +25,16 @@ export function parseQuery(search: string | URLSearchParams): Record<string, str
  * name becomes an own data property so prototype-named cookies stay data, not prototype.
  */
 export function parseCookies(cookieHeader: string | null): Record<string, string> {
+  if (!cookieHeader) {
+    return {};
+  }
   const collected = new Map<string, string>();
-  if (cookieHeader) {
-    for (const pair of cookieHeader.split(';')) {
-      const idx = pair.indexOf('=');
-      if (idx > 0) {
-        const name = pair.slice(0, idx).trim();
-        if (name.length > 0) {
-          collected.set(name, pair.slice(idx + 1).trim());
-        }
+  for (const pair of cookieHeader.split(';')) {
+    const idx = pair.indexOf('=');
+    if (idx > 0) {
+      const name = pair.slice(0, idx).trim();
+      if (name.length > 0) {
+        collected.set(name, pair.slice(idx + 1).trim());
       }
     }
   }
@@ -274,6 +277,14 @@ async function readBodyBytes(request: Request, bodyLimit?: number, responseConte
     }
   }
 
+  if (chunks.length === 0) {
+    return new Uint8Array(0);
+  }
+  const singleChunk = chunks[0];
+  if (chunks.length === 1 && singleChunk !== undefined) {
+    return singleChunk;
+  }
+
   const merged = new Uint8Array(total);
   let offset = 0;
   for (const chunk of chunks) {
@@ -284,5 +295,8 @@ async function readBodyBytes(request: Request, bodyLimit?: number, responseConte
 }
 
 async function readBodyText(request: Request, bodyLimit?: number, responseContentType?: string): Promise<string> {
-  return new TextDecoder().decode(await readBodyBytes(request, bodyLimit, responseContentType));
+  if (!hasBodyLimit(bodyLimit)) {
+    return await request.text();
+  }
+  return UTF8_DECODER.decode(await readBodyBytes(request, bodyLimit, responseContentType));
 }
