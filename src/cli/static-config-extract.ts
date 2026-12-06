@@ -295,6 +295,8 @@ const STATEMENT_START_KEYWORDS = new Set([
   'for',
   'while',
   'return',
+  'module',
+  'exports',
 ]);
 
 /**

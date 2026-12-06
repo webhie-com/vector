@@ -149,9 +149,11 @@ async function resolveRouteGenConfig(params: {
   let configExcludes = staticMeta.routeExcludePatterns;
 
   // Only fall back to dynamically loading the config file when a needed field is
-  // explicitly present as a non-literal expression in the config source.
+  // explicitly present as a non-literal expression in the config source and was not
+  // supplied via CLI flags (`--routes` / `--exclude`).
+  const hasCliExcludes = (cliExcludePatterns?.length ?? 0) > 0;
   const needsDynamicRoutesDir = cliRoutesDir === undefined && staticMeta.routesDirDynamic;
-  const needsDynamicExcludes = staticMeta.routeExcludePatternsDynamic;
+  const needsDynamicExcludes = !hasCliExcludes && staticMeta.routeExcludePatternsDynamic;
 
   if (staticMeta.exists && (needsDynamicRoutesDir || needsDynamicExcludes)) {
     const loader = new ConfigLoader(staticMeta.resolvedPath);

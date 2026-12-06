@@ -190,6 +190,12 @@ describe('static-config-extract', () => {
       routeExcludePatterns: undefined,
       routeExcludePatternsDynamic: false,
     });
+    expect(extractStaticConfigMetadata(`const cfg = { routesDir: './cjs' }\nmodule.exports = cfg`)).toEqual({
+      routesDir: './cjs',
+      routesDirDynamic: false,
+      routeExcludePatterns: undefined,
+      routeExcludePatternsDynamic: false,
+    });
     expect(extractStaticConfigMetadata(`module.exports = createConfig();`)).toEqual({
       routesDir: undefined,
       routesDirDynamic: true,
@@ -309,6 +315,20 @@ describe('vector generate CLI', () => {
     });
     expect(failCode).toBe(1);
     expect(errLogs.some((m) => m.includes('Failed to evaluate dynamic config'))).toBe(true);
+
+    // Following the error message's recovery hint (`--routes` + `--exclude`) bypasses dynamic evaluation cleanly.
+    await writeFile(
+      join(root, 'broken-factory.config.mjs'),
+      `throw new Error('DATABASE_URL missing');\nexport default createConfig();\n`
+    );
+    const recoverCode = await runGenerateCli(
+      ['--config', 'broken-factory.config.mjs', '--routes', './dyn-routes', '--exclude', '*.skip.ts'],
+      { cwd: root, log: () => {} }
+    );
+    expect(recoverCode).toBe(0);
+    const recoveredContent = await readFile(join(root, '.vector', 'routes.generated.ts'), 'utf8');
+    expect(recoveredContent).toContain('dyn-routes/a');
+    expect(recoveredContent).not.toContain('b.skip');
   });
 });
 
