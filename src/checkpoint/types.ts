@@ -75,6 +75,8 @@ export interface CheckpointPublishOptions {
   routesDir: string;
   embeddedAssetPaths?: string[];
   sidecarAssetPaths?: string[];
+  /** Additional glob patterns to exclude from checkpoint route discovery (appended to defaults). */
+  routeExcludePatterns?: string[];
   /** Replace an existing immutable version (and its archive) instead of failing (CKPT-17). */
   force?: boolean;
 }

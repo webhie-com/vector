@@ -1,13 +1,20 @@
 import { randomBytes } from 'node:crypto';
 import { existsSync, promises as fs } from 'node:fs';
 import { hostname } from 'node:os';
-import { dirname, extname, join, relative } from 'node:path';
+import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import type { CheckpointAssetRecord, CheckpointManifest } from '../types';
-import { isAlreadyExists } from '../utils';
+import { isAlreadyExists, isAlreadyExistsOrLocked } from '../utils';
+import { assertValidCheckpointVersion } from '../version';
 import { writeJsonAtomic } from './atomic-json';
 import { decompressBytes } from './compressor';
 import { sha256Hex } from './hasher';
-import { computeAssetFingerprint, isAbsolutePathPortable, normalizeLogicalPath } from './manifest';
+import {
+  computeAssetFingerprint,
+  isAbsolutePathPortable,
+  isValidSha256Hex,
+  normalizeLogicalPath,
+  resolveSafeCacheExtension,
+} from './manifest';
 import type { CheckpointArtifactMaterializerOptions } from './types';
 import { CheckpointWorkerDecompressor } from './worker-decompressor';
 
@@ -28,6 +35,50 @@ interface LockOwner {
   pid: number;
   hostname: string;
   createdAt: string;
+  token?: string;
+}
+
+function normalizePath(path: string): string {
+  return path.replace(/\\/g, '/');
+}
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolvePromise) => setTimeout(resolvePromise, ms));
+}
+
+function assertContainedPath(targetPath: string, containerDir: string, label: string): string {
+  const resolvedContainer = resolve(containerDir);
+  const resolvedTarget = resolve(targetPath);
+  const prefix = resolvedContainer.endsWith(sep) ? resolvedContainer : `${resolvedContainer}${sep}`;
+  if (!resolvedTarget.startsWith(prefix)) {
+    throw new Error(`Checkpoint ${label} escapes storage directory: ${targetPath}`);
+  }
+  return resolvedTarget;
+}
+
+function assertValidAssetHashes(asset: CheckpointAssetRecord): string {
+  if (asset.hash !== undefined && !isValidSha256Hex(asset.hash)) {
+    throw new Error(
+      `Invalid checkpoint asset hash for ${asset.logicalPath}: must be a 64-character lowercase hex SHA-256 digest`
+    );
+  }
+  if (asset.contentHash !== undefined && !isValidSha256Hex(asset.contentHash)) {
+    throw new Error(
+      `Invalid checkpoint asset contentHash for ${asset.logicalPath}: must be a 64-character lowercase hex SHA-256 digest`
+    );
+  }
+  if (asset.blobHash !== undefined && !isValidSha256Hex(asset.blobHash)) {
+    throw new Error(
+      `Invalid checkpoint asset blobHash for ${asset.logicalPath}: must be a 64-character lowercase hex SHA-256 digest`
+    );
+  }
+  const expectedContentHash = asset.contentHash ?? asset.hash;
+  if (!isValidSha256Hex(expectedContentHash)) {
+    throw new Error(
+      `Invalid checkpoint asset contentHash for ${asset.logicalPath}: must be a 64-character lowercase hex SHA-256 digest`
+    );
+  }
+  return expectedContentHash;
 }
 
 export class CheckpointArtifactMaterializer {
@@ -42,17 +93,31 @@ export class CheckpointArtifactMaterializer {
   }
 
   async materialize(manifest: CheckpointManifest, storageDir: string): Promise<void> {
-    const versionDir = join(storageDir, manifest.version);
+    assertValidCheckpointVersion(manifest.version);
+    const versionDir = assertContainedPath(join(storageDir, manifest.version), storageDir, 'version directory');
+    const materializedRoot = assertContainedPath(
+      join(versionDir, this.materializedDirName),
+      versionDir,
+      'materialized root'
+    );
+
+    // Validate every asset's hashes and path containment upfront so even a
+    // pre-existing `.assets.ready.json` marker cannot bypass security checks.
+    for (const asset of manifest.assets) {
+      const contentHash = assertValidAssetHashes(asset);
+      this.resolveSourcePath(asset, storageDir);
+      this.resolveCachePath(contentHash, asset.logicalPath, storageDir);
+    }
+
     const markerPath = join(versionDir, '.assets.ready.json');
     const lockPath = join(versionDir, '.assets.lock');
-    const materializedRoot = join(versionDir, this.materializedDirName);
     const fingerprint = computeAssetFingerprint(manifest.assets);
 
     if (await this.isReady(markerPath, fingerprint, manifest.assets, materializedRoot)) {
       return;
     }
 
-    await this.acquireLock(lockPath);
+    const lockToken = await this.acquireLock(lockPath);
     try {
       if (await this.isReady(markerPath, fingerprint, manifest.assets, materializedRoot)) {
         return;
@@ -94,7 +159,7 @@ export class CheckpointArtifactMaterializer {
       };
       await writeJsonAtomic(markerPath, marker);
     } finally {
-      await fs.rm(lockPath, { recursive: true, force: true });
+      await this.releaseLock(lockPath, lockToken);
     }
   }
 
@@ -105,28 +170,37 @@ export class CheckpointArtifactMaterializer {
     root: string,
     decompressor: CheckpointWorkerDecompressor | null
   ): Promise<string> {
+    const expectedContentHash = assertValidAssetHashes(asset);
     const sourcePath = this.resolveSourcePath(asset, storageDir);
-    if (!existsSync(sourcePath)) {
-      throw new Error(`Checkpoint asset blob not found: ${sourcePath}`);
-    }
-
-    const blob = await fs.readFile(sourcePath);
-    const blobBytes = new Uint8Array(blob.buffer, blob.byteOffset, blob.byteLength);
-    const expectedBlobHash = asset.blobHash;
-    if (this.verifyChecksums && expectedBlobHash && sha256Hex(blobBytes) !== expectedBlobHash) {
-      throw new Error(`Checkpoint asset blob checksum mismatch for ${asset.logicalPath}`);
-    }
-
-    const codec = this.resolveCodec(asset);
-    const contentBytes = decompressor ? decompressor.decompress(blobBytes, codec) : decompressBytes(blobBytes, codec);
-    const expectedContentHash = asset.contentHash ?? asset.hash;
-    if (this.verifyChecksums && expectedContentHash && sha256Hex(contentBytes) !== expectedContentHash) {
-      throw new Error(`Checkpoint asset content checksum mismatch for ${asset.logicalPath}`);
-    }
-
-    const cachedFile = await this.writeDecompressedCache(asset, storageDir, contentBytes);
     const safeLogicalPath = normalizeLogicalPath(asset.logicalPath);
-    const destinationPath = join(root, safeLogicalPath);
+    const cacheFile = this.resolveCachePath(expectedContentHash, safeLogicalPath, storageDir);
+    const expectedSize = asset.contentSize ?? asset.size;
+
+    // Cache-first verification: avoid reading/decompressing the blob on valid cache hits,
+    // while catching silent same-size corruption via SHA-256 when verifyChecksums is enabled.
+    let cachedFile = await this.tryReuseCachedFile(cacheFile, expectedContentHash, expectedSize);
+    if (!cachedFile) {
+      if (!existsSync(sourcePath)) {
+        throw new Error(`Checkpoint asset blob not found: ${sourcePath}`);
+      }
+
+      const blob = await fs.readFile(sourcePath);
+      const blobBytes = new Uint8Array(blob.buffer, blob.byteOffset, blob.byteLength);
+      const expectedBlobHash = asset.blobHash;
+      if (this.verifyChecksums && expectedBlobHash && sha256Hex(blobBytes) !== expectedBlobHash) {
+        throw new Error(`Checkpoint asset blob checksum mismatch for ${asset.logicalPath}`);
+      }
+
+      const codec = this.resolveCodec(asset);
+      const contentBytes = decompressor ? decompressor.decompress(blobBytes, codec) : decompressBytes(blobBytes, codec);
+      if (this.verifyChecksums && sha256Hex(contentBytes) !== expectedContentHash) {
+        throw new Error(`Checkpoint asset content checksum mismatch for ${asset.logicalPath}`);
+      }
+
+      cachedFile = await this.writeDecompressedCache(cacheFile, contentBytes);
+    }
+
+    const destinationPath = assertContainedPath(join(root, safeLogicalPath), root, 'materialized asset path');
     await fs.mkdir(dirname(destinationPath), { recursive: true });
     await fs.rm(destinationPath, { force: true });
     await this.linkWithFallback(cachedFile, destinationPath);
@@ -138,32 +212,53 @@ export class CheckpointArtifactMaterializer {
     return asset.codec ?? (asset.blobHash ? 'gzip' : 'none');
   }
 
-  private async writeDecompressedCache(
-    asset: CheckpointAssetRecord,
-    storageDir: string,
-    bytes: Uint8Array
-  ): Promise<string> {
-    const hash = asset.contentHash ?? asset.hash;
-    const expectedSize = asset.contentSize ?? asset.size;
-    const extension = extname(asset.logicalPath) || '.bin';
-    const cacheFile = join(storageDir, '_assets/cache', `${hash}${extension}`);
-    await fs.mkdir(dirname(cacheFile), { recursive: true });
+  private resolveCachePath(contentHash: string, logicalPath: string, storageDir: string): string {
+    const cacheRoot = join(storageDir, '_assets/cache');
+    const extension = resolveSafeCacheExtension(logicalPath);
+    return assertContainedPath(join(cacheRoot, `${contentHash}${extension}`), cacheRoot, 'asset cache path');
+  }
 
-    if (existsSync(cacheFile)) {
-      if (!this.verifyChecksums) {
+  private async tryReuseCachedFile(
+    cacheFile: string,
+    expectedContentHash: string,
+    expectedSize: number | undefined
+  ): Promise<string | null> {
+    let stats;
+    try {
+      stats = await fs.stat(cacheFile);
+    } catch {
+      return null;
+    }
+    if (!stats.isFile()) {
+      return null;
+    }
+
+    if (!this.verifyChecksums) {
+      return expectedSize === undefined || stats.size === expectedSize ? cacheFile : null;
+    }
+
+    if (expectedSize !== undefined && stats.size !== expectedSize) {
+      return null;
+    }
+
+    try {
+      const cached = await fs.readFile(cacheFile);
+      const cachedBytes = new Uint8Array(cached.buffer, cached.byteOffset, cached.byteLength);
+      if (expectedSize !== undefined && cachedBytes.byteLength !== expectedSize) {
+        return null;
+      }
+      if (sha256Hex(cachedBytes) === expectedContentHash) {
         return cacheFile;
       }
-      try {
-        const stats = await fs.stat(cacheFile);
-        // Size check (CKPT-23): cheap corruption signal without re-hashing;
-        // same-size silent corruption is caught by content verification above.
-        if (stats.size === expectedSize) {
-          return cacheFile;
-        }
-      } catch {
-        // Fall through and rewrite.
-      }
+    } catch {
+      return null;
     }
+
+    return null;
+  }
+
+  private async writeDecompressedCache(cacheFile: string, bytes: Uint8Array): Promise<string> {
+    await fs.mkdir(dirname(cacheFile), { recursive: true });
 
     // Temp + rename (CKPT-23): readers/hard links keep the OLD inode while a
     // concurrent writer publishes the new one — never a truncated shared inode.
@@ -180,24 +275,34 @@ export class CheckpointArtifactMaterializer {
     // Random nonce (not Date.now()): concurrent materializations of different
     // versions in the SAME process can share a millisecond timestamp.
     const tempPath = `${path}.tmp.${process.pid}.${randomBytes(6).toString('hex')}`;
-    await fs.writeFile(tempPath, bytes);
     try {
-      await fs.rename(tempPath, path);
-    } catch (error) {
-      if (!isAlreadyExists(error)) {
-        throw error;
+      await fs.writeFile(tempPath, bytes);
+      try {
+        await fs.rename(tempPath, path);
+      } catch (error) {
+        if (!isAlreadyExistsOrLocked(error)) {
+          throw error;
+        }
+        await fs.rm(path, { force: true });
+        await fs.rename(tempPath, path);
       }
-      await fs.rm(path, { force: true });
-      await fs.rename(tempPath, path);
+    } catch (error) {
+      await fs.rm(tempPath, { force: true }).catch(() => {});
+      throw error;
     }
   }
 
   private resolveSourcePath(asset: CheckpointAssetRecord, storageDir: string): string {
     const rawPath = asset.blobPath ?? asset.storedPath;
-    if (isAbsolutePathPortable(rawPath)) {
-      return rawPath;
+    if (typeof rawPath !== 'string' || rawPath.trim().length === 0 || rawPath.includes('\0')) {
+      throw new Error(`Invalid checkpoint asset blob path for ${asset.logicalPath}`);
     }
-    return join(storageDir, rawPath);
+    const portableAbs = isAbsolutePathPortable(rawPath);
+    if (portableAbs && !isAbsolute(rawPath)) {
+      throw new Error(`Checkpoint asset source path escapes storage directory: ${rawPath}`);
+    }
+    const candidate = portableAbs ? rawPath : join(storageDir, rawPath);
+    return assertContainedPath(candidate, storageDir, 'asset source path');
   }
 
   private async linkWithFallback(sourcePath: string, destinationPath: string): Promise<void> {
@@ -218,8 +323,9 @@ export class CheckpointArtifactMaterializer {
     await fs.copyFile(sourcePath, destinationPath);
   }
 
-  private async acquireLock(lockPath: string): Promise<void> {
+  private async acquireLock(lockPath: string): Promise<string> {
     const deadline = Date.now() + this.lockTimeoutMs;
+    const token = randomBytes(12).toString('hex');
     for (;;) {
       try {
         await fs.mkdir(lockPath);
@@ -239,7 +345,7 @@ export class CheckpointArtifactMaterializer {
       }
 
       try {
-        await this.writeLockOwner(lockPath);
+        await this.writeLockOwner(lockPath, token);
       } catch (error) {
         // Lost a reclaim race: another reclaimer removed this dir between our
         // `mkdir` and `writeLockOwner`. Retry the loop from `mkdir`.
@@ -248,7 +354,25 @@ export class CheckpointArtifactMaterializer {
         }
         throw error;
       }
-      return;
+      return token;
+    }
+  }
+
+  /**
+   * Release the lock directory ONLY if `owner.json` still carries our unique
+   * ownership token, preventing a stalled holder from removing a lock that
+   * another process has since reclaimed.
+   */
+  private async releaseLock(lockPath: string, token: string): Promise<void> {
+    try {
+      const raw = await fs.readFile(join(lockPath, 'owner.json'), 'utf-8');
+      const owner = JSON.parse(raw) as Partial<LockOwner>;
+      if (owner.token !== token) {
+        return;
+      }
+      await fs.rm(lockPath, { recursive: true, force: true });
+    } catch {
+      // Lock was already removed or reclaimed (owner.json missing/unreadable) — leave untouched.
     }
   }
 
@@ -270,11 +394,12 @@ export class CheckpointArtifactMaterializer {
     await fs.rm(lockPath, { recursive: true, force: true }).catch(() => {});
   }
 
-  private async writeLockOwner(lockPath: string): Promise<void> {
+  private async writeLockOwner(lockPath: string, token: string): Promise<void> {
     const owner: LockOwner = {
       pid: process.pid,
       hostname: hostname(),
       createdAt: new Date().toISOString(),
+      token,
     };
     await fs.writeFile(join(lockPath, 'owner.json'), JSON.stringify(owner), 'utf-8');
   }
@@ -344,12 +469,4 @@ export class CheckpointArtifactMaterializer {
       return false;
     }
   }
-}
-
-function normalizePath(path: string): string {
-  return path.replace(/\\/g, '/');
-}
-
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
 }

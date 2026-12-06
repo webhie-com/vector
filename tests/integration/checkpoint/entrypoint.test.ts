@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, it, spyOn } from 'bun:test';
 import { existsSync, promises as fs } from 'node:fs';
 import { join, relative, sep } from 'node:path';
 import { CheckpointEntrypointGenerator } from '../../../src/checkpoint/entrypoint-generator';
@@ -245,5 +245,151 @@ describe('CheckpointEntrypointGenerator', () => {
     expect(content).not.toContain('setContextField');
     expect(content).not.toContain('parseCheckpointContext');
     expect(content).not.toContain('allowedCheckpointKeys');
+  });
+
+  it('terminates on symlink cycles in routesDir without infinite recursion or ELOOP (VEC-79)', async () => {
+    const routesDir = join(TEST_OUTPUT_DIR, 'cycle-routes');
+    const subDir = join(routesDir, 'nested');
+    await fs.mkdir(subDir, { recursive: true });
+    await fs.writeFile(
+      join(routesDir, 'ping.ts'),
+      `export const ping = { entry: true, options: { method: 'GET', path: '/ping' }, handler: () => ({ ok: true }) };\n`,
+      'utf-8'
+    );
+    await fs.symlink(routesDir, join(routesDir, 'loop-root'));
+    await fs.symlink(routesDir, join(subDir, 'loop-parent'));
+
+    const generator = new CheckpointEntrypointGenerator();
+    const outputPath = await generator.generate({
+      version: '1.0.0',
+      outputDir: TEST_OUTPUT_DIR,
+      routesDir,
+      socketPath: '/tmp/test-checkpoint.sock',
+    });
+
+    expect(existsSync(outputPath)).toBe(true);
+    expect(generator.getDiscoveredRoutes()).toEqual([{ method: 'GET', path: '/ping' }]);
+  });
+
+  it('excludes DEFAULT_EXCLUDE_PATTERNS and custom routeExcludePatterns from entrypoint and manifest routes (VEC-79)', async () => {
+    const routesDir = join(TEST_OUTPUT_DIR, 'excluded-routes');
+    await fs.mkdir(join(routesDir, '__tests__'), { recursive: true });
+    await fs.mkdir(join(routesDir, '__mocks__'), { recursive: true });
+    await fs.mkdir(join(routesDir, 'helpers'), { recursive: true });
+    await fs.mkdir(join(routesDir, 'excluded'), { recursive: true });
+    await fs.mkdir(join(routesDir, 'drafts'), { recursive: true });
+
+    const routeSource = (path: string) =>
+      `export const r = { entry: true, options: { method: 'GET', path: '${path}' }, handler: () => ({ ok: true }) };\n`;
+
+    await fs.writeFile(join(routesDir, 'keep.ts'), routeSource('/keep'), 'utf-8');
+    await fs.writeFile(join(routesDir, '__tests__', 'a.ts'), routeSource('/from-tests'), 'utf-8');
+    await fs.writeFile(join(routesDir, '__mocks__', 'b.ts'), routeSource('/from-mocks'), 'utf-8');
+    await fs.writeFile(join(routesDir, 'helpers', 'c.ts'), routeSource('/from-helpers'), 'utf-8');
+    await fs.writeFile(join(routesDir, 'excluded', 'd.ts'), routeSource('/from-excluded'), 'utf-8');
+    await fs.writeFile(join(routesDir, 'foo.tests.ts'), routeSource('/from-tests-suffix'), 'utf-8');
+    await fs.writeFile(join(routesDir, 'foo.interface.ts'), routeSource('/from-interface'), 'utf-8');
+    await fs.writeFile(join(routesDir, 'foo.type.ts'), routeSource('/from-type'), 'utf-8');
+    await fs.writeFile(join(routesDir, 'drafts', 'wip.ts'), routeSource('/from-drafts'), 'utf-8');
+
+    const generator = new CheckpointEntrypointGenerator();
+    const outputPath = await generator.generate({
+      version: '1.0.0',
+      outputDir: TEST_OUTPUT_DIR,
+      routesDir,
+      socketPath: '/tmp/test-checkpoint.sock',
+      routeExcludePatterns: ['**/drafts/**'],
+    });
+
+    const content = await fs.readFile(outputPath, 'utf-8');
+    expect(content).toContain('keep.ts');
+    expect(content).not.toContain('__tests__');
+    expect(content).not.toContain('__mocks__');
+    expect(content).not.toContain('helpers');
+    expect(content).not.toContain('excluded/');
+    expect(content).not.toContain('foo.tests.ts');
+    expect(content).not.toContain('foo.interface.ts');
+    expect(content).not.toContain('foo.type.ts');
+    expect(content).not.toContain('drafts');
+    expect(generator.getDiscoveredRoutes()).toEqual([{ method: 'GET', path: '/keep' }]);
+  });
+
+  it('sorts directory entries deterministically regardless of filesystem readdir order (VEC-79)', async () => {
+    const routesDir = join(TEST_OUTPUT_DIR, 'ordered-routes');
+    await fs.mkdir(routesDir, { recursive: true });
+    for (const name of ['a.ts', 'm.ts', 'z.ts']) {
+      await fs.writeFile(
+        join(routesDir, name),
+        `export const r = { entry: true, options: { method: 'GET', path: '/${name}' }, handler: () => ({ ok: true }) };\n`,
+        'utf-8'
+      );
+    }
+
+    const realReaddir = fs.readdir;
+    const reversedSpy = spyOn(fs, 'readdir').mockImplementation((async (dir: any, opts?: any) => {
+      const entries = (await realReaddir(dir, opts)) as any[];
+      return [...entries].reverse();
+    }) as any);
+
+    const outA = join(TEST_OUTPUT_DIR, 'out-a');
+    const outB = join(TEST_OUTPUT_DIR, 'out-b');
+    await fs.mkdir(outA, { recursive: true });
+    await fs.mkdir(outB, { recursive: true });
+
+    let sourceReversed: string;
+    try {
+      const genA = new CheckpointEntrypointGenerator();
+      const pathA = await genA.generate({
+        version: '1.0.0',
+        outputDir: outA,
+        routesDir,
+        socketPath: '/tmp/test-checkpoint.sock',
+      });
+      sourceReversed = await fs.readFile(pathA, 'utf-8');
+    } finally {
+      reversedSpy.mockRestore();
+    }
+
+    const genB = new CheckpointEntrypointGenerator();
+    const pathB = await genB.generate({
+      version: '1.0.0',
+      outputDir: outB,
+      routesDir,
+      socketPath: '/tmp/test-checkpoint.sock',
+    });
+    const sourceNormal = await fs.readFile(pathB, 'utf-8');
+
+    expect(sourceReversed).toBe(sourceNormal);
+    const idxA = sourceNormal.indexOf('a.ts');
+    const idxM = sourceNormal.indexOf('m.ts');
+    const idxZ = sourceNormal.indexOf('z.ts');
+    expect(idxA).toBeGreaterThan(-1);
+    expect(idxA).toBeLessThan(idxM);
+    expect(idxM).toBeLessThan(idxZ);
+  });
+
+  it('does not record unregistered default-export functions as { method: "*", path } in manifest routes (VEC-79)', async () => {
+    const routesDir = join(TEST_OUTPUT_DIR, 'default-export-routes');
+    await fs.mkdir(routesDir, { recursive: true });
+    await fs.writeFile(
+      join(routesDir, 'legacy-default.ts'),
+      'export default function legacy() { return "hi"; }\n',
+      'utf-8'
+    );
+    await fs.writeFile(
+      join(routesDir, 'declared.ts'),
+      `export const declared = { entry: true, options: { method: 'post', path: '/declared' }, handler: () => ({ ok: true }) };\n`,
+      'utf-8'
+    );
+
+    const generator = new CheckpointEntrypointGenerator();
+    await generator.generate({
+      version: '1.0.0',
+      outputDir: TEST_OUTPUT_DIR,
+      routesDir,
+      socketPath: '/tmp/test-checkpoint.sock',
+    });
+
+    expect(generator.getDiscoveredRoutes()).toEqual([{ method: 'POST', path: '/declared' }]);
   });
 });

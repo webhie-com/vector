@@ -18,6 +18,11 @@ describe('isValidCheckpointVersion', () => {
     ['-leading', false],
     ['has space', false],
     ['1'.repeat(64), true],
+    ['active.json', false],
+    ['ACTIVE.JSON', false],
+    ['Active.Json', false],
+    ['_assets', false],
+    ['_archives', false],
   ];
 
   it.each(cases)('validates %j as %s', (version, expected) => {
@@ -35,6 +40,8 @@ describe('assertValidCheckpointVersion', () => {
     expect(() => assertValidCheckpointVersion('../x')).toThrow(/Invalid checkpoint version/);
     expect(() => assertValidCheckpointVersion('a/b')).toThrow(/Invalid checkpoint version/);
     expect(() => assertValidCheckpointVersion('')).toThrow(/Invalid checkpoint version/);
+    expect(() => assertValidCheckpointVersion('active.json')).toThrow(/Invalid checkpoint version/);
+    expect(() => assertValidCheckpointVersion('ACTIVE.JSON')).toThrow(/Invalid checkpoint version/);
   });
 });
 
