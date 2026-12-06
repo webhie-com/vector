@@ -7,6 +7,9 @@ import {
   RouteGenerator,
   scanRouteFiles,
 } from '../../../src/dev/route-generator';
+import { route, routeGroup } from '../../../src/http';
+import { startVector } from '../../../src/start-vector';
+import { startVector as startStaticVector } from '../../../src/static';
 import { toFileUrl } from '../../../src/utils/path';
 import { makeTempDir } from '../../helpers/tmp';
 
@@ -261,4 +264,85 @@ describe('RouteGenerator', () => {
     });
     expect(namedBundle.success).toBe(true);
   }, 30_000);
+
+  it('generates valid TypeScript for a file exporting both a routeGroup and a plain route and serves both via startVector', async () => {
+    const root = await makeTempDir('vec-route-gen-group-');
+    const routesDir = join(root, 'routes');
+    await mkdir(routesDir, { recursive: true });
+
+    const httpImport = JSON.stringify(join(import.meta.dir, '../../../src/http.ts'));
+    await writeFile(
+      join(routesDir, 'mixed.ts'),
+      `
+import { route, routeGroup } from ${httpImport};
+
+export const graphql = routeGroup([
+  route({ method: 'GET', path: '/graphql' }, () => ({ method: 'GET', kind: 'group' })),
+  route({ method: 'POST', path: '/graphql' }, (ctx) => ({ method: 'POST', body: ctx.content })),
+]);
+
+export const status = route({ method: 'GET', path: '/status' }, () => ({ status: 'ok' }));
+`
+    );
+
+    const generated = await new RouteGenerator({
+      cwd: root,
+      routesDir: './routes',
+      outputPath: '.vector/routes.generated.ts',
+    }).generate();
+
+    const manifestSource = await readFile(generated.outputPath, 'utf8');
+    // Verify the generated manifest is valid TypeScript via Bun.Transpiler.
+    const transpiler = new Bun.Transpiler({ loader: 'ts' });
+    const transpiled = transpiler.transformSync(manifestSource);
+    expect(transpiled).toContain('export const routes');
+
+    const manifest = await import(toFileUrl(generated.outputPath));
+
+    // 1. Generated namespace descriptors `{ defaultPath, module }` via startVector
+    const app = await startVector({
+      config: { port: 0, hostname: '127.0.0.1', openapi: false },
+      routes: manifest.routes,
+    });
+    try {
+      const base = `http://127.0.0.1:${app.config.port}`;
+      const getRes = await fetch(`${base}/graphql`);
+      expect(getRes.status).toBe(200);
+      expect(await getRes.json()).toEqual({ method: 'GET', kind: 'group' });
+
+      const postRes = await fetch(`${base}/graphql`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ query: '{ ping }' }),
+      });
+      expect(postRes.status).toBe(200);
+      expect(await postRes.json()).toEqual({ method: 'POST', body: { query: '{ ping }' } });
+
+      const putRes = await fetch(`${base}/graphql`, { method: 'PUT' });
+      expect(putRes.status).toBe(405);
+
+      const statusRes = await fetch(`${base}/status`);
+      expect(statusRes.status).toBe(200);
+      expect(await statusRes.json()).toEqual({ status: 'ok' });
+    } finally {
+      await app.shutdown();
+    }
+
+    // 2. Direct `routes: [myGroup]` via `vector-framework/static`
+    const directGroup = routeGroup([
+      route({ method: 'GET', path: '/direct' }, () => ({ direct: 'GET' })),
+      route({ method: 'POST', path: '/direct' }, () => ({ direct: 'POST' })),
+    ]);
+    const staticApp = await startStaticVector({
+      config: { port: 0, hostname: '127.0.0.1', openapi: false },
+      routes: [directGroup],
+    });
+    try {
+      const base = `http://127.0.0.1:${staticApp.config.port}`;
+      expect(await (await fetch(`${base}/direct`)).json()).toEqual({ direct: 'GET' });
+      expect(await (await fetch(`${base}/direct`, { method: 'POST' })).json()).toEqual({ direct: 'POST' });
+    } finally {
+      await staticApp.shutdown();
+    }
+  });
 });

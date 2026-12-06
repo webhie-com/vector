@@ -1,9 +1,9 @@
 // Public exports for route definitions and Vector startup API
-import { depRoute, route } from './http';
+import { depRoute, isRouteGroup, ROUTE_GROUP_KIND, route, routeGroup } from './http';
 import { startVector } from './start-vector';
 
-// Export route function for defining routes
-export { depRoute, route };
+// Export route functions and route group helpers for defining routes
+export { depRoute, isRouteGroup, ROUTE_GROUP_KIND, route, routeGroup };
 export { startVector };
 
 export type { CachedResponseEnvelope } from './cache/envelope';
@@ -22,6 +22,7 @@ export type {
   ResponseCookieSameSite,
   ResponseHeadersInit,
   RouteDefinition,
+  RouteGroupDefinition,
 } from './http';
 // Export utilities for route handlers
 export { APIError, createResponse } from './http';

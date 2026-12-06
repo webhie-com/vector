@@ -4,11 +4,18 @@ import { join } from 'node:path';
 import { getConsumer, peekConsumer, releaseConsumer } from './setup';
 
 const BUNDLER_CONSUMER_TS = `
-import { APIError, createResponse, depRoute, startVector } from 'vector-framework';
+import { APIError, createResponse, depRoute, isRouteGroup, ROUTE_GROUP_KIND, routeGroup, startVector } from 'vector-framework';
 import { isVectorError, VectorError } from 'vector-framework/errors';
-import { route as staticRoute, startVector as startStaticVector } from 'vector-framework/static';
+import {
+  isRouteGroup as staticIsRouteGroup,
+  ROUTE_GROUP_KIND as STATIC_ROUTE_GROUP_KIND,
+  route as staticRoute,
+  routeGroup as staticRouteGroup,
+  startVector as startStaticVector,
+} from 'vector-framework/static';
 import type {
   RouteDefinition,
+  RouteGroupDefinition,
   StandardSchemaV1,
   StaticRouteInput,
   VectorConfigSchema,
@@ -53,15 +60,20 @@ const staticConfig: VectorConfigSchema = {
   after: [(res) => res],
   auth: async () => ({ id: 'u1' }),
 };
+const staticGroup: RouteGroupDefinition = staticRouteGroup([staticDef, staticValidatedDef]);
+const mainGroup: RouteGroupDefinition = routeGroup([staticDef, staticValidatedDef]);
+const checkedGroup = isRouteGroup(mainGroup) && staticIsRouteGroup(staticGroup) && ROUTE_GROUP_KIND === STATIC_ROUTE_GROUP_KIND;
 const staticRoutes: readonly StaticRouteInput[] = [
   staticDef,
   staticValidatedDef,
-  { defaultPath: '/p', module: { staticDef } },
+  staticGroup,
+  mainGroup,
+  { defaultPath: '/p', module: { staticDef, staticGroup } },
 ];
 const startStatic = () => startStaticVector({ config: staticConfig, routes: staticRoutes });
 const startDynamicWithStatic = () => startVector({ config: staticConfig, routes: staticRoutes });
 
-export { definition, deprecated, error, isVectorError, startDynamicWithStatic, startStatic, startVector };
+export { checkedGroup, definition, deprecated, error, isVectorError, startDynamicWithStatic, startStatic, startVector };
 `;
 
 const NODE16_MTS = `
@@ -104,12 +116,16 @@ import {
   createResponse,
   depRoute,
   type ExtendedApiOptions,
+  isRouteGroup,
   type RedisCacheHandler,
   type ResponseCookie,
   type ResponseCookiePriority,
   type ResponseCookieSameSite,
   type ResponseHeadersInit,
+  ROUTE_GROUP_KIND,
+  type RouteGroupDefinition,
   route,
+  routeGroup,
   startVector,
   type StandardSchemaV1,
   type StaticRouteInput,
@@ -125,6 +141,7 @@ import { startVector as startStaticVector } from 'vector-framework/static';
 import type {
   CheckpointCompileMode as SubpathCheckpointCompileMode,
   CheckpointConfig as SubpathCheckpointConfig,
+  RouteGroupDefinition as SubpathRouteGroupDefinition,
 } from 'vector-framework/types';
 
 export interface AppTypes extends VectorTypes {
@@ -213,11 +230,17 @@ export const typedValidatedRoute = route<AppTypes, { input: StandardSchemaV1<{ b
     return { role: ctx.authUser?.role, amount };
   }
 );
-export const startApp = () => startVector<AppTypes>({ config: vectorConfig, routes: [typedRoute, typedValidatedRoute] });
+export const typedRouteGroup: RouteGroupDefinition<AppTypes> = routeGroup<AppTypes>([typedRoute, typedValidatedRoute]);
+export const subpathTypedRouteGroup: SubpathRouteGroupDefinition<AppTypes> = typedRouteGroup;
+export const groupKind = ROUTE_GROUP_KIND;
+export const checkGroup = (value: unknown) => isRouteGroup(value);
+export const startApp = () =>
+  startVector<AppTypes>({ config: vectorConfig, routes: [typedRoute, typedValidatedRoute, typedRouteGroup] });
 export const staticRouteList: readonly StaticRouteInput<AppTypes>[] = [
   typedRoute,
   typedValidatedRoute,
-  { defaultPath: '/typed', module: { typedRoute } },
+  typedRouteGroup,
+  { defaultPath: '/typed', module: { typedRoute, typedRouteGroup } },
 ];
 export const startStaticApp = () =>
   startStaticVector<AppTypes>({ config: vectorConfigSchema, routes: staticRouteList });

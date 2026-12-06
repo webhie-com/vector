@@ -1,13 +1,16 @@
-import type {
-  DefaultVectorTypes,
-  LegacyRouteEntry,
-  RouteHandler,
-  RouteOptions,
-  StaticRouteDefinitionLike,
-  StaticRouteInput,
-  StaticRouteModuleDescriptor,
-  VectorTypes,
+import {
+  type DefaultVectorTypes,
+  isRouteGroup,
+  type LegacyRouteEntry,
+  type RouteGroupDefinition,
+  type RouteHandler,
+  type RouteOptions,
+  type StaticRouteDefinitionLike,
+  type StaticRouteInput,
+  type StaticRouteModuleDescriptor,
+  type VectorTypes,
 } from '../types';
+import { logger } from '../utils/logger';
 import type { VectorRouter } from './router';
 
 export interface LoadedRouteDefinition<TTypes extends VectorTypes = DefaultVectorTypes> {
@@ -52,7 +55,7 @@ export function isStaticRouteModuleDescriptor(value: unknown): value is StaticRo
   if (!value || typeof value !== 'object' || Array.isArray(value)) {
     return false;
   }
-  if (isRouteDefinition(value)) {
+  if (isRouteDefinition(value) || isRouteGroup(value)) {
     return false;
   }
   const candidate = value as Record<string, unknown>;
@@ -74,6 +77,21 @@ export function normalizeDefaultRoutePath(defaultPath: string): string {
   return trimmed.startsWith('/') ? trimmed : `/${trimmed}`;
 }
 
+function registerRouteGroup<TTypes extends VectorTypes>(
+  router: VectorRouter<TTypes>,
+  group: RouteGroupDefinition<TTypes>,
+  sourceLabel: string
+): void {
+  for (let i = 0; i < group.routes.length; i += 1) {
+    const member = group.routes[i];
+    if (!isRouteDefinition<TTypes>(member)) {
+      logger.warn(`[vector] Ignoring invalid route group member at index ${i} in ${sourceLabel}`);
+      continue;
+    }
+    router.route(member.options, member.handler);
+  }
+}
+
 function registerRouteModuleNamespace<TTypes extends VectorTypes>(
   router: VectorRouter<TTypes>,
   moduleNamespace: Record<string, unknown>,
@@ -81,7 +99,9 @@ function registerRouteModuleNamespace<TTypes extends VectorTypes>(
 ): void {
   const defaultExport = moduleNamespace.default;
   if (defaultExport !== undefined) {
-    if (isRouteDefinition<TTypes>(defaultExport)) {
+    if (isRouteGroup<TTypes>(defaultExport)) {
+      registerRouteGroup(router, defaultExport, defaultPath ? `export "default" (${defaultPath})` : 'export "default"');
+    } else if (isRouteDefinition<TTypes>(defaultExport)) {
       router.route(defaultExport.options, defaultExport.handler);
     } else if (isLegacyRouteEntry(defaultExport)) {
       router.addLegacyRoute(defaultExport);
@@ -101,7 +121,9 @@ function registerRouteModuleNamespace<TTypes extends VectorTypes>(
     if (name === 'default') {
       continue;
     }
-    if (isRouteDefinition<TTypes>(exported)) {
+    if (isRouteGroup<TTypes>(exported)) {
+      registerRouteGroup(router, exported, defaultPath ? `export "${name}" (${defaultPath})` : `export "${name}"`);
+    } else if (isRouteDefinition<TTypes>(exported)) {
       router.route(exported.options, exported.handler);
     } else if (isLegacyRouteEntry(exported)) {
       router.addLegacyRoute(exported);
@@ -110,7 +132,7 @@ function registerRouteModuleNamespace<TTypes extends VectorTypes>(
 }
 
 /**
- * Registers statically imported route definitions, legacy tuple entries,
+ * Registers statically imported route definitions, route groups, legacy tuple entries,
  * namespace module objects, and `{ defaultPath, module }` descriptors onto
  * `router` with the same registration semantics as `RouteScanner`.
  */
@@ -120,6 +142,10 @@ export function registerStaticRoutes<TTypes extends VectorTypes = DefaultVectorT
 ): void {
   for (const item of inputs) {
     if (!item || typeof item !== 'object') {
+      continue;
+    }
+    if (isRouteGroup<TTypes>(item)) {
+      registerRouteGroup(router, item, 'static routes');
       continue;
     }
     if (isRouteDefinition<TTypes>(item)) {

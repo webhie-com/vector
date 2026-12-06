@@ -250,6 +250,51 @@ export interface StaticRouteDefinitionLike<TTypes extends VectorTypes = DefaultV
 }
 
 /**
+ * Cross-bundle structural brand identifying a `RouteGroupDefinition`.
+ * Checked by string equality (never `instanceof` or a module-local `Symbol`) so
+ * separate bundles such as `vector-framework/graphql` and checkpoint child
+ * runtimes recognize route groups reliably.
+ */
+export const ROUTE_GROUP_KIND = 'vector:route-group' as const;
+
+/**
+ * A multi-route group export (for example, GET + POST on the same path) returned
+ * by `routeGroup(...)` and expanded by `RouteScanner`, `registerStaticRoutes`,
+ * `Vector.discoverRoutes`, and the checkpoint child runtime.
+ */
+export interface RouteGroupDefinition<TTypes extends VectorTypes = DefaultVectorTypes> {
+  readonly kind: typeof ROUTE_GROUP_KIND;
+  readonly routes: readonly StaticRouteDefinitionLike<TTypes>[];
+}
+
+/**
+ * Cross-bundle type guard for `RouteGroupDefinition`. Duck-typed on the string
+ * `kind === ROUTE_GROUP_KIND` and `Array.isArray(candidate.routes)`.
+ */
+export function isRouteGroup<TTypes extends VectorTypes = DefaultVectorTypes>(
+  value: unknown
+): value is RouteGroupDefinition<TTypes> {
+  if (value === null || typeof value !== 'object' || Array.isArray(value)) {
+    return false;
+  }
+  const candidate = value as Record<string, unknown>;
+  return candidate.kind === ROUTE_GROUP_KIND && Array.isArray(candidate.routes);
+}
+
+/**
+ * Groups multiple `route()` definitions into a single exportable unit. Copies and
+ * freezes the input array so external mutation cannot corrupt the group.
+ */
+export function routeGroup<TTypes extends VectorTypes = DefaultVectorTypes>(
+  routes: readonly StaticRouteDefinitionLike<TTypes>[]
+): RouteGroupDefinition<TTypes> {
+  return Object.freeze({
+    kind: ROUTE_GROUP_KIND,
+    routes: Object.freeze([...routes]),
+  });
+}
+
+/**
  * Generated or explicit route module descriptor pairing a default-export route
  * path (`/{routePath}`) with the statically imported module namespace.
  */
@@ -264,6 +309,7 @@ export type StaticRouteModuleNamespace = Record<string, unknown>;
 /** Any route input accepted by `startVector({ routes })` and `VectorConfig.routes`. */
 export type StaticRouteInput<TTypes extends VectorTypes = DefaultVectorTypes> =
   | StaticRouteDefinitionLike<TTypes>
+  | RouteGroupDefinition<TTypes>
   | LegacyRouteEntry
   | StaticRouteModuleDescriptor
   | StaticRouteModuleNamespace;

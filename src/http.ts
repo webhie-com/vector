@@ -1,14 +1,21 @@
 import { CONTENT_TYPES, HTTP_STATUS } from './constants';
-import type {
-  CacheOptions,
-  DefaultVectorTypes,
-  GetMetadataType,
-  InferRouteInputFromSchemaDefinition,
-  RouteAuthOption,
-  RouteSchemaDefinition,
-  VectorContext,
-  VectorTypes,
+import {
+  type CacheOptions,
+  type DefaultVectorTypes,
+  type GetMetadataType,
+  type InferRouteInputFromSchemaDefinition,
+  isRouteGroup,
+  ROUTE_GROUP_KIND,
+  type RouteAuthOption,
+  type RouteGroupDefinition,
+  type RouteSchemaDefinition,
+  routeGroup,
+  type VectorContext,
+  type VectorTypes,
 } from './types';
+
+export { isRouteGroup, ROUTE_GROUP_KIND, routeGroup };
+export type { RouteGroupDefinition };
 
 export interface ExtendedApiOptions<
   TTypes extends VectorTypes = DefaultVectorTypes,
