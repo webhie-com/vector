@@ -52,6 +52,23 @@ const NULL_BODY_STATUSES = new Set([101, 204, 205, 304]);
 
 const UTF8_FATAL_DECODER = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 
+/**
+ * Private process-local brand for envelopes produced by {@link responseToEnvelope}.
+ * Lets `CacheManager` skip `structuredClone()` ONLY for trusted internal route envelopes
+ * without bypassing mutation isolation for user-constructed envelope-shaped objects.
+ */
+const INTERNAL_ENVELOPES = new WeakSet<CachedResponseEnvelope>();
+
+function brandInternalEnvelope(envelope: CachedResponseEnvelope): CachedResponseEnvelope {
+  INTERNAL_ENVELOPES.add(envelope);
+  return envelope;
+}
+
+/** True only for envelopes created by {@link responseToEnvelope} in this process. */
+export function isInternalResponseEnvelope(value: unknown): value is CachedResponseEnvelope {
+  return typeof value === 'object' && value !== null && INTERNAL_ENVELOPES.has(value as CachedResponseEnvelope);
+}
+
 function hasNonIdentityContentEncoding(contentEncoding: string | null): boolean {
   if (!contentEncoding) {
     return false;
@@ -151,36 +168,39 @@ export async function responseToEnvelope(response: Response): Promise<CachedResp
     isTextualContentType(contentType)
   ) {
     try {
-      return {
+      return brandInternalEnvelope({
         v: 1,
         status: response.status,
         statusText: response.statusText,
         headers,
         body: UTF8_FATAL_DECODER.decode(bytes),
         bodyEncoding: 'utf8',
-      };
+      });
     } catch {
       // Invalid UTF-8 byte sequence (e.g. binary payload without a Content-Type header):
       // fall through to lossless base64 encoding.
     }
   }
 
-  return {
+  return brandInternalEnvelope({
     v: 1,
     status: response.status,
     statusText: response.statusText,
     headers,
-    body: Buffer.from(bytes).toString('base64'),
+    body: Buffer.from(bytes.buffer, bytes.byteOffset, bytes.byteLength).toString('base64'),
     bodyEncoding: 'base64',
-  };
+  });
 }
 
 /** Rebuilds a NEW `Response` from an envelope; safe to call once per cache hit. */
 export function envelopeToResponse(envelope: CachedResponseEnvelope): Response {
-  const body: Uint8Array | string =
-    envelope.bodyEncoding === 'base64' ? Uint8Array.from(Buffer.from(envelope.body, 'base64')) : envelope.body;
+  const body: Uint8Array | string | null = NULL_BODY_STATUSES.has(envelope.status)
+    ? null
+    : envelope.bodyEncoding === 'base64'
+      ? Buffer.from(envelope.body, 'base64')
+      : envelope.body;
 
-  return new Response(NULL_BODY_STATUSES.has(envelope.status) ? null : body, {
+  return new Response(body, {
     status: envelope.status,
     statusText: envelope.statusText,
     headers: envelope.headers,

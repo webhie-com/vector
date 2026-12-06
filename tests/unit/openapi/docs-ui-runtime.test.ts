@@ -597,4 +597,192 @@ describe('OpenAPI docs client runtime behavior (VEC-81)', () => {
       noSchemesEnv.restore();
     }
   });
+
+  it('applies dark theme before spec fetch completes, toggles sidebar active class in-place, and validates JSON without JSON.stringify (VEC-84)', async () => {
+    const jsText = resolveOpenAPIDocsJs(['./nonexistent/docs.js']) as string;
+    const elements = new Map<string, FakeElement>();
+    for (const id of [
+      'tag-title',
+      'tag-description',
+      'sidebar-nav',
+      'endpoint-card',
+      'endpoint-method',
+      'endpoint-title',
+      'endpoint-path',
+      'deprecated-banner',
+      'params-column',
+      'request-body-section',
+      'body-input',
+      'body-highlight',
+      'expand-body-btn',
+      'result',
+      'curl-code',
+      'request-param-inputs',
+      'header-inputs',
+      'auth-fields',
+      'auth-toggle',
+      'auth-chevron',
+      'send-btn',
+      'send-btn-spinner',
+      'send-btn-label',
+      'param-value-tooltip',
+      'param-tooltip-line',
+      'param-tooltip-description',
+    ]) {
+      elements.set(id, new FakeElement('div', id));
+    }
+
+    const docElement = new FakeElement('html');
+    const bodyElement = new FakeElement('body');
+    const currentScript = new FakeElement('script');
+    currentScript.dataset.specUrl = '/docs/openapi.json';
+
+    const localStorage = new FakeStorage();
+    localStorage.setItem('theme', 'dark');
+    const sessionStorage = new FakeStorage();
+
+    let resolveSpecFetch!: (res: Response) => void;
+    const pendingSpecFetch = new Promise<Response>((resolve) => {
+      resolveSpecFetch = resolve;
+    });
+
+    const rafCallbacks: Array<() => void> = [];
+    const windowListeners = new Map<string, Array<(e?: any) => void>>();
+
+    const g = globalThis as Record<string, unknown>;
+    const saved = {
+      document: g.document,
+      window: g.window,
+      history: g.history,
+      localStorage: g.localStorage,
+      sessionStorage: g.sessionStorage,
+      fetch: g.fetch,
+    };
+
+    g.document = {
+      currentScript,
+      documentElement: docElement,
+      body: bodyElement,
+      getElementById: (id: string) => elements.get(id) ?? null,
+      createElement: (tag: string) => new FakeElement(tag),
+      createTextNode: (text: string) => {
+        const node = new FakeElement('#text');
+        node.textContent = text;
+        return node;
+      },
+      addEventListener: () => {},
+      cookie: '',
+    };
+    g.window = {
+      location: { hash: '', href: 'http://localhost/docs', origin: 'http://localhost', pathname: '/docs', search: '' },
+      innerWidth: 1280,
+      innerHeight: 900,
+      matchMedia: () => ({ matches: false, addEventListener: () => {} }),
+      addEventListener: (type: string, handler: (e?: any) => void) => {
+        const list = windowListeners.get(type) ?? [];
+        list.push(handler);
+        windowListeners.set(type, list);
+      },
+      requestAnimationFrame: (cb: () => void) => {
+        rafCallbacks.push(cb);
+        return rafCallbacks.length;
+      },
+      cancelAnimationFrame: () => {},
+      setTimeout: (fn: () => void) => {
+        fn();
+        return 1;
+      },
+      clearTimeout: () => {},
+    };
+    g.history = { pushState: () => {}, replaceState: () => {} };
+    g.localStorage = localStorage;
+    g.sessionStorage = sessionStorage;
+    g.fetch = () => pendingSpecFetch;
+
+    try {
+      new Function(jsText)();
+
+      // Theme must be applied synchronously BEFORE the spec fetch resolves (zero light-mode FOUC).
+      expect(docElement.classList.contains('dark')).toBe(true);
+
+      resolveSpecFetch(
+        new Response(
+          JSON.stringify({
+            openapi: '3.1.0',
+            info: { title: 'UI Perf API', version: '1.0.0' },
+            paths: {
+              '/first': {
+                post: {
+                  operationId: 'firstOp',
+                  summary: 'First',
+                  tags: ['demo'],
+                  requestBody: {
+                    content: {
+                      'application/json': { schema: { type: 'object', properties: { a: { type: 'string' } } } },
+                    },
+                  },
+                  responses: { 200: { description: 'OK' } },
+                },
+              },
+              '/second': {
+                get: {
+                  operationId: 'secondOp',
+                  summary: 'Second',
+                  tags: ['demo'],
+                  responses: { 200: { description: 'OK' } },
+                },
+              },
+            },
+          }),
+          { status: 200, headers: { 'content-type': 'application/json' } }
+        )
+      );
+      await new Promise((resolve) => setTimeout(resolve, 10));
+
+      // Clicking a sidebar route must reuse the existing <a> DOM nodes and only toggle active classes.
+      const nav = elements.get('sidebar-nav')!;
+      const linksBefore = findAllLinks(nav);
+      expect(linksBefore.length).toBe(2);
+      const firstLink = linksBefore[0]!;
+      const secondLink = linksBefore[1]!;
+      expect(firstLink.className).toContain('font-medium');
+      expect(secondLink.className).not.toContain('font-medium');
+
+      await secondLink.trigger('click');
+
+      const linksAfter = findAllLinks(nav);
+      expect(linksAfter[0]).toBe(firstLink);
+      expect(linksAfter[1]).toBe(secondLink);
+      expect(firstLink.className).not.toContain('font-medium');
+      expect(secondLink.className).toContain('font-medium');
+
+      // Typing in body-input validates JSON without calling JSON.stringify.
+      await firstLink.trigger('click');
+      const bodyInput = elements.get('body-input')!;
+      bodyInput.value = '{"a":"hello"}';
+      const origStringify = JSON.stringify;
+      let stringifyCalls = 0;
+      JSON.stringify = ((...args: Parameters<typeof JSON.stringify>) => {
+        stringifyCalls += 1;
+        return origStringify(...args);
+      }) as typeof JSON.stringify;
+      try {
+        await bodyInput.trigger('input');
+        expect(stringifyCalls).toBe(0);
+      } finally {
+        JSON.stringify = origStringify;
+      }
+
+      // Scroll listener uses rAF throttling (verify listener is registered and rAF-aware in bundle).
+      expect((windowListeners.get('scroll') ?? []).length).toBe(1);
+      expect(jsText).toContain('requestAnimationFrame');
+    } finally {
+      g.document = saved.document;
+      g.window = saved.window;
+      g.history = saved.history;
+      g.localStorage = saved.localStorage;
+      g.sessionStorage = saved.sessionStorage;
+      g.fetch = saved.fetch;
+    }
+  });
 });

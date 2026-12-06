@@ -2,6 +2,7 @@ import { copyFileSync, mkdirSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 
 const dtsTsConfig = resolve('tsconfig.dts.json');
+const dtsBin = resolve('node_modules/dts-bundle-generator/dist/bin/dts-bundle-generator.js');
 
 const entries: ReadonlyArray<readonly [string, string]> = [
   ['src/index.ts', 'dist/index.d.ts'],
@@ -10,32 +11,49 @@ const entries: ReadonlyArray<readonly [string, string]> = [
   ['src/cache/redis.ts', 'dist/cache/redis.d.ts'],
 ];
 
-for (const [entry, outFile] of entries) {
-  const proc = Bun.spawnSync({
-    cmd: [
-      process.execPath,
-      resolve('node_modules/dts-bundle-generator/dist/bin/dts-bundle-generator.js'),
-      entry,
-      '--project',
-      dtsTsConfig,
-      '--external-imports',
-      'bun',
-      '--no-check',
-      '--out-file',
-      outFile,
-    ],
-    stdout: 'inherit',
-    stderr: 'inherit',
-    stdin: 'inherit',
-  });
+const results = await Promise.allSettled(
+  entries.map(async ([entry, outFile]) => {
+    mkdirSync(dirname(outFile), { recursive: true });
+    const proc = Bun.spawn({
+      cmd: [
+        process.execPath,
+        dtsBin,
+        entry,
+        '--project',
+        dtsTsConfig,
+        '--external-imports',
+        'bun',
+        '--no-check',
+        '--out-file',
+        outFile,
+      ],
+      stdout: 'pipe',
+      stderr: 'pipe',
+    });
 
-  if (proc.exitCode !== 0) {
-    throw new Error(`[build:dts] dts-bundle-generator failed for ${entry} (exit ${proc.exitCode})`);
-  }
+    const [exitCode, stdout, stderr] = await Promise.all([
+      proc.exited,
+      new Response(proc.stdout).text(),
+      new Response(proc.stderr).text(),
+    ]);
 
-  const ctsFile = outFile.replace(/\.d\.ts$/, '.d.cts');
-  mkdirSync(dirname(outFile), { recursive: true });
-  copyFileSync(outFile, ctsFile);
+    if (exitCode !== 0) {
+      if (stdout.trim()) process.stdout.write(stdout);
+      if (stderr.trim()) process.stderr.write(stderr);
+      throw new Error(`[build:dts] dts-bundle-generator failed for ${entry} (exit ${exitCode})`);
+    }
 
-  console.log(`[build:dts] wrote ${outFile} and ${ctsFile}.`);
+    const ctsFile = outFile.replace(/\.d\.ts$/, '.d.cts');
+    copyFileSync(outFile, ctsFile);
+
+    console.log(`[build:dts] wrote ${outFile} and ${ctsFile}.`);
+  })
+);
+
+const failures = results.filter((result): result is PromiseRejectedResult => result.status === 'rejected');
+if (failures.length > 0) {
+  const messages = failures.map((failure) =>
+    failure.reason instanceof Error ? failure.reason.message : String(failure.reason)
+  );
+  throw new Error(messages.join('\n'));
 }

@@ -46,6 +46,7 @@ export class VectorRouter<TTypes extends VectorTypes = DefaultVectorTypes> {
   private routeTable = new RouteTable();
   private corsHeadersEntries: [string, string][] | null = null;
   private corsHandler: ((response: Response, request: Request) => Response) | null = null;
+  private cachedCorsState: CorsRuntimeState = { entries: null, handler: null };
   private checkpointGateway: CheckpointGateway | null = null;
   private cacheIdentityResolver: ((authUser: GetAuthType<TTypes>) => string | null | undefined) | null = null;
   private cacheIdentityWarningRoutes = new Set<string>();
@@ -81,10 +82,12 @@ export class VectorRouter<TTypes extends VectorTypes = DefaultVectorTypes> {
 
   setCorsHeaders(entries: [string, string][] | null): void {
     this.corsHeadersEntries = entries;
+    this.cachedCorsState = { entries: this.corsHeadersEntries, handler: this.corsHandler };
   }
 
   setCorsHandler(handler: ((response: Response, request: Request) => Response) | null): void {
     this.corsHandler = handler;
+    this.cachedCorsState = { entries: this.corsHeadersEntries, handler: this.corsHandler };
   }
 
   setCheckpointGateway(gateway: CheckpointGateway | null): void {
@@ -267,7 +270,7 @@ export class VectorRouter<TTypes extends VectorTypes = DefaultVectorTypes> {
   }
 
   private get corsState(): CorsRuntimeState {
-    return { entries: this.corsHeadersEntries, handler: this.corsHandler };
+    return this.cachedCorsState;
   }
 
   private applyCorsResponse(response: Response, request: Request): Response {

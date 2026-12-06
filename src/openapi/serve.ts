@@ -4,12 +4,14 @@ import { logger } from '../utils/logger';
 import { escapeRegex } from '../utils/path';
 import { parseUrl } from '../utils/url-parse';
 import {
+  acceptsGzipEncoding,
   buildDocsAssetResponse,
   DOCS_HTML_CACHE_CONTROL,
   DOCS_SECURITY_HEADERS,
-  OPENAPI_DOC_ASSETS,
+  getOpenAPIDocAssets,
+  getOpenAPIVersionedAssetBase,
+  matchesIfNoneMatch,
   OPENAPI_JSON_CACHE_CONTROL,
-  OPENAPI_VERSIONED_ASSET_BASE,
 } from './assets';
 import { type OpenAPIDocsAssetUrls, renderOpenAPIDocsHtml } from './docs-ui';
 import { generateOpenAPIDocument } from './generator';
@@ -225,121 +227,6 @@ function pruneDocumentComponents(
   return Object.keys(nextComponents).length > 0 ? nextComponents : undefined;
 }
 
-function parseQValue(raw: string): number | null {
-  const value = raw.trim();
-  if (!/^(?:0(?:\.\d+)?|1(?:\.0+)?)$/.test(value)) {
-    return null;
-  }
-  return Number(value);
-}
-
-function acceptsGzipEncoding(acceptEncoding: string | null): boolean {
-  if (!acceptEncoding) {
-    return false;
-  }
-
-  let gzipQ: number | null = null;
-
-  for (const rawEntry of acceptEncoding.split(',')) {
-    const entry = rawEntry.trim();
-    if (!entry) continue;
-    const parts = entry.split(';');
-    const coding = (parts[0] ?? '').trim().toLowerCase();
-    if (coding !== 'gzip' && coding !== 'x-gzip') {
-      continue;
-    }
-
-    let q = 1;
-    let valid = true;
-    for (let i = 1; i < parts.length; i += 1) {
-      const param = (parts[i] ?? '').trim();
-      if (!param) continue;
-      const eqIndex = param.indexOf('=');
-      if (eqIndex === -1) continue;
-      const key = param.slice(0, eqIndex).trim().toLowerCase();
-      if (key !== 'q') continue;
-      const parsed = parseQValue(param.slice(eqIndex + 1));
-      if (parsed === null) {
-        valid = false;
-        break;
-      }
-      q = parsed;
-    }
-
-    if (!valid) {
-      continue;
-    }
-
-    gzipQ = gzipQ === null ? q : Math.max(gzipQ, q);
-  }
-
-  return gzipQ !== null && gzipQ > 0;
-}
-
-function extractOpaqueEtag(tag: string): string | null {
-  const trimmed = tag.trim();
-  const withoutWeak = trimmed.startsWith('W/') ? trimmed.slice(2) : trimmed;
-  if (withoutWeak.length >= 2 && withoutWeak.startsWith('"') && withoutWeak.endsWith('"')) {
-    return withoutWeak;
-  }
-  return null;
-}
-
-function matchesIfNoneMatch(headerValue: string | null, currentEtag: string): boolean {
-  if (!headerValue) {
-    return false;
-  }
-  const trimmed = headerValue.trim();
-  if (trimmed === '*') {
-    return true;
-  }
-  const currentOpaque = extractOpaqueEtag(currentEtag);
-  if (currentOpaque === null) {
-    return false;
-  }
-
-  let i = 0;
-  const len = trimmed.length;
-  while (i < len) {
-    while (i < len && (trimmed[i] === ' ' || trimmed[i] === '\t' || trimmed[i] === ',')) {
-      i += 1;
-    }
-    if (i >= len) break;
-
-    const start = i;
-    if (trimmed[i] === 'W' && trimmed[i + 1] === '/') {
-      i += 2;
-    }
-    if (trimmed[i] === '"') {
-      i += 1;
-      while (i < len && trimmed[i] !== '"') {
-        i += 1;
-      }
-      if (i < len && trimmed[i] === '"') {
-        i += 1;
-        const token = trimmed.slice(start, i);
-        let after = i;
-        while (after < len && (trimmed[after] === ' ' || trimmed[after] === '\t')) {
-          after += 1;
-        }
-        if (after === len || trimmed[after] === ',') {
-          if (extractOpaqueEtag(token) === currentOpaque) {
-            return true;
-          }
-          i = after;
-          continue;
-        }
-      }
-    }
-
-    while (i < len && trimmed[i] !== ',') {
-      i += 1;
-    }
-  }
-
-  return false;
-}
-
 function wildcardPatternToRegex(pattern: string): RegExp {
   let regexSource = '^';
   for (const char of pattern) {
@@ -348,11 +235,15 @@ function wildcardPatternToRegex(pattern: string): RegExp {
   return new RegExp(`${regexSource}$`);
 }
 
-function matchesExposePath(path: string, exposePathPattern: string): boolean {
-  if (!exposePathPattern.includes('*')) {
-    return path === exposePathPattern;
+function compileExposePathMatchers(patterns: readonly string[] | undefined): Array<string | RegExp> | null {
+  if (!Array.isArray(patterns) || patterns.length === 0) {
+    return null;
   }
-  return wildcardPatternToRegex(exposePathPattern).test(path);
+  return patterns.map((pattern) => (pattern.includes('*') ? wildcardPatternToRegex(pattern) : pattern));
+}
+
+function matchesCompiledExposePath(path: string, matcher: string | RegExp): boolean {
+  return typeof matcher === 'string' ? path === matcher : matcher.test(path);
 }
 
 /**
@@ -362,6 +253,7 @@ function matchesExposePath(path: string, exposePathPattern: string): boolean {
  */
 export class OpenAPIEndpoints {
   readonly config: NormalizedOpenAPIConfig;
+  private exposePathMatchers: Array<string | RegExp> | null;
   private routeSource: OpenAPIRouteSource;
   private development: boolean | undefined;
   private openapiDocCache: Record<string, unknown> | null = null;
@@ -377,6 +269,7 @@ export class OpenAPIEndpoints {
     routeSource: OpenAPIRouteSource
   ) {
     this.config = this.normalizeOpenAPIConfig(openapi, development);
+    this.exposePathMatchers = compileExposePathMatchers(this.config.docs.exposePaths);
     this.development = development;
     this.routeSource = routeSource;
   }
@@ -469,10 +362,10 @@ export class OpenAPIEndpoints {
   }
 
   private getOpenAPIDocumentForDocs(): Record<string, unknown> {
-    const exposePaths = this.config.docs.exposePaths;
+    const matchers = this.exposePathMatchers;
     const document = this.getOpenAPIDocument();
 
-    if (!Array.isArray(exposePaths) || exposePaths.length === 0) {
+    if (!matchers || matchers.length === 0) {
       return document;
     }
 
@@ -483,7 +376,7 @@ export class OpenAPIEndpoints {
 
     const filteredPaths: Record<string, unknown> = {};
     for (const [path, value] of Object.entries(existingPaths)) {
-      if (exposePaths.some((pattern) => matchesExposePath(path, pattern))) {
+      if (matchers.some((matcher) => matchesCompiledExposePath(path, matcher))) {
         filteredPaths[path] = value;
       }
     }
@@ -508,20 +401,21 @@ export class OpenAPIEndpoints {
       return this.openapiDocsHtmlCache;
     }
 
-    const docsDocument = this.getOpenAPIDocumentForDocs();
-    const info = docsDocument.info as { title?: unknown } | undefined;
+    const document = this.getOpenAPIDocument();
+    const info = document.info as { title?: unknown } | undefined;
     const title = info && typeof info.title === 'string' && info.title ? info.title : 'Vector API';
+    const assetBase = getOpenAPIVersionedAssetBase();
 
     const assets: OpenAPIDocsAssetUrls = {
       specUrl: this.getOpenAPIDocsSpecPath(),
-      cssUrl: `${OPENAPI_VERSIONED_ASSET_BASE}/docs.css`,
-      jsUrl: `${OPENAPI_VERSIONED_ASSET_BASE}/docs.js`,
-      logoDarkUrl: `${OPENAPI_VERSIONED_ASSET_BASE}/logo_dark.svg`,
-      logoWhiteUrl: `${OPENAPI_VERSIONED_ASSET_BASE}/logo_white.svg`,
-      appleTouchIconUrl: `${OPENAPI_VERSIONED_ASSET_BASE}/favicon/apple-touch-icon.png`,
-      favicon32Url: `${OPENAPI_VERSIONED_ASSET_BASE}/favicon/favicon-32x32.png`,
-      favicon16Url: `${OPENAPI_VERSIONED_ASSET_BASE}/favicon/favicon-16x16.png`,
-      webManifestUrl: `${OPENAPI_VERSIONED_ASSET_BASE}/favicon/site.webmanifest`,
+      cssUrl: `${assetBase}/docs.css`,
+      jsUrl: `${assetBase}/docs.js`,
+      logoDarkUrl: `${assetBase}/logo_dark.svg`,
+      logoWhiteUrl: `${assetBase}/logo_white.svg`,
+      appleTouchIconUrl: `${assetBase}/favicon/apple-touch-icon.png`,
+      favicon32Url: `${assetBase}/favicon/favicon-32x32.png`,
+      favicon16Url: `${assetBase}/favicon/favicon-16x16.png`,
+      webManifestUrl: `${assetBase}/favicon/site.webmanifest`,
     };
 
     const html = renderOpenAPIDocsHtml({ title, openapiPath: this.config.path, assets });
@@ -617,7 +511,7 @@ export class OpenAPIEndpoints {
     if (this.config.docs.enabled) {
       reserved.add(this.config.docs.path);
       reserved.add(this.getOpenAPIDocsSpecPath());
-      for (const asset of OPENAPI_DOC_ASSETS) {
+      for (const asset of getOpenAPIDocAssets()) {
         reserved.add(asset.path);
         if (asset.unversionedPath) {
           reserved.add(asset.unversionedPath);
@@ -691,7 +585,7 @@ export class OpenAPIEndpoints {
       return this.serveCacheEntry(this.getOpenAPIJsonCacheEntry(true), request, isHead, DOCS_SPEC_JSON_RESPONSE);
     }
 
-    return buildDocsAssetResponse(requestPathname, isHead, this.openapiMissingAssetLogged);
+    return buildDocsAssetResponse(requestPathname, isHead, this.openapiMissingAssetLogged, undefined, request);
   }
 }
 

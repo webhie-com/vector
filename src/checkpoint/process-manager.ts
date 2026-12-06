@@ -28,6 +28,7 @@ export interface SpawnedCheckpoint {
 const DEFAULT_READY_TIMEOUT_MS = 10_000;
 const DEFAULT_IDLE_TIMEOUT_MS = 10 * 60 * 1000;
 const STOP_TIMEOUT_MS = 5_000;
+const MAX_BUNDLE_INTEGRITY_CACHE_ENTRIES = 64;
 
 const STALE_RUN_SOCKET = /^run-(\d+)-[0-9a-f]{8}\.sock$/;
 const STALE_ROOT_SOCKET = /^vector-(?:[a-z0-9-]+-)?[0-9a-f]{16}-(\d+)-[0-9a-f]{8}\.sock$/;
@@ -50,7 +51,8 @@ export class CheckpointProcessManager {
   private pinned: Set<string> = new Set();
   private stoppedPids: Set<number> = new Set();
   private materializer: CheckpointArtifactMaterializer;
-  private bundleIntegrityCache = new Map<string, { size: number; mtimeMs: number; hash: string }>();
+  private bundleIntegrityCache = new Map<string, { size: number; mtimeMs: number; hash: string; version: string }>();
+  private versionBundlePaths: Map<string, string> = new Map();
   private legacyContextAuthWarned = false;
 
   constructor(options: number | CheckpointProcessManagerOptions = DEFAULT_READY_TIMEOUT_MS) {
@@ -210,6 +212,7 @@ export class CheckpointProcessManager {
         this.clearIdleTimer(manifest.version);
         this.lastUsedAt.delete(manifest.version);
         this.inFlight.delete(manifest.version);
+        this.evictBundleIntegrityForVersion(manifest.version);
         this.tryUnlinkSocket(socketPath);
         logger.error(`[CheckpointProcessManager] Checkpoint ${manifest.version} exited with code ${code}`);
       }
@@ -227,6 +230,7 @@ export class CheckpointProcessManager {
     this.clearIdleTimer(version);
     this.lastUsedAt.delete(version);
     this.inFlight.delete(version);
+    this.evictBundleIntegrityForVersion(version);
     this.tryUnlinkSocket(entry.socketPath);
     try {
       entry.process?.kill('SIGTERM');
@@ -309,6 +313,7 @@ export class CheckpointProcessManager {
     this.clearIdleTimer(version);
     this.lastUsedAt.delete(version);
     this.inFlight.delete(version);
+    this.evictBundleIntegrityForVersion(version);
     this.stoppedPids.add(snap.pid);
 
     const promise = this.terminate(snap.process, snap.socketPath);
@@ -332,6 +337,8 @@ export class CheckpointProcessManager {
     const inFlightStops = [...this.stopping.values()];
     const versions = [...this.running.keys()];
     await Promise.allSettled([...versions.map((version) => this.stop(version)), ...inFlightStops]);
+    this.bundleIntegrityCache.clear();
+    this.versionBundlePaths.clear();
   }
 
   isRunning(version: string): boolean {
@@ -413,17 +420,55 @@ export class CheckpointProcessManager {
 
     const cached = this.bundleIntegrityCache.get(bundlePath);
     let hash = cached?.hash;
-    if (!cached || cached.size !== stat.size || cached.mtimeMs !== stat.mtimeMs) {
+    if (cached && cached.size === stat.size && cached.mtimeMs === stat.mtimeMs) {
+      // Refresh LRU recency on hit.
+      cached.version = manifest.version;
+      this.bundleIntegrityCache.delete(bundlePath);
+      this.bundleIntegrityCache.set(bundlePath, cached);
+    } else {
       const hasher = new Bun.CryptoHasher('sha256');
       for await (const chunk of Bun.file(bundlePath).stream()) {
         hasher.update(chunk);
       }
       hash = hasher.digest('hex');
-      this.bundleIntegrityCache.set(bundlePath, { size: stat.size, mtimeMs: stat.mtimeMs, hash });
+      this.setBundleIntegrityCacheEntry(bundlePath, {
+        size: stat.size,
+        mtimeMs: stat.mtimeMs,
+        hash,
+        version: manifest.version,
+      });
     }
 
     if (hash !== manifest.bundleHash) {
       throw new Error(`Checkpoint bundle hash mismatch for ${manifest.version}`);
+    }
+    this.versionBundlePaths.set(manifest.version, bundlePath);
+  }
+
+  private setBundleIntegrityCacheEntry(
+    bundlePath: string,
+    entry: { size: number; mtimeMs: number; hash: string; version: string }
+  ): void {
+    this.bundleIntegrityCache.delete(bundlePath);
+    this.bundleIntegrityCache.set(bundlePath, entry);
+    while (this.bundleIntegrityCache.size > MAX_BUNDLE_INTEGRITY_CACHE_ENTRIES) {
+      const oldest = this.bundleIntegrityCache.entries().next().value;
+      if (oldest === undefined) {
+        break;
+      }
+      const [oldestPath, oldestEntry] = oldest;
+      this.bundleIntegrityCache.delete(oldestPath);
+      if (this.versionBundlePaths.get(oldestEntry.version) === oldestPath) {
+        this.versionBundlePaths.delete(oldestEntry.version);
+      }
+    }
+  }
+
+  private evictBundleIntegrityForVersion(version: string): void {
+    const bundlePath = this.versionBundlePaths.get(version);
+    if (bundlePath !== undefined) {
+      this.versionBundlePaths.delete(version);
+      this.bundleIntegrityCache.delete(bundlePath);
     }
   }
 

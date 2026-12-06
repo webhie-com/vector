@@ -7,6 +7,7 @@ export function parseIpcLine(line: string): CheckpointIpcMessage | null {
   const trimmed = line.trim();
   if (!trimmed) return null;
   if (trimmed === 'READY') return { type: 'ready' };
+  if (trimmed.charCodeAt(0) !== 123) return null;
   let parsed: unknown;
   try {
     parsed = JSON.parse(trimmed);

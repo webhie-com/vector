@@ -55,4 +55,18 @@ describe('compressor (compressBytes / decompressBytes)', () => {
     expect(() => compressBytes(data, bogus)).toThrow('Unsupported compression codec: br');
     expect(() => decompressBytes(data, bogus)).toThrow('Unsupported compression codec: br');
   });
+
+  it('handles ArrayBuffer subarray views and SharedArrayBuffer-backed inputs (VEC-84)', () => {
+    const full = new TextEncoder().encode('prefix-payload-data-suffix');
+    const slice = full.subarray(7, 19); // 'payload-data'
+    const compressedSlice = compressBytes(slice, 'gzip');
+    expect(decompressBytes(compressedSlice, 'gzip')).toEqual(slice);
+
+    const shared = new SharedArrayBuffer(slice.byteLength);
+    const sharedView = new Uint8Array(shared);
+    sharedView.set(slice);
+    const compressedShared = compressBytes(sharedView, 'gzip');
+    expect(decompressBytes(compressedShared, 'gzip')).toEqual(slice);
+    expect(decompressBytes(sharedView, 'none')).toEqual(slice);
+  });
 });

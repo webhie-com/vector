@@ -44,11 +44,17 @@ describe('AssetStore', () => {
       expect(existsSync(record.storedPath)).toBe(true);
     });
 
-    it('throws when file exceeds per-file budget (64KB)', async () => {
+    it('throws when file exceeds per-file budget (64KB) without calling fs.readFile (VEC-84)', async () => {
       const largeContent = Buffer.alloc(65 * 1024, 'x');
       const filePath = await createFixture('large.bin', largeContent);
+      const readSpy = spyOn(fs, 'readFile');
 
-      await expect(store.addEmbedded('assets/large.bin', filePath)).rejects.toThrow('exceeds');
+      try {
+        await expect(store.addEmbedded('assets/large.bin', filePath)).rejects.toThrow('exceeds');
+        expect(readSpy).not.toHaveBeenCalled();
+      } finally {
+        readSpy.mockRestore();
+      }
     });
 
     it('accepts files at exactly the budget limit', async () => {

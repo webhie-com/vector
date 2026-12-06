@@ -67,6 +67,7 @@ export class VectorServer<TTypes extends VectorTypes = DefaultVectorTypes> {
     corsify: (response: Response, request: Request) => Response;
   } | null = null;
   private corsHeadersEntries: [string, string][] | null = null;
+  private cachedCorsState: CorsRuntimeState = { entries: null, handler: null };
   private nativeRoutesReloadScheduled = false;
   private unsubscribeRoutesChanged: (() => void) | null = null;
 
@@ -96,6 +97,7 @@ export class VectorServer<TTypes extends VectorTypes = DefaultVectorTypes> {
       this.router.setCorsHeaders(null);
       this.router.setCorsHandler(null);
     }
+    this.cachedCorsState = { entries: this.corsHeadersEntries, handler: this.corsHandler?.corsify ?? null };
   }
 
   setCheckpointGateway(gateway: CheckpointGateway | null): void {
@@ -116,7 +118,7 @@ export class VectorServer<TTypes extends VectorTypes = DefaultVectorTypes> {
   }
 
   private get corsState(): CorsRuntimeState {
-    return { entries: this.corsHeadersEntries, handler: this.corsHandler?.corsify ?? null };
+    return this.cachedCorsState;
   }
 
   private applyCors(response: Response, request?: Request): Response {

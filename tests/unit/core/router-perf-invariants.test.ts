@@ -1,8 +1,10 @@
-import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, it, spyOn } from 'bun:test';
 import { AuthManager } from '../../../src/auth/protected';
 import { CacheManager } from '../../../src/cache/manager';
 import { buildInputValidationPayload, validateInputSchema } from '../../../src/core/input-validation';
 import { createContext } from '../../../src/core/request-pipeline';
+import { getSortedRouteCacheParams } from '../../../src/core/route-cache';
+import { RouteTable } from '../../../src/core/route-table';
 import { VectorRouter } from '../../../src/core/router';
 import { VectorServer } from '../../../src/core/server';
 import { MiddlewareManager } from '../../../src/middleware/manager';
@@ -178,5 +180,94 @@ describe('VEC-16 lazy validation payload headers', () => {
     expect(result.response).toBeNull();
     expect(result.requiresBody).toBe(false);
     expect(entriesCalls()).toBe(0);
+  });
+});
+
+describe('VEC-84 RouteTable, CORS state, and cache key invariants', () => {
+  it('defers RouteTable sorting and bucket index rebuilds until first read', () => {
+    const table = new RouteTable();
+    const rebuildSpy = spyOn(table as any, 'rebuildMatcherIndex');
+    try {
+      table.getOrCreateMethodMap('/a/*').GET = () => new Response('wild');
+      table.getOrCreateMethodMap('/a/:id').GET = () => new Response('param');
+      table.getOrCreateMethodMap('/a/exact').GET = () => new Response('exact');
+
+      // Zero index rebuilds during bulk registration.
+      expect(rebuildSpy).toHaveBeenCalledTimes(0);
+
+      // First read triggers exactly one sort + bucket rebuild.
+      expect(table.routeMatchers.map((m) => m.path)).toEqual(['/a/exact', '/a/:id', '/a/*']);
+      expect(rebuildSpy).toHaveBeenCalledTimes(1);
+
+      // Subsequent reads do not rebuild again.
+      expect(table.collectAllowedMethods('/a/exact', 'POST')).toEqual(['GET', 'HEAD', 'OPTIONS']);
+      expect([...table.candidates('/a/exact', 'GET')].length).toBeGreaterThan(0);
+      expect(rebuildSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      rebuildSpy.mockRestore();
+    }
+  });
+
+  it('collectAllowedMethods only probes the matching segment-count bucket plus multiSegmentMatchers', () => {
+    const table = new RouteTable();
+    table.getOrCreateMethodMap('/one').GET = () => new Response('1');
+    table.getOrCreateMethodMap('/two/:id').POST = () => new Response('2');
+    table.getOrCreateMethodMap('/three/a/b').PUT = () => new Response('3');
+    table.getOrCreateMethodMap('/files/:path+').DELETE = () => new Response('greedy');
+
+    // Warm matcher index, then spy on each matcher's regex.test.
+    const matchers = table.routeMatchers;
+    const testSpies = new Map<string, ReturnType<typeof spyOn>>();
+    for (const matcher of matchers) {
+      testSpies.set(matcher.path, spyOn(matcher.regex, 'test'));
+    }
+
+    try {
+      // Request has 2 segments (`/two/42`): should NOT test 1-segment `/one` or 3-segment `/three/a/b`.
+      const allowed = table.collectAllowedMethods('/two/42', 'GET');
+      expect(allowed).toEqual(['OPTIONS', 'POST']);
+      expect(testSpies.get('/one')).not.toHaveBeenCalled();
+      expect(testSpies.get('/three/a/b')).not.toHaveBeenCalled();
+      expect(testSpies.get('/two/:id')).toHaveBeenCalledTimes(1);
+      expect(testSpies.get('/files/:path+')).toHaveBeenCalledTimes(1);
+
+      // Greedy route still matched across arbitrary segment counts.
+      expect(table.collectAllowedMethods('/files/a/b/c/d', 'GET')).toEqual(['DELETE', 'OPTIONS']);
+    } finally {
+      for (const spy of testSpies.values()) {
+        spy.mockRestore();
+      }
+    }
+  });
+
+  it('reuses cached CorsRuntimeState objects on VectorRouter and VectorServer across accesses', () => {
+    const server = new VectorServer(router, {
+      cors: { origin: ['https://a.example', 'https://b.example'], credentials: true },
+    });
+
+    const routerState1 = (router as any).corsState;
+    const routerState2 = (router as any).corsState;
+    expect(routerState1).toBe(routerState2);
+
+    const serverState1 = (server as any).corsState;
+    const serverState2 = (server as any).corsState;
+    expect(serverState1).toBe(serverState2);
+
+    // Updating CORS headers replaces the cached state object.
+    router.setCorsHeaders([['access-control-allow-origin', '*']]);
+    const routerState3 = (router as any).corsState;
+    expect(routerState3).not.toBe(routerState1);
+    expect((router as any).corsState).toBe(routerState3);
+  });
+
+  it('orders route cache params deterministically by UTF-16 code point', () => {
+    const sorted = getSortedRouteCacheParams({
+      params: { b: '2', Z: '0', a: '1' },
+    } as any);
+    expect(sorted).toEqual([
+      ['Z', '0'],
+      ['a', '1'],
+      ['b', '2'],
+    ]);
   });
 });

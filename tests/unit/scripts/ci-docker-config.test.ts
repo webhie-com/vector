@@ -97,4 +97,36 @@ describe('CI, Dependabot, Docker, and tsconfig hygiene (VEC-83)', () => {
     };
     expect(uiConfig.compilerOptions?.types).toEqual([]);
   });
+
+  test('parallel build scripts and CI caching are wired cleanly (VEC-84)', () => {
+    const dtsScript = readRepoFile('scripts/bundle-dts.ts');
+    expect(dtsScript).toContain('Promise.allSettled(');
+    expect(dtsScript).toContain('Bun.spawn(');
+
+    const bundleScript = readRepoFile('scripts/build-bundles.ts');
+    expect(bundleScript).toContain('Promise.all(');
+    expect(bundleScript).toContain('Bun.build(');
+
+    const pkg = JSON.parse(readRepoFile('package.json')) as { scripts?: Record<string, string> };
+    expect(pkg.scripts?.['build:bundle']).toBe('bun run scripts/build-bundles.ts');
+
+    const benchYml = readRepoFile('.github/workflows/bench.yml');
+    const benchLatestSection = benchYml.slice(benchYml.indexOf('bench-latest:'));
+    expect(benchLatestSection).toContain('actions/cache@');
+    expect(benchLatestSection).toContain('~/.bun/install/cache');
+
+    const ciYml = readRepoFile('.github/workflows/ci.yml');
+    const dockerSection = ciYml.slice(ciYml.indexOf('  docker:'), ciYml.indexOf('  build:'));
+    expect(dockerSection).toContain('uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8');
+    expect(dockerSection).not.toContain('docker buildx build');
+    expect(dockerSection).toContain('load: true');
+    expect(dockerSection).toContain('target: test');
+    expect(dockerSection).toContain('tags: vector:test');
+    expect(dockerSection).toContain('cache-from: type=gha,scope=vector-docker-test');
+    expect(dockerSection).toContain('type=gha,mode=max,ignore-error=true,scope=vector-docker-test');
+    expect(dockerSection).toContain('target: example');
+    expect(dockerSection).toContain('tags: vector:example');
+    expect(dockerSection).toContain('cache-from: type=gha,scope=vector-docker-example');
+    expect(dockerSection).toContain('type=gha,mode=max,ignore-error=true,scope=vector-docker-example');
+  });
 });
