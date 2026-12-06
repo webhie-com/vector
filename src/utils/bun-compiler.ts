@@ -44,22 +44,34 @@ export interface BuildCheckpointAotCompileArgsOptions {
 const capabilitiesCache = new Map<string, BunCompilerCapabilities>();
 
 function defaultHelpProbe(cmd: string[]): BunHelpProbeResult {
-  const result = Bun.spawnSync(cmd, {
-    stdout: 'pipe',
-    stderr: 'pipe',
-  });
-  return {
-    exitCode: result.exitCode,
-    stdout: result.stdout ? result.stdout.toString() : '',
-    stderr: result.stderr ? result.stderr.toString() : '',
-  };
+  try {
+    const result = Bun.spawnSync(cmd, {
+      stdout: 'pipe',
+      stderr: 'pipe',
+      timeout: 5_000,
+    });
+    return {
+      exitCode: result.exitCode ?? -1,
+      stdout: result.stdout ? result.stdout.toString() : '',
+      stderr: result.stderr ? result.stderr.toString() : '',
+    };
+  } catch (error) {
+    return {
+      exitCode: -1,
+      stdout: '',
+      stderr: error instanceof Error ? error.message : String(error),
+    };
+  }
 }
 
 /**
  * Probes the given Bun binary once (cached per `bunExecPath`) to determine
  * whether AOT compilation (`bun compile` / `bun build --compile --aot`) and
- * `--bytecode-order` are supported. Pass a custom `probe` in unit tests for
- * deterministic capability checks without spawning subprocesses.
+ * `--bytecode-order` are supported.
+ *
+ * Security: probes `[bunExecPath, '--help']` first (which never runs user scripts
+ * or files in `cwd`), and only runs `[bunExecPath, 'compile', '--help']` when
+ * top-level `bun --help` actually advertises a built-in `compile` subcommand.
  */
 export function detectBunAotSupport(
   bunExecPath: string = process.execPath,
@@ -73,13 +85,21 @@ export function detectBunAotSupport(
   }
 
   const runProbe = probe ?? defaultHelpProbe;
-  const compileHelp = runProbe([bunExecPath, 'compile', '--help']);
+  const topHelp = runProbe([bunExecPath, '--help']);
+  const topHelpOutput = `${topHelp.stdout}\n${topHelp.stderr}`;
+  const commandsSection = topHelpOutput.split(/^Flags:/m)[0] ?? topHelpOutput;
+  const listsCompileSubcommand = topHelp.exitCode === 0 && /^\s+compile(?:\s|$)/m.test(commandsSection);
+
+  const compileHelp = listsCompileSubcommand
+    ? runProbe([bunExecPath, 'compile', '--help'])
+    : { exitCode: 1, stdout: '', stderr: '' };
   const buildHelp = runProbe([bunExecPath, 'build', '--help']);
 
   const compileOutput = `${compileHelp.stdout}\n${compileHelp.stderr}`;
   const buildOutput = `${buildHelp.stdout}\n${buildHelp.stderr}`;
 
   const hasCompileSubcommand =
+    listsCompileSubcommand &&
     compileHelp.exitCode === 0 &&
     !compileOutput.includes('Script not found') &&
     (compileOutput.includes('--outfile') || compileOutput.includes('--aot') || /\bbun\s+compile\b/.test(compileOutput));
@@ -118,13 +138,15 @@ export function resetBunAotSupportCache(): void {
 /**
  * Pure argv builder for `vector compile`.
  *
- * - On AOT-capable Bun binaries (`capabilities.hasAotCompile`), emits `bun compile`
- *   (or `bun build --compile --aot`) forwarding `--outfile`, `--aot-record-order`
- *   (for `--record-order`), `--order` / `--aot-order`, and `--explain`.
- * - On stable Bun builds without AOT (`!capabilities.hasAotCompile`), emits
+ * - On AOT-capable Bun binaries (`capabilities.hasAotCompile`) unless `aot: false`
+ *   is explicitly requested, emits `bun compile` (or `bun build --compile --aot`)
+ *   forwarding `--outfile`, `--aot-record-order` (for `--record-order`),
+ *   `--order` / `--aot-order`, and `--explain`.
+ * - On stable Bun builds without AOT (or when `aot: false` is set), emits
  *   `bun build --compile --outfile <path>`, maps `--order <file>` to
- *   `--bytecode --bytecode-order <file>`, and fails fast with actionable errors
- *   if AOT-only flags (`--record-order`, `--explain`, or explicit `--aot`) are set.
+ *   `--bytecode --format esm --bytecode-order <file>` (preserving ESM for
+ *   top-level `await`), and fails fast with actionable errors if AOT-only flags
+ *   (`--record-order`, `--explain`, or explicit `--aot`) are set.
  */
 export function buildCompileArgs(options: BuildCompileArgsOptions, capabilities: BunCompilerCapabilities): string[] {
   const bunExecPath = options.bunExecPath ?? process.execPath;
@@ -136,7 +158,18 @@ export function buildCompileArgs(options: BuildCompileArgsOptions, capabilities:
     );
   }
 
-  if (capabilities.hasAotCompile) {
+  if (options.aot === false) {
+    if (options.recordOrder) {
+      throw new Error("Cannot combine '--record-order' with '--no-aot': '--record-order' requires AOT compilation.");
+    }
+    if (options.explain !== undefined && options.explain !== false) {
+      throw new Error("Cannot combine '--explain' with '--no-aot': '--explain' requires AOT compilation.");
+    }
+  }
+
+  const useAot = options.aot === false ? false : capabilities.hasAotCompile;
+
+  if (useAot) {
     const cmd = capabilities.hasCompileSubcommand
       ? [bunExecPath, 'compile']
       : [bunExecPath, 'build', '--compile', '--aot'];
@@ -172,7 +205,7 @@ export function buildCompileArgs(options: BuildCompileArgsOptions, capabilities:
         'Upgrade to an AOT-capable Bun build or omit `--explain`.'
     );
   }
-  if (options.aot) {
+  if (options.aot === true) {
     throw new Error(
       "Option '--aot' requires an AOT-capable Bun binary (supporting `bun compile` or `bun build --compile --aot`). " +
         'Upgrade to an AOT-capable Bun build or omit `--aot` to compile with `bun build --compile`.'
@@ -187,9 +220,21 @@ export function buildCompileArgs(options: BuildCompileArgsOptions, capabilities:
         "Option '--order' requires Bun `--bytecode-order` or AOT support, which is not available in the installed Bun binary."
       );
     }
-    const hasBytecodeFlag = forwarded.some((flag) => flag === '--bytecode' || flag.startsWith('--bytecode='));
+    const hasDisabledBytecode = forwarded.some((flag) => flag === '--no-bytecode' || flag === '--bytecode=false');
+    if (hasDisabledBytecode) {
+      throw new Error(
+        "Cannot combine '--order' with '--no-bytecode' or '--bytecode=false': `--bytecode-order` requires `--bytecode`."
+      );
+    }
+    const hasBytecodeFlag = forwarded.some((flag) => flag === '--bytecode' || flag === '--bytecode=true');
     if (!hasBytecodeFlag) {
       cmd.push('--bytecode');
+    }
+    // `--bytecode` flips Bun's default module format from `esm` to `cjs`, which breaks
+    // top-level `await` in generated static entrypoints unless `--format esm` is preserved.
+    const hasFormatFlag = forwarded.some((flag) => flag === '--format' || flag.startsWith('--format='));
+    if (!hasFormatFlag) {
+      cmd.push('--format', 'esm');
     }
     cmd.push('--bytecode-order', options.orderFile);
   }

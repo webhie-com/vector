@@ -44,123 +44,203 @@ async function waitForServerReady(proc: ReturnType<typeof Bun.spawn>, url: strin
 describe('vector compile integration', () => {
   it('compiles a fixture Vector app to a standalone binary and serves HTTP routes from an isolated directory', async () => {
     const projectDir = await makeTempDir('vec-int-compile-src-');
-    const routesDir = join(projectDir, 'routes');
-    await mkdir(routesDir, { recursive: true });
+    let isolatedDir: string | undefined;
 
-    const port = reserveFreePort();
-    await writeFile(
-      join(projectDir, 'vector.config.ts'),
-      `
-      export default {
-        port: process.env.PORT ? Number(process.env.PORT) : ${port},
-        hostname: '127.0.0.1',
-        routesDir: './routes',
-        auth: async (ctx: any) => {
-          if (ctx.request.headers.get('authorization') !== 'Bearer compile-token') {
-            throw new Error('Unauthorized');
-          }
-          return { id: 'user-compile', role: 'ops' };
-        },
-      };
-      `,
-      'utf-8'
-    );
-
-    await writeFile(
-      join(routesDir, 'health.ts'),
-      `
-      import { route } from ${JSON.stringify(SRC_STATIC_ENTRY)};
-      export const health = route({ method: 'GET', path: '/health' }, () => ({ ok: true, mode: 'compiled' }));
-      `,
-      'utf-8'
-    );
-
-    await writeFile(
-      join(routesDir, 'items.ts'),
-      `
-      import { route } from ${JSON.stringify(SRC_STATIC_ENTRY)};
-      export const getItem = route({ method: 'GET', path: '/items/:id', auth: true }, (ctx) => ({
-        id: ctx.params.id,
-        user: ctx.authUser?.id,
-      }));
-      export const echo = route({ method: 'POST', path: '/echo' }, (ctx) => ({
-        received: ctx.content,
-      }));
-      `,
-      'utf-8'
-    );
-
-    const binaryName = process.platform === 'win32' ? 'app.exe' : 'app';
-    const binaryOut = join(projectDir, 'dist', binaryName);
-    const logs: string[] = [];
-
-    const exitCode = await main(
-      [
-        'compile',
-        '--config',
-        'vector.config.ts',
-        '--out',
-        '.vector/routes.generated.ts',
-        '--entry-out',
-        '.vector/entry.generated.ts',
-        '--outfile',
-        binaryOut,
-        '--vector-import',
-        SRC_STATIC_ENTRY,
-      ],
-      {
-        cwd: projectDir,
-        log: (m) => logs.push(m),
-      }
-    );
-
-    expect(exitCode).toBe(0);
-    expect(existsSync(binaryOut)).toBe(true);
-
-    // Move the compiled executable into an isolated empty temp directory and delete
-    // the source project so we prove zero runtime dependency on source or config files.
-    const isolatedDir = await makeTempDir('vec-int-compile-run-');
-    const isolatedBinary = join(isolatedDir, binaryName);
-    await rename(binaryOut, isolatedBinary);
-    await rm(projectDir, { recursive: true, force: true });
-
-    const proc = Bun.spawn([isolatedBinary], {
-      cwd: isolatedDir,
-      env: { ...process.env, PORT: String(port) },
-      stdout: 'pipe',
-      stderr: 'pipe',
-    });
-
-    const baseUrl = `http://127.0.0.1:${port}`;
     try {
-      await waitForServerReady(proc, `${baseUrl}/health`);
+      const routesDir = join(projectDir, 'routes');
+      await mkdir(routesDir, { recursive: true });
 
-      const healthRes = await fetch(`${baseUrl}/health`);
-      expect(healthRes.status).toBe(200);
-      expect(await healthRes.json()).toEqual({ ok: true, mode: 'compiled' });
+      const port = reserveFreePort();
+      await writeFile(
+        join(projectDir, 'vector.config.ts'),
+        `
+        export default {
+          port: process.env.PORT ? Number(process.env.PORT) : ${port},
+          hostname: '127.0.0.1',
+          routesDir: './routes',
+          auth: async (ctx: any) => {
+            if (ctx.request.headers.get('authorization') !== 'Bearer compile-token') {
+              throw new Error('Unauthorized');
+            }
+            return { id: 'user-compile', role: 'ops' };
+          },
+        };
+        `,
+        'utf-8'
+      );
 
-      const unauthRes = await fetch(`${baseUrl}/items/42`);
-      expect(unauthRes.status).toBe(401);
+      await writeFile(
+        join(routesDir, 'health.ts'),
+        `
+        import { route } from ${JSON.stringify(SRC_STATIC_ENTRY)};
+        export const health = route({ method: 'GET', path: '/health' }, () => ({ ok: true, mode: 'compiled' }));
+        `,
+        'utf-8'
+      );
 
-      const authRes = await fetch(`${baseUrl}/items/42`, {
-        headers: { authorization: 'Bearer compile-token' },
+      await writeFile(
+        join(routesDir, 'items.ts'),
+        `
+        import { route } from ${JSON.stringify(SRC_STATIC_ENTRY)};
+        export const getItem = route({ method: 'GET', path: '/items/:id', auth: true }, (ctx) => ({
+          id: ctx.params.id,
+          user: ctx.authUser?.id,
+        }));
+        export const echo = route({ method: 'POST', path: '/echo' }, (ctx) => ({
+          received: ctx.content,
+        }));
+        `,
+        'utf-8'
+      );
+
+      const binaryName = process.platform === 'win32' ? 'app.exe' : 'app';
+      const binaryOut = join(projectDir, 'dist', binaryName);
+
+      const exitCode = await main(
+        [
+          'compile',
+          '--config',
+          'vector.config.ts',
+          '--out',
+          '.vector/routes.generated.ts',
+          '--entry-out',
+          '.vector/entry.generated.ts',
+          '--outfile',
+          binaryOut,
+          '--vector-import',
+          SRC_STATIC_ENTRY,
+        ],
+        {
+          cwd: projectDir,
+          log: () => {},
+        }
+      );
+
+      expect(exitCode).toBe(0);
+      expect(existsSync(binaryOut)).toBe(true);
+
+      // Move the compiled executable into an isolated empty temp directory and delete
+      // the source project so we prove zero runtime dependency on source or config files.
+      isolatedDir = await makeTempDir('vec-int-compile-run-');
+      const isolatedBinary = join(isolatedDir, binaryName);
+      await rename(binaryOut, isolatedBinary);
+      await rm(projectDir, { recursive: true, force: true });
+
+      const proc = Bun.spawn([isolatedBinary], {
+        cwd: isolatedDir,
+        env: { ...process.env, PORT: String(port) },
+        stdout: 'pipe',
+        stderr: 'pipe',
       });
-      expect(authRes.status).toBe(200);
-      expect(await authRes.json()).toEqual({ id: '42', user: 'user-compile' });
 
-      const postRes = await fetch(`${baseUrl}/echo`, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: JSON.stringify({ hello: 'world' }),
-      });
-      expect(postRes.status).toBe(200);
-      expect(await postRes.json()).toEqual({ received: { hello: 'world' } });
+      const baseUrl = `http://127.0.0.1:${port}`;
+      try {
+        await waitForServerReady(proc, `${baseUrl}/health`);
 
-      const missingRes = await fetch(`${baseUrl}/not-found`);
-      expect(missingRes.status).toBe(404);
+        const healthRes = await fetch(`${baseUrl}/health`);
+        expect(healthRes.status).toBe(200);
+        expect(await healthRes.json()).toEqual({ ok: true, mode: 'compiled' });
+
+        const unauthRes = await fetch(`${baseUrl}/items/42`);
+        expect(unauthRes.status).toBe(401);
+
+        const authRes = await fetch(`${baseUrl}/items/42`, {
+          headers: { authorization: 'Bearer compile-token' },
+        });
+        expect(authRes.status).toBe(200);
+        expect(await authRes.json()).toEqual({ id: '42', user: 'user-compile' });
+
+        const postRes = await fetch(`${baseUrl}/echo`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ hello: 'world' }),
+        });
+        expect(postRes.status).toBe(200);
+        expect(await postRes.json()).toEqual({ received: { hello: 'world' } });
+
+        const missingRes = await fetch(`${baseUrl}/not-found`);
+        expect(missingRes.status).toBe(404);
+      } finally {
+        proc.kill('SIGTERM');
+        await proc.exited;
+      }
     } finally {
-      proc.kill('SIGTERM');
-      await proc.exited;
+      await rm(projectDir, { recursive: true, force: true }).catch(() => {});
+      if (isolatedDir) {
+        await rm(isolatedDir, { recursive: true, force: true }).catch(() => {});
+      }
+    }
+  }, 60_000);
+
+  it('compiles with --order <file> using --bytecode --format esm --bytecode-order on stable Bun 1.4.5', async () => {
+    const projectDir = await makeTempDir('vec-int-compile-order-src-');
+    let isolatedDir: string | undefined;
+
+    try {
+      const routesDir = join(projectDir, 'routes');
+      await mkdir(routesDir, { recursive: true });
+
+      const port = reserveFreePort();
+      await writeFile(
+        join(projectDir, 'vector.config.ts'),
+        `export default { port: process.env.PORT ? Number(process.env.PORT) : ${port}, hostname: '127.0.0.1', routesDir: './routes' };\n`,
+        'utf-8'
+      );
+      await writeFile(
+        join(routesDir, 'ping.ts'),
+        `
+        import { route } from ${JSON.stringify(SRC_STATIC_ENTRY)};
+        export const ping = route({ method: 'GET', path: '/ping' }, () => ({ ok: true, bytecodeOrder: true }));
+        `,
+        'utf-8'
+      );
+
+      // An order file exercises the `--bytecode --format esm --bytecode-order <file>` path
+      // against the generated static entrypoint (which uses top-level `await`).
+      const orderFile = join(projectDir, 'startup.order');
+      await writeFile(orderFile, '', 'utf-8');
+
+      const binaryName = process.platform === 'win32' ? 'ordered.exe' : 'ordered';
+      const binaryOut = join(projectDir, 'dist', binaryName);
+
+      const exitCode = await main(
+        ['compile', '-o', binaryOut, '--order', orderFile, '--vector-import', SRC_STATIC_ENTRY],
+        {
+          cwd: projectDir,
+          log: () => {},
+        }
+      );
+
+      expect(exitCode).toBe(0);
+      expect(existsSync(binaryOut)).toBe(true);
+
+      isolatedDir = await makeTempDir('vec-int-compile-order-run-');
+      const isolatedBinary = join(isolatedDir, binaryName);
+      await rename(binaryOut, isolatedBinary);
+      await rm(projectDir, { recursive: true, force: true });
+
+      const proc = Bun.spawn([isolatedBinary], {
+        cwd: isolatedDir,
+        env: { ...process.env, PORT: String(port) },
+        stdout: 'pipe',
+        stderr: 'pipe',
+      });
+
+      const baseUrl = `http://127.0.0.1:${port}`;
+      try {
+        await waitForServerReady(proc, `${baseUrl}/ping`);
+        const res = await fetch(`${baseUrl}/ping`);
+        expect(res.status).toBe(200);
+        expect(await res.json()).toEqual({ ok: true, bytecodeOrder: true });
+      } finally {
+        proc.kill('SIGTERM');
+        await proc.exited;
+      }
+    } finally {
+      await rm(projectDir, { recursive: true, force: true }).catch(() => {});
+      if (isolatedDir) {
+        await rm(isolatedDir, { recursive: true, force: true }).catch(() => {});
+      }
     }
   }, 60_000);
 });

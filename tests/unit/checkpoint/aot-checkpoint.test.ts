@@ -3,7 +3,7 @@ import { existsSync, promises as fs } from 'node:fs';
 import { join } from 'node:path';
 import { sha256Hex } from '../../../src/checkpoint/artifacts/hasher';
 import { CheckpointPackager } from '../../../src/checkpoint/artifacts/packager';
-import { defaultCheckpointEntrypoint } from '../../../src/checkpoint/bundler';
+import { CheckpointBundler, defaultCheckpointEntrypoint } from '../../../src/checkpoint/bundler';
 import { type CheckpointCliManager, runCheckpointCli } from '../../../src/checkpoint/cli';
 import { parseManifest } from '../../../src/checkpoint/manager';
 import {
@@ -147,6 +147,7 @@ describe('CheckpointProcessManager AOT platform/arch guards and spawn command', 
     } finally {
       spawnSpy.mockRestore();
       await processManager.stopAll();
+      await fs.rm(storageDir, { recursive: true, force: true });
     }
   });
 
@@ -247,27 +248,69 @@ describe('CheckpointBundler AOT helpers & CheckpointPackager executable permissi
 
   it('preserves 0o755 executable permissions when packaging an AOT checkpoint binary archive', async () => {
     const storageDir = await makeTempDir('vec-packager-exec-');
-    const versionDir = join(storageDir, '1.0.0');
-    await fs.mkdir(versionDir, { recursive: true });
-    const binPath = join(versionDir, 'checkpoint');
-    await fs.writeFile(binPath, '#!/bin/sh\necho ok\n', 'utf-8');
-    await fs.chmod(binPath, 0o755);
+    try {
+      const versionDir = join(storageDir, '1.0.0');
+      await fs.mkdir(versionDir, { recursive: true });
+      const binPath = join(versionDir, 'checkpoint');
+      await fs.writeFile(binPath, '#!/bin/sh\necho ok\n', 'utf-8');
+      await fs.chmod(binPath, 0o755);
 
-    const packager = new CheckpointPackager(storageDir, 'gzip');
-    const result = await packager.packageVersion('1.0.0');
-    const archivePath = join(storageDir, result.archivePath);
-    expect(existsSync(archivePath)).toBe(true);
-    expect(result.archiveHash).toMatch(/^[a-f0-9]{64}$/);
-    expect(result.archiveSize).toBeGreaterThan(0);
+      const packager = new CheckpointPackager(storageDir, 'gzip');
+      const result = await packager.packageVersion('1.0.0');
+      const archivePath = join(storageDir, result.archivePath);
+      expect(existsSync(archivePath)).toBe(true);
+      expect(result.archiveHash).toMatch(/^[a-f0-9]{64}$/);
+      expect(result.archiveSize).toBeGreaterThan(0);
 
-    const extractDir = join(storageDir, 'extracted');
-    await fs.mkdir(extractDir, { recursive: true });
-    const untar = Bun.spawnSync(['tar', '-xzf', archivePath, '-C', extractDir], { stdout: 'pipe', stderr: 'pipe' });
-    expect(untar.exitCode).toBe(0);
+      const extractDir = join(storageDir, 'extracted');
+      await fs.mkdir(extractDir, { recursive: true });
+      const untar = Bun.spawnSync(['tar', '-xzf', archivePath, '-C', extractDir], { stdout: 'pipe', stderr: 'pipe' });
+      expect(untar.exitCode).toBe(0);
 
-    const extractedStats = await fs.stat(join(extractDir, 'checkpoint'));
-    expect(extractedStats.mode & 0o111).toBeGreaterThan(0);
-    expect(extractedStats.size).toBeGreaterThan(0);
+      const extractedStats = await fs.stat(join(extractDir, 'checkpoint'));
+      expect(extractedStats.mode & 0o111).toBeGreaterThan(0);
+      expect(extractedStats.size).toBeGreaterThan(0);
+    } finally {
+      await fs.rm(storageDir, { recursive: true, force: true });
+    }
+  });
+
+  it('cleans up partial output file when CheckpointBundler AOT compilation fails', async () => {
+    const workDir = await makeTempDir('vec-bundler-partial-');
+    try {
+      const outputPath = join(workDir, 'checkpoint');
+      const fakeCompiler = join(workDir, 'fake-bun.sh');
+      await fs.writeFile(
+        fakeCompiler,
+        `#!/bin/sh\nprintf 'partial-bytes' > ${JSON.stringify(outputPath)}\necho 'simulated compiler crash' >&2\nexit 1\n`,
+        'utf-8'
+      );
+      await fs.chmod(fakeCompiler, 0o755);
+
+      const bundler = new CheckpointBundler();
+      const stableCaps: BunCompilerCapabilities = {
+        hasAotCompile: false,
+        hasCompileSubcommand: false,
+        hasBytecodeOrder: true,
+        recordOrderFlag: '--aot-record-order',
+        aotOrderFlag: '--order',
+      };
+
+      await expect(
+        bundler.bundle({
+          entrypointPath: join(workDir, 'entry.ts'),
+          outputDir: workDir,
+          outputFile: 'checkpoint',
+          compileMode: 'aot',
+          bunExecPath: fakeCompiler,
+          compilerCapabilities: stableCaps,
+        })
+      ).rejects.toThrow(/Checkpoint AOT bundle failed.*simulated compiler crash/s);
+
+      expect(existsSync(outputPath)).toBe(false);
+    } finally {
+      await fs.rm(workDir, { recursive: true, force: true });
+    }
   });
 });
 

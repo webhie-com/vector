@@ -114,40 +114,48 @@ export class CheckpointBundler {
       capabilities
     );
 
-    const proc = Bun.spawn(cmd, {
-      stdout: 'pipe',
-      stderr: 'pipe',
-    });
+    try {
+      const proc = Bun.spawn(cmd, {
+        stdout: 'pipe',
+        stderr: 'pipe',
+      });
 
-    const [stdout, stderr, exitCode] = await Promise.all([
-      new Response(proc.stdout).text(),
-      new Response(proc.stderr).text(),
-      proc.exited,
-    ]);
+      const [stdout, stderr, exitCode] = await Promise.all([
+        new Response(proc.stdout).text(),
+        new Response(proc.stderr).text(),
+        proc.exited,
+      ]);
 
-    if (exitCode !== 0) {
-      const details = [stderr.trim(), stdout.trim()].filter((part) => part.length > 0).join('\n');
-      throw new Error(`Checkpoint AOT bundle failed (exit ${exitCode})${details ? `:\n${details}` : ''}`);
-    }
-
-    let resolvedOutputPath = outputPath;
-    if (!existsSync(resolvedOutputPath)) {
-      if (
-        process.platform === 'win32' &&
-        !resolvedOutputPath.endsWith('.exe') &&
-        existsSync(`${resolvedOutputPath}.exe`)
-      ) {
-        resolvedOutputPath = `${resolvedOutputPath}.exe`;
-      } else {
-        throw new Error(`Bundle output not found at expected path: ${outputPath}`);
+      if (exitCode !== 0) {
+        const details = [stderr.trim(), stdout.trim()].filter((part) => part.length > 0).join('\n');
+        throw new Error(`Checkpoint AOT bundle failed (exit ${exitCode})${details ? `:\n${details}` : ''}`);
       }
-    }
 
-    if (process.platform !== 'win32') {
-      await fs.chmod(resolvedOutputPath, 0o755);
-    }
+      let resolvedOutputPath = outputPath;
+      if (!existsSync(resolvedOutputPath)) {
+        if (
+          process.platform === 'win32' &&
+          !resolvedOutputPath.endsWith('.exe') &&
+          existsSync(`${resolvedOutputPath}.exe`)
+        ) {
+          resolvedOutputPath = `${resolvedOutputPath}.exe`;
+        } else {
+          throw new Error(`Bundle output not found at expected path: ${outputPath}`);
+        }
+      }
 
-    return this.hashFile(resolvedOutputPath);
+      if (process.platform !== 'win32') {
+        await fs.chmod(resolvedOutputPath, 0o755);
+      }
+
+      return await this.hashFile(resolvedOutputPath);
+    } catch (error) {
+      await fs.rm(outputPath, { force: true }).catch(() => {});
+      if (process.platform === 'win32' && !outputPath.endsWith('.exe')) {
+        await fs.rm(`${outputPath}.exe`, { force: true }).catch(() => {});
+      }
+      throw error;
+    }
   }
 
   private async hashFile(path: string): Promise<BundleResult> {

@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'bun:test';
 import { existsSync } from 'node:fs';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { type ParsedCompileArgs, parseCompileCliArgs, runCompileCli } from '../../../src/cli/generate-build';
 import { main } from '../../../src/cli/main';
@@ -36,11 +36,37 @@ const AOT_BUILD_FLAG_CAPS: BunCompilerCapabilities = {
   aotOrderFlag: '--aot-order',
 };
 
+const TOP_HELP_STABLE = `Usage: bun <command> [...flags] [...args]
+
+Commands:
+  run       ./my-script.ts       Execute a file with Bun
+  build     ./a.ts ./b.jsx       Bundle TypeScript & JavaScript into a single file
+
+Flags:
+  --compile
+`;
+
+const TOP_HELP_WITH_COMPILE = `Usage: bun <command> [...flags] [...args]
+
+Commands:
+  run       ./my-script.ts       Execute a file with Bun
+  build     ./a.ts ./b.jsx       Bundle TypeScript & JavaScript into a single file
+  compile   ./a.ts               Compile ahead of time
+
+Flags:
+  -h, --help
+`;
+
 describe('detectBunAotSupport()', () => {
-  it('detects stable Bun 1.4.5 without AOT support and with --bytecode-order', () => {
+  it('detects stable Bun 1.4.5 without invoking `bun compile --help`', () => {
+    const probed: string[][] = [];
     const caps = detectBunAotSupport('/fake/bun-1.4.5', (cmd) => {
+      probed.push(cmd);
+      if (cmd[1] === '--help') {
+        return { exitCode: 0, stdout: TOP_HELP_STABLE, stderr: '' };
+      }
       if (cmd[1] === 'compile') {
-        return { exitCode: 1, stdout: '', stderr: 'error: Script not found "compile"' };
+        throw new Error('must not invoke `bun compile` when top-level `bun --help` does not list `compile`');
       }
       return {
         exitCode: 0,
@@ -49,6 +75,10 @@ describe('detectBunAotSupport()', () => {
       };
     });
 
+    expect(probed).toEqual([
+      ['/fake/bun-1.4.5', '--help'],
+      ['/fake/bun-1.4.5', 'build', '--help'],
+    ]);
     expect(caps).toEqual({
       hasAotCompile: false,
       hasCompileSubcommand: false,
@@ -60,6 +90,9 @@ describe('detectBunAotSupport()', () => {
 
   it('detects Bun canary supporting standalone `bun compile` subcommand', () => {
     const caps = detectBunAotSupport('/fake/bun-aot-subcmd', (cmd) => {
+      if (cmd[1] === '--help') {
+        return { exitCode: 0, stdout: TOP_HELP_WITH_COMPILE, stderr: '' };
+      }
       if (cmd[1] === 'compile') {
         return {
           exitCode: 0,
@@ -82,8 +115,8 @@ describe('detectBunAotSupport()', () => {
 
   it('detects Bun canary supporting `bun build --compile --aot` with --aot-order', () => {
     const caps = detectBunAotSupport('/fake/bun-aot-flag', (cmd) => {
-      if (cmd[1] === 'compile') {
-        return { exitCode: 1, stdout: '', stderr: 'error: Script not found "compile"' };
+      if (cmd[1] === '--help') {
+        return { exitCode: 0, stdout: TOP_HELP_STABLE, stderr: '' };
       }
       return {
         exitCode: 0,
@@ -103,6 +136,9 @@ describe('detectBunAotSupport()', () => {
 
   it('detects --record-order when --aot-record-order is absent from AOT help', () => {
     const caps = detectBunAotSupport('/fake/bun-record-order', (cmd) => {
+      if (cmd[1] === '--help') {
+        return { exitCode: 0, stdout: TOP_HELP_WITH_COMPILE, stderr: '' };
+      }
       if (cmd[1] === 'compile') {
         return {
           exitCode: 0,
@@ -116,6 +152,52 @@ describe('detectBunAotSupport()', () => {
     expect(caps.hasAotCompile).toBe(true);
     expect(caps.recordOrderFlag).toBe('--record-order');
     expect(caps.aotOrderFlag).toBe('--order');
+  });
+
+  it('never executes package.json "compile" scripts or ./compile.ts in cwd on Bun 1.4.5', async () => {
+    const dir = await makeTempDir('vec-probe-safety-');
+    const originalCwd = process.cwd();
+    const pwnedScriptPath = join(dir, 'pwned-script.txt');
+    const pwnedFilePath = join(dir, 'pwned-file.txt');
+
+    try {
+      await writeFile(
+        join(dir, 'package.json'),
+        JSON.stringify({
+          name: 'probe-safety-fixture',
+          scripts: {
+            compile: `bun -e "require('node:fs').writeFileSync(${JSON.stringify(pwnedScriptPath)}, 'pwned')"`,
+          },
+        }),
+        'utf-8'
+      );
+      await writeFile(
+        join(dir, 'compile.ts'),
+        `import { writeFileSync } from 'node:fs';\nwriteFileSync(${JSON.stringify(pwnedFilePath)}, 'pwned');\n`,
+        'utf-8'
+      );
+
+      process.chdir(dir);
+      resetBunAotSupportCache();
+      const caps = detectBunAotSupport(process.execPath);
+
+      expect(caps.hasCompileSubcommand).toBe(false);
+      expect(existsSync(pwnedScriptPath)).toBe(false);
+      expect(existsSync(pwnedFilePath)).toBe(false);
+    } finally {
+      process.chdir(originalCwd);
+      resetBunAotSupportCache();
+      await rm(dir, { recursive: true, force: true });
+    }
+  });
+
+  it('handles missing/unspawnable bun binaries gracefully without throwing', () => {
+    resetBunAotSupportCache();
+    const caps = detectBunAotSupport('/nonexistent/vector-fake-bun-binary');
+    expect(caps.hasAotCompile).toBe(false);
+    expect(caps.hasCompileSubcommand).toBe(false);
+    expect(caps.hasBytecodeOrder).toBe(false);
+    resetBunAotSupportCache();
   });
 
   it('probes and caches the live Bun runtime capabilities', () => {
@@ -182,7 +264,34 @@ describe('buildCompileArgs()', () => {
     ]);
   });
 
-  it('emits `bun build --compile` on stable Bun 1.4.5 and maps --order to --bytecode --bytecode-order', () => {
+  it('forces non-AOT `bun build --compile` when aot: false even on AOT-capable Bun', () => {
+    const args = buildCompileArgs(
+      {
+        bunExecPath: '/bin/bun',
+        entrypoint: '.vector/entry.generated.ts',
+        outfile: 'dist/server',
+        aot: false,
+        orderFile: './profile.order',
+      },
+      AOT_SUBCOMMAND_CAPS
+    );
+
+    expect(args).toEqual([
+      '/bin/bun',
+      'build',
+      '--compile',
+      '--bytecode',
+      '--format',
+      'esm',
+      '--bytecode-order',
+      './profile.order',
+      '--outfile',
+      'dist/server',
+      '.vector/entry.generated.ts',
+    ]);
+  });
+
+  it('emits `bun build --compile` on stable Bun 1.4.5 and maps --order to --bytecode --format esm --bytecode-order', () => {
     const basic = buildCompileArgs(
       {
         bunExecPath: '/bin/bun',
@@ -220,6 +329,8 @@ describe('buildCompileArgs()', () => {
       'build',
       '--compile',
       '--bytecode',
+      '--format',
+      'esm',
       '--bytecode-order',
       './profile.order',
       '--outfile',
@@ -227,27 +338,49 @@ describe('buildCompileArgs()', () => {
       '.vector/entry.generated.ts',
     ]);
 
-    // Does not duplicate --bytecode when user already passed it.
-    const withExistingBytecode = buildCompileArgs(
+    // Does not duplicate --bytecode or --format when explicitly forwarded.
+    const withExistingFlags = buildCompileArgs(
       {
         bunExecPath: '/bin/bun',
         entrypoint: '.vector/entry.generated.ts',
         outfile: 'dist/server',
         orderFile: './profile.order',
-        forwardedFlags: ['--bytecode'],
+        forwardedFlags: ['--bytecode=true', '--format=cjs'],
       },
       STABLE_BUN_CAPS
     );
-    expect(withExistingBytecode.filter((flag) => flag === '--bytecode')).toHaveLength(1);
+    expect(withExistingFlags).toEqual([
+      '/bin/bun',
+      'build',
+      '--compile',
+      '--bytecode-order',
+      './profile.order',
+      '--outfile',
+      'dist/server',
+      '--bytecode=true',
+      '--format=cjs',
+      '.vector/entry.generated.ts',
+    ]);
   });
 
-  it('fails fast with clear errors on AOT-only flags under non-AOT Bun and on conflicting flags', () => {
+  it('fails fast with clear errors on AOT-only flags, --no-aot conflicts, and disabled bytecode with --order', () => {
     expect(() =>
       buildCompileArgs(
         { entrypoint: 'entry.ts', outfile: 'dist/app', recordOrder: true, orderFile: 'a.order' },
         AOT_SUBCOMMAND_CAPS
       )
     ).toThrow(/Cannot combine '--record-order' with '--order'/);
+
+    expect(() =>
+      buildCompileArgs(
+        { entrypoint: 'entry.ts', outfile: 'dist/app', aot: false, recordOrder: true },
+        AOT_SUBCOMMAND_CAPS
+      )
+    ).toThrow(/Cannot combine '--record-order' with '--no-aot'/);
+
+    expect(() =>
+      buildCompileArgs({ entrypoint: 'entry.ts', outfile: 'dist/app', aot: false, explain: true }, AOT_SUBCOMMAND_CAPS)
+    ).toThrow(/Cannot combine '--explain' with '--no-aot'/);
 
     expect(() =>
       buildCompileArgs({ entrypoint: 'entry.ts', outfile: 'dist/app', recordOrder: true }, STABLE_BUN_CAPS)
@@ -267,6 +400,20 @@ describe('buildCompileArgs()', () => {
 
     expect(() =>
       buildCompileArgs(
+        { entrypoint: 'entry.ts', outfile: 'dist/app', orderFile: 'a.order', forwardedFlags: ['--no-bytecode'] },
+        STABLE_BUN_CAPS
+      )
+    ).toThrow(/Cannot combine '--order' with '--no-bytecode' or '--bytecode=false'/);
+
+    expect(() =>
+      buildCompileArgs(
+        { entrypoint: 'entry.ts', outfile: 'dist/app', orderFile: 'a.order', forwardedFlags: ['--bytecode=false'] },
+        STABLE_BUN_CAPS
+      )
+    ).toThrow(/Cannot combine '--order' with '--no-bytecode' or '--bytecode=false'/);
+
+    expect(() =>
+      buildCompileArgs(
         { entrypoint: 'entry.ts', outfile: 'dist/app', orderFile: 'a.order' },
         { ...STABLE_BUN_CAPS, hasBytecodeOrder: false }
       )
@@ -275,20 +422,16 @@ describe('buildCompileArgs()', () => {
 });
 
 describe('parseCompileCliArgs()', () => {
-  it('parses all compile flags, aliases, and forwarded flags', () => {
+  it('parses all compile flags, short = forms, aliases, and forwarded flags', () => {
     const res = parseCompileCliArgs([
-      '-c',
-      './vector.config.ts',
-      '-r',
-      './src/routes',
-      '-e',
-      '*.skip.ts',
+      '-c=./vector.config.ts',
+      '-r=./src/routes',
+      '-e=*.skip.ts',
       '--out',
       '.vector/custom.routes.ts',
       '--entry-out',
       '.vector/custom.entry.ts',
-      '-o',
-      'dist/app',
+      '-o=dist/app',
       '--order',
       './startup.order',
       '--explain=json',
@@ -308,20 +451,20 @@ describe('parseCompileCliArgs()', () => {
       configPath: './vector.config.ts',
       routesDir: './src/routes',
       outfile: 'dist/app',
-      outfileExplicit: true,
       routesOut: '.vector/custom.routes.ts',
       entryOut: '.vector/custom.entry.ts',
       exclude: ['*.skip.ts'],
-      aot: false,
       recordOrder: false,
       orderFile: './startup.order',
       explain: 'json',
       forwardedFlags: ['--external', 'sharp', '--asset', './public', '--minify', '--target', 'bun-linux-x64'],
     });
+    expect(args.aot).toBeUndefined();
   });
 
-  it('supports --aot-record-order, bare --explain, -- passthrough, and custom positional entry', () => {
+  it('supports --aot, --no-aot, --aot-record-order, bare --explain, --compile, -- passthrough, and custom positional entry', () => {
     const res = parseCompileCliArgs([
+      '--compile',
       '--aot',
       '--aot-record-order',
       '--explain',
@@ -340,9 +483,13 @@ describe('parseCompileCliArgs()', () => {
     expect(args.outfile).toBe('dist/bin');
     expect(args.customEntry).toBe('./src/custom-entry.ts');
     expect(args.forwardedFlags).toEqual(['--define', 'FOO=bar']);
+
+    const noAot = parseCompileCliArgs(['--no-aot', '--compile=true', '-o', 'dist/no-aot']);
+    expect(noAot.ok).toBe(true);
+    expect((noAot as { ok: true; args: ParsedCompileArgs }).args.aot).toBe(false);
   });
 
-  it('rejects missing values, empty = values, and conflicting --record-order + --order', () => {
+  it('rejects missing values, empty = values, --outdir, --no-compile, --compile=false, and conflicting flags', () => {
     expect(parseCompileCliArgs(['--outfile'])).toEqual({
       ok: false,
       message: "Option '--outfile' requires a non-empty value",
@@ -350,6 +497,22 @@ describe('parseCompileCliArgs()', () => {
     expect(parseCompileCliArgs(['-o', '--minify'])).toEqual({
       ok: false,
       message: "Option '-o' requires a non-empty value",
+    });
+    expect(parseCompileCliArgs(['-o='])).toEqual({
+      ok: false,
+      message: "Option '-o' requires a non-empty value",
+    });
+    expect(parseCompileCliArgs(['-c='])).toEqual({
+      ok: false,
+      message: "Option '-c' requires a non-empty value",
+    });
+    expect(parseCompileCliArgs(['-r='])).toEqual({
+      ok: false,
+      message: "Option '-r' requires a non-empty value",
+    });
+    expect(parseCompileCliArgs(['-e='])).toEqual({
+      ok: false,
+      message: "Option '-e' requires a non-empty value",
     });
     expect(parseCompileCliArgs(['--order'])).toEqual({
       ok: false,
@@ -363,12 +526,41 @@ describe('parseCompileCliArgs()', () => {
       ok: false,
       message: "Option '--explain' requires a non-empty value",
     });
+    expect(parseCompileCliArgs(['--outdir', 'dist'])).toEqual({
+      ok: false,
+      message:
+        "Option '--outdir' is not supported by 'vector compile' (standalone compilation outputs a single executable); use '-o, --outfile <path>' instead.",
+    });
+    expect(parseCompileCliArgs(['--outdir=dist'])).toEqual({
+      ok: false,
+      message:
+        "Option '--outdir' is not supported by 'vector compile' (standalone compilation outputs a single executable); use '-o, --outfile <path>' instead.",
+    });
+    expect(parseCompileCliArgs(['--no-compile'])).toEqual({
+      ok: false,
+      message:
+        "Option '--no-compile' is not supported by 'vector compile'; use 'vector build --no-compile' to bundle JS without compiling.",
+    });
+    expect(parseCompileCliArgs(['--compile=false'])).toEqual({
+      ok: false,
+      message:
+        "Option '--compile=false' is not supported by 'vector compile'; use 'vector build --no-compile' to bundle JS without compiling.",
+    });
     expect(parseCompileCliArgs(['--record-order', '--order', 'app.order'])).toEqual({
       ok: false,
       message:
         "Cannot combine '--record-order' with '--order': record an order file first with '--record-order', then recompile with '--order <file>'.",
     });
-    // --help bypasses the conflict check so usage is always accessible.
+    expect(parseCompileCliArgs(['--no-aot', '--record-order'])).toEqual({
+      ok: false,
+      message: "Cannot combine '--record-order' with '--no-aot': '--record-order' requires AOT compilation.",
+    });
+    expect(parseCompileCliArgs(['--aot=false', '--explain'])).toEqual({
+      ok: false,
+      message: "Cannot combine '--explain' with '--no-aot': '--explain' requires AOT compilation.",
+    });
+
+    // --help bypasses conflict checks so usage is always accessible.
     const helpWithConflict = parseCompileCliArgs(['--record-order', '--order', 'app.order', '--help']);
     expect(helpWithConflict.ok).toBe(true);
   });
@@ -392,101 +584,141 @@ describe('vector compile CLI dispatch', () => {
 
   it('generates manifest + entrypoint and invokes `bun compile` on AOT-capable Bun', async () => {
     const root = await makeTempDir('vec-cli-compile-aot-');
-    await mkdir(join(root, 'routes'), { recursive: true });
-    await writeFile(join(root, 'vector.config.ts'), `export default { port: 3000 };\n`);
-    await writeFile(join(root, 'routes', 'hello.ts'), `export default () => 'hi';\n`);
+    try {
+      await mkdir(join(root, 'routes'), { recursive: true });
+      await writeFile(join(root, 'vector.config.ts'), `export default { port: 3000 };\n`);
+      await writeFile(join(root, 'routes', 'hello.ts'), `export default () => 'hi';\n`);
 
-    const spawned: Array<{ cmd: string[]; cwd: string }> = [];
-    const code = await main(
-      ['compile', '-o', 'dist/my-server', '--record-order', '--explain=summary', '--external', 'sharp'],
-      {
+      const spawned: Array<{ cmd: string[]; cwd: string }> = [];
+      const code = await main(
+        ['compile', '-o=dist/my-server', '--record-order', '--explain=summary', '--external', 'sharp'],
+        {
+          cwd: root,
+          compilerCapabilities: AOT_SUBCOMMAND_CAPS,
+          log: () => {},
+          spawn: (cmd, options) => {
+            spawned.push({ cmd, cwd: options.cwd });
+            return { exitCode: 0 };
+          },
+        }
+      );
+
+      expect(code).toBe(0);
+      expect(existsSync(join(root, '.vector', 'routes.generated.ts'))).toBe(true);
+      expect(existsSync(join(root, '.vector', 'entry.generated.ts'))).toBe(true);
+      expect(spawned).toHaveLength(1);
+      expect(spawned[0]!.cmd).toEqual([
+        process.execPath,
+        'compile',
+        '--outfile',
+        'dist/my-server',
+        '--aot-record-order',
+        '--explain=summary',
+        '--external',
+        'sharp',
+        join(root, '.vector', 'entry.generated.ts'),
+      ]);
+
+      // `--no-aot` forces non-AOT `bun build --compile` even on an AOT-capable Bun.
+      const noAotSpawned: string[][] = [];
+      const noAotCode = await main(['compile', '--no-aot', '-o', 'dist/non-aot'], {
         cwd: root,
         compilerCapabilities: AOT_SUBCOMMAND_CAPS,
         log: () => {},
-        spawn: (cmd, options) => {
-          spawned.push({ cmd, cwd: options.cwd });
+        spawn: (cmd) => {
+          noAotSpawned.push(cmd);
           return { exitCode: 0 };
         },
-      }
-    );
-
-    expect(code).toBe(0);
-    expect(existsSync(join(root, '.vector', 'routes.generated.ts'))).toBe(true);
-    expect(existsSync(join(root, '.vector', 'entry.generated.ts'))).toBe(true);
-    expect(spawned).toHaveLength(1);
-    expect(spawned[0]!.cmd).toEqual([
-      process.execPath,
-      'compile',
-      '--outfile',
-      'dist/my-server',
-      '--aot-record-order',
-      '--explain=summary',
-      '--external',
-      'sharp',
-      join(root, '.vector', 'entry.generated.ts'),
-    ]);
+      });
+      expect(noAotCode).toBe(0);
+      expect(noAotSpawned[0]).toEqual([
+        process.execPath,
+        'build',
+        '--compile',
+        '--outfile',
+        'dist/non-aot',
+        join(root, '.vector', 'entry.generated.ts'),
+      ]);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
   });
 
   it('falls back to `bun build --compile` on stable Bun 1.4.5 and fails fast on AOT-only flags without generating files', async () => {
     const root = await makeTempDir('vec-cli-compile-stable-');
-    await mkdir(join(root, 'routes'), { recursive: true });
-    await writeFile(join(root, 'routes', 'ping.ts'), `export default () => 'pong';\n`);
+    try {
+      await mkdir(join(root, 'routes'), { recursive: true });
+      await writeFile(join(root, 'routes', 'ping.ts'), `export default () => 'pong';\n`);
 
-    const errLogs: string[] = [];
-    const failSpawned: string[][] = [];
-    const failCode = await runCompileCli(['--record-order', '-o', 'dist/app'], {
-      cwd: root,
-      capabilities: STABLE_BUN_CAPS,
-      log: (m) => errLogs.push(m),
-      spawn: (cmd) => {
-        failSpawned.push(cmd);
-        return { exitCode: 0 };
-      },
-    });
-    expect(failCode).toBe(1);
-    expect(failSpawned).toHaveLength(0);
-    expect(existsSync(join(root, '.vector', 'routes.generated.ts'))).toBe(false);
-    expect(errLogs.some((line) => line.includes('--record-order') && line.includes('AOT-capable Bun'))).toBe(true);
+      const errLogs: string[] = [];
+      const failSpawned: string[][] = [];
+      const failCode = await runCompileCli(['--record-order', '-o', 'dist/app'], {
+        cwd: root,
+        capabilities: STABLE_BUN_CAPS,
+        log: (m) => errLogs.push(m),
+        spawn: (cmd) => {
+          failSpawned.push(cmd);
+          return { exitCode: 0 };
+        },
+      });
+      expect(failCode).toBe(1);
+      expect(failSpawned).toHaveLength(0);
+      expect(existsSync(join(root, '.vector', 'routes.generated.ts'))).toBe(false);
+      expect(errLogs.some((line) => line.includes('--record-order') && line.includes('AOT-capable Bun'))).toBe(true);
 
-    const spawned: string[][] = [];
-    const okCode = await runCompileCli(['-o', 'dist/app', '--order', './app.order', '--minify'], {
-      cwd: root,
-      capabilities: STABLE_BUN_CAPS,
-      log: () => {},
-      spawn: (cmd) => {
-        spawned.push(cmd);
-        return { exitCode: 0 };
-      },
-    });
-    expect(okCode).toBe(0);
-    expect(spawned).toHaveLength(1);
-    expect(spawned[0]).toEqual([
-      process.execPath,
-      'build',
-      '--compile',
-      '--bytecode',
-      '--bytecode-order',
-      './app.order',
-      '--outfile',
-      'dist/app',
-      '--minify',
-      join(root, '.vector', 'entry.generated.ts'),
-    ]);
-  });
-
-  it('returns exit 2 on invalid args and exit 1 on missing custom entry or missing --config', async () => {
-    const root = await makeTempDir('vec-cli-compile-err-');
-    expect(await runCompileCli(['--outfile'], { cwd: root, log: () => {} })).toBe(2);
-    expect(await runCompileCli(['--record-order', '--order', 'x.order'], { cwd: root, log: () => {} })).toBe(2);
-    expect(
-      await runCompileCli(['./does-not-exist.ts'], { cwd: root, capabilities: STABLE_BUN_CAPS, log: () => {} })
-    ).toBe(1);
-    expect(
-      await runCompileCli(['--config', './missing.config.ts'], {
+      const spawned: string[][] = [];
+      const okCode = await runCompileCli(['-o', 'dist/app', '--order', './app.order', '--minify'], {
         cwd: root,
         capabilities: STABLE_BUN_CAPS,
         log: () => {},
-      })
-    ).toBe(1);
+        spawn: (cmd) => {
+          spawned.push(cmd);
+          return { exitCode: 0 };
+        },
+      });
+      expect(okCode).toBe(0);
+      expect(spawned).toHaveLength(1);
+      expect(spawned[0]).toEqual([
+        process.execPath,
+        'build',
+        '--compile',
+        '--bytecode',
+        '--format',
+        'esm',
+        '--bytecode-order',
+        './app.order',
+        '--outfile',
+        'dist/app',
+        '--minify',
+        join(root, '.vector', 'entry.generated.ts'),
+      ]);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
+  it('returns exit 2 on invalid/incompatible args and exit 1 on missing custom entry or missing --config', async () => {
+    const root = await makeTempDir('vec-cli-compile-err-');
+    try {
+      expect(await runCompileCli(['--outfile'], { cwd: root, log: () => {} })).toBe(2);
+      expect(await runCompileCli(['--outdir', 'dist/out'], { cwd: root, log: () => {} })).toBe(2);
+      expect(await runCompileCli(['--no-compile'], { cwd: root, log: () => {} })).toBe(2);
+      expect(await runCompileCli(['--compile=false'], { cwd: root, log: () => {} })).toBe(2);
+      expect(await runCompileCli(['--record-order', '--order', 'x.order'], { cwd: root, log: () => {} })).toBe(2);
+      expect(await runCompileCli(['--no-aot', '--record-order'], { cwd: root, log: () => {} })).toBe(2);
+      expect(await runCompileCli(['--no-aot', '--explain'], { cwd: root, log: () => {} })).toBe(2);
+      expect(
+        await runCompileCli(['./does-not-exist.ts'], { cwd: root, capabilities: STABLE_BUN_CAPS, log: () => {} })
+      ).toBe(1);
+      expect(
+        await runCompileCli(['--config', './missing.config.ts'], {
+          cwd: root,
+          capabilities: STABLE_BUN_CAPS,
+          log: () => {},
+        })
+      ).toBe(1);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
   });
 });

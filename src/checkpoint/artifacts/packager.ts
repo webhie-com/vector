@@ -1,6 +1,6 @@
 import { randomBytes } from 'node:crypto';
 import { promises as fs } from 'node:fs';
-import { join, relative } from 'node:path';
+import { join, relative, resolve } from 'node:path';
 import type { CheckpointCompressionCodec } from '../types';
 import { assertValidCheckpointVersion } from '../version';
 import { sha256Hex } from './hasher';
@@ -168,8 +168,11 @@ export class CheckpointPackager {
       throw new Error(`Cannot package checkpoint: no files found in "${versionDir}"`);
     }
 
-    const tarArgs = this.codec === 'gzip' ? ['-czf', archivePath] : ['-cf', archivePath];
-    const proc = Bun.spawn(['tar', ...tarArgs, '-C', versionDir, '--', ...relFiles], {
+    const resolvedVersionDir = resolve(versionDir);
+    const resolvedArchivePath = resolve(archivePath);
+    const tarArgs = this.codec === 'gzip' ? ['-czf', resolvedArchivePath] : ['-cf', resolvedArchivePath];
+    const proc = Bun.spawn(['tar', ...tarArgs, '-C', resolvedVersionDir, '--', ...relFiles], {
+      env: { ...process.env, COPYFILE_DISABLE: '1' },
       stdout: 'ignore',
       stderr: 'pipe',
     });

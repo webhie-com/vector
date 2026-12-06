@@ -78,9 +78,9 @@ Options:
       --entry <path>          Custom entrypoint file (e.g. ./src/api.ts)
       --entry-out <path>      Generated entrypoint path when no custom entry is given (default: .vector/entry.generated.ts)
   -e, --exclude <glob>        Additional exclude glob pattern (repeatable)
-      --aot                   Require Bun AOT mode (fails cleanly if Bun does not support AOT)
+      --aot / --no-aot        Require Bun AOT mode (--aot) or force non-AOT \`bun build --compile\` (--no-aot)
       --record-order          Record AOT execution order profile (--aot-record-order; requires AOT Bun)
-      --order <file>          Apply execution order profile (--order on AOT Bun, --bytecode --bytecode-order on stable Bun)
+      --order <file>          Apply execution order profile (--order on AOT Bun, --bytecode --format esm --bytecode-order on stable Bun)
       --explain[=<val>]       Emit AOT compiler explanations (requires AOT Bun)
       --vector-import <spec>  Import specifier for generated entrypoint (default: vector-framework/static)
   -h, --help                  Show this help and exit
@@ -666,12 +666,12 @@ export interface ParsedCompileArgs {
   configPath?: string;
   routesDir?: string;
   outfile: string;
-  outfileExplicit: boolean;
   routesOut: string;
   customEntry?: string;
   entryOut: string;
   exclude: string[];
-  aot: boolean;
+  /** `undefined` = auto-detect AOT, `true` = require `--aot`, `false` = force non-AOT (`--no-aot`). */
+  aot?: boolean;
   recordOrder: boolean;
   orderFile?: string;
   explain?: boolean | string;
@@ -697,11 +697,9 @@ export function parseCompileCliArgs(
   const parsed: ParsedCompileArgs = {
     help: false,
     outfile: 'dist/server',
-    outfileExplicit: false,
     routesOut: '.vector/routes.generated.ts',
     entryOut: '.vector/entry.generated.ts',
     exclude: [],
-    aot: false,
     recordOrder: false,
     forwardedFlags: [],
   };
@@ -717,6 +715,30 @@ export function parseCompileCliArgs(
 
       if (token === '-h' || token === '--help') {
         parsed.help = true;
+        continue;
+      }
+
+      if (token === '--outdir' || token.startsWith('--outdir=')) {
+        throw new Error(
+          "Option '--outdir' is not supported by 'vector compile' (standalone compilation outputs a single executable); use '-o, --outfile <path>' instead."
+        );
+      }
+
+      if (token === '--no-compile') {
+        throw new Error(
+          "Option '--no-compile' is not supported by 'vector compile'; use 'vector build --no-compile' to bundle JS without compiling."
+        );
+      }
+      if (token === '--compile') {
+        continue;
+      }
+      if (token.startsWith('--compile=')) {
+        const enabled = parseBooleanOptionValue(token.slice('--compile='.length), '--compile');
+        if (!enabled) {
+          throw new Error(
+            "Option '--compile=false' is not supported by 'vector compile'; use 'vector build --no-compile' to bundle JS without compiling."
+          );
+        }
         continue;
       }
 
@@ -795,6 +817,10 @@ export function parseCompileCliArgs(
         parsed.configPath = readEqualsOptionValue(token, '--config=', '--config');
         continue;
       }
+      if (token.startsWith('-c=')) {
+        parsed.configPath = readEqualsOptionValue(token, '-c=', '-c');
+        continue;
+      }
 
       if (token === '-r' || token === '--routes') {
         const res = readNextCompileOptionValue(argv, i, token);
@@ -806,17 +832,23 @@ export function parseCompileCliArgs(
         parsed.routesDir = readEqualsOptionValue(token, '--routes=', '--routes');
         continue;
       }
+      if (token.startsWith('-r=')) {
+        parsed.routesDir = readEqualsOptionValue(token, '-r=', '-r');
+        continue;
+      }
 
       if (token === '-o' || token === '--outfile') {
         const res = readNextCompileOptionValue(argv, i, token);
         parsed.outfile = res.value;
-        parsed.outfileExplicit = true;
         i = res.nextIndex;
         continue;
       }
       if (token.startsWith('--outfile=')) {
         parsed.outfile = readEqualsOptionValue(token, '--outfile=', '--outfile');
-        parsed.outfileExplicit = true;
+        continue;
+      }
+      if (token.startsWith('-o=')) {
+        parsed.outfile = readEqualsOptionValue(token, '-o=', '-o');
         continue;
       }
 
@@ -867,6 +899,10 @@ export function parseCompileCliArgs(
         parsed.exclude.push(readEqualsOptionValue(token, '--exclude=', '--exclude'));
         continue;
       }
+      if (token.startsWith('-e=')) {
+        parsed.exclude.push(readEqualsOptionValue(token, '-e=', '-e'));
+        continue;
+      }
 
       if (token === '--vector-import') {
         const res = readNextCompileOptionValue(argv, i, token);
@@ -901,6 +937,21 @@ export function parseCompileCliArgs(
         message:
           "Cannot combine '--record-order' with '--order': record an order file first with '--record-order', then recompile with '--order <file>'.",
       };
+    }
+
+    if (!parsed.help && parsed.aot === false) {
+      if (parsed.recordOrder) {
+        return {
+          ok: false,
+          message: "Cannot combine '--record-order' with '--no-aot': '--record-order' requires AOT compilation.",
+        };
+      }
+      if (parsed.explain !== undefined && parsed.explain !== false) {
+        return {
+          ok: false,
+          message: "Cannot combine '--explain' with '--no-aot': '--explain' requires AOT compilation.",
+        };
+      }
     }
   } catch (error) {
     return { ok: false, message: error instanceof Error ? error.message : String(error) };
