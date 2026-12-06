@@ -1,10 +1,10 @@
 import { randomBytes, randomUUID } from 'node:crypto';
-import { existsSync, promises as fs, readdirSync, statSync, unlinkSync } from 'node:fs';
+import { existsSync, promises as fs, lstatSync, readdirSync, unlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, isAbsolute, join, resolve } from 'node:path';
 import { logger } from '../utils/logger';
 import { CheckpointArtifactMaterializer } from './artifacts/materializer';
-import { CHECKPOINT_CONTEXT_AUTH_PROTOCOL } from './forwarder';
+import { CHECKPOINT_AUTH_HEADER, CHECKPOINT_CONTEXT_AUTH_PROTOCOL } from './forwarder';
 import { monitorCheckpointStdout } from './ipc';
 import { createCheckpointSpawnId, resolveCheckpointSocketPath } from './socket-path';
 import type { BunFetchInit, CheckpointManifest } from './types';
@@ -143,6 +143,10 @@ export class CheckpointProcessManager {
       );
     }
 
+    if (this.closed) {
+      throw new Error(`CheckpointProcessManager is closed; aborted spawn of version ${manifest.version}`);
+    }
+
     // `stdin: 'pipe'` lets the child detect parent death via stdin EOF (CKPT-13b);
     // `process.execPath` avoids PATH lookups for the `bun` binary (CKPT-26).
     const proc = Bun.spawn([process.execPath, 'run', bundlePath], {
@@ -224,6 +228,11 @@ export class CheckpointProcessManager {
     this.lastUsedAt.delete(version);
     this.inFlight.delete(version);
     this.tryUnlinkSocket(entry.socketPath);
+    try {
+      entry.process?.kill('SIGTERM');
+    } catch {
+      // Process may have already exited
+    }
   }
 
   markUsed(version: string): void {
@@ -237,16 +246,27 @@ export class CheckpointProcessManager {
    * Count a request as in-flight so `handleIdleCheck` defers the idle stop
    * until the response body fully drains (CKPT-18).
    */
-  acquire(version: string): void {
-    if (!this.running.has(version)) {
+  acquire(version: string, pid?: number): void {
+    const entry = this.running.get(version);
+    if (!entry || (pid !== undefined && entry.pid !== pid)) {
       return;
     }
     this.inFlight.set(version, (this.inFlight.get(version) ?? 0) + 1);
     this.markUsed(version);
   }
 
-  release(version: string): void {
-    const next = (this.inFlight.get(version) ?? 1) - 1;
+  release(version: string, pid?: number): void {
+    if (pid !== undefined) {
+      const entry = this.running.get(version);
+      if (!entry || entry.pid !== pid) {
+        return;
+      }
+    }
+    const current = this.inFlight.get(version);
+    if (current === undefined) {
+      return;
+    }
+    const next = current - 1;
     if (next > 0) {
       this.inFlight.set(version, next);
     } else {
@@ -309,10 +329,9 @@ export class CheckpointProcessManager {
     // await in-flight spawns (doSpawn self-terminates when closed) first.
     await Promise.allSettled(this.pending.values());
 
+    const inFlightStops = [...this.stopping.values()];
     const versions = [...this.running.keys()];
-    for (const version of versions) {
-      await this.stop(version);
-    }
+    await Promise.allSettled([...versions.map((version) => this.stop(version)), ...inFlightStops]);
   }
 
   isRunning(version: string): boolean {
@@ -327,15 +346,28 @@ export class CheckpointProcessManager {
     const snap = this.running.get(version);
     if (!snap) return false;
 
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), 2000);
+    if (typeof timer.unref === 'function') {
+      timer.unref();
+    }
+
     try {
       const init: BunFetchInit = {
         unix: snap.socketPath,
-        signal: AbortSignal.timeout(2000),
+        redirect: 'manual',
+        signal: controller.signal,
       };
+      if (snap.secret) {
+        init.headers = { [CHECKPOINT_AUTH_HEADER]: snap.secret };
+      }
       const response = await fetch('http://localhost/_vector/health', init);
+      void response.body?.cancel?.().catch(() => {});
       return response.ok;
     } catch {
       return false;
+    } finally {
+      clearTimeout(timer);
     }
   }
 
@@ -467,14 +499,14 @@ export class CheckpointProcessManager {
   private sweepStaleSockets(dir: string): void {
     let dirStat;
     try {
-      dirStat = statSync(dir);
+      dirStat = lstatSync(dir);
     } catch {
       return;
     }
 
-    // On platforms without getuid (win32), a missing parent directory could
-    // mean EACCES on the real one; skip rather than sweep speculatively.
-    if (!existsSync(dir)) {
+    // Refuse symlinks and non-directories: sweeping through a symlink could
+    // unlink files outside the intended socket directory.
+    if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) {
       return;
     }
 
@@ -520,10 +552,23 @@ export class CheckpointProcessManager {
       // Process may have already exited
     }
 
-    const exited = await Promise.race([
-      proc.exited.then(() => true),
-      new Promise<false>((resolve) => setTimeout(() => resolve(false), STOP_TIMEOUT_MS)),
-    ]);
+    let stopTimer: ReturnType<typeof setTimeout> | undefined;
+    let exited = false;
+    try {
+      exited = await Promise.race([
+        proc.exited.then(() => true),
+        new Promise<false>((resolve) => {
+          stopTimer = setTimeout(() => resolve(false), STOP_TIMEOUT_MS);
+          if (typeof stopTimer.unref === 'function') {
+            stopTimer.unref();
+          }
+        }),
+      ]);
+    } finally {
+      if (stopTimer !== undefined) {
+        clearTimeout(stopTimer);
+      }
+    }
 
     if (!exited) {
       try {

@@ -181,6 +181,20 @@ describe('Checkpoint CLI (real process)', async () => {
     expect(stdout).toContain('only when they send the x-vector-checkpoint-version header');
     expect(stdout.toLowerCase()).not.toContain('zero-downtime');
   });
+  it('unknown flag on checkpoint subcommand prints clean error/usage to stderr and exits 2 without stack trace', async () => {
+    const { exitCode, stdout, stderr } = await runCli(['publish', '--bogus']);
+    expect(exitCode).toBe(2);
+    expect(stdout).toBe('');
+    expect(stderr).toContain("Unknown option '--bogus'");
+    expect(stderr).toContain('Usage: vector checkpoint publish');
+    expect(stderr).not.toMatch(/^\s+at\s/m);
+  });
+  it('--help prints checkpoint usage to stdout and exits 0', async () => {
+    const { exitCode, stdout, stderr } = await runCli(['--help']);
+    expect(exitCode).toBe(0);
+    expect(stderr).toBe('');
+    expect(stdout).toContain('Usage: vector checkpoint <command>');
+  });
 });
 
 // VEC-41: `runCheckpointCli` itself (previously 0% — it called `process.exit`
@@ -323,5 +337,58 @@ describe('runCheckpointCli (in-process, exit codes + injected log)', () => {
     expect(await runCheckpointCli([], { log })).toBe(1);
     expect(lines.some((l) => l.message.includes('Usage: vector checkpoint <command>'))).toBe(true);
     expect(lines.some((l) => l.level === 'error')).toBe(false);
+  });
+
+  it('supports -h and --help at top-level and on every subcommand with exit code 0', async () => {
+    for (const argv of [
+      ['-h'],
+      ['--help'],
+      ['publish', '-h'],
+      ['publish', '--help'],
+      ['list', '-h'],
+      ['list', '--help'],
+      ['activate', '-h'],
+      ['activate', '--help'],
+      ['rollback', '--help'],
+      ['remove', '-h'],
+      ['remove', '--help'],
+    ]) {
+      const { lines, log } = makeLog();
+      expect(await runCheckpointCli(argv, { log })).toBe(0);
+      expect(lines.some((l) => l.level === 'info' && l.message.includes('Usage: vector checkpoint <command>'))).toBe(
+        true
+      );
+      expect(lines.some((l) => l.level === 'error')).toBe(false);
+    }
+  });
+
+  it('catches parseArgs errors across all subcommands, returns 2 cleanly without stack traces', async () => {
+    for (const argv of [
+      ['publish', '--bogus'],
+      ['publish', '--version'],
+      ['list', '--bogus'],
+      ['activate', 'v1', '--bogus'],
+      ['rollback', 'v1', '--bogus'],
+      ['remove', 'v1', '--bogus'],
+    ]) {
+      const { lines, log } = makeLog();
+      expect(await runCheckpointCli(argv, { log })).toBe(2);
+      expect(lines.some((l) => l.level === 'error' && l.message.startsWith('Error:'))).toBe(true);
+      expect(lines.some((l) => l.level === 'error' && l.message.includes('Usage: vector checkpoint'))).toBe(true);
+      expect(lines.every((l) => !/^\s+at\s/m.test(l.message))).toBe(true);
+    }
+  });
+
+  it('list handles manifests with an invalid createdAt date without throwing RangeError', async () => {
+    await withStorage(async (dir) => {
+      const manager = new CheckpointManager({ storageDir: dir });
+      await createFakeCheckpoint(manager, '1.0.0', { createdAt: 'not-a-valid-date' });
+
+      const { lines, log } = makeLog();
+      expect(await runCheckpointCli(['list', '--storage', dir], { log })).toBe(0);
+      const printed = lines.map((l) => l.message).join('\n');
+      expect(printed).toContain('1.0.0');
+      expect(printed).toContain('unknown');
+    });
   });
 });

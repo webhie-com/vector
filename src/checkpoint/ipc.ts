@@ -90,6 +90,10 @@ export function monitorCheckpointStdout(
   const decoder = new TextDecoder();
   let buffer = '';
   function handleLine(line: string): 'continue' | 'stop' {
+    if (readySettled) {
+      logLine(line);
+      return 'continue';
+    }
     const msg = parseIpcLine(line);
     if (msg?.type === 'ready') {
       const handshakeMatches = msg.nonce !== undefined ? msg.nonce === nonce : legacyReady;
@@ -102,25 +106,26 @@ export function monitorCheckpointStdout(
       return 'continue';
     }
     if (msg?.type === 'error') {
-      if (!readySettled) {
-        settleReject(new Error(`Checkpoint process error: ${msg.message}`));
-        return 'stop';
-      }
-      logLine(line);
-      return 'continue';
+      settleReject(new Error(`Checkpoint process error: ${msg.message}`));
+      return 'stop';
     }
     logLine(line);
     return 'continue';
   }
   function drainBufferedLines(): boolean {
-    let lineEnd = buffer.indexOf('\n');
+    let start = 0;
+    let lineEnd = buffer.indexOf('\n', start);
     while (lineEnd !== -1) {
-      const line = buffer.slice(0, lineEnd);
-      buffer = buffer.slice(lineEnd + 1);
+      const line = buffer.slice(start, lineEnd);
+      start = lineEnd + 1;
       if (handleLine(line) === 'stop') {
+        buffer = buffer.slice(start);
         return true;
       }
-      lineEnd = buffer.indexOf('\n');
+      lineEnd = buffer.indexOf('\n', start);
+    }
+    if (start > 0) {
+      buffer = buffer.slice(start);
     }
     return false;
   }
@@ -131,6 +136,9 @@ export function monitorCheckpointStdout(
         const { done, value } = await reader.read();
         if (done) {
           buffer += decoder.decode();
+          if (drainBufferedLines()) {
+            return;
+          }
           const lastLine = buffer.trim();
           buffer = '';
           if (lastLine.length > 0) {
@@ -142,6 +150,9 @@ export function monitorCheckpointStdout(
           return;
         }
         buffer += decoder.decode(value, { stream: true });
+        if (drainBufferedLines()) {
+          return;
+        }
         if (buffer.length > MAX_PENDING_STDOUT_CHARS) {
           if (!readySettled) {
             settleReject(
@@ -152,10 +163,6 @@ export function monitorCheckpointStdout(
           // Post-READY: truncate the oversized pending line instead of failing.
           logLine(buffer);
           buffer = '';
-          continue;
-        }
-        if (drainBufferedLines()) {
-          return;
         }
       }
     } catch (err) {

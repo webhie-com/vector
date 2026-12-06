@@ -215,6 +215,16 @@ function pickForwardedContextKeys(source: Record<string, unknown>): CheckpointFo
   return context;
 }
 
+const STRICT_NON_NEGATIVE_INT = /^\d+$/;
+
+function parseStrictContentLength(raw: string | null): number | null {
+  if (raw === null || !STRICT_NON_NEGATIVE_INT.test(raw)) {
+    return null;
+  }
+  const parsed = Number(raw);
+  return Number.isSafeInteger(parsed) ? parsed : null;
+}
+
 /**
  * Splits the forwarded body into `[frame JSON][original body]`, returning the parsed
  * context and a `Request` whose stream yields only the original bytes (so `parseBody`
@@ -225,7 +235,7 @@ async function splitContextFrame(
   frameLength: number
 ): Promise<{ context: CheckpointForwardedContext; request: Request }> {
   if (!request.body) {
-    return { context: {}, request };
+    return { context: {}, request: stripControlHeaders(request) };
   }
 
   const reader = request.body.getReader();
@@ -276,10 +286,10 @@ async function splitContextFrame(
 
   const headers = new Headers(request.headers);
   headers.delete(CHECKPOINT_CONTEXT_FRAME_HEADER);
+  headers.delete(CHECKPOINT_CONTEXT_HEADER);
   headers.delete(CHECKPOINT_AUTH_HEADER);
-  const declaredLengthRaw = headers.get('content-length');
-  const declaredLength = declaredLengthRaw === null ? Number.NaN : Number(declaredLengthRaw);
-  if (Number.isFinite(declaredLength) && declaredLength >= frameLength) {
+  const declaredLength = parseStrictContentLength(headers.get('content-length'));
+  if (declaredLength !== null && declaredLength >= frameLength) {
     headers.set('content-length', String(declaredLength - frameLength));
   } else {
     headers.delete('content-length');
@@ -303,19 +313,28 @@ interface FrameStreamReader {
   cancel(reason?: any): Promise<void>;
 }
 
-function stripAuthHeader(request: Request): Request {
-  if (!request.headers.has(CHECKPOINT_AUTH_HEADER)) {
+function stripControlHeaders(request: Request): Request {
+  if (
+    !request.headers.has(CHECKPOINT_AUTH_HEADER) &&
+    !request.headers.has(CHECKPOINT_CONTEXT_HEADER) &&
+    !request.headers.has(CHECKPOINT_CONTEXT_FRAME_HEADER)
+  ) {
     return request;
   }
   const headers = new Headers(request.headers);
   headers.delete(CHECKPOINT_AUTH_HEADER);
-  return new Request(request.url, {
+  headers.delete(CHECKPOINT_CONTEXT_HEADER);
+  headers.delete(CHECKPOINT_CONTEXT_FRAME_HEADER);
+  const init: RequestInit & { duplex?: 'half' } = {
     method: request.method,
     headers,
-    body: request.body,
     signal: request.signal,
-    duplex: 'half',
-  } as any);
+  };
+  if (request.body !== null && request.method !== 'GET' && request.method !== 'HEAD') {
+    init.body = request.body;
+    init.duplex = 'half';
+  }
+  return new Request(request.url, init as any);
 }
 
 function buildLeftoverStream(reader: FrameStreamReader, parts: Uint8Array[]): ReadableStream<Uint8Array> {
@@ -352,7 +371,7 @@ async function createCheckpointContext(
     bodyRequest = split.request;
   } else {
     forwardedContext = parseHeaderContext(request);
-    bodyRequest = stripAuthHeader(request);
+    bodyRequest = stripControlHeaders(request);
   }
 
   // Fixed layout (VEC-64): the shared `VectorRequestContext` constructor initializes every

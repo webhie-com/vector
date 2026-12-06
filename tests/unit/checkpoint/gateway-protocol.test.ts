@@ -11,23 +11,30 @@ interface ForwardCall {
 }
 
 interface ResolvedTarget {
+  version?: string;
   socketPath: string;
   secret: string;
+  pid?: number;
+  contextProtocol?: number;
 }
 
 function stubGateway(options: {
   resolve: (request: Request) => Promise<ResolvedTarget | null>;
   protocols?: Record<string, number>;
   forward?: (request: Request, call: ForwardCall) => Promise<Response>;
+  lifecycle?: {
+    acquire(version: string, pid?: number): void;
+    release(version: string, pid?: number): void;
+  };
 }) {
   const calls: ForwardCall[] = [];
-  const invalidated: string[] = [];
+  const invalidated: Array<{ version: string; pid: number | undefined }> = [];
   const resolver = {
     getRequestedVersion: (request: Request) => request.headers.get('x-vector-checkpoint-version'),
     getCacheKeyOverrideValue: (request: Request) =>
       `override:${request.headers.get('x-vector-checkpoint-version') ?? ''}`,
     resolve: options.resolve,
-    invalidate: (version: string) => invalidated.push(version),
+    invalidate: (version: string, pid?: number) => invalidated.push({ version, pid }),
     getContextProtocol: (version: string) => options.protocols?.[version] ?? 1,
   };
   const forwarder = {
@@ -62,7 +69,7 @@ function stubGateway(options: {
       return new Response('ok');
     },
   };
-  const gateway = new CheckpointGateway(resolver as any, forwarderWithProtocol as any);
+  const gateway = new CheckpointGateway(resolver as any, forwarderWithProtocol as any, options.lifecycle);
   return { gateway, calls, invalidated, unusedForwarder: forwarder };
 }
 
@@ -105,8 +112,8 @@ describe('CheckpointGateway context protocol wiring', () => {
     const { gateway, calls, invalidated } = stubGateway({
       resolve: async () =>
         attempts++ === 0
-          ? { socketPath: '/stale.sock', secret: 'stale-secret' }
-          : { socketPath: '/fresh.sock', secret: 'fresh-secret' },
+          ? { version: '1.0.0', socketPath: '/stale.sock', secret: 'stale-secret', pid: 101 }
+          : { version: '1.0.0', socketPath: '/fresh.sock', secret: 'fresh-secret', pid: 202 },
       protocols: { '1.0.0': 3 },
       forward: async (_request, call) => {
         if (call.socketPath === '/stale.sock') {
@@ -118,7 +125,7 @@ describe('CheckpointGateway context protocol wiring', () => {
 
     const response = await gateway.handle(tagged('1.0.0'));
     expect(await response!.text()).toBe('recovered');
-    expect(invalidated).toEqual(['1.0.0']);
+    expect(invalidated).toEqual([{ version: '1.0.0', pid: 101 }]);
     expect(calls).toHaveLength(2);
     expect(calls[0]!.secret).toBe('stale-secret');
     expect(calls[1]!.socketPath).toBe('/fresh.sock');
@@ -189,5 +196,116 @@ describe('CheckpointGateway context protocol wiring', () => {
     expect(taggedResponse!.status).toBe(503);
     expect(taggedResponse!.headers.get('retry-after')).toBe('1');
     expect(await gateway.handle(tagged(null))).toBeNull();
+  });
+
+  it('GET retry re-acquires and releases inFlight on the respawned child without corrupting unrelated slots', async () => {
+    expect.hasAssertions();
+    const events: Array<{ op: 'acquire' | 'release'; version: string; pid?: number }> = [];
+    const inFlightByPid = new Map<number, number>();
+    let releaseStream!: () => void;
+    const streamGate = new Promise<void>((resolve) => {
+      releaseStream = resolve;
+    });
+
+    let attempts = 0;
+    const lifecycle = {
+      acquire(version: string, pid?: number) {
+        events.push({ op: 'acquire', version, pid });
+        if (pid !== undefined) {
+          inFlightByPid.set(pid, (inFlightByPid.get(pid) ?? 0) + 1);
+        }
+      },
+      release(version: string, pid?: number) {
+        events.push({ op: 'release', version, pid });
+        if (pid !== undefined) {
+          const next = (inFlightByPid.get(pid) ?? 0) - 1;
+          if (next > 0) {
+            inFlightByPid.set(pid, next);
+          } else {
+            inFlightByPid.delete(pid);
+          }
+        }
+      },
+    };
+
+    const { gateway, invalidated } = stubGateway({
+      lifecycle,
+      resolve: async () =>
+        attempts++ === 0
+          ? { version: '1.0.0', socketPath: '/child1.sock', secret: 's1', pid: 1001, contextProtocol: 4 }
+          : { version: '1.0.0', socketPath: '/child2.sock', secret: 's2', pid: 2002, contextProtocol: 4 },
+      forward: async (_request, call) => {
+        if (call.socketPath === '/child1.sock') {
+          throw new CheckpointConnectionError('ECONNREFUSED');
+        }
+        return new Response(
+          new ReadableStream<Uint8Array>({
+            async start(controller) {
+              controller.enqueue(new TextEncoder().encode('part-1-'));
+              await streamGate;
+              controller.enqueue(new TextEncoder().encode('part-2'));
+              controller.close();
+            },
+          })
+        );
+      },
+    });
+
+    // Simulate an unrelated concurrent request already active on child 2 (pid 2002).
+    lifecycle.acquire('1.0.0', 2002);
+    expect(inFlightByPid.get(2002)).toBe(1);
+
+    const response = await gateway.handle(tagged('1.0.0', 'GET'));
+    expect(response!.status).toBe(200);
+    expect(invalidated).toEqual([{ version: '1.0.0', pid: 1001 }]);
+
+    // While retry response body is still open, child 2 has 2 in-flight (unrelated + retry)
+    // and child 1 is back at 0.
+    expect(inFlightByPid.get(1001)).toBeUndefined();
+    expect(inFlightByPid.get(2002)).toBe(2);
+
+    releaseStream();
+    expect(await response!.text()).toBe('part-1-part-2');
+
+    // After drain, only the retry slot is released; unrelated request still holds 1.
+    expect(inFlightByPid.get(2002)).toBe(1);
+    lifecycle.release('1.0.0', 2002);
+    expect(inFlightByPid.get(2002)).toBeUndefined();
+
+    expect(events).toEqual([
+      { op: 'acquire', version: '1.0.0', pid: 2002 },
+      { op: 'acquire', version: '1.0.0', pid: 1001 },
+      { op: 'release', version: '1.0.0', pid: 1001 },
+      { op: 'acquire', version: '1.0.0', pid: 2002 },
+      { op: 'release', version: '1.0.0', pid: 2002 },
+      { op: 'release', version: '1.0.0', pid: 2002 },
+    ]);
+  });
+
+  it('HEAD retry also acquires and releases the retry slot cleanly on failure', async () => {
+    const events: Array<{ op: 'acquire' | 'release'; version: string; pid?: number }> = [];
+    let attempts = 0;
+    const { gateway } = stubGateway({
+      lifecycle: {
+        acquire: (version, pid) => events.push({ op: 'acquire', version, pid }),
+        release: (version, pid) => events.push({ op: 'release', version, pid }),
+      },
+      resolve: async () =>
+        attempts++ === 0
+          ? { version: '1.0.0', socketPath: '/child1.sock', secret: 's1', pid: 111, contextProtocol: 4 }
+          : { version: '1.0.0', socketPath: '/child2.sock', secret: 's2', pid: 222, contextProtocol: 4 },
+      forward: async () => {
+        throw new CheckpointConnectionError('ECONNREFUSED');
+      },
+    });
+
+    const response = await gateway.handle(tagged('1.0.0', 'HEAD'));
+    expect(response!.status).toBe(503);
+    expect(events).toEqual([
+      { op: 'acquire', version: '1.0.0', pid: 111 },
+      { op: 'release', version: '1.0.0', pid: 111 },
+      { op: 'acquire', version: '1.0.0', pid: 222 },
+      { op: 'release', version: '1.0.0', pid: 222 },
+    ]);
   });
 });

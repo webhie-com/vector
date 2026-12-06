@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'bun:test';
+import { describe, expect, it, spyOn } from 'bun:test';
 import { monitorCheckpointStdout, parseIpcLine, waitForReady } from '../../../src/checkpoint/ipc';
 
 describe('parseIpcLine', () => {
@@ -235,5 +235,91 @@ describe('monitorCheckpointStdout', () => {
     });
     // {"type":"error"} is invalid shape -> logged, not a failure; READY resolves.
     await monitor.ready;
+  });
+
+  it('drains complete lines before enforcing pending line guard (multi-line chunk > 1 MiB succeeds)', async () => {
+    const captured: string[] = [];
+    const writeSpy = spyOn(process.stdout, 'write').mockImplementation(((chunk: unknown) => {
+      captured.push(String(chunk));
+      return true;
+    }) as typeof process.stdout.write);
+
+    try {
+      // Single chunk > 1 MiB composed of 20,000 short lines followed by the READY handshake.
+      const line = `${'a'.repeat(60)}\n`;
+      const bigChunk = `${line.repeat(20_000)}${JSON.stringify({ type: 'ready', nonce: 'n-big' })}\n`;
+      expect(bigChunk.length).toBeGreaterThan(1_048_576);
+
+      const stream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(encoder.encode(bigChunk));
+          controller.close();
+        },
+      });
+
+      const monitor = monitorCheckpointStdout(stream, {
+        version: 'multiline-big',
+        nonce: 'n-big',
+        legacyReady: false,
+        timeoutMs: 5000,
+      });
+      await monitor.ready;
+      expect(captured.length).toBe(20_000);
+    } finally {
+      writeSpy.mockRestore();
+    }
+  });
+
+  it('bypasses parseIpcLine/JSON.parse after READY and forwards READY lines to stdout', async () => {
+    const captured: string[] = [];
+    const writeSpy = spyOn(process.stdout, 'write').mockImplementation(((chunk: unknown) => {
+      captured.push(String(chunk));
+      return true;
+    }) as typeof process.stdout.write);
+
+    let streamController!: ReadableStreamDefaultController<Uint8Array>;
+    const stream = new ReadableStream<Uint8Array>({
+      start(controller) {
+        streamController = controller;
+      },
+    });
+
+    const monitor = monitorCheckpointStdout(stream, {
+      version: 'post-ready',
+      nonce: 'n-post',
+      legacyReady: false,
+      timeoutMs: 1000,
+    });
+
+    let parseSpy: ReturnType<typeof spyOn> | null = null;
+    try {
+      streamController.enqueue(encoder.encode(`${JSON.stringify({ type: 'ready', nonce: 'n-post' })}\n`));
+      await monitor.ready;
+
+      parseSpy = spyOn(JSON, 'parse');
+      streamController.enqueue(
+        encoder.encode(
+          `READY\n${JSON.stringify({ type: 'ready', nonce: 'n-post' })}\n{"type":"error","message":"ignored"}\nplain log\n`
+        )
+      );
+      streamController.close();
+
+      // Wait briefly for the async reader loop to flush all lines.
+      const deadline = Date.now() + 1000;
+      while (captured.length < 4 && Date.now() < deadline) {
+        await Bun.sleep(5);
+      }
+
+      expect(parseSpy).not.toHaveBeenCalled();
+      expect(captured).toEqual([
+        '[checkpoint post-ready] READY\n',
+        `[checkpoint post-ready] ${JSON.stringify({ type: 'ready', nonce: 'n-post' })}\n`,
+        '[checkpoint post-ready] {"type":"error","message":"ignored"}\n',
+        '[checkpoint post-ready] plain log\n',
+      ]);
+    } finally {
+      parseSpy?.mockRestore();
+      writeSpy.mockRestore();
+    }
   });
 });

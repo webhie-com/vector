@@ -184,7 +184,7 @@ describe('CheckpointResolver start failures', () => {
     ).rejects.toThrow(CheckpointUnknownVersionError);
     expect(fake.spawnCount).toBe(0);
   });
-  it('spawn failure returns null (gateway 503 path) and logs exactly once per window', async () => {
+  it('spawn failure returns null (gateway 503 path) and logs via logger.error once per window', async () => {
     expect.hasAssertions();
     const fake = createFakeProcessManager();
     const resolver = new CheckpointResolver(
@@ -195,7 +195,9 @@ describe('CheckpointResolver start failures', () => {
       fake as any
     );
     const errors: unknown[][] = [];
+    const previousLevel = process.env.VECTOR_LOG_LEVEL;
     const originalError = console.error;
+    process.env.VECTOR_LOG_LEVEL = 'error';
     console.error = (...args: unknown[]) => {
       errors.push(args);
     };
@@ -206,9 +208,43 @@ describe('CheckpointResolver start failures', () => {
       expect(socketPath).toBeNull();
     } finally {
       console.error = originalError;
+      if (previousLevel === undefined) {
+        delete process.env.VECTOR_LOG_LEVEL;
+      } else {
+        process.env.VECTOR_LOG_LEVEL = previousLevel;
+      }
     }
     expect(errors).toHaveLength(1);
     expect(String(errors[0]![0])).toContain('[Checkpoint] Failed to start version 1.0.0: bundle boom');
+  });
+
+  it('spawn/materialization ENOENT records start failure with backoff (503) instead of CheckpointUnknownVersionError (404)', async () => {
+    expect.hasAssertions();
+    const fake = createFakeProcessManager();
+    const enoent = Object.assign(new Error("ENOENT: no such file or directory, open 'blob'"), { code: 'ENOENT' });
+    fake.spawnError = enoent;
+
+    const resolver = new CheckpointResolver(
+      {
+        readManifest: async (): Promise<CheckpointManifest> => ({ version: '1.0.0' }) as CheckpointManifest,
+        getStorageDir: () => TEST_STORAGE_DIR,
+      } as any,
+      fake as any
+    );
+
+    const request = new Request('http://localhost/test', {
+      headers: { 'x-vector-checkpoint-version': '1.0.0' },
+    });
+
+    // Must return null (503) rather than throwing CheckpointUnknownVersionError (404).
+    const first = await resolver.resolve(request);
+    expect(first).toBeNull();
+    expect(fake.spawnCount).toBe(1);
+
+    // Backoff window must prevent re-spawning on immediate retry.
+    const second = await resolver.resolve(request);
+    expect(second).toBeNull();
+    expect(fake.spawnCount).toBe(1);
   });
   it('negative cache: 100 requests within 1 s trigger at most 1 spawn', async () => {
     expect.hasAssertions();

@@ -299,4 +299,107 @@ describe('checkpoint child runtime context auth (CKPT-10)', () => {
     const json = (await handler(request).then((r) => r.json())) as any;
     expect(json.authHeader).toBeNull();
   });
+
+  it('strips all checkpoint control headers (auth, context, frame) on GET and POST', async () => {
+    const encoded = Buffer.from(JSON.stringify({ metadata: { from: 'parent' } })).toString('base64url');
+    const getHandler = createCheckpointRouteHandler({ method: 'GET', path: '/g' }, async (ctx: any) =>
+      Response.json({
+        metadata: ctx.metadata,
+        auth: ctx.request.headers.get(CHECKPOINT_AUTH_HEADER),
+        context: ctx.request.headers.get(CHECKPOINT_CONTEXT_HEADER),
+        frame: ctx.request.headers.get(CHECKPOINT_CONTEXT_FRAME_HEADER),
+      })
+    );
+
+    // Header transport GET
+    const getRes = (await getHandler(
+      new Request('http://localhost/g', {
+        method: 'GET',
+        headers: {
+          [CHECKPOINT_AUTH_HEADER]: 'secret-val',
+          [CHECKPOINT_CONTEXT_HEADER]: encoded,
+        },
+      })
+    ).then((r) => r.json())) as any;
+    expect(getRes).toEqual({ metadata: { from: 'parent' }, auth: null, context: null, frame: null });
+
+    // splitContextFrame with !request.body (GET with frame header present)
+    const noBodyFrameRes = (await getHandler(
+      new Request('http://localhost/g', {
+        method: 'GET',
+        headers: {
+          [CHECKPOINT_AUTH_HEADER]: 'secret-val',
+          [CHECKPOINT_CONTEXT_HEADER]: encoded,
+          [CHECKPOINT_CONTEXT_FRAME_HEADER]: '0',
+        },
+      })
+    ).then((r) => r.json())) as any;
+    expect(noBodyFrameRes).toEqual({ metadata: {}, auth: null, context: null, frame: null });
+
+    // Frame transport POST with all three control headers present
+    const frame = new TextEncoder().encode(JSON.stringify({ metadata: { framed: true } }));
+    const postHandler = createCheckpointRouteHandler({ method: 'POST', path: '/p' }, async (ctx: any) =>
+      Response.json({
+        metadata: ctx.metadata,
+        content: ctx.content,
+        auth: ctx.request.headers.get(CHECKPOINT_AUTH_HEADER),
+        context: ctx.request.headers.get(CHECKPOINT_CONTEXT_HEADER),
+        frame: ctx.request.headers.get(CHECKPOINT_CONTEXT_FRAME_HEADER),
+      })
+    );
+    const postRes = (await postHandler(
+      new Request('http://localhost/p', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'content-length': String(frame.byteLength + 7),
+          [CHECKPOINT_AUTH_HEADER]: 'secret-val',
+          [CHECKPOINT_CONTEXT_HEADER]: encoded,
+          [CHECKPOINT_CONTEXT_FRAME_HEADER]: String(frame.byteLength),
+        },
+        body: frameStream(frame, new TextEncoder().encode('{"x":1}'), 3) as any,
+        duplex: 'half',
+      } as any)
+    ).then((r) => r.json())) as any;
+    expect(postRes).toEqual({
+      metadata: { framed: true },
+      content: { x: 1 },
+      auth: null,
+      context: null,
+      frame: null,
+    });
+  });
+
+  it('rejects blank and fractional content-length values in splitContextFrame', async () => {
+    const frame = new TextEncoder().encode('{}');
+    const body = new TextEncoder().encode('hello');
+
+    for (const invalidLength of ['', '1.5', '1e2', '-5', '7.0', '0x7']) {
+      const handler = createCheckpointRouteHandler(
+        { method: 'POST', path: '/cl', rawRequest: true },
+        async (ctx: any) => {
+          const text = await ctx.request.text();
+          return Response.json({
+            text,
+            contentLength: ctx.request.headers.get('content-length'),
+          });
+        }
+      );
+
+      const request = new Request('http://localhost/cl', {
+        method: 'POST',
+        headers: {
+          'content-type': 'text/plain',
+          'content-length': invalidLength,
+          [CHECKPOINT_CONTEXT_FRAME_HEADER]: String(frame.byteLength),
+        },
+        body: frameStream(frame, body, 4) as any,
+        duplex: 'half',
+      } as any);
+
+      const json = (await handler(request).then((r) => r.json())) as any;
+      expect(json.text).toBe('hello');
+      expect(json.contentLength).toBeNull();
+    }
+  });
 });

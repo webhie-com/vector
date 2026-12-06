@@ -272,4 +272,222 @@ describe('CheckpointGateway context auth (CKPT-10)', async () => {
     const mode = (await fs.stat(socketPath)).mode & 0o777;
     expect(mode).toBe(0o600);
   });
+
+  it('processManager.health() authenticates with x-vector-checkpoint-auth against a real readyProtocol 4 child', async () => {
+    expect(await processManager.health(VERSION)).toBe(true);
+  });
+
+  it('serves GET with circular/BigInt state on readyProtocol 4 without exposing control headers to handler', async () => {
+    const circular: Record<string, unknown> = { big: 42n };
+    circular.self = circular;
+
+    const response = await gateway.handle(
+      new Request('http://localhost/me', {
+        headers: { 'x-vector-checkpoint-version': VERSION },
+      }),
+      { authUser: { id: 'user-2' }, metadata: { traceId: 't-2' }, state: circular }
+    );
+    expect(response).not.toBeNull();
+    expect(response!.status).toBe(200);
+    const body = (await response!.json()) as Record<string, unknown>;
+    expect(body.authUser).toEqual({ id: 'user-2' });
+    expect(body.authHeader).toBeNull();
+  });
+});
+
+const REG_STORAGE_DIR = await withTempDir('vec-test-gateway-stale-inv-');
+describe('CheckpointGateway stale invalidation & retry inFlight regressions', () => {
+  let manager: CheckpointManager;
+  let processManager: CheckpointProcessManager;
+  let resolver: CheckpointResolver;
+  let gateway: CheckpointGateway;
+
+  beforeEach(async () => {
+    await cleanupDir(REG_STORAGE_DIR);
+    manager = new CheckpointManager({ storageDir: REG_STORAGE_DIR });
+    processManager = new CheckpointProcessManager({ readyTimeoutMs: 5000, idleTimeoutMs: 60_000 });
+    resolver = new CheckpointResolver(manager, processManager);
+    gateway = new CheckpointGateway(resolver, new CheckpointForwarder(), processManager);
+  });
+
+  afterEach(async () => {
+    await processManager.stopAll();
+    await cleanupDir(REG_STORAGE_DIR);
+  });
+
+  it('stale invalidation from a concurrent failure on Child 1 never kills or unlinks respawned Child 2', async () => {
+    await createTestCheckpoint(manager.getStorageDir(), '1.0.0', { bundle: gatewayBundle('1.0.0') });
+
+    const req = () =>
+      new Request('http://localhost/api/data', {
+        headers: { 'x-vector-checkpoint-version': '1.0.0' },
+      });
+
+    // Both R1 and R2 resolve Child 1 before it dies.
+    const target1 = await resolver.resolve(req());
+    expect(target1).not.toBeNull();
+    const child1Pid = target1!.pid;
+
+    // R1 encounters failure, invalidates Child 1, and respawns Child 2.
+    resolver.invalidate('1.0.0', child1Pid);
+    const target2 = await resolver.resolve(req());
+    expect(target2).not.toBeNull();
+    const child2Pid = target2!.pid;
+    expect(child2Pid).not.toBe(child1Pid);
+
+    // R2 now arrives late with its stale failure against Child 1's pid.
+    resolver.invalidate('1.0.0', child1Pid);
+
+    // Child 2 must remain running, healthy, and able to serve requests.
+    const current = processManager.getRunning('1.0.0');
+    expect(current?.pid).toBe(child2Pid);
+    expect(await processManager.health('1.0.0')).toBe(true);
+
+    const res = await gateway.handle(req());
+    expect(res).not.toBeNull();
+    expect(res!.status).toBe(200);
+    expect(processManager.getRunning('1.0.0')?.pid).toBe(child2Pid);
+  });
+
+  it('two concurrent gateway failures: R1 respawns Child 2 and late R2 failure on Child 1 never kills Child 2', async () => {
+    await createTestCheckpoint(manager.getStorageDir(), '1.0.0', { bundle: gatewayBundle('1.0.0') });
+
+    const req = () =>
+      new Request('http://localhost/api/data', {
+        headers: { 'x-vector-checkpoint-version': '1.0.0' },
+      });
+
+    // Spawn Child 1 first so both concurrent requests resolve Child 1.
+    const child1 = await resolver.resolve(req());
+    expect(child1).not.toBeNull();
+    const child1Socket = child1!.socketPath;
+    const child1Pid = child1!.pid;
+
+    const realForwarder = new CheckpointForwarder();
+    let child1Calls = 0;
+    let releaseR2Failure!: () => void;
+    const r2Gate = new Promise<void>((resolve) => {
+      releaseR2Failure = resolve;
+    });
+    let bothHitChild1!: () => void;
+    const bothArrived = new Promise<void>((resolve) => {
+      bothHitChild1 = resolve;
+    });
+
+    const gatedForwarder = {
+      async forward(
+        request: Request,
+        socketPath: string,
+        contextPayload?: Record<string, unknown>,
+        opts?: { contextProtocol?: number; secret?: string }
+      ) {
+        if (socketPath === child1Socket) {
+          const callNum = ++child1Calls;
+          if (callNum === 2) {
+            bothHitChild1();
+            await r2Gate;
+          }
+          // Unlink Child 1 socket on first failure so realForwarder throws CheckpointConnectionError.
+          if (callNum === 1) {
+            await fs.rm(child1Socket, { force: true });
+          }
+        }
+        return await realForwarder.forward(request, socketPath, contextPayload, opts);
+      },
+    };
+
+    const raceGateway = new CheckpointGateway(resolver, gatedForwarder as any, processManager);
+
+    const r1Promise = raceGateway.handle(req());
+    const r2Promise = raceGateway.handle(req());
+
+    // Wait until both R1 and R2 have resolved Child 1 and entered forward().
+    await bothArrived;
+
+    // R1 fails against Child 1, invalidates child1Pid, respawns Child 2, and succeeds.
+    const r1Res = await r1Promise;
+    expect(r1Res).not.toBeNull();
+    expect(r1Res!.status).toBe(200);
+    const child2Pid = processManager.getRunning('1.0.0')?.pid;
+    expect(child2Pid).toBeDefined();
+    expect(child2Pid).not.toBe(child1Pid);
+
+    // Now let R2 fail against Child 1 and invoke invalidate('1.0.0', child1Pid).
+    releaseR2Failure();
+    const r2Res = await r2Promise;
+    expect(r2Res).not.toBeNull();
+    expect(r2Res!.status).toBe(200);
+
+    // Child 2 must NEVER have been invalidated, killed, or replaced.
+    expect(processManager.getRunning('1.0.0')?.pid).toBe(child2Pid);
+    expect(await processManager.health('1.0.0')).toBe(true);
+  });
+
+  it('GET retry re-acquires inFlight on the respawned child so idle timeout waits for body drain', async () => {
+    const streamBundle = `
+const socketPath = process.env.VECTOR_CHECKPOINT_SOCKET;
+const server = Bun.serve({
+  unix: socketPath,
+  routes: {
+    '/_vector/health': { GET: () => Response.json({ status: 'ok' }) },
+    '/api/stream': {
+      GET: () => new Response(new ReadableStream({
+        async start(controller) {
+          const enc = new TextEncoder();
+          controller.enqueue(enc.encode('chunk-1\\n'));
+          await new Promise((r) => setTimeout(r, 350));
+          controller.enqueue(enc.encode('chunk-2\\n'));
+          controller.close();
+        },
+      })),
+    },
+  },
+  fetch: () => Response.json({ error: true }, { status: 404 }),
+});
+process.stdout.write('READY\\n');
+process.on('SIGTERM', () => { server.stop(); process.exit(0); });
+`;
+    await createTestCheckpoint(manager.getStorageDir(), '1.0.0', { bundle: streamBundle });
+
+    const idlePm = new CheckpointProcessManager({ readyTimeoutMs: 5000, idleTimeoutMs: 150 });
+    const idleResolver = new CheckpointResolver(manager, idlePm);
+    const idleGateway = new CheckpointGateway(idleResolver, new CheckpointForwarder(), idlePm);
+
+    try {
+      // Spawn Child 1, then unlink its socket so the next forward hits CheckpointConnectionError (ENOENT)
+      // while Child 1 is still registered in `running`, forcing invalidation + respawn + retry.
+      const firstTarget = await idleResolver.resolve(
+        new Request('http://localhost/api/stream', {
+          headers: { 'x-vector-checkpoint-version': '1.0.0' },
+        })
+      );
+      expect(firstTarget).not.toBeNull();
+      await fs.unlink(firstTarget!.socketPath);
+
+      const response = await idleGateway.handle(
+        new Request('http://localhost/api/stream', {
+          headers: { 'x-vector-checkpoint-version': '1.0.0' },
+        })
+      );
+      expect(response).not.toBeNull();
+      expect(response!.status).toBe(200);
+
+      const respawned = idlePm.getRunning('1.0.0');
+      expect(respawned).toBeDefined();
+      expect(respawned!.pid).not.toBe(firstTarget!.pid);
+
+      // Stream takes 350ms (> idleTimeoutMs: 150ms); inFlight tracking keeps Child 2 alive until drain.
+      const text = await response!.text();
+      expect(text).toBe('chunk-1\nchunk-2\n');
+
+      // After body drain, inFlight returns to 0 so Child 2 idle-stops cleanly.
+      const deadline = Date.now() + 3000;
+      while (idlePm.isRunning('1.0.0') && Date.now() < deadline) {
+        await Bun.sleep(25);
+      }
+      expect(idlePm.isRunning('1.0.0')).toBe(false);
+    } finally {
+      await idlePm.stopAll();
+    }
+  });
 });
