@@ -156,7 +156,138 @@ describe('native routing through Bun.serve', () => {
     expect(await (await fetch(`${baseUrl}/about`)).json()).toEqual({ route: 'slug' });
   });
 
-  it('keeps overlapping param routes off Bun native when a static Response stays on JS under CORS', async () => {
+  it('keeps static Response and overlapping param routes native under static CORS while preserving OPTIONS preflight', async () => {
+    expect.hasAssertions();
+    const originalStatic = new Response('static-me', { headers: { vary: 'Accept-Encoding' } });
+    const originalRedirect = Response.redirect('https://example.com/target', 302);
+    await start(
+      () => {
+        app.vector.getRouter().addStaticRoute('/users/me', originalStatic);
+        app.vector.getRouter().addStaticRoute('/redir', originalRedirect);
+        app.vector.addRoute({ method: 'GET', path: '/users/:id', auth: false }, async (ctx: any) => ({
+          id: ctx.params.id,
+        }));
+        app.vector.addRoute({ method: 'GET', path: '/health', auth: false }, async () => ({ ok: true }));
+      },
+      { cors: { origin: 'https://app.example.com' } }
+    );
+
+    const nativeWithCors = app.vector.getRouter().getNativeRoutes({ corsEnabled: true });
+    expect(Object.keys(nativeWithCors).sort()).toEqual(['/health', '/redir', '/users/:id', '/users/me']);
+
+    // Bound as a non-OPTIONS method map so OPTIONS preflight falls through to appFetch.
+    const staticMap = nativeWithCors['/users/me'] as Record<string, unknown>;
+    expect(Object.keys(staticMap).sort()).toEqual(['DELETE', 'GET', 'HEAD', 'PATCH', 'POST', 'PUT']);
+    expect(staticMap.OPTIONS).toBeUndefined();
+    expect(staticMap.GET).toBeInstanceOf(Response);
+    const stamped = staticMap.GET as Response;
+    expect(stamped).not.toBe(originalStatic);
+    expect(stamped.headers.get('access-control-allow-origin')).toBe('https://app.example.com');
+    expect(stamped.headers.get('vary')).toBe('Accept-Encoding, Origin');
+    // Original static response stays untouched for non-CORS callers.
+    expect(originalStatic.headers.get('access-control-allow-origin')).toBeNull();
+    expect(originalStatic.headers.get('vary')).toBe('Accept-Encoding');
+
+    // Repeated GET, HEAD, and mutation methods all serve natively with static CORS headers.
+    for (let i = 0; i < 2; i += 1) {
+      const staticRes = await fetch(`${baseUrl}/users/me`, {
+        headers: { origin: 'https://app.example.com' },
+      });
+      expect(staticRes.status).toBe(200);
+      expect(await staticRes.text()).toBe('static-me');
+      expect(staticRes.headers.get('access-control-allow-origin')).toBe('https://app.example.com');
+      expect(staticRes.headers.get('vary')).toBe('Accept-Encoding, Origin');
+    }
+
+    const headRes = await fetch(`${baseUrl}/users/me`, {
+      method: 'HEAD',
+      headers: { origin: 'https://app.example.com' },
+    });
+    expect(headRes.status).toBe(200);
+    expect(await headRes.text()).toBe('');
+    expect(headRes.headers.get('access-control-allow-origin')).toBe('https://app.example.com');
+
+    for (const method of ['POST', 'PUT', 'PATCH', 'DELETE']) {
+      const res = await fetch(`${baseUrl}/users/me`, {
+        method,
+        headers: { origin: 'https://app.example.com' },
+      });
+      expect(res.status).toBe(200);
+      expect(await res.text()).toBe('static-me');
+      expect(res.headers.get('access-control-allow-origin')).toBe('https://app.example.com');
+    }
+
+    // OPTIONS CORS preflight (allowed origin) falls through to appFetch -> 204 with preflight headers.
+    const allowedPreflight = await fetch(`${baseUrl}/users/me`, {
+      method: 'OPTIONS',
+      headers: {
+        origin: 'https://app.example.com',
+        'access-control-request-method': 'GET',
+      },
+    });
+    expect(allowedPreflight.status).toBe(204);
+    expect(await allowedPreflight.text()).toBe('');
+    expect(allowedPreflight.headers.get('access-control-allow-origin')).toBe('https://app.example.com');
+    expect(allowedPreflight.headers.get('access-control-allow-methods')).toBeTruthy();
+    expect(allowedPreflight.headers.get('vary')).toBe('Origin');
+
+    // OPTIONS CORS preflight (disallowed origin) -> 204 WITHOUT access-control-allow-origin.
+    const disallowedPreflight = await fetch(`${baseUrl}/users/me`, {
+      method: 'OPTIONS',
+      headers: {
+        origin: 'https://evil.example.com',
+        'access-control-request-method': 'GET',
+      },
+    });
+    expect(disallowedPreflight.status).toBe(204);
+    expect(await disallowedPreflight.text()).toBe('');
+    expect(disallowedPreflight.headers.get('access-control-allow-origin')).toBeNull();
+    expect(disallowedPreflight.headers.get('vary')).toBe('Origin');
+
+    // 302 static redirect: GET/HEAD return 302 + Location + static CORS, while OPTIONS preflight returns 204.
+    const redirGet = await fetch(`${baseUrl}/redir`, {
+      redirect: 'manual',
+      headers: { origin: 'https://app.example.com' },
+    });
+    expect(redirGet.status).toBe(302);
+    expect(redirGet.headers.get('location')).toBe('https://example.com/target');
+    expect(redirGet.headers.get('access-control-allow-origin')).toBe('https://app.example.com');
+
+    const redirHead = await fetch(`${baseUrl}/redir`, {
+      method: 'HEAD',
+      redirect: 'manual',
+      headers: { origin: 'https://app.example.com' },
+    });
+    expect(redirHead.status).toBe(302);
+    expect(redirHead.headers.get('location')).toBe('https://example.com/target');
+    expect(redirHead.headers.get('access-control-allow-origin')).toBe('https://app.example.com');
+
+    const redirPreflight = await fetch(`${baseUrl}/redir`, {
+      method: 'OPTIONS',
+      headers: {
+        origin: 'https://app.example.com',
+        'access-control-request-method': 'GET',
+      },
+    });
+    expect(redirPreflight.status).toBe(204);
+    expect(redirPreflight.headers.get('location')).toBeNull();
+    expect(redirPreflight.headers.get('access-control-allow-origin')).toBe('https://app.example.com');
+
+    // Bare OPTIONS (non-preflight) falls through to router.handle() and returns the static response + static CORS.
+    const bareOptions = await fetch(`${baseUrl}/users/me`, { method: 'OPTIONS' });
+    expect(bareOptions.status).toBe(200);
+    expect(await bareOptions.text()).toBe('static-me');
+    expect(bareOptions.headers.get('access-control-allow-origin')).toBe('https://app.example.com');
+
+    const paramRes = await fetch(`${baseUrl}/users/42`, {
+      headers: { origin: 'https://app.example.com' },
+    });
+    expect(paramRes.status).toBe(200);
+    expect(await paramRes.json()).toEqual({ id: '42' });
+    expect(paramRes.headers.get('access-control-allow-origin')).toBe('https://app.example.com');
+  });
+
+  it('keeps overlapping param routes off Bun native when a static Response stays on JS under dynamic CORS', async () => {
     expect.hasAssertions();
     await start(
       () => {
@@ -166,7 +297,7 @@ describe('native routing through Bun.serve', () => {
         }));
         app.vector.addRoute({ method: 'GET', path: '/health', auth: false }, async () => ({ ok: true }));
       },
-      { cors: { origin: 'https://app.example.com' } }
+      { cors: { origin: ['https://app.example.com', 'https://other.example.com'] } }
     );
 
     const nativeWithCors = app.vector.getRouter().getNativeRoutes({ corsEnabled: true });
@@ -183,11 +314,11 @@ describe('native routing through Bun.serve', () => {
     expect(staticRes.headers.get('access-control-allow-origin')).toBe('https://app.example.com');
 
     const paramRes = await fetch(`${baseUrl}/users/42`, {
-      headers: { origin: 'https://app.example.com' },
+      headers: { origin: 'https://other.example.com' },
     });
     expect(paramRes.status).toBe(200);
     expect(await paramRes.json()).toEqual({ id: '42' });
-    expect(paramRes.headers.get('access-control-allow-origin')).toBe('https://app.example.com');
+    expect(paramRes.headers.get('access-control-allow-origin')).toBe('https://other.example.com');
   });
 
   it('excludes overlapping param routes when a more specific route has non-native-eligible handlers', () => {

@@ -48,17 +48,6 @@ export function readRequestObjectField(
   return value as Record<string, unknown>;
 }
 
-export function hasNativeParams(request: Request): boolean {
-  const params = readRequestObjectField(request, 'params');
-  if (!params) {
-    return false;
-  }
-  for (const _ in params) {
-    return true;
-  }
-  return false;
-}
-
 /** Decodes named regex groups like Bun's native router does, so a param has the same value however it was routed. */
 export function decodeFallbackParams(groups: Record<string, string | undefined>): Record<string, string> {
   // Decode like Bun's native router does, so a param has the same value however it was routed.

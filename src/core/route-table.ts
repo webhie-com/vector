@@ -1,11 +1,14 @@
 import {
   type BunMethodMap,
+  type BunNativeMethodMap,
+  type BunNativeRouteTable,
   type BunRouteTable,
   type DefaultVectorTypes,
   type RouteOptions,
   type VectorTypes,
 } from '../types';
 import { buildRouteRegex } from '../utils/path';
+import { applyCors } from './cors-runtime';
 import { routeSpecificityScore, selectNativePaths } from './native-routes';
 import type { RequestRoutingInfo } from './request-input';
 
@@ -60,6 +63,20 @@ function isMultiSegmentMatcher(regex: RegExp): boolean {
 
 function isLiteralStaticPath(path: string): boolean {
   return !path.includes(':') && !path.includes('*');
+}
+
+const STATIC_CORS_NATIVE_METHODS = ['GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE'] as const;
+
+/**
+ * Binds a pre-stamped static `Response` across non-`OPTIONS` methods so Bun serves them
+ * natively while `OPTIONS` CORS preflight (and bare `OPTIONS`) still fall through to `appFetch`.
+ */
+function createStaticCorsMethodMap(response: Response): BunNativeMethodMap {
+  const methods = Object.create(null) as BunNativeMethodMap;
+  for (const method of STATIC_CORS_NATIVE_METHODS) {
+    methods[method] = response;
+  }
+  return methods;
 }
 
 /**
@@ -282,17 +299,31 @@ export class RouteTable {
    * through to `fetch`, which must call `VectorRouter.handle`; see ./native-routes.ts for why
    * the selected subset always resolves to the route the JS router would pick.
    */
-  selectNativeRoutes(options: { corsEnabled: boolean }): BunRouteTable {
+  selectNativeRoutes(options: {
+    corsEnabled: boolean;
+    staticCorsEntries?: [string, string][] | null;
+  }): BunNativeRouteTable {
     this.ensureMatchersReady();
-    const candidateEntries = new Map<string, Response | BunMethodMap>();
+    const candidateEntries = new Map<string, Response | BunNativeMethodMap>();
     const nativeCandidatePaths: string[] = [];
     const jsOnlyPaths: string[] = [];
+    const staticCorsState = options.staticCorsEntries ? { entries: options.staticCorsEntries, handler: null } : null;
 
     for (const [path, entry] of Object.entries(this.entries)) {
       if (entry instanceof Response) {
-        // The JS router adds CORS headers to static responses; Bun would serve them untouched.
         if (options.corsEnabled) {
-          jsOnlyPaths.push(path);
+          if (staticCorsState) {
+            // Static (non-reflecting) CORS headers are stamped once onto a clone and bound to
+            // non-OPTIONS methods so Bun serves them natively while OPTIONS preflight falls
+            // through to `appFetch` (bare Response entries in Bun intercept OPTIONS too).
+            const cloned = entry.clone() as unknown as Response;
+            const stamped = applyCors(cloned, undefined, staticCorsState);
+            candidateEntries.set(path, createStaticCorsMethodMap(stamped));
+            nativeCandidatePaths.push(path);
+          } else {
+            // Dynamic/reflecting CORS requires per-request Origin inspection on the JS path.
+            jsOnlyPaths.push(path);
+          }
         } else {
           candidateEntries.set(path, entry);
           nativeCandidatePaths.push(path);
@@ -322,7 +353,7 @@ export class RouteTable {
       }
     }
 
-    const nativeRoutes = Object.create(null) as BunRouteTable;
+    const nativeRoutes = Object.create(null) as BunNativeRouteTable;
     const selectedPaths = selectNativePaths(nativeCandidatePaths, jsOnlyPaths);
 
     for (const path of selectedPaths) {

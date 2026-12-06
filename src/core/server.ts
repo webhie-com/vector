@@ -1,7 +1,7 @@
 import type { Server } from 'bun';
 import type { CheckpointGateway } from '../checkpoint/gateway';
 import { type NormalizedOpenAPIConfig, OpenAPIEndpoints, type OpenAPIRouteSource } from '../openapi/serve';
-import type { BunRouteTable, DefaultVectorTypes, VectorConfig, VectorTypes } from '../types';
+import type { BunNativeRouteTable, DefaultVectorTypes, VectorConfig, VectorTypes } from '../types';
 import { cors } from '../utils/cors';
 import { resolveDevelopmentMode } from '../utils/environment';
 import { logger } from '../utils/logger';
@@ -243,12 +243,32 @@ export class VectorServer<TTypes extends VectorTypes = DefaultVectorTypes> {
     return value;
   }
 
-  private buildNativeRoutes(appFetch: (request: Request) => Promise<Response>): BunRouteTable {
+  private createNativeOpenAPIHandler(
+    path: string,
+    appFetch: (request: Request) => Promise<Response>
+  ): (request: Request) => Response | Promise<Response> {
+    return (request: Request) => {
+      try {
+        const response = this.openapi.handleReservedPath(path, request);
+        if (response) {
+          return this.applyCors(response, request);
+        }
+        return appFetch(request);
+      } catch (error) {
+        logger.error('Server error:', error);
+        return this.applyCorsSafe(new Response('Internal Server Error', { status: 500 }), request);
+      }
+    };
+  }
+
+  private buildNativeRoutes(appFetch: (request: Request) => Promise<Response>): BunNativeRouteTable {
     const routes = this.router.getNativeRoutes({ corsEnabled: this.corsHandler !== null });
-    // The built-in OpenAPI endpoints answer GET before any user route, as they do in appFetch.
-    // Registering them as static paths keeps a native param route from capturing them.
+    // The built-in OpenAPI endpoints answer GET/HEAD before any user route, as they do in appFetch.
+    // Binding them directly to `handleReservedPath` avoids `appFetch` URL parsing on every hit while
+    // leaving unmatched methods (such as OPTIONS CORS preflight) to fall through to `appFetch`.
     for (const path of this.openapi.getReservedOpenAPIPaths()) {
-      routes[path] = { GET: appFetch };
+      const handler = this.createNativeOpenAPIHandler(path, appFetch);
+      routes[path] = { GET: handler, HEAD: handler };
     }
     return routes;
   }

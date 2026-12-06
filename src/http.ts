@@ -105,6 +105,11 @@ export interface CreateResponseOptions {
 
 const JSON_STRUCTURED_SUFFIX_RE = /^[^/\s]+\/[^/\s]+\+json$/;
 const NULL_BODY_STATUSES = new Set([101, 204, 205, 304]);
+const JSON_CONTENT_TYPE_HEADERS = { 'content-type': CONTENT_TYPES.JSON } as const;
+const JSON_OK_RESPONSE_INIT: ResponseInit = {
+  status: HTTP_STATUS.OK,
+  headers: JSON_CONTENT_TYPE_HEADERS,
+};
 
 function normalizeContentType(contentType: string | undefined): string | undefined {
   if (contentType === undefined) {
@@ -436,6 +441,27 @@ export function createResponse(
       });
     }
     const contentType = explicitContentType ?? CONTENT_TYPES.JSON;
+    if (
+      contentType === CONTENT_TYPES.JSON &&
+      !(typeof data === 'object' && data !== null && typeof (data as { toJSON?: unknown }).toJSON === 'function')
+    ) {
+      try {
+        return Response.json(
+          data ?? null,
+          statusCode === HTTP_STATUS.OK
+            ? JSON_OK_RESPONSE_INIT
+            : { status: statusCode, headers: JSON_CONTENT_TYPE_HEADERS }
+        );
+      } catch (error) {
+        if (!(error instanceof TypeError)) {
+          throw error;
+        }
+        return new Response(stringifyData(data), {
+          status: statusCode,
+          headers: JSON_CONTENT_TYPE_HEADERS,
+        });
+      }
+    }
     const body = isJsonContentType(contentType) ? stringifyData(data) : data;
     return new Response(body as ConstructorParameters<typeof Response>[0], {
       status: statusCode,

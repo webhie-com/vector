@@ -235,5 +235,22 @@ describe('MiddlewareManager', () => {
 
       expect(headers).toEqual(['header1', 'header2']);
     });
+
+    it('tracks registered middleware synchronously via hasBefore() and hasFinally()', () => {
+      expect(manager.hasBefore()).toBe(false);
+      expect(manager.hasFinally()).toBe(false);
+
+      manager.addBefore(() => {});
+      expect(manager.hasBefore()).toBe(true);
+      expect(manager.hasFinally()).toBe(false);
+
+      manager.addFinally((res) => res);
+      expect(manager.hasBefore()).toBe(true);
+      expect(manager.hasFinally()).toBe(true);
+
+      manager.clear();
+      expect(manager.hasBefore()).toBe(false);
+      expect(manager.hasFinally()).toBe(false);
+    });
   });
 });

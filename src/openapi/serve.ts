@@ -550,6 +550,14 @@ export class OpenAPIEndpoints {
     }
   }
   /**
+   * Direct dispatch for a known reserved OpenAPI/docs/asset path (used by Bun's
+   * native route table in `VectorServer.buildNativeRoutes` without URL parsing).
+   */
+  handleReservedPath(pathname: string, request: Request): Response | null {
+    return this.tryHandleOpenAPIRequest(request, pathname);
+  }
+
+  /**
    * VEC-16: `appFetch` passes its already-parsed `pathname`; direct callers (tests) may
    * still call with `(request)` alone, in which case the URL is parsed here.
    */

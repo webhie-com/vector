@@ -10,7 +10,7 @@ import {
 import type { CacheManager } from '../cache/manager';
 import type { CheckpointGateway } from '../checkpoint/gateway';
 import { isVectorError } from '../errors';
-import { APIError } from '../http';
+import { APIError, createResponse } from '../http';
 import type { MiddlewareManager } from '../middleware/manager';
 import {
   type DefaultVectorTypes,
@@ -33,11 +33,11 @@ import {
   getRequestCookies,
   getRequestParams,
   getRequestQuery,
-  hasNativeParams,
   isLikelyStreamingBodyRequest,
   parseRequestBodyForContext,
   type RequestInputs,
   type RequestRoutingInfo,
+  readRequestObjectField,
   resolveFallbackParams,
 } from './request-input';
 import { buildRouteCacheKey, type RouteCacheDeps } from './route-cache';
@@ -100,34 +100,243 @@ function applyCorsSafe(response: Response, request: Request, corsState: CorsRunt
   }
 }
 
+async function finalizeUnmatchedWithMiddleware<TTypes extends VectorTypes = DefaultVectorTypes>(
+  middlewareManager: MiddlewareManager<TTypes>,
+  stripped: Response,
+  request: Request,
+  context: VectorRequestContext<TTypes>,
+  corsState: CorsRuntimeState
+): Promise<Response> {
+  const finalized = await middlewareManager.executeFinally(stripped, context);
+  return applyCorsSafe(finalized, request, corsState);
+}
+
 /**
  * Runs the global `finally` middleware for a response with no matched route (404; VEC-15 will
  * reuse for 405), then applies CORS. Context is minimal (`createContext(request, {})`): no
  * params/query/cookies parsing, no `authUser`, no route `metadata`.
  */
-export async function finalizeUnmatched<TTypes extends VectorTypes = DefaultVectorTypes>(
+export function finalizeUnmatched<TTypes extends VectorTypes = DefaultVectorTypes>(
   middlewareManager: MiddlewareManager<TTypes>,
   response: Response,
   request: Request,
   corsState: CorsRuntimeState
-): Promise<Response> {
+): Response | Promise<Response> {
+  const stripped = stripBodyForHead(response, request.method);
+  if (!middlewareManager.hasFinally()) {
+    return applyCorsSafe(stripped, request, corsState);
+  }
   const context = createContext(request as unknown as VectorRequest<TTypes>, {});
-  const finalized = await middlewareManager.executeFinally(stripBodyForHead(response, request.method), context);
-  return applyCorsSafe(finalized, request, corsState);
+  return finalizeUnmatchedWithMiddleware(middlewareManager, stripped, request, context, corsState);
+}
+
+async function finalizeWithMiddleware<TTypes extends VectorTypes = DefaultVectorTypes>(
+  deps: RequestHandlerDeps<TTypes>,
+  stripped: Response,
+  request: Request,
+  context: VectorRequestContext<TTypes>
+): Promise<Response> {
+  const finalized = await deps.middlewareManager.executeFinally(stripped, context);
+  return applyCorsSafe(finalized, request, deps.getCorsState());
 }
 
 /**
- * Runs `finally` middleware then applies CORS for a matched route's response.
- * VEC-16: hoisted out of `wrapHandler` so no per-request closure is allocated.
+ * Runs `finally` middleware (when registered) then applies CORS for a matched route's response.
+ * VEC-16/VEC-65: hoisted out of `wrapHandler` and stays synchronous when no `finally` middleware
+ * is registered so the fast path avoids an extra Promise hop.
  */
-async function finalizeResponse<TTypes extends VectorTypes = DefaultVectorTypes>(
+function finalizeResponse<TTypes extends VectorTypes = DefaultVectorTypes>(
   deps: RequestHandlerDeps<TTypes>,
   response: Response,
   context: VectorRequestContext<TTypes>
-): Promise<Response> {
+): Response | Promise<Response> {
   const request = context.request as unknown as Request;
-  const finalized = await deps.middlewareManager.executeFinally(stripBodyForHead(response, request.method), context);
-  return applyCorsSafe(finalized, request, deps.getCorsState());
+  const stripped = stripBodyForHead(response, request.method);
+  if (!deps.middlewareManager.hasFinally()) {
+    return applyCorsSafe(stripped, request, deps.getCorsState());
+  }
+  return finalizeWithMiddleware(deps, stripped, request, context);
+}
+
+function finalizeError<TTypes extends VectorTypes = DefaultVectorTypes>(
+  deps: RequestHandlerDeps<TTypes>,
+  error: unknown,
+  options: RouteOptions<TTypes>,
+  context: VectorRequestContext<TTypes>
+): Response | Promise<Response> {
+  if (error instanceof Response) {
+    return finalizeResponse(deps, error, context);
+  }
+
+  logger.error('Route handler error:', error);
+  return finalizeResponse(
+    deps,
+    errorToResponse(error, {
+      development: deps.getDevelopmentMode(),
+      responseContentType: options.responseContentType,
+    }),
+    context
+  );
+}
+
+function isThenable(value: unknown): value is PromiseLike<unknown> {
+  if (value instanceof Promise) {
+    return true;
+  }
+  return (
+    value !== null &&
+    (typeof value === 'object' || typeof value === 'function') &&
+    typeof (value as { then?: unknown }).then === 'function'
+  );
+}
+
+function convertRouteResult<TTypes extends VectorTypes = DefaultVectorTypes>(
+  value: unknown,
+  options: RouteOptions<TTypes>,
+  isSimpleJsonResponse: boolean
+): Response {
+  if (isSimpleJsonResponse) {
+    return value instanceof Response ? value : createResponse(200, value);
+  }
+  return resultToResponse(value, options);
+}
+
+function resolveParamRouteParams(
+  request: Request,
+  routeMatcher: RegExp,
+  routing?: RequestRoutingInfo
+): Record<string, string> {
+  // Bun's native router sets request.params; only requests routed in JS need the regex.
+  const nativeParams = readRequestObjectField(request, 'params');
+  if (nativeParams) {
+    for (const _ in nativeParams) {
+      return nativeParams as Record<string, string>;
+    }
+  }
+  if (routing?.groups) {
+    // VEC-16: `handle()` already ran the matcher regex — decode its groups instead of re-matching.
+    return decodeFallbackParams(routing.groups);
+  }
+  // Direct call without routing info: keep the per-route regex as the fallback.
+  let pathname = routing?.pathname ?? '';
+  if (routing?.pathname === undefined) {
+    try {
+      pathname = parseUrl(request.url).pathname;
+    } catch {
+      // Ignore malformed URLs here; router.handle() already guards route matching.
+    }
+  }
+  return resolveFallbackParams(pathname, routeMatcher) ?? {};
+}
+
+async function resolveFastAsyncResult<TTypes extends VectorTypes = DefaultVectorTypes>(
+  resultPromise: PromiseLike<unknown>,
+  context: VectorRequestContext<TTypes>,
+  options: RouteOptions<TTypes>,
+  deps: RequestHandlerDeps<TTypes>,
+  isSimpleJsonResponse: boolean
+): Promise<Response> {
+  try {
+    const result = await resultPromise;
+    return await finalizeResponse(deps, convertRouteResult(result, options, isSimpleJsonResponse), context);
+  } catch (error) {
+    return await finalizeError(deps, error, options, context);
+  }
+}
+
+/**
+ * Runs the checkpoint gateway (when active) and falls through to the route handler.
+ * VEC-65: hoisted out of `createRequestHandler` so non-cached routes allocate zero per-request closures.
+ */
+async function invokeRouteHandler<TTypes extends VectorTypes = DefaultVectorTypes>(
+  deps: RequestHandlerDeps<TTypes>,
+  handler: RouteHandler<TTypes>,
+  context: VectorRequestContext<TTypes>,
+  requestForRoute: Request
+): Promise<unknown> {
+  const checkpointGateway = deps.getCheckpointGateway();
+  if (checkpointGateway) {
+    const checkpointResponse = await checkpointGateway.handle(requestForRoute, buildCheckpointContextPayload(context));
+    if (checkpointResponse) {
+      return checkpointResponse;
+    }
+  }
+
+  return await handler(context);
+}
+
+async function executeCachedRoute<TTypes extends VectorTypes = DefaultVectorTypes>(
+  deps: RequestHandlerDeps<TTypes>,
+  options: RouteOptions<TTypes>,
+  handler: RouteHandler<TTypes>,
+  context: VectorRequestContext<TTypes>,
+  requestForRoute: Request,
+  routing: RequestRoutingInfo | undefined,
+  cacheTtl: number,
+  isSimpleJsonResponse: boolean
+): Promise<Response> {
+  const cacheKey = buildRouteCacheKey(options, context, requestForRoute, deps.routeCacheDeps, routing);
+  if (cacheKey === null) {
+    return convertRouteResult(
+      await invokeRouteHandler(deps, handler, context, requestForRoute),
+      options,
+      isSimpleJsonResponse
+    );
+  }
+
+  // The factory stores a serializable envelope (never a Response or raw value);
+  // hits rebuild a NEW Response, and non-cacheable results signal via UncacheableResult
+  // with a per-invocation token so coalesced waiters never receive another caller's response.
+  const invocationToken = Symbol('uncacheable');
+  let cachedEnvelope: CachedResponseEnvelope | undefined;
+  let uncacheableResponse: Response | undefined;
+  try {
+    const cached = await deps.cacheManager.get<CachedResponseEnvelope>(
+      cacheKey,
+      async () => {
+        const routeResponse = convertRouteResult(
+          await invokeRouteHandler(deps, handler, context, requestForRoute),
+          options,
+          isSimpleJsonResponse
+        );
+        if (!isCacheableResponse(routeResponse)) {
+          throw new UncacheableResult(routeResponse, invocationToken);
+        }
+        return await responseToEnvelope(routeResponse);
+      },
+      cacheTtl
+    );
+    if (isCachedResponseEnvelope(cached)) {
+      cachedEnvelope = cached;
+    }
+  } catch (error) {
+    if (!(error instanceof UncacheableResult)) {
+      throw error;
+    }
+    if (error.owner === invocationToken) {
+      uncacheableResponse = error.response ?? (error.envelope ? envelopeToResponse(error.envelope) : undefined);
+    }
+  }
+
+  if (uncacheableResponse) {
+    return uncacheableResponse;
+  }
+  if (cachedEnvelope) {
+    try {
+      return envelopeToResponse(cachedEnvelope);
+    } catch {
+      return convertRouteResult(
+        await invokeRouteHandler(deps, handler, context, requestForRoute),
+        options,
+        isSimpleJsonResponse
+      );
+    }
+  }
+  return convertRouteResult(
+    await invokeRouteHandler(deps, handler, context, requestForRoute),
+    options,
+    isSimpleJsonResponse
+  );
 }
 
 /**
@@ -137,62 +346,70 @@ async function finalizeResponse<TTypes extends VectorTypes = DefaultVectorTypes>
  * VEC-16: accepts the internal per-request routing info (`{ pathname, search, groups }`) as an
  * optional second argument (never a `WeakMap`) so URL parsing and the route regex run once;
  * handlers stored in Bun's native table still receive `(request)` alone.
+ * VEC-65: resolves static route flags once at registration time and specializes simple routes
+ * onto a dedicated fast path with zero per-request closures or empty-middleware awaits.
  */
 export function createRequestHandler<TTypes extends VectorTypes = DefaultVectorTypes>(
   options: RouteOptions<TTypes>,
   handler: RouteHandler<TTypes>,
   deps: RequestHandlerDeps<TTypes>
-): (request: Request, routing?: RequestRoutingInfo) => Promise<Response> {
+): (request: Request, routing?: RequestRoutingInfo) => Response | Promise<Response> {
   const routePath = options.path;
-  const routeMatcher = routePath.includes(':') ? buildRouteRegex(routePath) : null;
+  const routeMethod = options.method.toUpperCase();
+  const isExposed = options.expose !== false;
+  const needsAuth = Boolean(options.auth);
+  const hasSchemaValidation = Boolean(options.schema?.input) && options.validate !== false;
+  const canHaveBody = routeMethod !== 'GET' && routeMethod !== 'HEAD';
+  const isRawRequest = options.rawRequest === true;
+  const routeBodyLimit = hasBodyLimit(options.bodyLimit) ? options.bodyLimit : undefined;
+  const routeHasBodyLimit = routeBodyLimit !== undefined;
+  const cacheOptions = options.cache;
+  const rawCacheTtl = typeof cacheOptions === 'number' ? cacheOptions : cacheOptions?.ttl;
+  const validCacheTtl =
+    cacheOptions && typeof rawCacheTtl === 'number' && Number.isFinite(rawCacheTtl) && rawCacheTtl > 0
+      ? rawCacheTtl
+      : null;
+  const hasCache = validCacheTtl !== null;
+  const isRawResponse = options.rawResponse === true;
+  const hasParams = routePath.includes(':');
+  const routeMatcher = hasParams ? buildRouteRegex(routePath) : null;
+  const hasExplicitResponseContentType =
+    typeof options.responseContentType === 'string' && options.responseContentType.trim().length > 0;
+  const isSimpleJsonResponse = !isRawResponse && !hasExplicitResponseContentType;
+  const bodyParseOptions = {
+    bodyLimit: options.bodyLimit,
+    responseContentType: options.responseContentType,
+  };
+  const { middlewareManager } = deps;
 
-  return async (request: Request, routing?: RequestRoutingInfo) => {
+  const runFullPipeline = async (request: Request, routing?: RequestRoutingInfo): Promise<Response> => {
     const vectorRequest = request as unknown as VectorRequest<TTypes>;
-    // Bun's native router sets request.params; only requests routed in JS need the regex.
-    let fallbackParams: Record<string, string> | undefined;
-    if (routeMatcher && !hasNativeParams(request)) {
-      if (routing?.groups) {
-        // VEC-16: `handle()` already ran the matcher regex — decode its groups instead of re-matching.
-        fallbackParams = decodeFallbackParams(routing.groups);
-      } else {
-        // Direct call without routing info: keep the per-route regex as the fallback.
-        let pathname = routing?.pathname ?? '';
-        if (routing?.pathname === undefined) {
-          try {
-            pathname = parseUrl(request.url).pathname;
-          } catch {
-            // Ignore malformed URLs here; router.handle() already guards route matching.
-          }
-        }
-        fallbackParams = resolveFallbackParams(pathname, routeMatcher);
-      }
-    }
-    // Parsed once per request and shared by the context and input validation.
-    const requestInputs: RequestInputs = {
-      params: getRequestParams(request, fallbackParams),
-      query: getRequestQuery(request),
-      cookies: getRequestCookies(request),
-    };
+    const params = routeMatcher ? resolveParamRouteParams(request, routeMatcher, routing) : getRequestParams(request);
+    const query = getRequestQuery(request);
+    const cookies = getRequestCookies(request);
+    const requestInputs: RequestInputs | null = hasSchemaValidation ? { params, query, cookies } : null;
     const context = createContext(vectorRequest, {
       metadata: options.metadata,
-      params: requestInputs.params,
-      query: requestInputs.query,
-      cookies: requestInputs.cookies,
+      params,
+      query,
+      cookies,
     });
 
     try {
-      if (options.expose === false) {
+      if (!isExposed) {
         // VEC-14: short-circuit responses run `finally` too; `context.authUser` stays unset.
         return await finalizeResponse(deps, APIError.forbidden('Forbidden', options.responseContentType), context);
       }
 
-      const beforeResponse = await deps.middlewareManager.executeBefore(context);
-      if (beforeResponse instanceof Response) {
-        // VEC-14: before short-circuits run `finally` too; `context.authUser` stays unset.
-        return await finalizeResponse(deps, beforeResponse, context);
+      if (middlewareManager.hasBefore()) {
+        const beforeResponse = await middlewareManager.executeBefore(context);
+        if (beforeResponse instanceof Response) {
+          // VEC-14: before short-circuits run `finally` too; `context.authUser` stays unset.
+          return await finalizeResponse(deps, beforeResponse, context);
+        }
       }
 
-      if (options.auth) {
+      if (needsAuth) {
         try {
           await deps.authManager.authenticate(context);
         } catch (error) {
@@ -227,164 +444,146 @@ export function createRequestHandler<TTypes extends VectorTypes = DefaultVectorT
 
       const req = context.request;
       let requestForRoute = req as unknown as Request;
-      const checkpointRequested = getRequestedCheckpointVersion(deps.getCheckpointGateway(), requestForRoute) !== null;
-      // Library-wide behavior: applies to any streaming request with input schema validation enabled,
-      // regardless of whether checkpoint routing is in play.
-      const shouldDeferStreamingValidation =
-        isLikelyStreamingBodyRequest(requestForRoute) &&
-        options.schema?.input !== undefined &&
-        options.validate !== false;
 
-      if (req.method !== 'GET' && req.method !== 'HEAD' && hasBodyLimit(options.bodyLimit)) {
-        assertContentLengthWithinLimit(requestForRoute, options.bodyLimit, options.responseContentType);
-        if (options.rawRequest && requestForRoute.body !== null && !requestForRoute.bodyUsed) {
-          requestForRoute = createBoundedRequest(requestForRoute, options.bodyLimit, options.responseContentType);
+      if (canHaveBody || hasSchemaValidation) {
+        const requestCanHaveBody = canHaveBody && req.method !== 'GET' && req.method !== 'HEAD';
+        // Library-wide behavior: applies to any streaming request with input schema validation enabled,
+        // regardless of whether checkpoint routing is in play.
+        const shouldDeferStreamingValidation =
+          requestCanHaveBody && hasSchemaValidation && isLikelyStreamingBodyRequest(requestForRoute);
+
+        if (requestCanHaveBody && routeBodyLimit !== undefined) {
+          assertContentLengthWithinLimit(requestForRoute, routeBodyLimit, options.responseContentType);
+          if (isRawRequest && requestForRoute.body !== null && !requestForRoute.bodyUsed) {
+            requestForRoute = createBoundedRequest(requestForRoute, routeBodyLimit, options.responseContentType);
+            context.request = requestForRoute as unknown as VectorRequest<TTypes>;
+          }
+        }
+
+        // Body parsing and input validation run before the cache lookup so validation failures are
+        // never cached and `ctx.content` is available while building function-based cache keys.
+        if (requestCanHaveBody && !isRawRequest && !shouldDeferStreamingValidation) {
+          const checkpointRequested =
+            getRequestedCheckpointVersion(deps.getCheckpointGateway(), requestForRoute) !== null;
+          await parseRequestBodyForContext(context, requestForRoute, checkpointRequested, bodyParseOptions);
+        }
+
+        if (hasSchemaValidation && requestInputs !== null) {
+          if (shouldDeferStreamingValidation) {
+            const validationWithoutBody = await validateInputSchema(
+              context,
+              options,
+              requestInputs,
+              deps.isDevelopmentMode(),
+              {
+                includeBody: false,
+                allowBodyDeferral: true,
+              }
+            );
+            if (validationWithoutBody.response) {
+              return await finalizeResponse(deps, validationWithoutBody.response, context);
+            }
+
+            if (validationWithoutBody.requiresBody) {
+              if (requestCanHaveBody && !isRawRequest) {
+                const checkpointRequested =
+                  getRequestedCheckpointVersion(deps.getCheckpointGateway(), requestForRoute) !== null;
+                await parseRequestBodyForContext(context, requestForRoute, checkpointRequested, bodyParseOptions);
+              }
+
+              const fullValidation = await validateInputSchema(
+                context,
+                options,
+                requestInputs,
+                deps.isDevelopmentMode()
+              );
+              if (fullValidation.response) {
+                return await finalizeResponse(deps, fullValidation.response, context);
+              }
+            }
+          } else {
+            const inputValidation = await validateInputSchema(
+              context,
+              options,
+              requestInputs,
+              deps.isDevelopmentMode()
+            );
+            if (inputValidation.response) {
+              return await finalizeResponse(deps, inputValidation.response, context);
+            }
+          }
+        }
+
+        if (
+          requestCanHaveBody &&
+          !isRawRequest &&
+          routeBodyLimit !== undefined &&
+          requestForRoute.body !== null &&
+          !requestForRoute.bodyUsed
+        ) {
+          requestForRoute = createBoundedRequest(requestForRoute, routeBodyLimit, options.responseContentType);
           context.request = requestForRoute as unknown as VectorRequest<TTypes>;
         }
       }
 
-      // Body parsing and input validation run before the cache lookup so validation failures are
-      // never cached and `ctx.content` is available while building function-based cache keys.
-      const bodyParseOptions = {
-        bodyLimit: options.bodyLimit,
-        responseContentType: options.responseContentType,
-      };
-      if (!options.rawRequest && req.method !== 'GET' && req.method !== 'HEAD' && !shouldDeferStreamingValidation) {
-        await parseRequestBodyForContext(context, requestForRoute, checkpointRequested, bodyParseOptions);
-      }
-
-      if (shouldDeferStreamingValidation) {
-        const validationWithoutBody = await validateInputSchema(
-          context,
-          options,
-          requestInputs,
-          deps.isDevelopmentMode(),
-          {
-            includeBody: false,
-            allowBodyDeferral: true,
-          }
-        );
-        if (validationWithoutBody.response) {
-          return await finalizeResponse(deps, validationWithoutBody.response, context);
-        }
-
-        if (validationWithoutBody.requiresBody) {
-          if (!options.rawRequest && req.method !== 'GET' && req.method !== 'HEAD') {
-            await parseRequestBodyForContext(context, requestForRoute, checkpointRequested, bodyParseOptions);
-          }
-
-          const fullValidation = await validateInputSchema(context, options, requestInputs, deps.isDevelopmentMode());
-          if (fullValidation.response) {
-            return await finalizeResponse(deps, fullValidation.response, context);
-          }
-        }
-      } else {
-        const inputValidation = await validateInputSchema(context, options, requestInputs, deps.isDevelopmentMode());
-        if (inputValidation.response) {
-          return await finalizeResponse(deps, inputValidation.response, context);
-        }
-      }
-
-      if (
-        !options.rawRequest &&
-        req.method !== 'GET' &&
-        req.method !== 'HEAD' &&
-        hasBodyLimit(options.bodyLimit) &&
-        requestForRoute.body !== null &&
-        !requestForRoute.bodyUsed
-      ) {
-        requestForRoute = createBoundedRequest(requestForRoute, options.bodyLimit, options.responseContentType);
-        context.request = requestForRoute as unknown as VectorRequest<TTypes>;
-      }
-
       // Only the checkpoint gateway call and the handler stay behind the cache boundary.
-      const executeRoute = async (): Promise<unknown> => {
-        const checkpointGateway = deps.getCheckpointGateway();
-        if (checkpointGateway) {
-          const checkpointResponse = await checkpointGateway.handle(
-            requestForRoute,
-            buildCheckpointContextPayload(context)
-          );
-          if (checkpointResponse) {
-            return checkpointResponse;
-          }
-        }
-
-        return await handler(context);
-      };
-
-      const toResponse = (value: unknown): Response => resultToResponse(value, options);
-
-      let response: Response;
-      const cacheOptions = options.cache;
-      const cacheTtl = typeof cacheOptions === 'number' ? cacheOptions : cacheOptions?.ttl;
-
-      if (cacheOptions && typeof cacheTtl === 'number' && Number.isFinite(cacheTtl) && cacheTtl > 0) {
-        const cacheKey = buildRouteCacheKey(options, context, requestForRoute, deps.routeCacheDeps, routing);
-        if (cacheKey === null) {
-          response = toResponse(await executeRoute());
-        } else {
-          // The factory stores a serializable envelope (never a Response or raw value);
-          // hits rebuild a NEW Response, and non-cacheable results signal via UncacheableResult
-          // with a per-invocation token so coalesced waiters never receive another caller's response.
-          const invocationToken = Symbol('uncacheable');
-          let cachedEnvelope: CachedResponseEnvelope | undefined;
-          let uncacheableResponse: Response | undefined;
-          try {
-            const cached = await deps.cacheManager.get<CachedResponseEnvelope>(
-              cacheKey,
-              async () => {
-                const routeResponse = toResponse(await executeRoute());
-                if (!isCacheableResponse(routeResponse)) {
-                  throw new UncacheableResult(routeResponse, invocationToken);
-                }
-                return await responseToEnvelope(routeResponse);
-              },
-              cacheTtl
+      const response =
+        validCacheTtl !== null
+          ? await executeCachedRoute(
+              deps,
+              options,
+              handler,
+              context,
+              requestForRoute,
+              routing,
+              validCacheTtl,
+              isSimpleJsonResponse
+            )
+          : convertRouteResult(
+              await invokeRouteHandler(deps, handler, context, requestForRoute),
+              options,
+              isSimpleJsonResponse
             );
-            if (isCachedResponseEnvelope(cached)) {
-              cachedEnvelope = cached;
-            }
-          } catch (error) {
-            if (!(error instanceof UncacheableResult)) {
-              throw error;
-            }
-            if (error.owner === invocationToken) {
-              uncacheableResponse = error.response ?? (error.envelope ? envelopeToResponse(error.envelope) : undefined);
-            }
-          }
-
-          if (uncacheableResponse) {
-            response = uncacheableResponse;
-          } else if (cachedEnvelope) {
-            try {
-              response = envelopeToResponse(cachedEnvelope);
-            } catch {
-              response = toResponse(await executeRoute());
-            }
-          } else {
-            response = toResponse(await executeRoute());
-          }
-        }
-      } else {
-        response = toResponse(await executeRoute());
-      }
 
       return await finalizeResponse(deps, response, context);
     } catch (error) {
-      if (error instanceof Response) {
-        return await finalizeResponse(deps, error, context);
-      }
+      return await finalizeError(deps, error, options, context);
+    }
+  };
 
-      logger.error('Route handler error:', error);
-      return await finalizeResponse(
-        deps,
-        errorToResponse(error, {
-          development: deps.getDevelopmentMode(),
-          responseContentType: options.responseContentType,
-        }),
-        context
-      );
+  const isFastPathEligible =
+    isExposed &&
+    !needsAuth &&
+    !hasSchemaValidation &&
+    (!canHaveBody || (isRawRequest && !routeHasBodyLimit)) &&
+    !hasCache;
+
+  if (!isFastPathEligible) {
+    return runFullPipeline;
+  }
+
+  return (request: Request, routing?: RequestRoutingInfo): Response | Promise<Response> => {
+    if (middlewareManager.hasBefore() || middlewareManager.hasFinally() || deps.getCheckpointGateway() !== null) {
+      return runFullPipeline(request, routing);
+    }
+
+    const vectorRequest = request as unknown as VectorRequest<TTypes>;
+    const params = routeMatcher ? resolveParamRouteParams(request, routeMatcher, routing) : getRequestParams(request);
+    const context = createContext(vectorRequest, {
+      metadata: options.metadata,
+      params,
+      query: getRequestQuery(request),
+      cookies: getRequestCookies(request),
+    });
+
+    try {
+      const result = handler(context);
+      if (isThenable(result)) {
+        return resolveFastAsyncResult(result, context, options, deps, isSimpleJsonResponse);
+      }
+      return finalizeResponse(deps, convertRouteResult(result, options, isSimpleJsonResponse), context);
+    } catch (error) {
+      return finalizeError(deps, error, options, context);
     }
   };
 }
