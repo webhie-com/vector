@@ -85,6 +85,8 @@ export type InferValidatedInputValue<TValidatedInput> = [TValidatedInput] extend
 export type BunRouteHandler = (req: Request) => Response | Promise<Response>;
 export type BunMethodMap = Record<string, BunRouteHandler>;
 export type BunRouteTable = Record<string, BunMethodMap | Response>;
+export type BunNativeMethodMap = Record<string, BunRouteHandler | Response>;
+export type BunNativeRouteTable = Record<string, BunNativeMethodMap | Response>;
 /**
  * @deprecated Legacy tuple route format `[method, regex, handlers, path]`. Prefer
  * `route(options, handler)` definitions, which apply middleware, auth, validation, and `finally`.

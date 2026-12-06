@@ -556,7 +556,7 @@ describe('VEC-65 Response.json fast path in createResponse', () => {
 });
 
 describe('VEC-65 static-CORS static routes and direct native OpenAPI routes', () => {
-  it('stamps static CORS headers onto static Response clones in getNativeRoutes and handles immutable headers', async () => {
+  it('stamps static CORS headers onto non-OPTIONS method maps in getNativeRoutes and handles immutable headers', async () => {
     const redirectStatic = Response.redirect('https://example.com/target', 302);
     router.addStaticRoute('/redir', redirectStatic);
     router.setCorsHeaders([
@@ -565,18 +565,86 @@ describe('VEC-65 static-CORS static routes and direct native OpenAPI routes', ()
     ]);
 
     const native = router.getNativeRoutes({ corsEnabled: true });
-    expect(native['/redir']).toBeInstanceOf(Response);
-    const stamped = native['/redir'] as Response;
+    const methodMap = native['/redir'] as Record<string, unknown>;
+    expect(methodMap).toBeDefined();
+    expect(Object.keys(methodMap).sort()).toEqual(['DELETE', 'GET', 'HEAD', 'PATCH', 'POST', 'PUT']);
+    expect(methodMap.OPTIONS).toBeUndefined();
+    expect(methodMap.GET).toBeInstanceOf(Response);
+    const stamped = methodMap.GET as Response;
+    expect(methodMap.HEAD).toBe(stamped);
+    expect(methodMap.POST).toBe(stamped);
     expect(stamped.status).toBe(302);
     expect(stamped.headers.get('location')).toBe('https://example.com/target');
     expect(stamped.headers.get('access-control-allow-origin')).toBe('https://app.example.com');
     expect(stamped.headers.get('vary')).toBe('Origin');
     expect(redirectStatic.headers.get('access-control-allow-origin')).toBeNull();
 
+    // Without CORS, the bare Response stays directly in the native table.
+    const nativeNoCors = router.getNativeRoutes({ corsEnabled: false });
+    expect(nativeNoCors['/redir']).toBe(redirectStatic);
+
     // Dynamic CORS (corsHeadersEntries === null) keeps static routes off the native table.
     router.setCorsHeaders(null);
     const nativeDynamic = router.getNativeRoutes({ corsEnabled: true });
     expect(nativeDynamic['/redir']).toBeUndefined();
+  });
+
+  it('serves static-CORS static routes natively with zero URL parses while falling through for OPTIONS preflight', async () => {
+    router.addStaticRoute('/static-ok', new Response('hello', { headers: { 'content-type': 'text/plain' } }));
+    router.addStaticRoute('/static-redir', Response.redirect('https://example.com/next', 302));
+
+    const server = new VectorServer(router, {
+      hostname: '127.0.0.1',
+      port: 0,
+      openapi: false,
+      cors: { origin: 'https://app.example.com' },
+    });
+    const started = await server.start();
+    const baseUrl = `http://127.0.0.1:${String(started.port)}`;
+
+    try {
+      // GET and HEAD on static routes hit Bun natively (0 parseUrl calls).
+      const getRes = await fetch(`${baseUrl}/static-ok`);
+      expect(getRes.status).toBe(200);
+      expect(await getRes.text()).toBe('hello');
+      expect(getRes.headers.get('access-control-allow-origin')).toBe('https://app.example.com');
+
+      const headRes = await fetch(`${baseUrl}/static-ok`, { method: 'HEAD' });
+      expect(headRes.status).toBe(200);
+      expect(await headRes.text()).toBe('');
+      expect(headRes.headers.get('access-control-allow-origin')).toBe('https://app.example.com');
+
+      const redirRes = await fetch(`${baseUrl}/static-redir`, { redirect: 'manual' });
+      expect(redirRes.status).toBe(302);
+      expect(redirRes.headers.get('location')).toBe('https://example.com/next');
+      expect(redirRes.headers.get('access-control-allow-origin')).toBe('https://app.example.com');
+
+      expect(parseCount).toBe(0);
+
+      // OPTIONS preflight (allowed & disallowed origins) falls through to appFetch -> 204 (not 200 or 302).
+      const preflightOk = await fetch(`${baseUrl}/static-redir`, {
+        method: 'OPTIONS',
+        headers: { origin: 'https://app.example.com', 'access-control-request-method': 'GET' },
+      });
+      expect(preflightOk.status).toBe(204);
+      expect(preflightOk.headers.get('access-control-allow-origin')).toBe('https://app.example.com');
+
+      const preflightDenied = await fetch(`${baseUrl}/static-ok`, {
+        method: 'OPTIONS',
+        headers: { origin: 'https://blocked.example.com', 'access-control-request-method': 'GET' },
+      });
+      expect(preflightDenied.status).toBe(204);
+      expect(preflightDenied.headers.get('access-control-allow-origin')).toBeNull();
+      expect(preflightDenied.headers.get('vary')).toBe('Origin');
+
+      // Bare OPTIONS falls through to router.handle() and serves the cloned static response + static CORS.
+      const bareOptions = await fetch(`${baseUrl}/static-ok`, { method: 'OPTIONS' });
+      expect(bareOptions.status).toBe(200);
+      expect(await bareOptions.text()).toBe('hello');
+      expect(bareOptions.headers.get('access-control-allow-origin')).toBe('https://app.example.com');
+    } finally {
+      await server.stop();
+    }
   });
 
   it('binds OpenAPI, docs, and asset paths directly in buildNativeRoutes without invoking appFetch or parseUrl', async () => {

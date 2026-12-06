@@ -1,7 +1,7 @@
 import type { Server } from 'bun';
 import type { CheckpointGateway } from '../checkpoint/gateway';
 import { type NormalizedOpenAPIConfig, OpenAPIEndpoints, type OpenAPIRouteSource } from '../openapi/serve';
-import type { BunRouteTable, DefaultVectorTypes, VectorConfig, VectorTypes } from '../types';
+import type { BunNativeRouteTable, DefaultVectorTypes, VectorConfig, VectorTypes } from '../types';
 import { cors } from '../utils/cors';
 import { resolveDevelopmentMode } from '../utils/environment';
 import { logger } from '../utils/logger';
@@ -261,7 +261,7 @@ export class VectorServer<TTypes extends VectorTypes = DefaultVectorTypes> {
     };
   }
 
-  private buildNativeRoutes(appFetch: (request: Request) => Promise<Response>): BunRouteTable {
+  private buildNativeRoutes(appFetch: (request: Request) => Promise<Response>): BunNativeRouteTable {
     const routes = this.router.getNativeRoutes({ corsEnabled: this.corsHandler !== null });
     // The built-in OpenAPI endpoints answer GET/HEAD before any user route, as they do in appFetch.
     // Binding them directly to `handleReservedPath` avoids `appFetch` URL parsing on every hit while

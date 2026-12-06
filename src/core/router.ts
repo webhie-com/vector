@@ -6,6 +6,7 @@ import { APIError } from '../http';
 import type { MiddlewareManager } from '../middleware/manager';
 import {
   AuthKind,
+  type BunNativeRouteTable,
   type BunRouteTable,
   type DefaultVectorTypes,
   type GetAuthType,
@@ -218,7 +219,7 @@ export class VectorRouter<TTypes extends VectorTypes = DefaultVectorTypes> {
     this.routesChangedListener?.();
   }
 
-  getNativeRoutes(options: { corsEnabled: boolean }): BunRouteTable {
+  getNativeRoutes(options: { corsEnabled: boolean }): BunNativeRouteTable {
     return this.routeTable.selectNativeRoutes({
       corsEnabled: options.corsEnabled,
       staticCorsEntries: options.corsEnabled ? this.corsHeadersEntries : null,
