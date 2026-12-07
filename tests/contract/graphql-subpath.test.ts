@@ -341,19 +341,28 @@ try {
       join(node16Dir, 'consumer.mts'),
       `import { GraphQLObjectType, GraphQLSchema, GraphQLString } from 'graphql';
 import {
+  buildGraphQLResolverContext,
   createGraphQLHandler,
+  DefaultGraphQLResolverContext,
   defineLoaders,
+  GRAPHQL_LOADERS_SYMBOL,
   GRAPHQL_SUPPORT_VERSION,
+  type GraphQLErrorMappingOptions,
   type GraphQLHandlerOptions,
   type GraphQLLimits,
   type GraphQLPeerModule,
   type GraphQLRequestHandler,
+  type GraphQLResolverContext,
   importGraphqlPeer,
   type Loader,
   type LoaderDefinitions,
   type LoaderDefinitionSet,
   type Loaders,
   requireGraphqlPeer,
+  resolveDevFlag,
+  resolveMaskErrors,
+  toGraphQLError,
+  VECTOR_DEVELOPMENT_SYMBOL,
 } from 'vector-framework/graphql';
 export const version: 1 = GRAPHQL_SUPPORT_VERSION;
 export const peer: GraphQLPeerModule = requireGraphqlPeer();
@@ -373,10 +382,21 @@ export const handlerOptions: GraphQLHandlerOptions<{ traceId: string }> = {
   schema,
   loaders: userLoaders,
   limits,
+  maskErrors: 'development',
+  formatError: (err, ctx) => ({ message: err.message + ctx.request.method }),
   context: () => ({ traceId: 't1' }),
 };
 export const handler: GraphQLRequestHandler = createGraphQLHandler(handlerOptions);
+export const devFlag: boolean = resolveDevFlag('development');
+export const masked: boolean = resolveMaskErrors('development');
+export const mapOpts: GraphQLErrorMappingOptions = { maskErrors: true };
+export const mapErr = (e: unknown) => toGraphQLError(e, mapOpts);
+export const loadersSym: symbol = GRAPHQL_LOADERS_SYMBOL;
+export const devSym: symbol = VECTOR_DEVELOPMENT_SYMBOL;
+export const defaultCtxCtor = DefaultGraphQLResolverContext;
+export const buildCtx = buildGraphQLResolverContext;
 export type AppLoaders = Loaders<typeof userLoaders.defs>;
+export type AppResolverContext = GraphQLResolverContext<{ traceId: string }, import('vector-framework/graphql').DefaultVectorTypes, AppLoaders>;
 export type UserLoader = Loader<string, { id: string }>;
 export type DefsConstraint = LoaderDefinitions;
 export type DefsSet = LoaderDefinitionSet<typeof userLoaders.defs>;

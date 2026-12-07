@@ -24,6 +24,16 @@ import './ensure-peer';
 
 export const GRAPHQL_SUPPORT_VERSION = 1 as const;
 
+export {
+  buildGraphQLResolverContext,
+  DefaultGraphQLResolverContext,
+  GRAPHQL_LOADERS_SYMBOL,
+  type GraphQLResolverContext,
+  type LoaderDefinitionSetLike,
+  resolveSchemaLoaderDefs,
+} from './context';
+export { resolveDevFlag, resolveMaskErrors, VECTOR_DEVELOPMENT_SYMBOL } from './env';
+export { type GraphQLErrorMappingOptions, stripStackFromExtensions, toGraphQLError } from './errors';
 export { createGraphQLHandler } from './handler';
 export {
   type AnyLoaderBatchFn,

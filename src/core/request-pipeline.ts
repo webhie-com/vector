@@ -14,7 +14,6 @@ import type { MiddlewareManager } from '../middleware/manager';
 import {
   type CheckpointGatewayLike,
   type DefaultVectorTypes,
-  type GetMetadataType,
   type RouteHandler,
   type RouteOptions,
   type VectorRequest,
@@ -25,7 +24,7 @@ import { buildRouteRegex } from '../utils/path';
 import { assertContentLengthWithinLimit, createBoundedRequest, hasBodyLimit } from '../utils/request-input';
 import { parseUrl } from '../utils/url-parse';
 import { buildCheckpointContextPayload, getRequestedCheckpointVersion } from './checkpoint-bridge';
-import { VectorRequestContext } from './context';
+import { type VectorContextCacheRuntime, VectorRequestContext, type VectorRequestContextOptions } from './context';
 import { applyCors, type CorsRuntimeState } from './cors-runtime';
 import { validateInputSchema } from './input-validation';
 import {
@@ -56,6 +55,8 @@ export interface RequestHandlerDeps<TTypes extends VectorTypes = DefaultVectorTy
   /** Raw `development` config value (`undefined` = resolve from environment) for error mapping. */
   getDevelopmentMode: () => boolean | undefined;
   routeCacheDeps: RouteCacheDeps<TTypes>;
+  /** Shared immutable runtime backing `ctx.cache(key, factory, ttl)` (zero allocation per request). */
+  contextCacheRuntime: VectorContextCacheRuntime;
 }
 
 /**
@@ -64,12 +65,7 @@ export interface RequestHandlerDeps<TTypes extends VectorTypes = DefaultVectorTy
  */
 export function createContext<TTypes extends VectorTypes = DefaultVectorTypes>(
   request: VectorRequest<TTypes>,
-  options?: {
-    metadata?: GetMetadataType<TTypes>;
-    params?: Record<string, string>;
-    query?: Record<string, string | string[]>;
-    cookies?: Record<string, string>;
-  }
+  options?: VectorRequestContextOptions<TTypes>
 ): VectorRequestContext<TTypes> {
   return new VectorRequestContext<TTypes>(request, options);
 }
@@ -393,6 +389,8 @@ export function createRequestHandler<TTypes extends VectorTypes = DefaultVectorT
       params,
       query,
       cookies,
+      cacheRuntime: deps.contextCacheRuntime,
+      development: deps.getDevelopmentMode(),
     });
 
     try {
@@ -574,6 +572,8 @@ export function createRequestHandler<TTypes extends VectorTypes = DefaultVectorT
       params,
       query: getRequestQuery(request),
       cookies: getRequestCookies(request),
+      cacheRuntime: deps.contextCacheRuntime,
+      development: deps.getDevelopmentMode(),
     });
 
     try {

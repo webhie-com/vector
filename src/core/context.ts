@@ -4,15 +4,23 @@ import {
   type GetMetadataType,
   type GetStateType,
   type InferValidatedInputValue,
+  type VectorContextCacheFn,
   type VectorRequest,
   type VectorTypes,
 } from '../types';
+import { VECTOR_DEVELOPMENT_SYMBOL } from '../utils/environment';
+
+export interface VectorContextCacheRuntime {
+  get<T>(request: Request, key: string, factory: () => Promise<T>, ttl: number): Promise<T>;
+}
 
 export interface VectorRequestContextOptions<TTypes extends VectorTypes = DefaultVectorTypes> {
   metadata?: GetMetadataType<TTypes>;
   params?: Record<string, string>;
   query?: Record<string, string | string[]>;
   cookies?: Record<string, string>;
+  cacheRuntime?: VectorContextCacheRuntime;
+  development?: boolean;
 }
 
 function cloneMetadata<T>(value: T, seen?: WeakMap<object, unknown>): T {
@@ -111,6 +119,9 @@ export class VectorRequestContext<TTypes extends VectorTypes = DefaultVectorType
   [key: string]: any;
 
   #hasContent = false;
+  readonly #cacheRuntime: VectorContextCacheRuntime | undefined;
+  #boundCache: VectorContextCacheFn | undefined;
+  readonly #development: boolean | undefined;
 
   constructor(request: VectorRequest<TTypes, TValidatedInput>, options?: VectorRequestContextOptions<TTypes>) {
     this.request = request;
@@ -123,6 +134,8 @@ export class VectorRequestContext<TTypes extends VectorTypes = DefaultVectorType
     this.authUser = undefined;
     this.content = undefined;
     this.validatedInput = undefined as InferValidatedInputValue<TValidatedInput>;
+    this.#cacheRuntime = options?.cacheRuntime;
+    this.#development = options?.development;
   }
 
   /** `true` once `setContent()` parsed a body, so a parsed `undefined` ≠ "unparsed". */
@@ -134,5 +147,28 @@ export class VectorRequestContext<TTypes extends VectorTypes = DefaultVectorType
   setContent(value: unknown): void {
     this.content = value;
     this.#hasContent = true;
+  }
+
+  /**
+   * Non-enumerable prototype getter for request-scoped cache access. Allocates zero
+   * closures when untouched and caches the bound wrapper lazily on first read.
+   */
+  get cache(): VectorContextCacheFn | undefined {
+    const runtime = this.#cacheRuntime;
+    if (!runtime) {
+      return undefined;
+    }
+    let bound = this.#boundCache;
+    if (bound === undefined) {
+      bound = <T>(key: string, factory: () => Promise<T>, ttl: number): Promise<T> =>
+        runtime.get(this.request as unknown as Request, key, factory, ttl);
+      this.#boundCache = bound;
+    }
+    return bound;
+  }
+
+  /** Non-enumerable cross-bundle symbol exposing explicit router `development` mode. */
+  get [VECTOR_DEVELOPMENT_SYMBOL](): boolean | undefined {
+    return this.#development;
   }
 }

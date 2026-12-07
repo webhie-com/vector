@@ -98,6 +98,8 @@ export type VectorRequest<TTypes extends VectorTypes = DefaultVectorTypes, TVali
   readonly __validatedInputBrand__?: TValidatedInput;
 };
 
+export type VectorContextCacheFn = <T>(key: string, factory: () => Promise<T>, ttl: number) => Promise<T>;
+
 export type VectorContext<TTypes extends VectorTypes = DefaultVectorTypes, TValidatedInput = undefined> = {
   request: VectorRequest<TTypes, TValidatedInput>;
   authUser?: GetAuthType<TTypes>;
@@ -116,6 +118,8 @@ export type VectorContext<TTypes extends VectorTypes = DefaultVectorTypes, TVali
   cookies: Record<string, string>;
   /** Raw parsed body (unvalidated `JSON.parse()` output); the schema-typed body is `validatedInput.body`. */
   content?: unknown;
+  /** Request-scoped cache helper backed by the router's `CacheManager` (omitted in checkpoint children). */
+  readonly cache?: VectorContextCacheFn;
   [key: string]: any;
 } & ([TValidatedInput] extends [never]
   ? { validatedInput: never }

@@ -1,4 +1,10 @@
 /**
+ * Cross-bundle symbol used to read an explicit runtime `development` setting
+ * from a request context without importing core singletons.
+ */
+export const VECTOR_DEVELOPMENT_SYMBOL = Symbol.for('vector-framework.development');
+
+/**
  * Resolves the effective development mode for security-sensitive defaults.
  *
  * - Explicit `development` config value always wins.
