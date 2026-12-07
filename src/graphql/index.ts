@@ -32,8 +32,49 @@ export {
   type LoaderDefinitionSetLike,
   resolveSchemaLoaderDefs,
 } from './context';
+export { type CreateSchemaOptions, createSchema } from './create-schema';
+export {
+  type DefaultGraphQLSchemaContext,
+  type DirectiveApplication,
+  type DirectiveArgDef,
+  type DirectiveDef,
+  type EntityReference,
+  type FederationFieldOptions,
+  type FederationFieldOverride,
+  type FederationKeyDef,
+  type FederationOptions,
+  type FederationVersion,
+  GRAPHQL_LIST_REF_SYMBOL,
+  GRAPHQL_MUTATION_DEF_SYMBOL,
+  GRAPHQL_NULLABLE_REF_SYMBOL,
+  GRAPHQL_OBJECT_DEF_SYMBOL,
+  GRAPHQL_QUERY_DEF_SYMBOL,
+  GRAPHQL_SCALAR_SYMBOL,
+  gqlId,
+  gqlScalar,
+  type InferInputType,
+  type InferOutputType,
+  type ListTypeRef,
+  listOf,
+  type MutationConfig,
+  type MutationDef,
+  mutation,
+  type NullableTypeRef,
+  nullable,
+  type ObjectConfig,
+  type ObjectDef,
+  type ObjectDefLike,
+  type ObjectFieldDef,
+  type OperationFieldConfig,
+  type OutputTypeRef,
+  object,
+  type QueryConfig,
+  type QueryDef,
+  query,
+} from './define';
 export { resolveDevFlag, resolveMaskErrors, VECTOR_DEVELOPMENT_SYMBOL } from './env';
 export { type GraphQLErrorMappingOptions, stripStackFromExtensions, toGraphQLError } from './errors';
+export { printSchemaWithDirectives } from './federation';
 export { createGraphQLHandler } from './handler';
 export {
   type AnyLoaderBatchFn,
@@ -76,3 +117,4 @@ export type {
   VectorContext,
   VectorTypes,
 } from './types';
+export { type WithArgsResolver, type WrappedArgsResolver, withArgs } from './with-args';
