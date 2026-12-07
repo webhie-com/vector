@@ -1,4 +1,3 @@
-import { createRequire } from 'node:module';
 import type * as GraphQL from 'graphql';
 import { ConfigurationError } from '../errors';
 
@@ -16,7 +15,6 @@ export const MISSING_GRAPHQL_PEER_MESSAGE = 'vector-framework/graphql requires t
 
 export type GraphQLPeerModule = typeof GraphQL;
 
-let peerRequire: ReturnType<typeof createRequire> | null = null;
 let cachedGraphqlPeer: GraphQLPeerModule | null = null;
 
 export function isMissingGraphqlPeerError(error: unknown): boolean {
@@ -59,25 +57,20 @@ function loadGraphqlSync(): GraphQLPeerModule {
   if (cachedGraphqlPeer) {
     return cachedGraphqlPeer;
   }
-  peerRequire ??= createRequire(import.meta.url);
-  cachedGraphqlPeer = peerRequire('graphql') as GraphQLPeerModule;
+  cachedGraphqlPeer = require('graphql') as GraphQLPeerModule;
   return cachedGraphqlPeer;
 }
 
 /**
  * Synchronously verifies and loads the optional `graphql` peer dependency.
  *
- * Uses synchronous resolution so both ESM `import` and CJS `require` of
- * `vector-framework/graphql` work without top-level `await`, while failing
- * with a `ConfigurationError` when `graphql` is not installed. The default
- * `createRequire` handle and resolved module are lazily memoized; passing a
- * custom `load` callback bypasses the cache.
- *
- * Bundling note: when compiling a standalone consumer binary with
- * `bun build --compile` without `--external graphql`, static consumer imports
- * of `graphql` are inlined while `createRequire` loads from disk; pass
- * `--external graphql` or use `importGraphqlPeer()` to preserve a single
- * `graphql` realm.
+ * Uses synchronous `require('graphql')` inside `try/catch` so both ESM `import`
+ * and CJS `require` of `vector-framework/graphql` work without top-level `await`,
+ * fail with a `ConfigurationError` when `graphql` is not installed, and link
+ * into the same single `graphql` module graph under `Bun.build` and
+ * `bun build --compile` (preserving a single `GraphQLSchema` realm).
+ * The resolved module is lazily memoized; passing a custom `load` callback
+ * bypasses the cache.
  */
 export function requireGraphqlPeer(load?: () => GraphQLPeerModule): GraphQLPeerModule {
   try {

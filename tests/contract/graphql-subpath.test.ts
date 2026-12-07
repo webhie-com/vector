@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from 'bun:test';
 import { existsSync } from 'node:fs';
-import { mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
+import { chmod, copyFile, mkdir, mkdtemp, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DIST_DIR, getConsumer, PACKAGE_ROOT, type PackedConsumer, releaseConsumer, SPAWN_TIMEOUT_MS } from './setup';
@@ -129,9 +129,12 @@ describe('vector-framework/graphql subpath contract', () => {
     expect(file.size).toBeGreaterThan(0);
     expect(file.size).toBeLessThan(MAX_GRAPHQL_BUNDLE_BYTES);
     expect(/from\s*["']graphql["']/.test(content)).toBe(false);
+    expect(content).toContain('require("graphql")');
     expect(content).toContain('import("graphql")');
-    expect(content).not.toContain('GraphQLSchema');
+    expect(content).not.toContain('import.meta.require');
+    expect(content).not.toContain('class GraphQLSchema');
     expect(content).not.toContain('buildASTSchema');
+    expect(content).not.toContain('GraphQLSchema cannot be');
   });
 
   it('ESM import of vector-framework/graphql succeeds and shares a single GraphQLSchema realm when graphql@17.1.0 is installed', () => {
@@ -336,10 +339,15 @@ try {
     await mkdir(node16Dir, { recursive: true });
     await writeFile(
       join(node16Dir, 'consumer.mts'),
-      `import {
+      `import { GraphQLObjectType, GraphQLSchema, GraphQLString } from 'graphql';
+import {
+  createGraphQLHandler,
   defineLoaders,
   GRAPHQL_SUPPORT_VERSION,
+  type GraphQLHandlerOptions,
+  type GraphQLLimits,
   type GraphQLPeerModule,
+  type GraphQLRequestHandler,
   importGraphqlPeer,
   type Loader,
   type LoaderDefinitions,
@@ -354,6 +362,20 @@ export const userLoaders = defineLoaders({
   userById: async (keys: readonly string[]) => keys.map((id) => ({ id })),
   postById: async (keys: readonly number[]) => keys.map((id) => (id > 0 ? { id } : null)),
 });
+export const schema = new GraphQLSchema({
+  query: new GraphQLObjectType({
+    name: 'Query',
+    fields: { hello: { type: GraphQLString, resolve: () => 'world' } },
+  }),
+});
+export const limits: GraphQLLimits = { bodyBytes: 1_000_000, tokens: 5000, executionMs: 5000 };
+export const handlerOptions: GraphQLHandlerOptions<{ traceId: string }> = {
+  schema,
+  loaders: userLoaders,
+  limits,
+  context: () => ({ traceId: 't1' }),
+};
+export const handler: GraphQLRequestHandler = createGraphQLHandler(handlerOptions);
 export type AppLoaders = Loaders<typeof userLoaders.defs>;
 export type UserLoader = Loader<string, { id: string }>;
 export type DefsConstraint = LoaderDefinitions;
@@ -362,14 +384,22 @@ export type DefsSet = LoaderDefinitionSet<typeof userLoaders.defs>;
     );
     await writeFile(
       join(node16Dir, 'consumer.cts'),
-      `import { defineLoaders, GRAPHQL_SUPPORT_VERSION, requireGraphqlPeer } from 'vector-framework/graphql';
+      `import { GraphQLObjectType, GraphQLSchema, GraphQLString } from 'graphql';
+import { createGraphQLHandler, defineLoaders, GRAPHQL_SUPPORT_VERSION, requireGraphqlPeer } from 'vector-framework/graphql';
 const version: 1 = GRAPHQL_SUPPORT_VERSION;
 const peer = requireGraphqlPeer();
 const defs = defineLoaders({
   byId: async (keys: readonly string[]) => keys.map((id) => ({ id })),
 });
 const loaders = defs.create();
-export { defs, loaders, peer, version };
+const schema = new GraphQLSchema({
+  query: new GraphQLObjectType({
+    name: 'Query',
+    fields: { ok: { type: GraphQLString, resolve: () => 'yes' } },
+  }),
+});
+const handler = createGraphQLHandler({ schema, loaders: defs });
+export { defs, handler, loaders, peer, schema, version };
 `
     );
     await writeFile(
@@ -405,7 +435,8 @@ export { defs, loaders, peer, version };
     await mkdir(declDir, { recursive: true });
     await writeFile(
       join(declDir, 'consumer.ts'),
-      `import { defineLoaders, GRAPHQL_SUPPORT_VERSION, importGraphqlPeer, requireGraphqlPeer } from 'vector-framework/graphql';
+      `import { GraphQLObjectType, GraphQLSchema, GraphQLString } from 'graphql';
+import { createGraphQLHandler, defineLoaders, GRAPHQL_SUPPORT_VERSION, importGraphqlPeer, requireGraphqlPeer } from 'vector-framework/graphql';
 export const version = GRAPHQL_SUPPORT_VERSION;
 export const getPeer = () => requireGraphqlPeer();
 export const loadPeer = () => importGraphqlPeer();
@@ -414,6 +445,13 @@ export const loaderDefs = defineLoaders({
   posts: async (keys: readonly number[]) => keys.map((id) => (id > 0 ? { id } : null)),
 });
 export const createLoaders = () => loaderDefs.create();
+export const schema = new GraphQLSchema({
+  query: new GraphQLObjectType({
+    name: 'Query',
+    fields: { ok: { type: GraphQLString, resolve: () => 'ok' } },
+  }),
+});
+export const graphqlHandler = createGraphQLHandler({ schema, loaders: loaderDefs });
 `
     );
     await writeFile(
@@ -446,4 +484,172 @@ export const createLoaders = () => loaderDefs.create();
     expect(declResult.exitCode, `tsc (declaration) failed:\n${declOutput}`).toBe(0);
     expect(declOutput).not.toContain('TS4023');
   });
+
+  it('preserves a single GraphQLSchema realm and executes AOT compiled plans in an isolated bun build --compile --disallow-code-generation-from-strings binary', async () => {
+    const workDir = await mkdtemp(join(tmpdir(), 'vector-graphql-compile-'));
+    const isolatedExecDir = await mkdtemp(join(tmpdir(), 'vector-graphql-bin-isolated-'));
+    try {
+      const entryFile = join(withGraphqlDir, 'compile-entry.ts');
+      const compiledOut = join(workDir, 'graphql-app');
+      await writeFile(
+        entryFile,
+        `import { GraphQLObjectType, GraphQLSchema, GraphQLString } from 'graphql';
+import { createGraphQLHandler, defineLoaders, requireGraphqlPeer } from 'vector-framework/graphql';
+
+const peer = requireGraphqlPeer();
+
+const rawSchema = new GraphQLSchema({
+  query: new GraphQLObjectType({
+    name: 'Query',
+    fields: {
+      hello: {
+        type: GraphQLString,
+        args: { name: { type: GraphQLString } },
+        resolve: (_p, args) => 'Hello, ' + (args.name ?? 'compiled') + '!',
+      },
+      loaded: {
+        type: GraphQLString,
+        resolve: (_p, _a, ctx: { loaders: { items: { load: (k: string) => Promise<string | null> } } }) =>
+          ctx.loaders.items.load('k1'),
+      },
+    },
+  }),
+});
+
+// Simulate a code-first schema built through the peer module (as createSchema does)
+const peerSchema = new peer.GraphQLSchema({
+  query: new peer.GraphQLObjectType({
+    name: 'Query',
+    fields: {
+      ping: { type: peer.GraphQLString, resolve: () => 'pong' },
+    },
+  }),
+});
+
+const loaders = defineLoaders({
+  items: async (keys: readonly string[]) => keys.map((k) => 'item:' + k),
+});
+
+const rawHandler = createGraphQLHandler({ schema: rawSchema, loaders });
+const peerHandler = createGraphQLHandler({ schema: peerSchema });
+
+const postRes = await rawHandler({
+  request: new Request('http://localhost/graphql', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', accept: 'application/graphql-response+json' },
+    body: JSON.stringify({ query: 'query ($n: String) { hello(name: $n) loaded }', variables: { n: 'AOT' } }),
+  }),
+});
+const peerRes = await peerHandler({
+  request: new Request('http://localhost/graphql?query=%7Bping%7D'),
+});
+
+console.log(
+  JSON.stringify({
+    sameCtor: GraphQLSchema === peer.GraphQLSchema,
+    rawInstanceofPeer: rawSchema instanceof peer.GraphQLSchema,
+    peerInstanceofDirect: peerSchema instanceof GraphQLSchema,
+    postStatus: postRes.status,
+    postBody: await postRes.json(),
+    peerStatus: peerRes.status,
+    peerBody: await peerRes.json(),
+  })
+);
+`
+      );
+
+      const buildRes = Bun.spawnSync(
+        ['bun', 'build', '--compile', '--disallow-code-generation-from-strings', entryFile, '--outfile', compiledOut],
+        { cwd: withGraphqlDir, timeout: 30_000 }
+      );
+      expect(
+        buildRes.exitCode,
+        `bun build --compile failed:\n${buildRes.stdout.toString()}\n${buildRes.stderr.toString()}`
+      ).toBe(0);
+
+      // Move the compiled binary completely away from any node_modules directory.
+      const isolatedBin = join(isolatedExecDir, 'graphql-app');
+      await copyFile(compiledOut, isolatedBin);
+      await chmod(isolatedBin, 0o755);
+
+      const runRes = Bun.spawnSync([isolatedBin], { cwd: isolatedExecDir, timeout: 30_000 });
+      expect(runRes.stderr.toString()).toBe('');
+      expect(runRes.exitCode).toBe(0);
+      expect(JSON.parse(runRes.stdout.toString().trim())).toEqual({
+        sameCtor: true,
+        rawInstanceofPeer: true,
+        peerInstanceofDirect: true,
+        postStatus: 200,
+        postBody: { data: { hello: 'Hello, AOT!', loaded: 'item:k1' } },
+        peerStatus: 200,
+        peerBody: { data: { ping: 'pong' } },
+      });
+    } finally {
+      await rm(workDir, { recursive: true, force: true });
+      await rm(isolatedExecDir, { recursive: true, force: true });
+    }
+  }, 30_000);
+
+  it('preserves a single GraphQLSchema realm in a Bun.build JS checkpoint-style bundle', async () => {
+    const bundleOutDir = await mkdtemp(join(tmpdir(), 'vector-graphql-js-bundle-'));
+    try {
+      const entryFile = join(withGraphqlDir, 'checkpoint-js-entry.ts');
+      await writeFile(
+        entryFile,
+        `import { GraphQLObjectType, GraphQLSchema, GraphQLString } from 'graphql';
+import { createGraphQLHandler, requireGraphqlPeer } from 'vector-framework/graphql';
+
+const peer = requireGraphqlPeer();
+const schema = new GraphQLSchema({
+  query: new GraphQLObjectType({
+    name: 'Query',
+    fields: {
+      greeting: { type: GraphQLString, resolve: () => 'hello-from-js-checkpoint' },
+    },
+  }),
+});
+
+const handler = createGraphQLHandler({ schema });
+const res = await handler({
+  request: new Request('http://localhost/graphql', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ query: '{ greeting }' }),
+  }),
+});
+
+console.log(
+  JSON.stringify({
+    sameCtor: GraphQLSchema === peer.GraphQLSchema,
+    instanceofPeer: schema instanceof peer.GraphQLSchema,
+    status: res.status,
+    body: await res.json(),
+  })
+);
+`
+      );
+
+      const buildRes = await Bun.build({
+        entrypoints: [entryFile],
+        target: 'bun',
+        format: 'esm',
+        outdir: bundleOutDir,
+        naming: 'bundle.mjs',
+      });
+      expect(buildRes.success, buildRes.logs.map((l) => l.message).join('\n')).toBe(true);
+
+      const bundleFile = join(bundleOutDir, 'bundle.mjs');
+      const runRes = Bun.spawnSync(['bun', bundleFile], { cwd: bundleOutDir, timeout: 30_000 });
+      expect(runRes.stderr.toString()).toBe('');
+      expect(runRes.exitCode).toBe(0);
+      expect(JSON.parse(runRes.stdout.toString().trim())).toEqual({
+        sameCtor: true,
+        instanceofPeer: true,
+        status: 200,
+        body: { data: { greeting: 'hello-from-js-checkpoint' } },
+      });
+    } finally {
+      await rm(bundleOutDir, { recursive: true, force: true });
+    }
+  }, 30_000);
 });
