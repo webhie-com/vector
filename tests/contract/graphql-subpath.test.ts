@@ -339,12 +339,16 @@ try {
     await mkdir(node16Dir, { recursive: true });
     await writeFile(
       join(node16Dir, 'consumer.mts'),
-      `import { GraphQLObjectType, GraphQLSchema, GraphQLString } from 'graphql';
+      `import { GraphQLObjectType, GraphQLSchema, GraphQLString, parse } from 'graphql';
 import {
+  type AliasLimitRuleOptions,
+  aliasLimitRule,
+  analyzeDocumentLimits,
   buildGraphQLResolverContext,
   createGraphQLHandler,
   DefaultGraphQLResolverContext,
   defineLoaders,
+  depthLimitRule,
   GRAPHQL_LOADERS_SYMBOL,
   GRAPHQL_SUPPORT_VERSION,
   type GraphQLErrorMappingOptions,
@@ -358,9 +362,14 @@ import {
   type LoaderDefinitions,
   type LoaderDefinitionSet,
   type Loaders,
+  noIntrospectionRule,
   requireGraphqlPeer,
+  type ResolvedGraphQLLimits,
+  type ResolvedValidationLimits,
   resolveDevFlag,
+  resolveGraphQLLimits,
   resolveMaskErrors,
+  selectionLimitRule,
   toGraphQLError,
   VECTOR_DEVELOPMENT_SYMBOL,
 } from 'vector-framework/graphql';
@@ -378,10 +387,16 @@ export const schema = new GraphQLSchema({
   }),
 });
 export const limits: GraphQLLimits = { bodyBytes: 1_000_000, tokens: 5000, executionMs: 5000 };
+export const resolvedLimits: ResolvedGraphQLLimits = resolveGraphQLLimits(limits);
+export const validationLimits: ResolvedValidationLimits = resolvedLimits;
+export const aliasOpts: AliasLimitRuleOptions = { maxDirectivesPerField: 50 };
+export const analyzedErrors = analyzeDocumentLimits(parse('{ hello }'), validationLimits);
+export const rulesList = [depthLimitRule(12), aliasLimitRule(30, aliasOpts), selectionLimitRule(1000), noIntrospectionRule];
 export const handlerOptions: GraphQLHandlerOptions<{ traceId: string }> = {
   schema,
   loaders: userLoaders,
   limits,
+  introspection: 'development',
   maskErrors: 'development',
   formatError: (err, ctx) => ({ message: err.message + ctx.request.method }),
   context: () => ({ traceId: 't1' }),

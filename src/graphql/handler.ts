@@ -8,6 +8,7 @@ import type {
 } from 'graphql';
 import type { DefaultVectorTypes, VectorContext, VectorTypes } from '../types';
 import { buildGraphQLResolverContext, resolveSchemaLoaderDefs } from './context';
+import { resolveDevFlag } from './env';
 import { stripStackFromExtensions, toGraphQLError } from './errors';
 import {
   type CompiledOperationPlan,
@@ -18,7 +19,8 @@ import {
   racePromiseWithAbortSignal,
 } from './executor';
 import { LruCache } from './lru';
-import { requireGraphqlPeer } from './require-peer';
+import { type GraphQLPeerModule, requireGraphqlPeer } from './require-peer';
+import { analyzeDocumentLimits, createNoIntrospectionRule, resolveGraphQLLimits } from './rules';
 import type { GraphQLHandlerContext, GraphQLHandlerOptions, GraphQLRequestHandler } from './types';
 
 const MEDIA_TYPE_GRAPHQL_RESPONSE = 'application/graphql-response+json';
@@ -29,10 +31,12 @@ const CONTENT_TYPE_JSON = 'application/json; charset=utf-8';
 const DEFAULT_DOCUMENT_CACHE_SIZE = 1000;
 const DEFAULT_ERROR_CACHE_SIZE = 128;
 const DEFAULT_MAX_CACHE_QUERY_BYTES = 32_768;
-const DEFAULT_MAX_BODY_BYTES = 1_000_000;
-const DEFAULT_MAX_TOKENS = 5000;
+const DEFAULT_MAX_VALIDATION_ERRORS = 100;
 
 const Q_VALUE_REGEX = /^(?:0(?:\.\d{0,3})?|1(?:\.0{0,3})?)$/;
+const TOKEN_LIMIT_ERROR_REGEX = /^Syntax Error: Document contains more than \d+ tokens\./;
+const SUGGESTION_TEXT_REGEX = / Did you mean [^?]+\?/g;
+const EMPTY_GRAPHQL_ERRORS: readonly GraphQLError[] = Object.freeze([]);
 const UTF8_DECODER = new TextDecoder('utf-8', { fatal: true });
 
 type NegotiatedMediaType = typeof MEDIA_TYPE_GRAPHQL_RESPONSE | typeof MEDIA_TYPE_JSON;
@@ -44,6 +48,13 @@ interface CachedValidDocument {
   readonly operationsByName: Map<string, OperationDefinitionNode>;
   readonly compiledPlans: Map<string, CompiledOperationPlan | null>;
   defaultCompiledPlan: CompiledOperationPlan | null | undefined;
+}
+
+interface ValidationPipeline {
+  readonly rules: readonly ValidationRule[];
+  readonly validCache: LruCache<string, CachedValidDocument>;
+  readonly errorCache: LruCache<string, readonly GraphQLError[]>;
+  readonly introspectionEnabled: boolean;
 }
 
 interface ParsedGraphQLParams {
@@ -550,6 +561,70 @@ function buildCachedDocument(document: DocumentNode): CachedValidDocument {
   };
 }
 
+function stripSuggestionText(message: string): string {
+  return message.includes(' Did you mean ') ? message.replace(SUGGESTION_TEXT_REGEX, '') : message;
+}
+
+function stripSuggestionsFromErrors(
+  errors: readonly GraphQLError[],
+  GraphQLErrorCtor: GraphQLPeerModule['GraphQLError']
+): readonly GraphQLError[] {
+  let modified = false;
+  for (let i = 0; i < errors.length; i += 1) {
+    const err = errors[i];
+    if (err && err.message.includes(' Did you mean ')) {
+      modified = true;
+      break;
+    }
+  }
+  if (!modified) {
+    return errors;
+  }
+  const cleaned: GraphQLError[] = [];
+  for (let i = 0; i < errors.length; i += 1) {
+    const err = errors[i];
+    if (!err) {
+      continue;
+    }
+    if (err.message.includes(' Did you mean ')) {
+      cleaned.push(
+        new GraphQLErrorCtor(err.message.replace(SUGGESTION_TEXT_REGEX, ''), {
+          nodes: err.nodes,
+          source: err.source,
+          positions: err.positions,
+          path: err.path,
+          extensions: stripStackFromExtensions(err.extensions),
+        })
+      );
+    } else {
+      cleaned.push(err);
+    }
+  }
+  return cleaned;
+}
+
+function normalizeParseError(
+  parseError: unknown,
+  GraphQLErrorCtor: GraphQLPeerModule['GraphQLError'],
+  tokenLimitEnabled: boolean
+): GraphQLError {
+  const baseError =
+    parseError instanceof GraphQLErrorCtor
+      ? parseError
+      : new GraphQLErrorCtor(parseError instanceof Error ? parseError.message : String(parseError));
+  if (!tokenLimitEnabled || !TOKEN_LIMIT_ERROR_REGEX.test(baseError.message)) {
+    return baseError;
+  }
+  const extensions = stripStackFromExtensions(baseError.extensions);
+  extensions.code = 'TOKEN_LIMIT_EXCEEDED';
+  return new GraphQLErrorCtor(baseError.message, {
+    nodes: baseError.nodes,
+    source: baseError.source,
+    positions: baseError.positions,
+    extensions,
+  });
+}
+
 function createAbortContext(
   requestSignal: AbortSignal | undefined,
   executionMs: number | undefined
@@ -577,6 +652,7 @@ function createAbortContext(
     requestSignal.addEventListener('abort', onRequestAbort, { once: true });
   }
 
+  let cleaned = false;
   const timer = setTimeout(() => {
     controller.abort(new Error('GraphQL execution timed out'));
   }, executionMs);
@@ -584,6 +660,10 @@ function createAbortContext(
   return {
     signal: controller.signal,
     cleanup: () => {
+      if (cleaned) {
+        return;
+      }
+      cleaned = true;
       clearTimeout(timer);
       if (requestSignal) {
         requestSignal.removeEventListener('abort', onRequestAbort);
@@ -607,21 +687,53 @@ export function createGraphQLHandler<TExtra = Record<string, never>, TTypes exte
 
   const allowGet = options.allowGet !== false;
   const compiledExecution = options.compiledExecution !== false;
-  const maxBodyBytes = options.limits?.bodyBytes ?? DEFAULT_MAX_BODY_BYTES;
-  const maxTokens = options.limits?.tokens === false ? undefined : (options.limits?.tokens ?? DEFAULT_MAX_TOKENS);
-  const executionMs =
-    typeof options.limits?.executionMs === 'number' && options.limits.executionMs > 0
-      ? options.limits.executionMs
-      : undefined;
+  const resolvedLimits = resolveGraphQLLimits(options.limits);
+  const maxBodyBytes = resolvedLimits.bodyBytes;
+  const maxTokens = resolvedLimits.tokens === false ? undefined : resolvedLimits.tokens;
+  const executionMs = resolvedLimits.executionMs;
+  const hasDocumentLimits =
+    resolvedLimits.depth !== false ||
+    resolvedLimits.aliases !== false ||
+    resolvedLimits.directives !== false ||
+    resolvedLimits.selections !== false;
   const maxCacheQueryBytes = options.documentCacheMaxQueryBytes ?? DEFAULT_MAX_CACHE_QUERY_BYTES;
 
-  const validCache = new LruCache<string, CachedValidDocument>(options.documentCache ?? DEFAULT_DOCUMENT_CACHE_SIZE);
-  const errorCache = new LruCache<string, readonly GraphQLError[]>(options.errorCache ?? DEFAULT_ERROR_CACHE_SIZE);
+  const validCacheSize = options.documentCache ?? DEFAULT_DOCUMENT_CACHE_SIZE;
+  const errorCacheSize = options.errorCache ?? DEFAULT_ERROR_CACHE_SIZE;
+  const extraRules = options.validationRules;
+  const noIntrospection = createNoIntrospectionRule(gql);
 
-  const validationRules: readonly ValidationRule[] =
-    options.validationRules && options.validationRules.length > 0
-      ? [...specifiedRules, ...options.validationRules]
-      : specifiedRules;
+  const buildPipeline = (introspectionEnabled: boolean): ValidationPipeline => {
+    let rules: readonly ValidationRule[];
+    if (introspectionEnabled) {
+      rules = extraRules && extraRules.length > 0 ? [...specifiedRules, ...extraRules] : specifiedRules;
+    } else {
+      rules =
+        extraRules && extraRules.length > 0
+          ? [noIntrospection, ...specifiedRules, ...extraRules]
+          : [noIntrospection, ...specifiedRules];
+    }
+    return {
+      rules,
+      validCache: new LruCache<string, CachedValidDocument>(validCacheSize),
+      errorCache: new LruCache<string, readonly GraphQLError[]>(errorCacheSize),
+      introspectionEnabled,
+    };
+  };
+
+  const introspectionOption = options.introspection ?? 'development';
+  let selectPipeline: (ctx: GraphQLHandlerContext<TTypes>) => ValidationPipeline;
+  if (introspectionOption === true) {
+    const enabledPipeline = buildPipeline(true);
+    selectPipeline = () => enabledPipeline;
+  } else if (introspectionOption === false) {
+    const disabledPipeline = buildPipeline(false);
+    selectPipeline = () => disabledPipeline;
+  } else {
+    const devPipeline = buildPipeline(true);
+    const prodPipeline = buildPipeline(false);
+    selectPipeline = (ctx) => (resolveDevFlag('development', ctx) ? devPipeline : prodPipeline);
+  }
 
   const contextOptions = { context: options.context };
   const resolvedLoaderDefs = resolveSchemaLoaderDefs(schema, options.loaders);
@@ -630,8 +742,8 @@ export function createGraphQLHandler<TExtra = Record<string, never>, TTypes exte
   const maskErrorsOption = options.maskErrors ?? 'development';
   const formatError = options.formatError;
 
-  const sanitizeProtocolError = (error: GraphQLError): GraphQLError =>
-    new GraphQLError(error.message, {
+  const sanitizeProtocolError = (error: GraphQLError, hideSuggestions: boolean): GraphQLError =>
+    new GraphQLError(hideSuggestions ? stripSuggestionText(error.message) : error.message, {
       nodes: error.nodes,
       source: error.source,
       positions: error.positions,
@@ -641,7 +753,8 @@ export function createGraphQLHandler<TExtra = Record<string, never>, TTypes exte
 
   const formatProtocolErrors = (
     errors: readonly GraphQLError[],
-    ctx: GraphQLHandlerContext<TTypes>
+    ctx: GraphQLHandlerContext<TTypes>,
+    hideSuggestions = false
   ): readonly (GraphQLError | GraphQLFormattedError)[] => {
     const formatted: Array<GraphQLError | GraphQLFormattedError> = [];
     for (let i = 0; i < errors.length; i += 1) {
@@ -649,7 +762,7 @@ export function createGraphQLHandler<TExtra = Record<string, never>, TTypes exte
       if (!err) {
         continue;
       }
-      const sanitized = sanitizeProtocolError(err);
+      const sanitized = sanitizeProtocolError(err, hideSuggestions);
       formatted.push(formatError ? formatError(sanitized, ctx as VectorContext<TTypes>) : sanitized);
     }
     return formatted;
@@ -769,7 +882,8 @@ export function createGraphQLHandler<TExtra = Record<string, never>, TTypes exte
     ctx: GraphQLHandlerContext<TTypes>,
     mediaType: NegotiatedMediaType,
     isHead: boolean,
-    includeVary: boolean
+    includeVary: boolean,
+    hideSuggestions: boolean
   ): Response | Promise<Response> => {
     const contentType = contentTypeForMediaType(mediaType);
     const hasData = 'data' in result && result.data !== undefined;
@@ -786,11 +900,12 @@ export function createGraphQLHandler<TExtra = Record<string, never>, TTypes exte
     }
 
     // Pre-execution errors (no `data` key — e.g. variable coercion failures) are protocol
-    // errors: sanitize extensions and run `formatError`, without resolver error masking.
+    // errors: sanitize extensions, strip suggestions when introspection is off, and run
+    // `formatError` without resolver error masking.
     if (!hasData) {
       try {
         const finalized: Record<string, unknown> = {
-          errors: formatProtocolErrors(result.errors as readonly GraphQLError[], ctx),
+          errors: formatProtocolErrors(result.errors as readonly GraphQLError[], ctx, hideSuggestions),
         };
         if (result.extensions !== undefined) {
           finalized.extensions = result.extensions;
@@ -836,7 +951,8 @@ export function createGraphQLHandler<TExtra = Record<string, never>, TTypes exte
     contextValue: unknown,
     mediaType: NegotiatedMediaType,
     isHead: boolean,
-    includeVary: boolean
+    includeVary: boolean,
+    hideSuggestions: boolean
   ): Response | Promise<Response> => {
     const abortCtx = createAbortContext(ctx.request.signal, executionMs);
 
@@ -853,6 +969,7 @@ export function createGraphQLHandler<TExtra = Record<string, never>, TTypes exte
             contextValue,
             variableValues: params.variables ?? undefined,
             abortSignal: abortCtx.signal,
+            hideSuggestions,
           });
         }
       }
@@ -864,6 +981,7 @@ export function createGraphQLHandler<TExtra = Record<string, never>, TTypes exte
         contextValue,
         variableValues: params.variables ?? undefined,
         operationName: params.operationName ?? undefined,
+        ...(hideSuggestions ? { hideSuggestions: true } : {}),
         ...(abortCtx.signal ? { abortSignal: abortCtx.signal } : {}),
       });
       if (abortCtx.signal && isPromiseLike<ExecutionResult>(fallbackResult)) {
@@ -878,7 +996,7 @@ export function createGraphQLHandler<TExtra = Record<string, never>, TTypes exte
         return Promise.resolve(execResultOrPromise)
           .then((result) => {
             abortCtx.cleanup();
-            return respondWithResult(result, ctx, mediaType, isHead, includeVary);
+            return respondWithResult(result, ctx, mediaType, isHead, includeVary, hideSuggestions);
           })
           .catch((error: unknown) => {
             abortCtx.cleanup();
@@ -886,7 +1004,7 @@ export function createGraphQLHandler<TExtra = Record<string, never>, TTypes exte
           });
       }
       abortCtx.cleanup();
-      return respondWithResult(execResultOrPromise, ctx, mediaType, isHead, includeVary);
+      return respondWithResult(execResultOrPromise, ctx, mediaType, isHead, includeVary, hideSuggestions);
     } catch (error) {
       abortCtx.cleanup();
       return respondWithExecutionError(error, ctx, mediaType, isHead, includeVary);
@@ -900,15 +1018,17 @@ export function createGraphQLHandler<TExtra = Record<string, never>, TTypes exte
     isGetOrHead: boolean,
     isHead: boolean
   ): Response | Promise<Response> => {
+    const pipeline = selectPipeline(ctx);
+    const hideSuggestions = !pipeline.introspectionEnabled;
     const query = params.query;
     const cacheable =
       maxCacheQueryBytes > 0 &&
       (query.length * 3 <= maxCacheQueryBytes || Buffer.byteLength(query, 'utf8') <= maxCacheQueryBytes);
 
-    let cachedDoc = cacheable ? validCache.get(query) : undefined;
+    let cachedDoc = cacheable ? pipeline.validCache.get(query) : undefined;
 
     if (cachedDoc === undefined) {
-      const cachedErrors = cacheable ? errorCache.get(query) : undefined;
+      const cachedErrors = cacheable ? pipeline.errorCache.get(query) : undefined;
       if (cachedErrors !== undefined) {
         return respondWithGraphQLErrors(cachedErrors, ctx, mediaType, isHead, isGetOrHead);
       }
@@ -917,18 +1037,34 @@ export function createGraphQLHandler<TExtra = Record<string, never>, TTypes exte
       try {
         document = maxTokens !== undefined ? parse(query, { maxTokens }) : parse(query);
       } catch (parseError) {
-        const gqlError =
-          parseError instanceof GraphQLError
-            ? parseError
-            : new GraphQLError(parseError instanceof Error ? parseError.message : String(parseError));
+        const gqlError = normalizeParseError(parseError, GraphQLError, maxTokens !== undefined);
         const errors = [gqlError];
         if (cacheable) {
-          errorCache.set(query, errors);
+          pipeline.errorCache.set(query, errors);
         }
         return respondWithGraphQLErrors(errors, ctx, mediaType, isHead, isGetOrHead);
       }
 
-      let validationErrors: readonly GraphQLError[] = validate(schema, document, validationRules);
+      // Run O(V + E) saturating pre-validation limits synchronously BEFORE gql.validate()
+      // so fragment bombs, cyclic spreads, and overlapping-field DoS payloads reject in <1ms.
+      let validationErrors: readonly GraphQLError[] = hasDocumentLimits
+        ? analyzeDocumentLimits(document, resolvedLimits, gql)
+        : EMPTY_GRAPHQL_ERRORS;
+
+      if (validationErrors.length === 0) {
+        const rawValidationErrors = validate(
+          schema,
+          document,
+          pipeline.rules,
+          hideSuggestions
+            ? { maxErrors: DEFAULT_MAX_VALIDATION_ERRORS, hideSuggestions: true }
+            : { maxErrors: DEFAULT_MAX_VALIDATION_ERRORS }
+        );
+        validationErrors = hideSuggestions
+          ? stripSuggestionsFromErrors(rawValidationErrors, GraphQLError)
+          : rawValidationErrors;
+      }
+
       if (validationErrors.length === 0 && preValidate) {
         const hookErrors = preValidate(document, schema);
         if (hookErrors && hookErrors.length > 0) {
@@ -938,14 +1074,14 @@ export function createGraphQLHandler<TExtra = Record<string, never>, TTypes exte
 
       if (validationErrors.length > 0) {
         if (cacheable) {
-          errorCache.set(query, validationErrors);
+          pipeline.errorCache.set(query, validationErrors);
         }
         return respondWithGraphQLErrors(validationErrors, ctx, mediaType, isHead, isGetOrHead);
       }
 
       cachedDoc = buildCachedDocument(document);
       if (cacheable) {
-        validCache.set(query, cachedDoc);
+        pipeline.validCache.set(query, cachedDoc);
       }
     }
 
@@ -1027,11 +1163,31 @@ export function createGraphQLHandler<TExtra = Record<string, never>, TTypes exte
     if (isPromiseLike(contextOrPromise)) {
       return Promise.resolve(contextOrPromise).then(
         (contextValue) =>
-          runOperation(selectedDoc, selectedOperation, params, ctx, contextValue, mediaType, isHead, isGetOrHead),
+          runOperation(
+            selectedDoc,
+            selectedOperation,
+            params,
+            ctx,
+            contextValue,
+            mediaType,
+            isHead,
+            isGetOrHead,
+            hideSuggestions
+          ),
         (error: unknown) => respondWithContextError(error, ctx, mediaType, isHead, isGetOrHead)
       );
     }
-    return runOperation(selectedDoc, selectedOperation, params, ctx, contextOrPromise, mediaType, isHead, isGetOrHead);
+    return runOperation(
+      selectedDoc,
+      selectedOperation,
+      params,
+      ctx,
+      contextOrPromise,
+      mediaType,
+      isHead,
+      isGetOrHead,
+      hideSuggestions
+    );
   };
 
   return function handleGraphQLRequest(ctx: GraphQLHandlerContext<TTypes>): Response | Promise<Response> {

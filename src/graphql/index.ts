@@ -53,6 +53,17 @@ export {
   MISSING_GRAPHQL_PEER_MESSAGE,
   requireGraphqlPeer,
 } from './require-peer';
+export {
+  type AliasLimitRuleOptions,
+  aliasLimitRule,
+  analyzeDocumentLimits,
+  depthLimitRule,
+  noIntrospectionRule,
+  type ResolvedGraphQLLimits,
+  type ResolvedValidationLimits,
+  resolveGraphQLLimits,
+  selectionLimitRule,
+} from './rules';
 export type {
   DefaultVectorTypes,
   GraphQLFormatErrorFn,

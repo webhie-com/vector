@@ -146,7 +146,9 @@ type GraphQLPeerWithCompat = GraphQLPeerModule & {
   getArgumentValues: (
     def: GraphQLField<unknown, unknown>,
     node: FieldNode,
-    variableValues?: unknown
+    variableValues?: unknown,
+    fragmentVariableValues?: unknown,
+    hideSuggestions?: boolean
   ) => Record<string, unknown>;
   AbortedGraphQLExecutionError?: new (reason: unknown, result?: unknown) => Error;
 };
@@ -186,6 +188,7 @@ export interface ExecuteCompiledPlanArgs {
   readonly contextValue?: unknown;
   readonly variableValues?: Readonly<Record<string, unknown>> | null;
   readonly abortSignal?: AbortSignal;
+  readonly hideSuggestions?: boolean;
 }
 
 function isPromiseLike(value: unknown): value is PromiseLike<unknown> {
@@ -336,9 +339,14 @@ function coerceVariablesCompat(
   gql: GraphQLPeerModule,
   schema: GraphQLSchema,
   variableDefinitions: readonly VariableDefinitionNode[],
-  rawVariables: Readonly<Record<string, unknown>>
+  rawVariables: Readonly<Record<string, unknown>>,
+  hideSuggestions?: boolean
 ): { readonly errors: readonly GraphQLError[] } | { readonly argVarInput: unknown } {
-  const varResult = gql.getVariableValues(schema, variableDefinitions, rawVariables) as CompatVariableValuesResult;
+  const varResult = (
+    hideSuggestions
+      ? gql.getVariableValues(schema, variableDefinitions, rawVariables, { hideSuggestions: true })
+      : gql.getVariableValues(schema, variableDefinitions, rawVariables)
+  ) as CompatVariableValuesResult;
   if ('errors' in varResult && varResult.errors) {
     return { errors: varResult.errors };
   }
@@ -789,6 +797,7 @@ class PlanRunner {
   private readonly contextValue: unknown;
   private readonly argVarInput: unknown;
   private readonly abortSignal: AbortSignal | undefined;
+  private readonly hideSuggestions: boolean;
   private readonly errors: GraphQLError[];
   private readonly rootScope: ExecutionScope;
   private finished: boolean;
@@ -800,7 +809,8 @@ class PlanRunner {
     rootValue: unknown,
     contextValue: unknown,
     argVarInput: unknown,
-    abortSignal: AbortSignal | undefined
+    abortSignal: AbortSignal | undefined,
+    hideSuggestions = false
   ) {
     this.plan = plan;
     this.gql = plan.gql as GraphQLPeerWithCompat;
@@ -808,6 +818,7 @@ class PlanRunner {
     this.contextValue = contextValue;
     this.argVarInput = argVarInput;
     this.abortSignal = abortSignal;
+    this.hideSuggestions = hideSuggestions;
     this.errors = [];
     this.rootScope = new ExecutionScope(null);
     this.finished = false;
@@ -958,7 +969,9 @@ class PlanRunner {
     if (!fieldDef) {
       return Object.create(null) as Record<string, unknown>;
     }
-    return this.gql.getArgumentValues(fieldDef, field.firstNode, this.argVarInput);
+    return this.hideSuggestions
+      ? this.gql.getArgumentValues(fieldDef, field.firstNode, this.argVarInput, undefined, true)
+      : this.gql.getArgumentValues(fieldDef, field.firstNode, this.argVarInput);
   }
 
   private locateError(rawError: unknown, fieldNodes: readonly FieldNode[], path: Array<string | number>): GraphQLError {
@@ -1852,13 +1865,15 @@ export function executeCompiledPlan(
   plan: CompiledOperationPlan,
   args: ExecuteCompiledPlanArgs = {}
 ): ExecutionResult | Promise<ExecutionResult> {
+  const hideSuggestions = args.hideSuggestions === true;
   let argVarInput = plan.emptyArgVarInput;
   if (plan.variableDefinitions.length > 0) {
     const coerced = coerceVariablesCompat(
       plan.gql,
       plan.schema,
       plan.variableDefinitions,
-      args.variableValues ?? EMPTY_RECORD
+      args.variableValues ?? EMPTY_RECORD,
+      hideSuggestions
     );
     if ('errors' in coerced) {
       return { errors: coerced.errors };
@@ -1866,6 +1881,13 @@ export function executeCompiledPlan(
     argVarInput = coerced.argVarInput;
   }
 
-  const runner = new PlanRunner(plan, args.rootValue, args.contextValue, argVarInput, args.abortSignal);
+  const runner = new PlanRunner(
+    plan,
+    args.rootValue,
+    args.contextValue,
+    argVarInput,
+    args.abortSignal,
+    hideSuggestions
+  );
   return runner.run();
 }
