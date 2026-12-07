@@ -205,11 +205,45 @@ function swallowRemainingPromises(items: readonly unknown[], startIndex: number)
   }
 }
 
-function inspectScalarValue(value: unknown): string {
+function formatValueForError(value: unknown): string {
   if (typeof value === 'string') {
     return JSON.stringify(value);
   }
-  return String(value);
+  if (value === null) {
+    return 'null';
+  }
+  if (value === undefined) {
+    return 'undefined';
+  }
+  if (typeof value === 'object') {
+    if (Object.getPrototypeOf(value) === null) {
+      return '[Object: null prototype]';
+    }
+    try {
+      return String(value);
+    } catch {
+      return '[Object]';
+    }
+  }
+  try {
+    return String(value);
+  } catch {
+    return typeof value;
+  }
+}
+
+function freezeEmptyVariableValues(value: unknown): unknown {
+  if (!value || typeof value !== 'object') {
+    return value;
+  }
+  const record = value as { sources?: unknown; coerced?: unknown };
+  if (record.sources && typeof record.sources === 'object') {
+    Object.freeze(record.sources);
+  }
+  if (record.coerced && typeof record.coerced === 'object') {
+    Object.freeze(record.coerced);
+  }
+  return Object.freeze(value);
 }
 
 function isObjectLike(value: unknown): value is Record<string, unknown> {
@@ -265,7 +299,19 @@ export function createAbortedExecutionError(gql: GraphQLPeerModule, reason?: unk
   if (typeof peer.AbortedGraphQLExecutionError === 'function') {
     return new peer.AbortedGraphQLExecutionError(effectiveReason);
   }
-  const message = effectiveReason instanceof Error ? effectiveReason.message : String(effectiveReason);
+  let message: string;
+  if (effectiveReason instanceof Error) {
+    message = effectiveReason.message;
+  } else if (
+    typeof effectiveReason === 'object' &&
+    effectiveReason !== null &&
+    'message' in effectiveReason &&
+    typeof (effectiveReason as { message?: unknown }).message === 'string'
+  ) {
+    message = (effectiveReason as { message: string }).message;
+  } else {
+    message = formatValueForError(effectiveReason);
+  }
   const error = new Error(message, { cause: effectiveReason });
   error.name = 'AbortedGraphQLExecutionError';
   return error;
@@ -291,24 +337,16 @@ function coerceVariablesCompat(
   schema: GraphQLSchema,
   variableDefinitions: readonly VariableDefinitionNode[],
   rawVariables: Readonly<Record<string, unknown>>
-):
-  | { readonly errors: readonly GraphQLError[] }
-  | { readonly argVarInput: unknown; readonly flatCoerced: Readonly<Record<string, unknown>> } {
+): { readonly errors: readonly GraphQLError[] } | { readonly argVarInput: unknown } {
   const varResult = gql.getVariableValues(schema, variableDefinitions, rawVariables) as CompatVariableValuesResult;
   if ('errors' in varResult && varResult.errors) {
     return { errors: varResult.errors };
   }
   if ('variableValues' in varResult && varResult.variableValues !== undefined) {
-    return {
-      argVarInput: varResult.variableValues,
-      flatCoerced: varResult.variableValues.coerced,
-    };
+    return { argVarInput: varResult.variableValues };
   }
   const coerced = (varResult as { readonly coerced: Readonly<Record<string, unknown>> }).coerced;
-  return {
-    argVarInput: coerced,
-    flatCoerced: coerced,
-  };
+  return { argVarInput: coerced };
 }
 
 class PlanCompiler {
@@ -367,7 +405,7 @@ class PlanCompiler {
     if (variableDefinitions.length === 0) {
       const coercedEmpty = coerceVariablesCompat(this.gql, this.schema, [], EMPTY_RECORD);
       if ('argVarInput' in coercedEmpty) {
-        emptyArgVarInput = coercedEmpty.argVarInput;
+        emptyArgVarInput = freezeEmptyVariableValues(coercedEmpty.argVarInput);
       }
     }
 
@@ -700,6 +738,50 @@ class PlanCompiler {
   }
 }
 
+class ExecutionScope {
+  cancelled = false;
+  constructor(public readonly parent: ExecutionScope | null) {}
+}
+
+export function racePromiseWithAbortSignal<T>(
+  gql: GraphQLPeerModule,
+  promise: Promise<T>,
+  signal: AbortSignal | undefined,
+  onAbortCallback?: () => void
+): Promise<T> {
+  if (!signal) {
+    return promise;
+  }
+  return new Promise<T>((resolve, reject) => {
+    if (signal.aborted) {
+      onAbortCallback?.();
+      promise.catch(() => {});
+      reject(createAbortedExecutionError(gql, signal.reason));
+      return;
+    }
+    const onAbort = (): void => {
+      onAbortCallback?.();
+      reject(createAbortedExecutionError(gql, signal.reason));
+    };
+    signal.addEventListener('abort', onAbort, { once: true });
+    promise.then(
+      (result) => {
+        signal.removeEventListener('abort', onAbort);
+        if (signal.aborted) {
+          onAbortCallback?.();
+          reject(createAbortedExecutionError(gql, signal.reason));
+        } else {
+          resolve(result);
+        }
+      },
+      (error: unknown) => {
+        signal.removeEventListener('abort', onAbort);
+        reject(error);
+      }
+    );
+  });
+}
+
 class PlanRunner {
   private readonly plan: CompiledOperationPlan;
   private readonly gql: GraphQLPeerWithCompat;
@@ -708,6 +790,8 @@ class PlanRunner {
   private readonly argVarInput: unknown;
   private readonly abortSignal: AbortSignal | undefined;
   private readonly errors: GraphQLError[];
+  private readonly rootScope: ExecutionScope;
+  private finished: boolean;
   private readonly getAbortSignal: () => AbortSignal | undefined;
   private readonly getAsyncHelpers: () => GraphQLResolveInfoHelpers;
 
@@ -725,6 +809,8 @@ class PlanRunner {
     this.argVarInput = argVarInput;
     this.abortSignal = abortSignal;
     this.errors = [];
+    this.rootScope = new ExecutionScope(null);
+    this.finished = false;
     this.getAbortSignal = () => this.abortSignal;
     const asyncHelpers: GraphQLResolveInfoHelpers = {
       promiseAll: <T>(values: ReadonlyArray<PromiseLike<T> | T>): Promise<Array<T>> => Promise.all(values),
@@ -735,62 +821,108 @@ class PlanRunner {
 
   run(): ExecutionResult | Promise<ExecutionResult> {
     if (this.abortSignal?.aborted) {
+      this.finished = true;
+      this.rootScope.cancelled = true;
       throw createAbortedExecutionError(this.gql, this.abortSignal.reason);
     }
 
     const rootResult = this.plan.isMutation
-      ? this.executeFieldsSerially(this.plan.rootFields, this.rootValue)
-      : this.executeObjectFields(this.plan.rootFields, this.rootValue, undefined);
+      ? this.executeFieldsSerially(this.plan.rootFields, this.rootValue, this.rootScope)
+      : this.executeObjectFields(this.plan.rootFields, this.rootValue, undefined, this.rootScope);
 
     if (isPromiseLike(rootResult)) {
       const execPromise = (rootResult as Promise<Record<string, unknown> | NonNullBubble | typeof ABORT_SENTINEL>).then(
         (resolved) => this.finalizeRoot(resolved)
       );
-      return this.raceAbort(execPromise);
+      return racePromiseWithAbortSignal(this.gql, execPromise, this.abortSignal, () => {
+        this.finished = true;
+        this.rootScope.cancelled = true;
+      });
     }
 
     return this.finalizeRoot(rootResult);
   }
 
+  private isCancelled(scope: ExecutionScope): boolean {
+    if (this.finished) {
+      return true;
+    }
+    let current: ExecutionScope | null = scope;
+    while (current !== null) {
+      if (current.cancelled) {
+        return true;
+      }
+      current = current.parent;
+    }
+    return false;
+  }
+
+  private recordError(error: GraphQLError, scope: ExecutionScope): void {
+    if (!this.isCancelled(scope)) {
+      this.errors.push(error);
+    }
+  }
+
   private finalizeRoot(rootValue: Record<string, unknown> | NonNullBubble | typeof ABORT_SENTINEL): ExecutionResult {
+    this.finished = true;
     if (rootValue === ABORT_SENTINEL || this.abortSignal?.aborted) {
+      this.rootScope.cancelled = true;
       throw createAbortedExecutionError(this.gql, this.abortSignal?.reason);
     }
     if (rootValue instanceof NonNullBubble) {
+      this.rootScope.cancelled = true;
       this.errors.push(rootValue.error);
       return { errors: this.errors, data: null };
     }
     return this.errors.length > 0 ? { errors: this.errors, data: rootValue } : { data: rootValue };
   }
 
-  private raceAbort(execPromise: Promise<ExecutionResult>): Promise<ExecutionResult> {
-    const signal = this.abortSignal;
-    if (!signal) {
-      return execPromise;
-    }
-    return new Promise<ExecutionResult>((resolve, reject) => {
-      if (signal.aborted) {
-        reject(createAbortedExecutionError(this.gql, signal.reason));
-        return;
-      }
-      const onAbort = (): void => {
-        reject(createAbortedExecutionError(this.gql, signal.reason));
-      };
-      signal.addEventListener('abort', onAbort, { once: true });
-      execPromise.then(
-        (result) => {
-          signal.removeEventListener('abort', onAbort);
-          if (signal.aborted) {
-            reject(createAbortedExecutionError(this.gql, signal.reason));
-          } else {
-            resolve(result);
-          }
-        },
-        (error: unknown) => {
-          signal.removeEventListener('abort', onAbort);
-          reject(error);
+  private awaitAllOrFirstBubble(
+    promises: readonly Promise<unknown>[],
+    scope: ExecutionScope
+  ): Promise<readonly unknown[] | NonNullBubble | typeof ABORT_SENTINEL> {
+    const count = promises.length;
+    return new Promise((resolve) => {
+      const results: unknown[] = [];
+      results.length = count;
+      let remaining = count;
+      let settled = false;
+
+      for (let i = 0; i < count; i += 1) {
+        const promise = promises[i];
+        if (!promise) {
+          remaining -= 1;
+          continue;
         }
-      );
+        promise.then((value) => {
+          if (settled) {
+            return;
+          }
+          if (value === ABORT_SENTINEL || this.abortSignal?.aborted) {
+            settled = true;
+            scope.cancelled = true;
+            resolve(ABORT_SENTINEL);
+            return;
+          }
+          if (value instanceof NonNullBubble) {
+            settled = true;
+            scope.cancelled = true;
+            resolve(value);
+            return;
+          }
+          results[i] = value;
+          remaining -= 1;
+          if (remaining === 0) {
+            settled = true;
+            resolve(results);
+          }
+        });
+      }
+
+      if (remaining === 0 && !settled) {
+        settled = true;
+        resolve(results);
+      }
     });
   }
 
@@ -829,18 +961,25 @@ class PlanRunner {
     return this.gql.getArgumentValues(fieldDef, field.firstNode, this.argVarInput);
   }
 
-  private handleError(rawError: unknown, nonNull: boolean, field: CompiledField, path: Path): null | NonNullBubble {
+  private handleError(
+    rawError: unknown,
+    nonNull: boolean,
+    field: CompiledField,
+    path: Path,
+    scope: ExecutionScope
+  ): null | NonNullBubble {
     const located = this.gql.locatedError(rawError, field.fieldNodes, pathToArray(path));
     if (nonNull) {
       return new NonNullBubble(located);
     }
-    this.errors.push(located);
+    this.recordError(located, scope);
     return null;
   }
 
   private executeFieldsSerially(
     fields: readonly CompiledField[],
-    source: unknown
+    source: unknown,
+    scope: ExecutionScope
   ):
     | Record<string, unknown>
     | NonNullBubble
@@ -849,21 +988,24 @@ class PlanRunner {
     const out = Object.create(null) as Record<string, unknown>;
     for (let i = 0; i < fields.length; i += 1) {
       if (this.abortSignal?.aborted) {
+        scope.cancelled = true;
         return ABORT_SENTINEL;
       }
       const field = fields[i];
       if (!field) {
         continue;
       }
-      const value = this.executeField(field, source, undefined);
+      const value = this.executeField(field, source, undefined, scope);
       if (value instanceof NonNullBubble) {
+        scope.cancelled = true;
         return value;
       }
       if (value === ABORT_SENTINEL) {
+        scope.cancelled = true;
         return ABORT_SENTINEL;
       }
       if (isPromiseLike(value)) {
-        return this.continueFieldsSerially(out, fields, i, value as Promise<unknown>, source);
+        return this.continueFieldsSerially(out, fields, i, value as Promise<unknown>, source, scope);
       }
       out[field.responseKey] = value;
     }
@@ -875,13 +1017,16 @@ class PlanRunner {
     fields: readonly CompiledField[],
     startIndex: number,
     firstPromise: Promise<unknown>,
-    source: unknown
+    source: unknown,
+    scope: ExecutionScope
   ): Promise<Record<string, unknown> | NonNullBubble | typeof ABORT_SENTINEL> {
     let current = await firstPromise;
     if (this.abortSignal?.aborted || current === ABORT_SENTINEL) {
+      scope.cancelled = true;
       return ABORT_SENTINEL;
     }
     if (current instanceof NonNullBubble) {
+      scope.cancelled = true;
       return current;
     }
     const startField = fields[startIndex];
@@ -891,18 +1036,21 @@ class PlanRunner {
 
     for (let i = startIndex + 1; i < fields.length; i += 1) {
       if (this.abortSignal?.aborted) {
+        scope.cancelled = true;
         return ABORT_SENTINEL;
       }
       const field = fields[i];
       if (!field) {
         continue;
       }
-      const value = this.executeField(field, source, undefined);
+      const value = this.executeField(field, source, undefined, scope);
       current = isPromiseLike(value) ? await value : value;
       if (this.abortSignal?.aborted || current === ABORT_SENTINEL) {
+        scope.cancelled = true;
         return ABORT_SENTINEL;
       }
       if (current instanceof NonNullBubble) {
+        scope.cancelled = true;
         return current;
       }
       out[field.responseKey] = current;
@@ -913,13 +1061,15 @@ class PlanRunner {
   private executeObjectFields(
     fields: readonly CompiledField[],
     source: unknown,
-    parentPath: Path | undefined
+    parentPath: Path | undefined,
+    parentScope: ExecutionScope
   ):
     | Record<string, unknown>
     | NonNullBubble
     | typeof ABORT_SENTINEL
     | Promise<Record<string, unknown> | NonNullBubble | typeof ABORT_SENTINEL> {
     const out = Object.create(null) as Record<string, unknown>;
+    const objectScope = parentPath === undefined ? parentScope : new ExecutionScope(parentScope);
     let asyncKeys: string[] | null = null;
     let asyncPromises: Promise<unknown>[] | null = null;
 
@@ -928,11 +1078,13 @@ class PlanRunner {
       if (!field) {
         continue;
       }
-      const value = this.executeField(field, source, parentPath);
+      const value = this.executeField(field, source, parentPath, objectScope);
       if (value instanceof NonNullBubble) {
+        objectScope.cancelled = true;
         return value;
       }
       if (value === ABORT_SENTINEL) {
+        objectScope.cancelled = true;
         return ABORT_SENTINEL;
       }
       if (isPromiseLike(value)) {
@@ -952,35 +1104,39 @@ class PlanRunner {
       return out;
     }
 
-    return this.finishAsyncObject(out, asyncKeys, asyncPromises);
+    return this.finishAsyncObject(out, asyncKeys, asyncPromises, objectScope);
   }
 
   private async finishAsyncObject(
     out: Record<string, unknown>,
     keys: readonly string[],
-    promises: readonly Promise<unknown>[]
+    promises: readonly Promise<unknown>[],
+    scope: ExecutionScope
   ): Promise<Record<string, unknown> | NonNullBubble | typeof ABORT_SENTINEL> {
-    const resolved = await Promise.all(promises);
-    if (this.abortSignal?.aborted) {
+    const resolved = await this.awaitAllOrFirstBubble(promises, scope);
+    if (resolved === ABORT_SENTINEL || this.abortSignal?.aborted) {
+      scope.cancelled = true;
       return ABORT_SENTINEL;
     }
+    if (resolved instanceof NonNullBubble) {
+      scope.cancelled = true;
+      return resolved;
+    }
     for (let i = 0; i < resolved.length; i += 1) {
-      const value = resolved[i];
-      if (value === ABORT_SENTINEL) {
-        return ABORT_SENTINEL;
-      }
-      if (value instanceof NonNullBubble) {
-        return value;
-      }
       const key = keys[i];
       if (key !== undefined) {
-        out[key] = value;
+        out[key] = resolved[i];
       }
     }
     return out;
   }
 
-  private executeField(field: CompiledField, source: unknown, parentPath: Path | undefined): unknown {
+  private executeField(
+    field: CompiledField,
+    source: unknown,
+    parentPath: Path | undefined,
+    scope: ExecutionScope
+  ): unknown {
     if (field.kind === FieldKind.Typename) {
       return field.parentTypeName;
     }
@@ -1000,7 +1156,7 @@ class PlanRunner {
         }
       } catch (rawError) {
         const fieldPath: Path = { prev: parentPath, key: field.responseKey, typename: field.parentTypeName };
-        return this.handleError(rawError, typePlan.nonNull, field, fieldPath);
+        return this.handleError(rawError, typePlan.nonNull, field, fieldPath, scope);
       }
 
       if (typeof raw !== 'function') {
@@ -1011,7 +1167,7 @@ class PlanRunner {
           }
         }
         const fieldPath: Path = { prev: parentPath, key: field.responseKey, typename: field.parentTypeName };
-        return this.completeFieldTop(raw, typePlan, field, fieldPath);
+        return this.completeFieldTop(raw, typePlan, field, fieldPath, scope);
       }
 
       const fieldPath: Path = { prev: parentPath, key: field.responseKey, typename: field.parentTypeName };
@@ -1026,9 +1182,9 @@ class PlanRunner {
           info
         );
       } catch (rawError) {
-        return this.handleError(rawError, typePlan.nonNull, field, fieldPath);
+        return this.handleError(rawError, typePlan.nonNull, field, fieldPath, scope);
       }
-      return this.completeFieldTop(called, typePlan, field, fieldPath);
+      return this.completeFieldTop(called, typePlan, field, fieldPath, scope);
     }
 
     const fieldPath: Path = { prev: parentPath, key: field.responseKey, typename: field.parentTypeName };
@@ -1050,10 +1206,10 @@ class PlanRunner {
         resolved = resolveFn(source, args, this.contextValue, info);
       }
     } catch (rawError) {
-      return this.handleError(rawError, typePlan.nonNull, field, fieldPath);
+      return this.handleError(rawError, typePlan.nonNull, field, fieldPath, scope);
     }
 
-    return this.completeFieldTop(resolved, typePlan, field, fieldPath);
+    return this.completeFieldTop(resolved, typePlan, field, fieldPath, scope);
   }
 
   private tryFastSyncLeaf(raw: unknown, plan: CompiledTypePlan): unknown {
@@ -1087,25 +1243,31 @@ class PlanRunner {
     }
   }
 
-  private completeFieldTop(raw: unknown, plan: CompiledTypePlan, field: CompiledField, path: Path): unknown {
+  private completeFieldTop(
+    raw: unknown,
+    plan: CompiledTypePlan,
+    field: CompiledField,
+    path: Path,
+    scope: ExecutionScope
+  ): unknown {
     if (isPromiseLike(raw)) {
-      return this.completePromisedValue(raw, plan, field, path);
+      return this.completePromisedValue(raw, plan, field, path, scope);
     }
     try {
-      const completed = this.completeValue(raw, plan, field, path);
+      const completed = this.completeValue(raw, plan, field, path, scope);
       if (completed instanceof NonNullBubble) {
         if (plan.nonNull) {
           return completed;
         }
-        this.errors.push(completed.error);
+        this.recordError(completed.error, scope);
         return null;
       }
       if (isPromiseLike(completed)) {
-        return this.awaitCompletedValue(completed as Promise<unknown>, plan, field, path);
+        return this.awaitCompletedValue(completed as Promise<unknown>, plan, field, path, scope);
       }
       return completed;
     } catch (rawError) {
-      return this.handleError(rawError, plan.nonNull, field, path);
+      return this.handleError(rawError, plan.nonNull, field, path, scope);
     }
   }
 
@@ -1113,14 +1275,18 @@ class PlanRunner {
     promise: PromiseLike<unknown>,
     plan: CompiledTypePlan,
     field: CompiledField,
-    path: Path
+    path: Path,
+    scope: ExecutionScope
   ): Promise<unknown> {
     try {
       const resolved = await promise;
       if (this.abortSignal?.aborted) {
         return ABORT_SENTINEL;
       }
-      let completed = this.completeValue(resolved, plan, field, path);
+      if (this.isCancelled(scope)) {
+        return null;
+      }
+      let completed = this.completeValue(resolved, plan, field, path, scope);
       if (isPromiseLike(completed)) {
         completed = await completed;
       }
@@ -1131,12 +1297,12 @@ class PlanRunner {
         if (plan.nonNull) {
           return completed;
         }
-        this.errors.push(completed.error);
+        this.recordError(completed.error, scope);
         return null;
       }
       return completed;
     } catch (rawError) {
-      return this.handleError(rawError, plan.nonNull, field, path);
+      return this.handleError(rawError, plan.nonNull, field, path, scope);
     }
   }
 
@@ -1144,7 +1310,8 @@ class PlanRunner {
     promise: Promise<unknown>,
     plan: CompiledTypePlan,
     field: CompiledField,
-    path: Path
+    path: Path,
+    scope: ExecutionScope
   ): Promise<unknown> {
     try {
       const completed = await promise;
@@ -1155,16 +1322,22 @@ class PlanRunner {
         if (plan.nonNull) {
           return completed;
         }
-        this.errors.push(completed.error);
+        this.recordError(completed.error, scope);
         return null;
       }
       return completed;
     } catch (rawError) {
-      return this.handleError(rawError, plan.nonNull, field, path);
+      return this.handleError(rawError, plan.nonNull, field, path, scope);
     }
   }
 
-  private completeValue(value: unknown, plan: CompiledTypePlan, field: CompiledField, path: Path): unknown {
+  private completeValue(
+    value: unknown,
+    plan: CompiledTypePlan,
+    field: CompiledField,
+    path: Path,
+    scope: ExecutionScope
+  ): unknown {
     if (value instanceof Error) {
       throw value;
     }
@@ -1205,11 +1378,11 @@ class PlanRunner {
         return plan.serialize(value);
       }
       case TypePlanKind.Object:
-        return this.completeObjectValue(value, plan, field, path);
+        return this.completeObjectValue(value, plan, field, path, scope);
       case TypePlanKind.Abstract:
-        return this.completeAbstractValue(value, plan, field, path);
+        return this.completeAbstractValue(value, plan, field, path, scope);
       case TypePlanKind.List:
-        return this.completeListValue(value, plan, field, path);
+        return this.completeListValue(value, plan, field, path, scope);
     }
   }
 
@@ -1217,13 +1390,19 @@ class PlanRunner {
     const coerced = plan.serialize(value);
     if (coerced === null || coerced === undefined) {
       throw new Error(
-        `Expected \`${plan.scalarType.name}.coerceOutputValue(${inspectScalarValue(value)})\` to return non-nullable value, returned: ${String(coerced)}`
+        `Expected \`${plan.scalarType.name}.coerceOutputValue(${formatValueForError(value)})\` to return non-nullable value, returned: ${formatValueForError(coerced)}`
       );
     }
     return coerced;
   }
 
-  private completeObjectValue(value: unknown, plan: CompiledObjectPlan, field: CompiledField, path: Path): unknown {
+  private completeObjectValue(
+    value: unknown,
+    plan: CompiledObjectPlan,
+    field: CompiledField,
+    path: Path,
+    scope: ExecutionScope
+  ): unknown {
     if (plan.isTypeOf) {
       const info = this.buildInfo(field, path);
       const isTypeOfResult = plan.isTypeOf(value, this.contextValue, info);
@@ -1234,22 +1413,25 @@ class PlanRunner {
           }
           if (!matched) {
             throw new this.gql.GraphQLError(
-              `Expected value of type "${plan.objectType.name}" but got: ${String(value)}.`,
+              `Expected value of type "${plan.objectType.name}" but got: ${formatValueForError(value)}.`,
               {
                 nodes: field.fieldNodes,
               }
             );
           }
-          return this.executeObjectFields(plan.fields, value, path);
+          return this.executeObjectFields(plan.fields, value, path, scope);
         });
       }
       if (!isTypeOfResult) {
-        throw new this.gql.GraphQLError(`Expected value of type "${plan.objectType.name}" but got: ${String(value)}.`, {
-          nodes: field.fieldNodes,
-        });
+        throw new this.gql.GraphQLError(
+          `Expected value of type "${plan.objectType.name}" but got: ${formatValueForError(value)}.`,
+          {
+            nodes: field.fieldNodes,
+          }
+        );
       }
     }
-    return this.executeObjectFields(plan.fields, value, path);
+    return this.executeObjectFields(plan.fields, value, path, scope);
   }
 
   private resolveConcreteTypePlan(
@@ -1267,7 +1449,7 @@ class PlanRunner {
     }
     if (typeof runtimeTypeName !== 'string') {
       throw new this.gql.GraphQLError(
-        `Abstract type "${abstractName}" must resolve to an Object type at runtime for field "${field.parentTypeName}.${field.fieldName}" with value ${String(value)}, received "${String(runtimeTypeName)}", which is not a valid Object type name.`
+        `Abstract type "${abstractName}" must resolve to an Object type at runtime for field "${field.parentTypeName}.${field.fieldName}" with value ${formatValueForError(value)}, received "${formatValueForError(runtimeTypeName)}", which is not a valid Object type name.`
       );
     }
     const concretePlan = plan.possibleTypes.get(runtimeTypeName);
@@ -1293,7 +1475,13 @@ class PlanRunner {
     );
   }
 
-  private completeAbstractValue(value: unknown, plan: CompiledAbstractPlan, field: CompiledField, path: Path): unknown {
+  private completeAbstractValue(
+    value: unknown,
+    plan: CompiledAbstractPlan,
+    field: CompiledField,
+    path: Path,
+    scope: ExecutionScope
+  ): unknown {
     let runtimeTypeName: unknown;
 
     if (plan.resolveType) {
@@ -1311,12 +1499,12 @@ class PlanRunner {
           return ABORT_SENTINEL;
         }
         const concretePlan = this.resolveConcreteTypePlan(resolvedName, plan, field, value);
-        return this.completeObjectValue(value, concretePlan, field, path);
+        return this.completeObjectValue(value, concretePlan, field, path, scope);
       });
     }
 
     const concretePlan = this.resolveConcreteTypePlan(runtimeTypeName, plan, field, value);
-    return this.completeObjectValue(value, concretePlan, field, path);
+    return this.completeObjectValue(value, concretePlan, field, path, scope);
   }
 
   private resolveAbstractViaIsTypeOf(
@@ -1379,9 +1567,15 @@ class PlanRunner {
     });
   }
 
-  private completeListValue(value: unknown, plan: CompiledListPlan, field: CompiledField, listPath: Path): unknown {
+  private completeListValue(
+    value: unknown,
+    plan: CompiledListPlan,
+    field: CompiledField,
+    listPath: Path,
+    scope: ExecutionScope
+  ): unknown {
     if (Array.isArray(value)) {
-      return this.completeArray(value, plan.itemPlan, field, listPath);
+      return this.completeArray(value, plan.itemPlan, field, listPath, scope);
     }
     if (typeof value === 'string' || typeof value !== 'object' || value === null) {
       throw new this.gql.GraphQLError(
@@ -1390,11 +1584,11 @@ class PlanRunner {
     }
     const asyncIterMethod = (value as Record<symbol, unknown>)[Symbol.asyncIterator];
     if (typeof asyncIterMethod === 'function') {
-      return this.completeAsyncIterable(value as AsyncIterable<unknown>, plan.itemPlan, field, listPath);
+      return this.completeAsyncIterable(value as AsyncIterable<unknown>, plan.itemPlan, field, listPath, scope);
     }
     const syncIterMethod = (value as Record<symbol, unknown>)[Symbol.iterator];
     if (typeof syncIterMethod === 'function') {
-      return this.completeSyncIterable(value as Iterable<unknown>, plan.itemPlan, field, listPath);
+      return this.completeSyncIterable(value as Iterable<unknown>, plan.itemPlan, field, listPath, scope);
     }
     throw new this.gql.GraphQLError(
       `Expected Iterable, but did not find one for field "${field.parentTypeName}.${field.fieldName}".`
@@ -1406,11 +1600,12 @@ class PlanRunner {
     itemPlan: CompiledTypePlan,
     field: CompiledField,
     listPath: Path,
-    index: number
+    index: number,
+    scope: ExecutionScope
   ): unknown {
     if (isPromiseLike(rawItem)) {
       const itemPath: Path = { prev: listPath, key: index, typename: undefined };
-      return this.completePromisedValue(rawItem, itemPlan, field, itemPath);
+      return this.completePromisedValue(rawItem, itemPlan, field, itemPath, scope);
     }
     if (itemPlan.kind <= TypePlanKind.Enum) {
       const fastLeaf = this.tryFastSyncLeaf(rawItem, itemPlan);
@@ -1419,28 +1614,32 @@ class PlanRunner {
       }
     }
     const itemPath: Path = { prev: listPath, key: index, typename: undefined };
-    return this.completeFieldTop(rawItem, itemPlan, field, itemPath);
+    return this.completeFieldTop(rawItem, itemPlan, field, itemPath, scope);
   }
 
   private completeArray(
     items: readonly unknown[],
     itemPlan: CompiledTypePlan,
     field: CompiledField,
-    listPath: Path
+    listPath: Path,
+    parentScope: ExecutionScope
   ): unknown {
     const length = items.length;
     const out: unknown[] = [];
     out.length = length;
+    const listScope = new ExecutionScope(parentScope);
     let asyncIndices: number[] | null = null;
     let asyncPromises: Promise<unknown>[] | null = null;
 
     for (let i = 0; i < length; i += 1) {
-      const completed = this.completeListItem(items[i], itemPlan, field, listPath, i);
+      const completed = this.completeListItem(items[i], itemPlan, field, listPath, i, listScope);
       if (completed instanceof NonNullBubble) {
+        listScope.cancelled = true;
         swallowRemainingPromises(items, i + 1);
         return completed;
       }
       if (completed === ABORT_SENTINEL) {
+        listScope.cancelled = true;
         swallowRemainingPromises(items, i + 1);
         return ABORT_SENTINEL;
       }
@@ -1461,26 +1660,30 @@ class PlanRunner {
       return out;
     }
 
-    return this.finishAsyncList(out, asyncIndices, asyncPromises);
+    return this.finishAsyncList(out, asyncIndices, asyncPromises, listScope);
   }
 
   private completeSyncIterable(
     iterable: Iterable<unknown>,
     itemPlan: CompiledTypePlan,
     field: CompiledField,
-    listPath: Path
+    listPath: Path,
+    parentScope: ExecutionScope
   ): unknown {
     const out: unknown[] = [];
+    const listScope = new ExecutionScope(parentScope);
     let asyncIndices: number[] | null = null;
     let asyncPromises: Promise<unknown>[] | null = null;
     let index = 0;
 
     for (const item of iterable) {
-      const completed = this.completeListItem(item, itemPlan, field, listPath, index);
+      const completed = this.completeListItem(item, itemPlan, field, listPath, index, listScope);
       if (completed instanceof NonNullBubble) {
+        listScope.cancelled = true;
         return completed;
       }
       if (completed === ABORT_SENTINEL) {
+        listScope.cancelled = true;
         return ABORT_SENTINEL;
       }
       if (isPromiseLike(completed)) {
@@ -1501,16 +1704,18 @@ class PlanRunner {
       return out;
     }
 
-    return this.finishAsyncList(out, asyncIndices, asyncPromises);
+    return this.finishAsyncList(out, asyncIndices, asyncPromises, listScope);
   }
 
   private async completeAsyncIterable(
     iterable: AsyncIterable<unknown>,
     itemPlan: CompiledTypePlan,
     field: CompiledField,
-    listPath: Path
+    listPath: Path,
+    parentScope: ExecutionScope
   ): Promise<unknown> {
     const out: unknown[] = [];
+    const listScope = new ExecutionScope(parentScope);
     let asyncIndices: number[] | null = null;
     let asyncPromises: Promise<unknown>[] | null = null;
     const iterator = iterable[Symbol.asyncIterator]();
@@ -1526,6 +1731,7 @@ class PlanRunner {
     try {
       while (true) {
         if (this.abortSignal?.aborted) {
+          listScope.cancelled = true;
           closeIterator();
           return ABORT_SENTINEL;
         }
@@ -1534,6 +1740,7 @@ class PlanRunner {
           step = await iterator.next();
         } catch (rawError) {
           done = true;
+          listScope.cancelled = true;
           throw this.gql.locatedError(rawError, field.fieldNodes, pathToArray(listPath));
         }
         if (step.done) {
@@ -1541,15 +1748,18 @@ class PlanRunner {
           break;
         }
         if (this.abortSignal?.aborted) {
+          listScope.cancelled = true;
           closeIterator();
           return ABORT_SENTINEL;
         }
-        const completed = this.completeListItem(step.value, itemPlan, field, listPath, index);
+        const completed = this.completeListItem(step.value, itemPlan, field, listPath, index, listScope);
         if (completed instanceof NonNullBubble) {
+          listScope.cancelled = true;
           closeIterator();
           return completed;
         }
         if (completed === ABORT_SENTINEL) {
+          listScope.cancelled = true;
           closeIterator();
           return ABORT_SENTINEL;
         }
@@ -1567,6 +1777,7 @@ class PlanRunner {
         index += 1;
       }
     } catch (error) {
+      listScope.cancelled = true;
       closeIterator();
       throw error;
     }
@@ -1575,29 +1786,28 @@ class PlanRunner {
       return out;
     }
 
-    return this.finishAsyncList(out, asyncIndices, asyncPromises);
+    return this.finishAsyncList(out, asyncIndices, asyncPromises, listScope);
   }
 
   private async finishAsyncList(
     out: unknown[],
     indices: readonly number[],
-    promises: readonly Promise<unknown>[]
+    promises: readonly Promise<unknown>[],
+    scope: ExecutionScope
   ): Promise<unknown[] | NonNullBubble | typeof ABORT_SENTINEL> {
-    const resolved = await Promise.all(promises);
-    if (this.abortSignal?.aborted) {
+    const resolved = await this.awaitAllOrFirstBubble(promises, scope);
+    if (resolved === ABORT_SENTINEL || this.abortSignal?.aborted) {
+      scope.cancelled = true;
       return ABORT_SENTINEL;
     }
+    if (resolved instanceof NonNullBubble) {
+      scope.cancelled = true;
+      return resolved;
+    }
     for (let i = 0; i < resolved.length; i += 1) {
-      const value = resolved[i];
-      if (value === ABORT_SENTINEL) {
-        return ABORT_SENTINEL;
-      }
-      if (value instanceof NonNullBubble) {
-        return value;
-      }
       const targetIndex = indices[i];
       if (targetIndex !== undefined) {
-        out[targetIndex] = value;
+        out[targetIndex] = resolved[i];
       }
     }
     return out;

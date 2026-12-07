@@ -64,9 +64,12 @@ function rewriteGraphqlPeerRequire(outfile: string): void {
 
     // Remove the alias declaration if the alias is no longer referenced anywhere else.
     const declOnlyStripped = code
-      .replace(new RegExp(`\\b(?:var|let|const)\\s+${escaped}\\s*=\\s*import\\.meta\\.require\\s*;`, 'g'), '')
+      .replace(
+        new RegExp(`\\b(?:var|let|const)\\s+${escaped}\\s*=\\s*import\\.meta\\.require\\s*(?=[;\\n]|$);?`, 'g'),
+        ''
+      )
       .replace(new RegExp(`(\\b(?:var|let|const)\\s+)${escaped}\\s*=\\s*import\\.meta\\.require\\s*,`, 'g'), '$1')
-      .replace(new RegExp(`,\\s*${escaped}\\s*=\\s*import\\.meta\\.require(?=[,;\\n])`, 'g'), '');
+      .replace(new RegExp(`,\\s*${escaped}\\s*=\\s*import\\.meta\\.require(?=[,;\\n]|$)`, 'g'), '');
     const remainingRefRegex = new RegExp(`(?<![.\\w$])${escaped}(?![\\w$])`);
     if (!remainingRefRegex.test(declOnlyStripped)) {
       code = declOnlyStripped;
@@ -75,6 +78,9 @@ function rewriteGraphqlPeerRequire(outfile: string): void {
 
   if (!code.includes('require("graphql")')) {
     throw new Error(`[build:bundle] Expected literal require("graphql") in ${outfile} after post-processing.`);
+  }
+  if (code.includes('import.meta.require')) {
+    throw new Error(`[build:bundle] Unexpected remaining import.meta.require in ${outfile} after post-processing.`);
   }
   if (/from\s*["']graphql["']/.test(code)) {
     throw new Error(`[build:bundle] Unexpected static runtime import from "graphql" in ${outfile}.`);

@@ -6,6 +6,7 @@ import {
   createAbortedExecutionError,
   executeCompiledPlan,
   isAbortedExecutionError,
+  racePromiseWithAbortSignal,
 } from './executor';
 import { LruCache } from './lru';
 import { requireGraphqlPeer } from './require-peer';
@@ -107,6 +108,9 @@ export function negotiateAcceptMediaType(acceptHeader: string | null): Negotiate
     acceptHeader === `${MEDIA_TYPE_GRAPHQL_RESPONSE}, ${MEDIA_TYPE_JSON}`
   ) {
     return MEDIA_TYPE_GRAPHQL_RESPONSE;
+  }
+  if (acceptHeader.trim() === '') {
+    return MEDIA_TYPE_JSON;
   }
 
   let gqlSpecificity = -1;
@@ -416,7 +420,11 @@ function parseGetRequest(request: Request, maxBodyBytes: number): ParseRequestRe
   const rawVariables = searchParams.get('variables');
   const rawExtensions = searchParams.get('extensions');
 
-  const totalBytes = byteLengthUtf8(rawQuery) + byteLengthUtf8(rawVariables) + byteLengthUtf8(rawExtensions);
+  const totalBytes =
+    byteLengthUtf8(rawQuery) +
+    byteLengthUtf8(rawOperationName) +
+    byteLengthUtf8(rawVariables) +
+    byteLengthUtf8(rawExtensions);
   if (totalBytes > maxBodyBytes) {
     return {
       ok: false,
@@ -672,11 +680,22 @@ export function createGraphQLHandler<TExtra = Record<string, never>, TTypes exte
     includeVary: boolean
   ): Response => {
     if (isAbortedExecutionError(error, gql)) {
-      const timeoutError = new GraphQLError('GraphQL execution timed out', {
-        extensions: { code: 'TIMEOUT' },
-      });
-      const status = mediaType === MEDIA_TYPE_GRAPHQL_RESPONSE ? 504 : 200;
-      return respondWithGraphQLErrors([timeoutError], ctx, mediaType, isHead, includeVary, status);
+      try {
+        const timeoutError = new GraphQLError('GraphQL execution timed out', {
+          extensions: { code: 'TIMEOUT' },
+        });
+        const status = mediaType === MEDIA_TYPE_GRAPHQL_RESPONSE ? 504 : 200;
+        return respondWithGraphQLErrors([timeoutError], ctx, mediaType, isHead, includeVary, status);
+      } catch (formatErr) {
+        console.error('[vector-framework/graphql] Unexpected error while formatting timeout error:', formatErr);
+        return createSimpleErrorResponse(
+          500,
+          'Internal server error',
+          contentTypeForMediaType(mediaType),
+          isHead,
+          includeVary
+        );
+      }
     }
     console.error('[vector-framework/graphql] Unexpected execution error:', error);
     return createSimpleErrorResponse(
@@ -760,7 +779,7 @@ export function createGraphQLHandler<TExtra = Record<string, never>, TTypes exte
         }
       }
 
-      return execute({
+      const fallbackResult = execute({
         schema,
         document: cachedDoc.document,
         rootValue,
@@ -769,21 +788,24 @@ export function createGraphQLHandler<TExtra = Record<string, never>, TTypes exte
         operationName: params.operationName ?? undefined,
         ...(abortCtx.signal ? { abortSignal: abortCtx.signal } : {}),
       });
+      if (abortCtx.signal && isPromiseLike<ExecutionResult>(fallbackResult)) {
+        return racePromiseWithAbortSignal(gql, Promise.resolve(fallbackResult), abortCtx.signal);
+      }
+      return fallbackResult;
     };
 
     try {
       const execResultOrPromise = invokeExecution();
       if (isPromiseLike<ExecutionResult>(execResultOrPromise)) {
-        return Promise.resolve(execResultOrPromise).then(
-          (result) => {
+        return Promise.resolve(execResultOrPromise)
+          .then((result) => {
             abortCtx.cleanup();
             return respondWithResult(result, ctx, mediaType, isHead, includeVary);
-          },
-          (error: unknown) => {
+          })
+          .catch((error: unknown) => {
             abortCtx.cleanup();
             return respondWithExecutionError(error, ctx, mediaType, isHead, includeVary);
-          }
-        );
+          });
       }
       abortCtx.cleanup();
       return respondWithResult(execResultOrPromise, ctx, mediaType, isHead, includeVary);
@@ -922,11 +944,11 @@ export function createGraphQLHandler<TExtra = Record<string, never>, TTypes exte
       const loaders = loadersDef ? (loadersDef.create() as Record<string, unknown>) : undefined;
       const contextOrPromise = resolveContextValue(ctx, loaders);
       if (isPromiseLike(contextOrPromise)) {
-        return Promise.resolve(contextOrPromise).then(
-          (contextValue) =>
-            runOperation(selectedDoc, selectedOperation, params, ctx, contextValue, mediaType, isHead, isGetOrHead),
-          (error: unknown) => respondWithExecutionError(error, ctx, mediaType, isHead, isGetOrHead)
-        );
+        return Promise.resolve(contextOrPromise)
+          .then((contextValue) =>
+            runOperation(selectedDoc, selectedOperation, params, ctx, contextValue, mediaType, isHead, isGetOrHead)
+          )
+          .catch((error: unknown) => respondWithExecutionError(error, ctx, mediaType, isHead, isGetOrHead));
       }
       return runOperation(
         selectedDoc,
@@ -989,8 +1011,8 @@ export function createGraphQLHandler<TExtra = Record<string, never>, TTypes exte
       }
     }
 
-    return parsePostRequest(request, maxBodyBytes).then(
-      (parsed) => {
+    return parsePostRequest(request, maxBodyBytes)
+      .then((parsed) => {
         if (!parsed.ok) {
           return createSimpleErrorResponse(
             parsed.status,
@@ -1001,8 +1023,7 @@ export function createGraphQLHandler<TExtra = Record<string, never>, TTypes exte
           );
         }
         return executeParsedParams(parsed.params, ctx, mediaType, false, false);
-      },
-      (error: unknown) => respondWithExecutionError(error, ctx, mediaType, false, false)
-    );
+      })
+      .catch((error: unknown) => respondWithExecutionError(error, ctx, mediaType, false, false));
   };
 }

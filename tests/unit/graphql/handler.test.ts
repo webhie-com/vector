@@ -120,6 +120,8 @@ describe('createGraphQLHandler', () => {
   it('negotiates RFC 9110 Accept headers across fast paths, q-values, wildcards, and q=0 exclusions', () => {
     expect(negotiateAcceptMediaType(null)).toBe('application/json');
     expect(negotiateAcceptMediaType('')).toBe('application/json');
+    expect(negotiateAcceptMediaType('   ')).toBe('application/json');
+    expect(negotiateAcceptMediaType('\t ')).toBe('application/json');
     expect(negotiateAcceptMediaType('*/*')).toBe('application/json');
     expect(negotiateAcceptMediaType('application/*')).toBe('application/json');
     expect(negotiateAcceptMediaType('application/json')).toBe('application/json');
@@ -379,6 +381,14 @@ describe('createGraphQLHandler', () => {
     const hugeGetRes = await handler({ request: new Request(hugeGetUrl.toString()) });
     expect(hugeGetRes.status).toBe(413);
     expect(hugeGetRes.headers.get('vary')).toBe('Accept');
+
+    // GET exceeding bodyBytes via operationName -> 413
+    const hugeOpNameUrl = new URL('http://localhost/graphql');
+    hugeOpNameUrl.searchParams.set('query', '{ hello }');
+    hugeOpNameUrl.searchParams.set('operationName', 'O'.repeat(130));
+    const hugeOpNameRes = await handler({ request: new Request(hugeOpNameUrl.toString()) });
+    expect(hugeOpNameRes.status).toBe(413);
+    expect(hugeOpNameRes.headers.get('vary')).toBe('Accept');
 
     // Operation selection happens BEFORE GET mutation 405!
     const multiDoc = 'query Q { hello } mutation M { setGreeting(value: "hi") }';
@@ -671,6 +681,133 @@ describe('createGraphQLHandler', () => {
       expect(errorSpy).toHaveBeenCalledTimes(1);
     } finally {
       errorSpy.mockRestore();
+    }
+  });
+
+  it('catches async serialization and formatError throws as HTTP 500 and enforces limits.executionMs on graphql@16 fallback execute()', async () => {
+    const AnyJsonScalar = new GraphQLScalarType({
+      name: 'AnyJson',
+      serialize: (value) => value,
+    });
+    const circularSchema = new GraphQLSchema({
+      query: new GraphQLObjectType({
+        name: 'Query',
+        fields: {
+          asyncCircular: {
+            type: AnyJsonScalar,
+            resolve: async () => {
+              const obj: Record<string, unknown> = {};
+              obj.self = obj;
+              return obj;
+            },
+          },
+          asyncBoom: {
+            type: GraphQLString,
+            resolve: async () => {
+              throw new Error('async resolver err');
+            },
+          },
+          slow: {
+            type: GraphQLString,
+            resolve: async () => {
+              await Bun.sleep(80);
+              return 'late';
+            },
+          },
+        },
+      }),
+    });
+
+    const errorSpy = spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      // 1. Async resolver returning circular object -> HTTP 500 (never rejects uncaught)
+      const circularHandler = createGraphQLHandler({ schema: circularSchema });
+      const circularRes = await circularHandler({
+        request: new Request('http://localhost/graphql', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ query: '{ asyncCircular }' }),
+        }),
+      });
+      expect(circularRes.status).toBe(500);
+      expect(await circularRes.json()).toEqual({ errors: [{ message: 'Internal server error' }] });
+
+      // 2. Async resolver failing + throwing formatError -> HTTP 500 (never rejects uncaught)
+      const throwingFormatHandler = createGraphQLHandler({
+        schema: circularSchema,
+        formatError: () => {
+          throw new Error('formatError exploded');
+        },
+      });
+      const formatRes = await throwingFormatHandler({
+        request: new Request('http://localhost/graphql', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ query: '{ asyncBoom }' }),
+        }),
+      });
+      expect(formatRes.status).toBe(500);
+      expect(await formatRes.json()).toEqual({ errors: [{ message: 'Internal server error' }] });
+
+      // 3. Timeout + throwing formatError -> HTTP 500 (never rejects uncaught)
+      const timeoutThrowingFormatHandler = createGraphQLHandler({
+        schema: circularSchema,
+        limits: { executionMs: 10 },
+        formatError: () => {
+          throw new Error('timeout formatError exploded');
+        },
+      });
+      const timeoutFormatRes = await timeoutThrowingFormatHandler({
+        request: new Request('http://localhost/graphql', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', accept: 'application/graphql-response+json' },
+          body: JSON.stringify({ query: '{ slow }' }),
+        }),
+      });
+      expect(timeoutFormatRes.status).toBe(500);
+      expect(await timeoutFormatRes.json()).toEqual({ errors: [{ message: 'Internal server error' }] });
+    } finally {
+      errorSpy.mockRestore();
+    }
+
+    // 4. Fallback execute() timeout when peer ignores abortSignal (graphql@16 simulation)
+    const unhandled: unknown[] = [];
+    const onUnhandled = (reason: unknown): void => {
+      unhandled.push(reason);
+    };
+    process.on('unhandledRejection', onUnhandled);
+    try {
+      const v16FallbackPeer = {
+        ...gql,
+        AbortedGraphQLExecutionError: undefined,
+        execute: (args: Parameters<typeof gql.execute>[0]) => {
+          const { abortSignal: _ignored, ...rest } = args;
+          return gql.execute(rest);
+        },
+      } as unknown as typeof gql;
+
+      const v16TimeoutHandler = createGraphQLHandler({
+        schema: circularSchema,
+        graphql: v16FallbackPeer,
+        compiledExecution: false,
+        limits: { executionMs: 15 },
+      });
+
+      const res = await v16TimeoutHandler({
+        request: new Request('http://localhost/graphql', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', accept: 'application/graphql-response+json' },
+          body: JSON.stringify({ query: '{ slow }' }),
+        }),
+      });
+      expect(res.status).toBe(504);
+      expect(await res.json()).toEqual({
+        errors: [{ message: 'GraphQL execution timed out', extensions: { code: 'TIMEOUT' } }],
+      });
+      await Bun.sleep(90);
+      expect(unhandled).toEqual([]);
+    } finally {
+      process.off('unhandledRejection', onUnhandled);
     }
   });
 });

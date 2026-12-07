@@ -963,6 +963,191 @@ describe('AOT-safe precompiled GraphQL executor', () => {
       const result = await executeCompiledPlan(plan!, { variableValues: { msg: 'v16-ok' } });
       expect(result).toEqual({ data: Object.assign(Object.create(null), { echo: 'v16-ok' }) });
     });
+
+    it('prevents UnhandledPromiseRejection when a sibling aborts synchronously while another sibling is pending', async () => {
+      const ac = new AbortController();
+      const abortSchema = new GraphQLSchema({
+        query: new GraphQLObjectType({
+          name: 'Query',
+          fields: {
+            a: {
+              type: GraphQLString,
+              resolve: async () => {
+                await Bun.sleep(10);
+                return 'late';
+              },
+            },
+            b: {
+              type: GraphQLString,
+              resolve: () => {
+                ac.abort(new Error('sync sibling abort'));
+                return 'aborted';
+              },
+            },
+          },
+        }),
+      });
+
+      const unhandled: unknown[] = [];
+      const onUnhandled = (reason: unknown): void => {
+        unhandled.push(reason);
+      };
+      process.on('unhandledRejection', onUnhandled);
+      try {
+        const doc = parse('{ a b }');
+        const plan = compileOperationPlan(gql, abortSchema, doc, getSelectedOperation(doc));
+        expect(plan).not.toBeNull();
+
+        let caught: unknown;
+        try {
+          await executeCompiledPlan(plan!, { abortSignal: ac.signal });
+        } catch (err) {
+          caught = err;
+        }
+        expect(isAbortedExecutionError(caught, gql)).toBe(true);
+
+        await Bun.sleep(30);
+        expect(unhandled).toEqual([]);
+      } finally {
+        process.off('unhandledRejection', onUnhandled);
+      }
+    });
+
+    it('isolates nulled subtree errors and never mutates result.errors after completion', async () => {
+      const SubType = new GraphQLObjectType({
+        name: 'Sub',
+        fields: {
+          slowNullableFail: {
+            type: GraphQLString,
+            resolve: async () => {
+              await Bun.sleep(20);
+              throw new Error('sub-slow-nullable');
+            },
+          },
+          syncNonNullFail: {
+            type: new GraphQLNonNull(GraphQLString),
+            resolve: () => {
+              throw new Error('sub-sync-nonnull');
+            },
+          },
+        },
+      });
+      const isolationSchema = new GraphQLSchema({
+        query: new GraphQLObjectType({
+          name: 'Query',
+          fields: {
+            sub: { type: SubType, resolve: () => ({}) },
+            slowSibling: {
+              type: GraphQLString,
+              resolve: async () => {
+                await Bun.sleep(40);
+                return 'ok';
+              },
+            },
+            slowNullableFail: {
+              type: GraphQLString,
+              resolve: async () => {
+                await Bun.sleep(25);
+                throw new Error('root-slow-nullable');
+              },
+            },
+            fastNonNullFail: {
+              type: new GraphQLNonNull(GraphQLString),
+              resolve: async () => {
+                await Bun.sleep(5);
+                throw new Error('root-fast-nonnull');
+              },
+            },
+          },
+        }),
+      });
+
+      // Case 1: { sub { slowNullableFail syncNonNullFail } slowSibling }
+      const r1 = await expectParity(isolationSchema, '{ sub { slowNullableFail syncNonNullFail } slowSibling }');
+      expect(r1.errors?.map((e) => e.message)).toEqual(['sub-sync-nonnull']);
+      await Bun.sleep(35);
+      expect(r1.errors?.length).toBe(1);
+
+      // Case 2: { slowNullableFail fastNonNullFail }
+      const r2 = await expectParity(isolationSchema, '{ slowNullableFail fastNonNullFail }');
+      expect(r2.data).toBeNull();
+      expect(r2.errors?.map((e) => e.message)).toEqual(['root-fast-nonnull']);
+      await Bun.sleep(35);
+      expect(r2.errors?.length).toBe(1);
+    });
+
+    it('safely formats Object.create(null) values in scalar, isTypeOf, resolveType, and abort error paths', async () => {
+      const NullReturningScalar = new GraphQLScalarType({
+        name: 'NullReturning',
+        serialize: () => undefined,
+      });
+
+      const SyncStrictObj = new GraphQLObjectType({
+        name: 'SyncStrictObj',
+        isTypeOf: () => false,
+        fields: { id: { type: GraphQLString } },
+      });
+
+      const AsyncStrictObj = new GraphQLObjectType({
+        name: 'AsyncStrictObj',
+        isTypeOf: async () => false,
+        fields: { id: { type: GraphQLString } },
+      });
+
+      const NullProtoUnion = new GraphQLUnionType({
+        name: 'NullProtoUnion',
+        types: [SyncStrictObj],
+        resolveType: () => Object.create(null),
+      });
+
+      const nullProtoSchema = new GraphQLSchema({
+        query: new GraphQLObjectType({
+          name: 'Query',
+          fields: {
+            badScalar: { type: NullReturningScalar, resolve: () => Object.create(null) },
+            badSyncObj: { type: SyncStrictObj, resolve: () => Object.create(null) },
+            badAsyncObj: { type: AsyncStrictObj, resolve: () => Object.create(null) },
+            badUnion: { type: NullProtoUnion, resolve: () => Object.create(null) },
+            frozenVars: {
+              type: GraphQLBoolean,
+              resolve: (_p, _a, _c, info) =>
+                Object.isFrozen(info.variableValues) && Object.isFrozen(info.variableValues.coerced),
+            },
+          },
+        }),
+      });
+
+      const doc = parse(
+        '{ badScalar badSyncObj { id } badAsyncObj { id } badUnion { ... on SyncStrictObj { id } } frozenVars }'
+      );
+      const plan = compileOperationPlan(gql, nullProtoSchema, doc, getSelectedOperation(doc));
+      expect(plan).not.toBeNull();
+
+      const res = await executeCompiledPlan(plan!);
+      expect((res.data as Record<string, unknown>).frozenVars).toBe(true);
+      const errors = res.errors ?? [];
+      expect(errors.length).toBe(4);
+      const byPath = new Map<string, string>();
+      for (const err of errors) {
+        expect(err.message).not.toContain('No default value');
+        byPath.set(String(err.path?.[0] ?? ''), err.message);
+      }
+      expect(byPath.get('badScalar')).toContain('NullReturning.coerceOutputValue([Object: null prototype])');
+      expect(byPath.get('badSyncObj')).toContain(
+        'Expected value of type "SyncStrictObj" but got: [Object: null prototype].'
+      );
+      expect(byPath.get('badAsyncObj')).toContain(
+        'Expected value of type "AsyncStrictObj" but got: [Object: null prototype].'
+      );
+      expect(byPath.get('badUnion')).toContain(
+        'Abstract type "NullProtoUnion" must resolve to an Object type at runtime'
+      );
+
+      const v16LikeGql = { ...gql, AbortedGraphQLExecutionError: undefined } as unknown as typeof gql;
+      const nullProtoAbort = createAbortedExecutionError(v16LikeGql, Object.create(null));
+      expect(nullProtoAbort.name).toBe('AbortedGraphQLExecutionError');
+      expect(nullProtoAbort.message).toBe('[Object: null prototype]');
+    });
   });
 
   describe('performance sanity on 500-row object list', () => {
