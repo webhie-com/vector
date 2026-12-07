@@ -30,7 +30,7 @@ export interface DirectiveArgDef {
 export interface DirectiveDef {
   readonly name: string;
   readonly description?: string;
-  readonly locations: readonly DirectiveLocation[];
+  readonly locations: readonly (DirectiveLocation | `${DirectiveLocation}`)[];
   readonly args?: Readonly<Record<string, DirectiveArgDef | GraphQLArgumentConfig>>;
   readonly isRepeatable?: boolean;
 }

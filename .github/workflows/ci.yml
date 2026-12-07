@@ -151,6 +151,46 @@ jobs:
           path: coverage/lcov.info
           retention-days: 7
 
+  test-graphql-v16:
+    name: Test (graphql@16.12.0)
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version-file: .bun-version
+
+      - name: Cache Bun dependencies
+        uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: ~/.bun/install/cache
+          key: ${{ runner.os }}-bun-${{ hashFiles('bun.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-bun-
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Install graphql@16.12.0 peer
+        run: |
+          bun add --dev --no-save graphql@16.12.0
+          bun -e "const v = require('graphql').version; console.log('graphql version:', v); if (v !== '16.12.0') process.exit(1);"
+
+      - name: Type check against graphql@16.12.0
+        run: bun run typecheck
+
+      - name: Run GraphQL unit tests (graphql@16.12.0)
+        run: bun test ./tests/unit/graphql
+
+      - name: Run GraphQL integration and checkpoint tests (graphql@16.12.0)
+        run: bun test ./tests/integration/graphql ./tests/integration/checkpoint/graphql.test.ts
+
   e2e:
     name: E2E Tests
     runs-on: ubuntu-latest
@@ -289,7 +329,7 @@ jobs:
     name: CI Status
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    needs: [lint, engines-floor, test, e2e, docker, build]
+    needs: [lint, engines-floor, test, test-graphql-v16, e2e, docker, build]
     if: always()
 
     steps:

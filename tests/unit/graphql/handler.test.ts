@@ -572,8 +572,9 @@ describe('createGraphQLHandler', () => {
     const tooManyTokens = '{ a: hello b: hello c: hello d: hello e: hello }';
     const tokRes = await post(tooManyTokens);
     expect(tokRes.status).toBe(400);
-    const tokBody = (await tokRes.json()) as { errors: Array<{ message: string }> };
-    expect(tokBody.errors[0]?.message).toContain('more than 12 tokens');
+    const tokBody = (await tokRes.json()) as { errors: Array<{ message: string; extensions?: { code?: string } }> };
+    expect(tokBody.errors[0]?.message).toMatch(/more tha[nt] 12 tokens/);
+    expect(tokBody.errors[0]?.extensions?.code).toBe('TOKEN_LIMIT_EXCEEDED');
   });
 
   it('supports context, loaders batching/isolation, rootValue, validationRules, preValidate, formatError, BigInt, compiledExecution: false, and timeouts', async () => {
@@ -858,7 +859,7 @@ describe('createGraphQLHandler', () => {
       const v16FallbackPeer = {
         ...gql,
         AbortedGraphQLExecutionError: undefined,
-        execute: (args: Parameters<typeof gql.execute>[0]) => {
+        execute: (args: Parameters<typeof gql.execute>[0] & { abortSignal?: AbortSignal }) => {
           const { abortSignal: _ignored, ...rest } = args;
           return gql.execute(rest);
         },
