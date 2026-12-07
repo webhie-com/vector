@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'bun:test';
-import { type } from 'arktype';
+import { scope, type } from 'arktype';
 import { GraphQLScalarType, graphql, Kind, printSchema } from 'graphql';
 import * as v from 'valibot';
 import { z } from 'zod';
@@ -1012,6 +1012,184 @@ describe('createSchema — code-first Standard JSON Schema compiler', () => {
           },
         })
       ).toThrow(ConfigurationError);
+    });
+  });
+
+  describe('audit regression locks', () => {
+    it('separates shared titled schema into type Shared + input SharedInput when used in object() field input BEFORE output (same object & across objects)', async () => {
+      const Shared = z.object({ tag: z.string() }).meta({ title: 'Shared' });
+
+      // Case A: Same object has `input` using Shared BEFORE a later field's `output` uses Shared
+      const SameObj = object({
+        name: 'SameObj',
+        fields: {
+          search: {
+            schema: {
+              input: z.object({ filter: Shared }),
+              output: z.string(),
+            },
+            handler: ({ args }) => `tag:${(args.filter as { tag: string }).tag}`,
+          },
+          latest: {
+            schema: { output: Shared },
+            handler: () => ({ tag: 'from-same' }),
+          },
+        },
+      });
+
+      // Case B: First object uses Shared in field `input`, second object uses Shared in field `output`
+      const FirstObj = object({
+        name: 'FirstObj',
+        fields: {
+          match: {
+            schema: {
+              input: z.object({ criteria: Shared }),
+              output: z.boolean(),
+            },
+            handler: ({ args }) => (args.criteria as { tag: string }).tag === 'yes',
+          },
+        },
+      });
+      const SecondObj = object({
+        name: 'SecondObj',
+        fields: {
+          current: {
+            schema: { output: Shared },
+            handler: () => ({ tag: 'from-second' }),
+          },
+        },
+      });
+
+      const schema = createSchema({
+        objects: [SameObj, FirstObj, SecondObj],
+        query: {
+          same: query({ output: SameObj, handler: () => ({}) }),
+          first: query({ output: FirstObj, handler: () => ({}) }),
+          second: query({ output: SecondObj, handler: () => ({}) }),
+        },
+      });
+
+      const sdl = printSchema(schema);
+      expect(sdl).toContain('type Shared {\n  tag: String!\n}');
+      expect(sdl).toContain('input SharedInput {\n  tag: String!\n}');
+      expect(sdl).toContain('search(filter: SharedInput!): String!');
+      expect(sdl).toContain('match(criteria: SharedInput!): Boolean!');
+      expect(sdl).toContain('latest: Shared!');
+      expect(sdl).toContain('current: Shared!');
+
+      const res = await graphql({
+        schema,
+        source: `{
+          same { search(filter: { tag: "alpha" }) latest { tag } }
+          first { match(criteria: { tag: "yes" }) }
+          second { current { tag } }
+        }`,
+      });
+      expect(res.errors).toBeUndefined();
+      expect(res.data).toEqual({
+        same: { search: 'tag:alpha', latest: { tag: 'from-same' } },
+        first: { match: true },
+        second: { current: { tag: 'from-second' } },
+      });
+    });
+
+    it('supports ArkType v2 recursive scope() root $ref schemas in BOTH object({ schema }) and schema.input', async () => {
+      const types = scope({
+        Node: {
+          id: 'string',
+          'next?': 'Node | null',
+        },
+      }).export();
+
+      const NodeObj = object({
+        name: 'Node',
+        schema: types.Node,
+      });
+
+      const schema = createSchema({
+        objects: [NodeObj],
+        query: {
+          echoNode: query({
+            schema: {
+              input: types.Node,
+              output: NodeObj,
+            },
+            handler: ({ args }) => args,
+          }),
+        },
+      });
+
+      const sdl = printSchema(schema);
+      expect(sdl).toContain('type Node {\n  id: String!\n  next: Node\n}');
+      expect(sdl).toContain('echoNode(id: String!, next:');
+
+      const res = await graphql({
+        schema,
+        source: `{
+          echoNode(id: "root", next: { id: "child", next: { id: "leaf", next: null } }) {
+            id
+            next {
+              id
+              next {
+                id
+                next { id }
+              }
+            }
+          }
+        }`,
+      });
+      expect(res.errors).toBeUndefined();
+      expect(res.data).toEqual({
+        echoNode: {
+          id: 'root',
+          next: {
+            id: 'child',
+            next: {
+              id: 'leaf',
+              next: null,
+            },
+          },
+        },
+      });
+    });
+
+    it('supports gqlScalar and gqlId on deeply Object.freeze() custom Standard Schemas without throwing', async () => {
+      const frozenCustom: StandardSchemaV1<string, string> & StandardJSONSchemaV1<string, string> = Object.freeze({
+        '~standard': Object.freeze({
+          version: 1 as const,
+          vendor: 'frozen-lib',
+          validate: (val: unknown) =>
+            typeof val === 'string' ? { value: val } : { issues: [{ message: 'expected string' }] },
+          jsonSchema: Object.freeze({
+            input: () => ({ type: 'string' }),
+            output: () => ({ type: 'string' }),
+          }),
+        }),
+      });
+
+      const taggedId = gqlId(frozenCustom);
+      const taggedEmail = gqlScalar(frozenCustom, 'Email');
+
+      expect((taggedId as unknown as Record<symbol, unknown>)[GRAPHQL_SCALAR_SYMBOL]).toBe('ID');
+      expect((taggedEmail as unknown as Record<symbol, unknown>)[GRAPHQL_SCALAR_SYMBOL]).toBe('Email');
+      // Original frozen schema remains untouched
+      expect((frozenCustom as unknown as Record<symbol, unknown>)[GRAPHQL_SCALAR_SYMBOL]).toBeUndefined();
+
+      const schema = createSchema({
+        scalars: [EmailScalar],
+        query: {
+          idEcho: query({ output: taggedId, handler: () => 'id-99' }),
+          emailEcho: query({ output: taggedEmail, handler: () => 'frozen@example.com' }),
+        },
+      });
+
+      const sdl = printSchema(schema);
+      expect(sdl).toContain('idEcho: ID!');
+      expect(sdl).toContain('emailEcho: Email!');
+
+      const res = await graphql({ schema, source: '{ idEcho emailEcho }' });
+      expect(res.errors).toBeUndefined();
+      expect(res.data).toEqual({ idEcho: 'id-99', emailEcho: 'frozen@example.com' });
     });
   });
 });

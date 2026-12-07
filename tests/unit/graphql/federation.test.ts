@@ -585,4 +585,185 @@ describe('custom directives, printSchemaWithDirectives, and Apollo Federation v2
       })
     ).toThrow(ConfigurationError);
   });
+
+  it('prints valid parseable block-string descriptions ending in \\, \\", \\\\", and """', () => {
+    const trickyDescriptions = [
+      'ends with backslash \\',
+      'ends with escaped quote \\"',
+      'ends with double backslash quote \\\\"',
+      'ends with triple quotes """',
+      'multiline\nwith """ inside\nand trailing \\',
+    ];
+
+    const Obj = object({
+      name: 'DocObj',
+      description: trickyDescriptions[0],
+      schema: z.object({
+        id: gqlId(z.string()),
+        a: z.string(),
+        b: z.string(),
+        c: z.string(),
+        d: z.string(),
+      }),
+      fields: {
+        a: { description: trickyDescriptions[1] },
+        b: { description: trickyDescriptions[2] },
+        c: { description: trickyDescriptions[3] },
+        d: { description: trickyDescriptions[4] },
+      },
+    });
+
+    const schema = createSchema({
+      objects: [Obj],
+      query: {
+        doc: query({
+          description: 'Query desc ending with \\"',
+          output: Obj,
+          handler: () => ({ id: '1', a: 'a', b: 'b', c: 'c', d: 'd' }),
+        }),
+      },
+    });
+
+    const sdl = printSchemaWithDirectives(schema);
+    const parsed = parse(sdl);
+    expect(parsed.definitions.length).toBeGreaterThan(0);
+
+    // Verify exact description round-trip from parsed AST
+    const docObjDef = parsed.definitions.find(
+      (def) => def.kind === Kind.OBJECT_TYPE_DEFINITION && def.name.value === 'DocObj'
+    );
+    expect(docObjDef?.kind).toBe(Kind.OBJECT_TYPE_DEFINITION);
+    const objAst = docObjDef as Extract<typeof docObjDef, { kind: typeof Kind.OBJECT_TYPE_DEFINITION }>;
+    expect(objAst.description?.value).toBe(trickyDescriptions[0]);
+    const fieldsByName = new Map(objAst.fields?.map((f) => [f.name.value, f.description?.value]));
+    expect(fieldsByName.get('a')).toBe(trickyDescriptions[1]);
+    expect(fieldsByName.get('b')).toBe(trickyDescriptions[2]);
+    expect(fieldsByName.get('c')).toBe(trickyDescriptions[3]);
+    expect(fieldsByName.get('d')).toBe(trickyDescriptions[4]);
+  });
+
+  it('includes schema-level Federation directives (e.g. @composeDirective) in _service { sdl } @link(import: [...])', async () => {
+    const User = object({
+      name: 'User',
+      keys: 'id',
+      schema: z.object({ id: gqlId(z.string()) }),
+      directives: [{ name: 'custom' }],
+    });
+
+    const schema = createSchema({
+      federation: { version: '2.7' },
+      directives: [{ name: 'custom', locations: [DirectiveLocation.OBJECT] }],
+      schemaDirectives: [{ name: 'composeDirective', args: { name: '@custom' } }],
+      objects: [User],
+    });
+
+    const handler = createGraphQLHandler({ schema });
+    const res = await postGraphQL(handler, { query: '{ _service { sdl } }' });
+    expect(res.status).toBe(200);
+    expect(res.json.errors).toBeUndefined();
+
+    const sdl = (res.json.data as { _service: { sdl: string } })._service.sdl;
+    expect(() => parse(sdl)).not.toThrow();
+    expect(sdl).toContain(
+      'extend schema @link(url: "https://specs.apollo.dev/federation/v2.7", import: ["@key", "@composeDirective"]) @composeDirective(name: "@custom")'
+    );
+    expect(sdl).toContain('directive @custom on OBJECT');
+    expect(sdl).toContain('type User @custom @key(fields: "id")');
+  });
+
+  it('rejects Federation reserved internal type names with ConfigurationError when federation is enabled (but allows them when disabled)', () => {
+    const reservedNames = ['_Service', '_Entity', '_Any', '_FieldSet', 'link__Import', 'link__Purpose'];
+
+    for (const reserved of reservedNames) {
+      // Reserved object name when federation: true -> ConfigurationError
+      expect(() =>
+        createSchema({
+          federation: true,
+          objects: [object({ name: reserved, schema: z.object({ id: z.string() }) })],
+        })
+      ).toThrow(ConfigurationError);
+
+      // Reserved scalar name when federation: true -> ConfigurationError
+      const badScalar = new GraphQLScalarType({
+        name: reserved,
+        serialize: (v) => v,
+        parseValue: (v) => v,
+      });
+      expect(() =>
+        createSchema({
+          federation: true,
+          scalars: [badScalar],
+          query: { ok: query({ output: z.string(), handler: () => 'ok' }) },
+        })
+      ).toThrow(ConfigurationError);
+    }
+
+    // When federation is disabled, `_Service` is a normal valid GraphQL identifier
+    expect(() =>
+      createSchema({
+        objects: [object({ name: '_Service', schema: z.object({ ok: z.boolean() }) })],
+        query: { ping: query({ output: z.string(), handler: () => 'pong' }) },
+      })
+    ).not.toThrow();
+  });
+
+  it('resolves two distinct entity types returning the same shared Object.freeze() reference cleanly on both compiled and fallback execution', async () => {
+    const sharedFrozen = Object.freeze({
+      id: 'shared-1',
+      name: 'Ada',
+      title: 'Shared Widget',
+    });
+
+    const User = object({
+      name: 'User',
+      keys: 'id',
+      schema: z.object({ id: gqlId(z.string()), name: z.string() }),
+      resolveReference: () => sharedFrozen,
+    });
+
+    const Product = object({
+      name: 'Product',
+      keys: 'id',
+      schema: z.object({ id: gqlId(z.string()), title: z.string() }),
+      resolveReference: () => sharedFrozen,
+    });
+
+    const schema = createSchema({
+      federation: true,
+      objects: [User, Product],
+    });
+
+    for (const compiledExecution of [true, false]) {
+      const handler = createGraphQLHandler({ schema, compiledExecution });
+      const res = await postGraphQL(handler, {
+        query: `query($reps: [_Any!]!) {
+          _entities(representations: $reps) {
+            __typename
+            ... on User { id name }
+            ... on Product { id title }
+          }
+        }`,
+        variables: {
+          reps: [
+            { __typename: 'User', id: 'shared-1' },
+            { __typename: 'Product', id: 'shared-1' },
+          ],
+        },
+      });
+
+      expect(res.status).toBe(200);
+      expect(res.json).toEqual({
+        data: {
+          _entities: [
+            { __typename: 'User', id: 'shared-1', name: 'Ada' },
+            { __typename: 'Product', id: 'shared-1', title: 'Shared Widget' },
+          ],
+        },
+      });
+    }
+
+    // Original frozen object was never mutated
+    expect(Object.isFrozen(sharedFrozen)).toBe(true);
+    expect('__typename' in sharedFrozen).toBe(false);
+  });
 });

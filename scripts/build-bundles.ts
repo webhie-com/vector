@@ -1,5 +1,6 @@
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { basename, dirname } from 'node:path';
+import ts from 'typescript';
 
 interface BundleTarget {
   entrypoint: string;
@@ -23,8 +24,31 @@ const targets: readonly BundleTarget[] = [
   },
 ];
 
-function escapeRegex(value: string): string {
-  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+function hasIdentifierReference(source: string, identifier: string): boolean {
+  const sf = ts.createSourceFile('bundle.mjs', source, ts.ScriptTarget.Latest, true, ts.ScriptKind.JS);
+  let found = false;
+  const visit = (node: ts.Node): void => {
+    if (found) {
+      return;
+    }
+    if (ts.isIdentifier(node) && node.text === identifier) {
+      const parent = node.parent;
+      const isNonRefName =
+        (ts.isPropertyAccessExpression(parent) && parent.name === node) ||
+        (ts.isPropertyAssignment(parent) && parent.name === node) ||
+        (ts.isMethodDeclaration(parent) && parent.name === node) ||
+        (ts.isGetAccessorDeclaration(parent) && parent.name === node) ||
+        (ts.isSetAccessorDeclaration(parent) && parent.name === node) ||
+        (ts.isLabeledStatement(parent) && parent.label === node);
+      if (!isNonRefName) {
+        found = true;
+        return;
+      }
+    }
+    ts.forEachChild(node, visit);
+  };
+  visit(sf);
+  return found;
 }
 
 /**
@@ -59,11 +83,13 @@ function rewriteGraphqlPeerRequire(outfile: string): void {
   }
 
   for (const alias of aliases) {
-    const escaped = escapeRegex(alias);
+    const escaped = alias.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     const callRegex = new RegExp(`(?<![.\\w$])${escaped}\\s*\\(\\s*["']graphql["']\\s*\\)`, 'g');
     code = code.replace(callRegex, 'require("graphql")');
 
-    // Remove the alias declaration if the alias is no longer referenced anywhere else.
+    // Remove the alias declaration if the alias is no longer referenced anywhere else
+    // (using AST identifier lookup so minified 2-letter aliases like `at`/`in`/`of`
+    // inside string or template literals do not cause false positives).
     const declOnlyStripped = code
       .replace(
         new RegExp(`\\b(?:var|let|const)\\s+${escaped}\\s*=\\s*import\\.meta\\.require\\s*(?=[;\\n]|$);?`, 'g'),
@@ -71,8 +97,7 @@ function rewriteGraphqlPeerRequire(outfile: string): void {
       )
       .replace(new RegExp(`(\\b(?:var|let|const)\\s+)${escaped}\\s*=\\s*import\\.meta\\.require\\s*,`, 'g'), '$1')
       .replace(new RegExp(`,\\s*${escaped}\\s*=\\s*import\\.meta\\.require(?=[,;\\n]|$)`, 'g'), '');
-    const remainingRefRegex = new RegExp(`(?<![.\\w$])${escaped}(?![\\w$])`);
-    if (!remainingRefRegex.test(declOnlyStripped)) {
+    if (!hasIdentifierReference(declOnlyStripped, alias)) {
       code = declOnlyStripped;
     }
   }

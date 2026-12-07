@@ -345,28 +345,26 @@ export function gqlScalar<T>(schema: T, name: string): T {
     }) as unknown as T;
   }
 
-  const cloned = Object.create(
-    Object.getPrototypeOf(schema) as object | null,
-    Object.getOwnPropertyDescriptors(schema)
-  ) as Record<PropertyKey, unknown>;
+  const descriptors = Object.getOwnPropertyDescriptors(schema) as Record<PropertyKey, PropertyDescriptor>;
 
-  Object.defineProperty(cloned, GRAPHQL_SCALAR_SYMBOL, {
+  descriptors[GRAPHQL_SCALAR_SYMBOL] = {
     value: name,
     enumerable: false,
     configurable: true,
     writable: false,
-  });
+  };
 
   if (wrappedStandard !== undefined) {
-    Object.defineProperty(cloned, '~standard', {
+    descriptors['~standard'] = {
       value: wrappedStandard,
       enumerable: true,
       configurable: true,
       writable: false,
-    });
+    };
   }
 
-  return cloned as unknown as T;
+  const cloned = Object.create(Object.getPrototypeOf(schema) as object | null, descriptors);
+  return cloned as T;
 }
 
 /**

@@ -45,6 +45,7 @@ import {
   buildFederationArtifacts,
   buildFieldFederationDirectives,
   buildObjectFederationDirectives,
+  FEDERATION_INTERNAL_TYPE_NAMES,
   type FederationEntityEntry,
   type NormalizedFederationKey,
   normalizeFederationKeys,
@@ -107,11 +108,24 @@ interface RegisteredObjectRecord {
   readonly def: ObjectDef;
   readonly name: string;
   readonly objectType: GraphQLObjectType;
+  readonly rootSchemaJson: JsonSchema | null;
   readonly schemaJson: JsonSchema | null;
   readonly schemaDefs: ReadonlyMap<string, JsonSchema>;
+  readonly rootRefs: readonly string[];
   readonly fingerprint: string | null;
   readonly keys: readonly NormalizedFederationKey[];
   readonly isResolvableEntity: boolean;
+}
+
+interface PreparedObjectField {
+  readonly fieldName: string;
+  readonly location: string;
+  readonly hintBase: string;
+  readonly type: GraphQLOutputType;
+  readonly override: ObjectFieldDef | undefined;
+  readonly description: string | undefined;
+  readonly deprecationReason: string | undefined;
+  readonly directives: readonly DirectiveApplication[];
 }
 
 interface NamedTypeEntry {
@@ -556,6 +570,7 @@ class SchemaCompiler {
   private readonly schemaRefToObjects = new Map<object, RegisteredObjectRecord[]>();
   private readonly fingerprintToObjects = new Map<string, RegisteredObjectRecord[]>();
   private readonly objectsQueue: RegisteredObjectRecord[] = [];
+  private readonly preparedObjectFields = new Map<RegisteredObjectRecord, readonly PreparedObjectField[]>();
   private readonly materializedObjects = new Set<GraphQLObjectType>();
   private readonly materializedInputs = new Set<GraphQLInputObjectType>();
 
@@ -609,8 +624,17 @@ class SchemaCompiler {
     }
   }
 
+  private assertNotFederationReservedTypeName(name: string, location: string): void {
+    if (this.federationOpts.enabled && FEDERATION_INTERNAL_TYPE_NAMES.has(name)) {
+      throw new ConfigurationError(
+        `[createSchema] ${location}: type name "${name}" is reserved by Apollo Federation v2 when \`federation\` is enabled.`
+      );
+    }
+  }
+
   private addCustomScalar(scalar: GraphQLScalarType): void {
     assertValidGraphQLName(scalar.name, 'scalar', `scalars.${scalar.name}`);
+    this.assertNotFederationReservedTypeName(scalar.name, `scalars.${scalar.name}`);
     if (BUILTIN_SCALAR_NAMES.has(scalar.name)) {
       throw new ConfigurationError(`[createSchema] scalar "${scalar.name}" conflicts with a built-in GraphQL scalar.`);
     }
@@ -694,6 +718,7 @@ class SchemaCompiler {
 
     const name = def.name;
     assertValidGraphQLName(name, 'object type', `objects.${String(name)}`);
+    this.assertNotFederationReservedTypeName(name, `objects.${name}`);
 
     if (name === 'Query' || name === 'Mutation' || name === 'Subscription') {
       throw new ConfigurationError(
@@ -734,22 +759,25 @@ class SchemaCompiler {
       );
     }
 
+    let rootSchemaJson: JsonSchema | null = null;
     let schemaJson: JsonSchema | null = null;
     let schemaDefs: Map<string, JsonSchema> = new Map<string, JsonSchema>();
+    let rootRefs: readonly string[] = [];
     let fingerprint: string | null = null;
 
     if (def.schema !== undefined) {
-      schemaJson = extractJsonSchema(def.schema, 'output', `object ${name}.schema`);
-      schemaDefs = extractDefsMap(schemaJson);
-      const unwrapped = unwrapNullableNode(schemaJson, `object ${name}.schema`);
-      const resolvedObjectSchema = this.resolveObjectSchemaRoot(
+      rootSchemaJson = extractJsonSchema(def.schema, 'output', `object ${name}.schema`);
+      schemaDefs = extractDefsMap(rootSchemaJson);
+      const unwrapped = unwrapNullableNode(rootSchemaJson, `object ${name}.schema`);
+      const resolvedRoot = this.resolveObjectSchemaRoot(
         unwrapped.node,
-        schemaJson,
+        rootSchemaJson,
         schemaDefs,
         `object ${name}.schema`
       );
-      schemaJson = resolvedObjectSchema;
-      fingerprint = computeStructuralFingerprint(resolvedObjectSchema, resolvedObjectSchema, schemaDefs);
+      schemaJson = resolvedRoot.schema;
+      rootRefs = resolvedRoot.traversedRefs;
+      fingerprint = computeStructuralFingerprint(rootSchemaJson, rootSchemaJson, schemaDefs);
     }
 
     const isResolvableEntity = this.federationOpts.enabled && normalizedKeys.some((key) => key.resolvable);
@@ -759,7 +787,12 @@ class SchemaCompiler {
     const objectType = new this.gql.GraphQLObjectType({
       name,
       description:
-        def.description ?? (typeof schemaJson?.description === 'string' ? schemaJson.description : undefined),
+        def.description ??
+        (typeof schemaJson?.description === 'string'
+          ? schemaJson.description
+          : typeof rootSchemaJson?.description === 'string'
+            ? rootSchemaJson.description
+            : undefined),
       isTypeOf: def.isTypeOf as
         | ((value: unknown, context: unknown, info: GraphQLResolveInfo) => boolean | Promise<boolean>)
         | undefined,
@@ -769,7 +802,7 @@ class SchemaCompiler {
         if (!rec) {
           return {};
         }
-        return this.buildObjectFields(rec);
+        return this.finalizeObjectFields(rec);
       },
     });
 
@@ -777,8 +810,10 @@ class SchemaCompiler {
       def,
       name,
       objectType,
+      rootSchemaJson,
       schemaJson,
       schemaDefs,
+      rootRefs,
       fingerprint,
       keys: normalizedKeys,
       isResolvableEntity,
@@ -810,21 +845,44 @@ class SchemaCompiler {
     root: JsonSchema,
     defs: ReadonlyMap<string, JsonSchema>,
     location: string
-  ): JsonSchema {
-    if (Array.isArray(node.allOf)) {
-      return this.mergeAllOfObjectSchemas(node.allOf, root, defs, location);
+  ): { readonly schema: JsonSchema; readonly traversedRefs: readonly string[] } {
+    let current = node;
+    const traversedRefs: string[] = [];
+    const seen = new Set<string>();
+
+    while (typeof current.$ref === 'string') {
+      const ref = current.$ref;
+      if (seen.has(ref)) {
+        throw new ConfigurationError(
+          `[createSchema] ${location}: cyclic root JSON Schema $ref "${ref}" cannot be resolved to an object schema.`
+        );
+      }
+      seen.add(ref);
+      traversedRefs.push(ref);
+      const target = resolveLocalRefTarget(ref, root, defs);
+      if (!target) {
+        throw new ConfigurationError(`[createSchema] ${location}: unresolved root JSON Schema $ref "${ref}".`);
+      }
+      current = unwrapNullableNode(target, location).node;
     }
-    if (isOpenRecordSchema(node)) {
+
+    if (Array.isArray(current.allOf)) {
+      return {
+        schema: this.mergeAllOfObjectSchemas(current.allOf, root, defs, location),
+        traversedRefs,
+      };
+    }
+    if (isOpenRecordSchema(current)) {
       throw new ConfigurationError(
         `[createSchema] ${location}: object() requires a fixed-property object schema, not an open record.`
       );
     }
-    if (node.type !== 'object' && !isPlainObject(node.properties)) {
+    if (current.type !== 'object' && !isPlainObject(current.properties)) {
       throw new ConfigurationError(
-        `[createSchema] ${location}: object() schema must be an object schema, received "${String(node.type ?? 'unknown')}".`
+        `[createSchema] ${location}: object() schema must be an object schema, received "${String(current.type ?? 'unknown')}".`
       );
     }
-    return node;
+    return { schema: current, traversedRefs };
   }
 
   private resolveScalarByName(name: string, location: string): GraphQLScalarType {
@@ -852,9 +910,19 @@ class SchemaCompiler {
     }
   }
 
-  private buildObjectFields(record: RegisteredObjectRecord): GraphQLFieldConfigMap<unknown, unknown> {
-    const { def, name, schemaJson, schemaDefs, keys } = record;
-    const fieldsMap: GraphQLFieldConfigMap<unknown, unknown> = {};
+  /**
+   * Pass 1 for registered objects: compiles ONLY output field types (and validates
+   * names & directives) without compiling `schema.input` arguments yet, so every
+   * output type claims its name before any shared input schema resolves `<Name>Input`.
+   */
+  private prepareObjectOutputs(record: RegisteredObjectRecord): readonly PreparedObjectField[] {
+    const cached = this.preparedObjectFields.get(record);
+    if (cached !== undefined) {
+      return cached;
+    }
+
+    const { def, name, rootSchemaJson, schemaJson, schemaDefs, rootRefs, keys } = record;
+    const prepared: PreparedObjectField[] = [];
 
     const schemaProps: Record<string, unknown> =
       schemaJson && isPlainObject(schemaJson.properties) ? schemaJson.properties : {};
@@ -893,10 +961,15 @@ class SchemaCompiler {
       }
     }
 
+    const refCache = new Map<string, GraphQLNamedType>([['#', record.objectType]]);
+    for (const ref of rootRefs) {
+      refCache.set(ref, record.objectType);
+    }
+
     const scope: RefScope = {
-      root: schemaJson ?? {},
+      root: rootSchemaJson ?? schemaJson ?? {},
       defs: schemaDefs,
-      refCache: new Map<string, GraphQLNamedType>([['#', record.objectType]]),
+      refCache,
       refFps: new Map<string, string>(),
     };
 
@@ -949,32 +1022,57 @@ class SchemaCompiler {
         );
       }
 
-      const args = this.compileFieldArguments(
-        override?.schema?.input,
-        override?.argTypes,
-        location,
-        `${name}${pascalCase(fieldName)}`
-      );
-      const resolve = this.buildFieldResolver(fieldName, override);
       const directives = validateDirectivesList(override?.directives, location);
       if (this.federationOpts.enabled) {
         directives.push(...buildFieldFederationDirectives(override ?? {}, externalFieldSet.has(fieldName)));
       }
 
-      fieldsMap[fieldName] = {
+      prepared.push({
+        fieldName,
+        location,
+        hintBase: `${name}${pascalCase(fieldName)}`,
         type: fieldType,
-        args,
-        resolve,
+        override,
         description: override?.description ?? propDescription,
         deprecationReason: resolveDeprecationReason(override?.deprecation),
-        extensions: directives.length > 0 ? { directives } : undefined,
-      };
+        directives,
+      });
     }
 
-    if (Object.keys(fieldsMap).length === 0) {
+    if (prepared.length === 0) {
       throw new ConfigurationError(
         `[createSchema] object "${name}": GraphQL object type must define at least one exposed field.`
       );
+    }
+
+    this.preparedObjectFields.set(record, prepared);
+    return prepared;
+  }
+
+  /**
+   * Pass 2 for registered objects: compiles `schema.input` arguments (now that all
+   * output types are registered) and finalizes resolvers & GraphQLFieldConfigMap.
+   */
+  private finalizeObjectFields(record: RegisteredObjectRecord): GraphQLFieldConfigMap<unknown, unknown> {
+    const preparedFields = this.prepareObjectOutputs(record);
+    const fieldsMap: GraphQLFieldConfigMap<unknown, unknown> = {};
+
+    for (const field of preparedFields) {
+      const args = this.compileFieldArguments(
+        field.override?.schema?.input,
+        field.override?.argTypes,
+        field.location,
+        field.hintBase
+      );
+      const resolve = this.buildFieldResolver(field.fieldName, field.override);
+      fieldsMap[field.fieldName] = {
+        type: field.type,
+        args,
+        resolve,
+        description: field.description,
+        deprecationReason: field.deprecationReason,
+        extensions: field.directives.length > 0 ? { directives: field.directives } : undefined,
+      };
     }
 
     this.materializedObjects.add(record.objectType);
@@ -1190,7 +1288,7 @@ class SchemaCompiler {
     const jsonSchema = extractJsonSchema(inputSchema, 'input', `${location}.input`);
     const defs = extractDefsMap(jsonSchema);
     const unwrapped = unwrapNullableNode(jsonSchema, `${location}.input`);
-    const rootObj = this.resolveObjectSchemaRoot(unwrapped.node, jsonSchema, defs, `${location}.input`);
+    const { schema: rootObj } = this.resolveObjectSchemaRoot(unwrapped.node, jsonSchema, defs, `${location}.input`);
 
     const properties = isPlainObject(rootObj.properties) ? rootObj.properties : {};
     const requiredSet = new Set<string>(
@@ -1314,6 +1412,7 @@ class SchemaCompiler {
 
     const enumName = explicitTitle ?? hint;
     assertValidGraphQLName(enumName, 'enum type', location);
+    this.assertNotFederationReservedTypeName(enumName, location);
     const fingerprint = `enum:${stableStringify([...validNames].sort())}`;
 
     const existing = this.namedTypes.get(enumName);
@@ -1568,6 +1667,7 @@ class SchemaCompiler {
 
     const typeName = explicitTitle ?? hint;
     assertValidGraphQLName(typeName, 'object type', location);
+    this.assertNotFederationReservedTypeName(typeName, location);
 
     // 2. Check named type collisions (C9: never silently suffix `_2`!)
     const existing = this.namedTypes.get(typeName);
@@ -1621,7 +1721,7 @@ class SchemaCompiler {
       },
     });
 
-    if (isRootNode && !scope.refCache.has('#')) {
+    if ((isRootNode || (activeRef !== undefined && scope.root.$ref === activeRef)) && !scope.refCache.has('#')) {
       scope.refCache.set('#', objectType);
     }
     if (activeRef && !scope.refCache.has(activeRef)) {
@@ -1641,6 +1741,7 @@ class SchemaCompiler {
   ): GraphQLUnionType | GraphQLObjectType {
     const unionName = explicitTitle ?? hint;
     assertValidGraphQLName(unionName, 'union type', location);
+    this.assertNotFederationReservedTypeName(unionName, location);
 
     const members: GraphQLObjectType[] = [];
     const seenMembers = new Set<GraphQLObjectType>();
@@ -1850,11 +1951,13 @@ class SchemaCompiler {
 
   private resolveInputTypeName(baseName: string, location: string): string {
     assertValidGraphQLName(baseName, 'input type', location);
+    this.assertNotFederationReservedTypeName(baseName, location);
     const existing = this.namedTypes.get(baseName);
     if (existing && existing.namespace !== 'input') {
       // Separate input vs output namespace: suffix `<Name>Input` when shared with output type.
       const suffixed = baseName.endsWith('Input') ? baseName : `${baseName}Input`;
       assertValidGraphQLName(suffixed, 'input type', location);
+      this.assertNotFederationReservedTypeName(suffixed, location);
       return suffixed;
     }
     return baseName;
@@ -1936,7 +2039,7 @@ class SchemaCompiler {
       },
     });
 
-    if (isRootNode && !scope.refCache.has('#')) {
+    if ((isRootNode || (activeRef !== undefined && scope.root.$ref === activeRef)) && !scope.refCache.has('#')) {
       scope.refCache.set('#', inputType);
     }
     if (activeRef && !scope.refCache.has(activeRef)) {
@@ -1944,6 +2047,32 @@ class SchemaCompiler {
     }
     this.namedTypes.set(typeName, { type: inputType, fingerprint, namespace: 'input' });
     return inputType;
+  }
+
+  private prepareAllPass1Outputs(): void {
+    let prevQueueLen = -1;
+    let prevTypesSize = -1;
+    while (prevQueueLen !== this.objectsQueue.length || prevTypesSize !== this.namedTypes.size) {
+      prevQueueLen = this.objectsQueue.length;
+      prevTypesSize = this.namedTypes.size;
+      for (let i = 0; i < this.objectsQueue.length; i += 1) {
+        const rec = this.objectsQueue[i];
+        if (rec) {
+          this.prepareObjectOutputs(rec);
+        }
+      }
+      // Materialize anonymous output objects (which have no input arguments) so any
+      // nested output objects/enums/unions claim their output names in Pass 1 too.
+      for (const entry of Array.from(this.namedTypes.values())) {
+        if (
+          this.gql.isObjectType(entry.type) &&
+          !this.objectRecordsByName.has(entry.type.name) &&
+          !this.materializedObjects.has(entry.type)
+        ) {
+          entry.type.getFields();
+        }
+      }
+    }
   }
 
   private materializeAllPendingTypes(): void {
@@ -1965,8 +2094,9 @@ class SchemaCompiler {
     const queryEntries = options.query ? Object.entries(options.query) : [];
     const mutationEntries = options.mutation ? Object.entries(options.mutation) : [];
 
-    // Pass 1: Compile all output types FIRST so every output type name is reserved before
-    // any input type chooses its name (ensuring deterministic `<Name>Input` separation).
+    // Pass 1: Compile ALL output types FIRST (queries, mutations, registered objects,
+    // and anonymous output objects) without compiling ANY `schema.input` arguments yet,
+    // so every output type name is reserved before any input type chooses `<Name>Input`.
     const preparedQueries = [];
     for (const [fieldName, queryDef] of queryEntries) {
       const prepared = this.compileOperationOutput('Query', fieldName, queryDef);
@@ -1983,16 +2113,17 @@ class SchemaCompiler {
       }
     }
 
-    // Materialize all registered and anonymous output objects discovered in Pass 1.
+    this.prepareAllPass1Outputs();
+
+    // Pass 2: Compile ALL input arguments (registered object fields, Query, Mutation)
+    // and materialize all remaining objects & input types fail-fast.
     for (let i = 0; i < this.objectsQueue.length; i += 1) {
       const rec = this.objectsQueue[i];
       if (rec && !this.materializedObjects.has(rec.objectType)) {
         rec.objectType.getFields();
       }
     }
-    this.materializeAllPendingTypes();
 
-    // Pass 2: Compile input arguments and finalize Query & Mutation fields.
     const queryFields: GraphQLFieldConfigMap<unknown, unknown> = {};
     for (const prepared of preparedQueries) {
       queryFields[prepared.fieldName] = this.finalizeOperationField(prepared);
@@ -2003,7 +2134,6 @@ class SchemaCompiler {
       mutationFields[prepared.fieldName] = this.finalizeOperationField(prepared);
     }
 
-    // Materialize any newly added input types / objects fail-fast.
     this.materializeAllPendingTypes();
 
     // Federation v2 artifacts

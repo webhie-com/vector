@@ -61,7 +61,7 @@ const FEDERATION_IMPORT_ORDER: readonly string[] = [
   'extends',
 ];
 
-const FEDERATION_INTERNAL_TYPE_NAMES = new Set<string>([
+export const FEDERATION_INTERNAL_TYPE_NAMES = new Set<string>([
   '_Service',
   '_Entity',
   '_Any',
@@ -435,12 +435,32 @@ export function buildFederationArtifacts(
     // WeakMap preserves concrete entity type without mutating frozen/cached loader values.
     const entityTypeMap = new WeakMap<object, string>();
 
+    const cloneForEntityTag = (value: object): object => {
+      try {
+        return Object.create(
+          Object.getPrototypeOf(value) as object | null,
+          Object.getOwnPropertyDescriptors(value)
+        ) as object;
+      } catch {
+        return Object.create(value) as object;
+      }
+    };
+
     const tagEntityValue = (value: unknown, typeName: string): unknown => {
       if (value === null || value === undefined) {
         return null;
       }
       if (typeof value === 'object') {
-        entityTypeMap.set(value, typeName);
+        const existing = entityTypeMap.get(value);
+        if (existing === undefined || existing === typeName) {
+          entityTypeMap.set(value, typeName);
+          return value;
+        }
+        // Distinct entity type resolving to the same shared/frozen reference: wrap
+        // without mutating the original so each slot keeps its own __typename.
+        const wrapper = cloneForEntityTag(value);
+        entityTypeMap.set(wrapper, typeName);
+        return wrapper;
       }
       return value;
     };
@@ -585,25 +605,25 @@ interface ElementWithDirectives {
   readonly extensionASTNodes?: readonly { readonly directives?: readonly ConstDirectiveNode[] }[] | null;
 }
 
-function escapeBlockString(str: string): string {
-  const escaped = str.replace(/"""/g, '\\"""');
-  if (escaped.endsWith('"') && !escaped.endsWith('\\"')) {
-    return `${escaped}\n`;
-  }
-  return escaped;
-}
-
-function printDescription(description: string | null | undefined, indent = '', firstInBlock = true): string {
+function printDescription(
+  description: string | null | undefined,
+  gql: GraphQLPeerModule,
+  indent = '',
+  firstInBlock = true
+): string {
   if (!description) {
     return '';
   }
-  const prefix = indent && !firstInBlock ? `\n${indent}` : indent;
-  const escaped = escapeBlockString(description);
-  if (!escaped.includes('\n') && escaped.length <= 70 && !escaped.startsWith('"')) {
-    return `${prefix}"""${escaped}"""\n`;
+  const block = gql.print({ kind: gql.Kind.STRING, value: description, block: true });
+  const prefix = indent && !firstInBlock ? '\n' : '';
+  if (!indent) {
+    return `${block}\n`;
   }
-  const lines = escaped.split('\n').map((line) => (line.length > 0 ? `${indent}${line}` : ''));
-  return `${prefix}"""\n${lines.join('\n')}\n${indent}"""\n`;
+  const indented = block
+    .split('\n')
+    .map((line) => (line.length > 0 ? `${indent}${line}` : ''))
+    .join('\n');
+  return `${prefix}${indented}\n`;
 }
 
 function formatFallbackValue(value: unknown): string {
@@ -792,7 +812,7 @@ function printArgs(
   }
   const argIndent = `${indent}  `;
   const lines = args.map((arg, index) => {
-    const desc = printDescription(arg.description, argIndent, index === 0);
+    const desc = printDescription(arg.description, gql, argIndent, index === 0);
     return `${desc}${argIndent}${printInputValue(arg, schema, gql, usedNames)}`;
   });
   return `(\n${lines.join('\n')}\n${indent})`;
@@ -804,7 +824,7 @@ function printDirectiveDef(
   gql: GraphQLPeerModule,
   usedNames: Set<string>
 ): string {
-  const desc = printDescription(directive.description);
+  const desc = printDescription(directive.description, gql);
   const args = printArgs(directive.args, '', schema, gql, usedNames);
   const repeatable = directive.isRepeatable ? ' repeatable' : '';
   const locations = directive.locations.join(' | ');
@@ -817,7 +837,7 @@ function printScalarType(
   gql: GraphQLPeerModule,
   usedNames: Set<string>
 ): string {
-  const desc = printDescription(type.description);
+  const desc = printDescription(type.description, gql);
   const directives = collectDirectiveStrings(type, schema, gql, usedNames, {
     specifiedByURL: type.specifiedByURL,
   });
@@ -839,13 +859,13 @@ function printObjectOrInterfaceType(
     return null;
   }
 
-  const desc = printDescription(type.description);
+  const desc = printDescription(type.description, gql);
   const interfaces = type.getInterfaces();
   const implementsClause = interfaces.length > 0 ? ` implements ${interfaces.map((i) => i.name).join(' & ')}` : '';
   const directives = collectDirectiveStrings(type, schema, gql, usedNames);
 
   const fieldLines = fields.map((field, index) => {
-    const fieldDesc = printDescription(field.description, '  ', index === 0);
+    const fieldDesc = printDescription(field.description, gql, '  ', index === 0);
     const args = printArgs(field.args, '  ', schema, gql, usedNames);
     const fieldDirectives = collectDirectiveStrings(field, schema, gql, usedNames, {
       deprecationReason: field.deprecationReason,
@@ -865,7 +885,7 @@ function printUnionType(
   gql: GraphQLPeerModule,
   usedNames: Set<string>
 ): string {
-  const desc = printDescription(type.description);
+  const desc = printDescription(type.description, gql);
   const directives = collectDirectiveStrings(type, schema, gql, usedNames);
   const members = type.getTypes().map((t) => t.name);
   const membersClause = members.length > 0 ? ` = ${members.join(' | ')}` : '';
@@ -878,10 +898,10 @@ function printEnumType(
   gql: GraphQLPeerModule,
   usedNames: Set<string>
 ): string {
-  const desc = printDescription(type.description);
+  const desc = printDescription(type.description, gql);
   const directives = collectDirectiveStrings(type, schema, gql, usedNames);
   const values = type.getValues().map((val, index) => {
-    const valDesc = printDescription(val.description, '  ', index === 0);
+    const valDesc = printDescription(val.description, gql, '  ', index === 0);
     const valDirectives = collectDirectiveStrings(val, schema, gql, usedNames, {
       deprecationReason: val.deprecationReason,
     });
@@ -896,12 +916,12 @@ function printInputObjectType(
   gql: GraphQLPeerModule,
   usedNames: Set<string>
 ): string {
-  const desc = printDescription(type.description);
+  const desc = printDescription(type.description, gql);
   const directives = collectDirectiveStrings(type, schema, gql, usedNames, {
     isOneOf: (type as GraphQLInputObjectType & { isOneOf?: boolean }).isOneOf,
   });
   const fields = Object.values(type.getFields()).map((field, index) => {
-    const fieldDesc = printDescription(field.description, '  ', index === 0);
+    const fieldDesc = printDescription(field.description, gql, '  ', index === 0);
     return `${fieldDesc}  ${printInputValue(field, schema, gql, usedNames)}`;
   });
   return `${desc}input ${type.name}${formatDirectiveSuffix(directives)} {\n${fields.join('\n')}\n}`;
@@ -966,15 +986,17 @@ function printSchemaInternal(schema: GraphQLSchema, options: PrintOptions): stri
   const sections: string[] = [];
 
   if (isSubgraph) {
+    // Collect schema-level directives BEFORE building `@link(import: [...])` so
+    // schema-level Federation directives (e.g. `@composeDirective`) are imported.
+    const extraSchemaDirs = collectDirectiveStrings(schema, schema, gql, usedDirectiveNames, {
+      skipNames: new Set<string>(['link']),
+    });
     const imports = FEDERATION_IMPORT_ORDER.filter((name) => usedDirectiveNames.has(name)).map((name) => `@${name}`);
     const linkArgs =
       imports.length > 0
         ? `url: "https://specs.apollo.dev/federation/v${federationVersion}", import: [${imports.map((i) => JSON.stringify(i)).join(', ')}]`
         : `url: "https://specs.apollo.dev/federation/v${federationVersion}"`;
 
-    const extraSchemaDirs = collectDirectiveStrings(schema, schema, gql, usedDirectiveNames, {
-      skipNames: new Set<string>(['link']),
-    });
     sections.push(`extend schema @link(${linkArgs})${formatDirectiveSuffix(extraSchemaDirs)}`);
   } else {
     const schemaDirs = collectDirectiveStrings(schema, schema, gql, usedDirectiveNames);
@@ -994,7 +1016,7 @@ function printSchemaInternal(schema: GraphQLSchema, options: PrintOptions): stri
       if (subscriptionType) {
         rootLines.push(`  subscription: ${subscriptionType.name}`);
       }
-      const desc = printDescription(schema.description);
+      const desc = printDescription(schema.description, gql);
       if (rootLines.length > 0) {
         sections.push(`${desc}schema${formatDirectiveSuffix(schemaDirs)} {\n${rootLines.join('\n')}\n}`);
       } else {
