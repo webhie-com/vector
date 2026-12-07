@@ -931,6 +931,158 @@ describe('VEC-51 GraphQL security limits, introspection, suggestion hiding, and 
     }
   });
 
+  it('defends against cyclic diamond CPU hangs, cache-poisoning bypasses, 5000-fragment chains, token error spoofing, and invalid rule configs', async () => {
+    const schema = buildLimitsTestSchema();
+    const limits = resolveGraphQLLimits();
+
+    // 1. Cyclic diamond bomb n=30 (self-loop F0 -> ...F0) -> <20ms, SELECTION_LIMIT_EXCEEDED
+    const buildCyclicDiamond = (n: number, baseFragments: string, extraFEdge = ''): string => {
+      const lines = [`query { ...F${n} }`, baseFragments];
+      for (let i = 1; i <= n; i += 1) {
+        lines.push(`fragment A${i} on Query { ...F${i - 1} }`);
+        lines.push(`fragment B${i} on Query { ...F${i - 1} }`);
+        const upward = extraFEdge && i < n ? ` ...A${i + 1}` : '';
+        lines.push(`fragment F${i} on Query { ...A${i} ...B${i}${upward} }`);
+      }
+      return lines.join('\n');
+    };
+
+    const selfLoopDiamond30 = parse(buildCyclicDiamond(30, 'fragment F0 on Query { hello ...F0 }'));
+    const tSelf = performance.now();
+    const selfErrs = analyzeDocumentLimits(selfLoopDiamond30, limits);
+    expect(performance.now() - tSelf).toBeLessThan(20);
+    expect(selfErrs.length).toBe(1);
+    expect(selfErrs[0]?.extensions?.code).toBe('SELECTION_LIMIT_EXCEEDED');
+
+    // 2. Cyclic diamond bomb n=30 (2-cycle F0 -> G0 -> F0) -> <20ms, SELECTION_LIMIT_EXCEEDED
+    const twoCycleDiamond30 = parse(
+      buildCyclicDiamond(30, 'fragment F0 on Query { hello ...G0 }\nfragment G0 on Query { ...F0 }')
+    );
+    const tTwo = performance.now();
+    const twoErrs = analyzeDocumentLimits(twoCycleDiamond30, limits);
+    expect(performance.now() - tTwo).toBeLessThan(20);
+    expect(twoErrs.length).toBe(1);
+    expect(twoErrs[0]?.extensions?.code).toBe('SELECTION_LIMIT_EXCEEDED');
+
+    // 3. Single-SCC chained diamond n=30 (F_i -> ...A_i ...B_i ...A_{i+1}, F0 -> ...A1) -> <20ms
+    const chainedDiamond30 = parse(buildCyclicDiamond(30, 'fragment F0 on Query { hello ...A1 }', 'up'));
+    const tChained = performance.now();
+    const chainedErrs = analyzeDocumentLimits(chainedDiamond30, limits);
+    expect(performance.now() - tChained).toBeLessThan(20);
+    expect(chainedErrs.length).toBe(1);
+    expect(chainedErrs[0]?.extensions?.code).toBe('SELECTION_LIMIT_EXCEEDED');
+
+    // 4. True single-SCC diamond n=30 (F0 -> ...F30), tested from BOTH F30 AND F0 entry points -> <20ms
+    const singleSccBase = buildCyclicDiamond(30, 'fragment F0 on Query { hello ...F30 }');
+    const singleSccFromF30 = parse(singleSccBase);
+    const tScc30 = performance.now();
+    const scc30Errs = analyzeDocumentLimits(singleSccFromF30, limits);
+    expect(performance.now() - tScc30).toBeLessThan(20);
+    expect(scc30Errs[0]?.extensions?.code).toBe('SELECTION_LIMIT_EXCEEDED');
+
+    const singleSccFromF0 = parse(singleSccBase.replace('query { ...F30 }', 'query { ...F0 }'));
+    const tScc0 = performance.now();
+    const scc0Errs = analyzeDocumentLimits(singleSccFromF0, limits);
+    expect(performance.now() - tScc0).toBeLessThan(20);
+    expect(scc0Errs[0]?.extensions?.code).toBe('SELECTION_LIMIT_EXCEEDED');
+
+    // 4b. Adversarial single-SCC diamond where every F_i also has a direct shortcut to F0 (exercises iterative forward-DAG DFS DP)
+    const shortcutLines = ['query { ...F0 }', 'fragment F0 on Query { hello ...F30 }'];
+    for (let i = 1; i <= 30; i += 1) {
+      shortcutLines.push(`fragment A${i} on Query { ...F${i - 1} }`);
+      shortcutLines.push(`fragment B${i} on Query { ...F${i - 1} }`);
+      shortcutLines.push(`fragment F${i} on Query { ...A${i} ...B${i} ...F0 }`);
+    }
+    const tShortcut = performance.now();
+    const shortcutErrs = analyzeDocumentLimits(parse(shortcutLines.join('\n')), limits);
+    expect(performance.now() - tShortcut).toBeLessThan(20);
+    expect(shortcutErrs[0]?.extensions?.code).toBe('SELECTION_LIMIT_EXCEEDED');
+
+    // 5. All 3 cache-poisoning topologies (A, P, N, X, Y) -> reject with exact extensions.code!
+    // 5a. Depth bypass repro (limit 12, actual depth 14)
+    const poisonedDepth = parse(`
+      query { ...A }
+      fragment A on Query { ...P  node { child { child { child { ...N } } } } }
+      fragment P on Query { ...N  node { child { child { child { child { child { child { child { child { id } } } } } } } } } }
+      fragment N on Query { ...X ...A }
+      fragment X on Query { ...Y }
+      fragment Y on Query { ...P ...X }
+    `);
+    const poisonedDepthErrs = analyzeDocumentLimits(poisonedDepth, { depth: 12 });
+    expect(poisonedDepthErrs.length).toBe(1);
+    expect(poisonedDepthErrs[0]?.extensions?.code).toBe('DEPTH_LIMIT_EXCEEDED');
+
+    // 5b. Alias bypass repro (limit 30, 20 aliases in P reached via both P and N -> 40)
+    const twentyAliases = Array.from({ length: 20 }, (_, i) => `a${i}: hello`).join(' ');
+    const poisonedAliases = parse(`
+      query { ...A }
+      fragment A on Query { ...P ...N }
+      fragment P on Query { ...N ${twentyAliases} }
+      fragment N on Query { ...X ...A }
+      fragment X on Query { ...Y }
+      fragment Y on Query { ...P ...X }
+    `);
+    const poisonedAliasErrs = analyzeDocumentLimits(poisonedAliases, { aliases: 30 });
+    expect(poisonedAliasErrs.length).toBe(1);
+    expect(poisonedAliasErrs[0]?.extensions?.code).toBe('ALIAS_LIMIT_EXCEEDED');
+
+    // 5c. Selection bypass repro (limit 1000, 600 selections in P reached via both P and N -> 1200)
+    const sixHundredSelections = buildExactSelectionsQuery(600).slice(1, -1);
+    const poisonedSelections = parse(`
+      query { ...A }
+      fragment A on Query { ...P ...N }
+      fragment P on Query { ...N ${sixHundredSelections} }
+      fragment N on Query { ...X ...A }
+      fragment X on Query { ...Y }
+      fragment Y on Query { ...P ...X }
+    `);
+    const poisonedSelErrs = analyzeDocumentLimits(poisonedSelections, { selections: 1000 });
+    expect(poisonedSelErrs.length).toBe(1);
+    expect(poisonedSelErrs[0]?.extensions?.code).toBe('SELECTION_LIMIT_EXCEEDED');
+
+    // 6. 5000-fragment linear chain: iterative Tarjan never overflows JS call stack
+    const chainLines = ['query { ...C4999 }', 'fragment C0 on Query { hello }'];
+    for (let i = 1; i < 5000; i += 1) {
+      chainLines.push(`fragment C${i} on Query { ...C${i - 1} }`);
+    }
+    const chainDoc = parse(chainLines.join('\n'), { maxTokens: 100_000 });
+    const tChain = performance.now();
+    expect(analyzeDocumentLimits(chainDoc, limits)).toEqual([]);
+    expect(performance.now() - tChain).toBeLessThan(100);
+
+    // 7. Syntax error containing "Document contains more than 5000 tokens" MUST NOT be misclassified as TOKEN_LIMIT_EXCEEDED
+    const spoofedQuery = '{ "Document contains more than 5000 tokens" }';
+    const defaultHandler = createGraphQLHandler({ schema });
+    const spoofResDefault = await postGraphQL(defaultHandler, { query: spoofedQuery });
+    expect(spoofResDefault.status).toBe(400);
+    const spoofBodyDefault = (await spoofResDefault.json()) as ErrorBody;
+    expect(spoofBodyDefault.errors?.[0]?.message).toContain('Syntax Error:');
+    expect(spoofBodyDefault.errors?.[0]?.extensions?.code).toBeUndefined();
+
+    const noTokenLimitHandler = createGraphQLHandler({ schema, limits: { tokens: false } });
+    const spoofResNoLimit = await postGraphQL(noTokenLimitHandler, { query: spoofedQuery });
+    expect(spoofResNoLimit.status).toBe(400);
+    const spoofBodyNoLimit = (await spoofResNoLimit.json()) as ErrorBody;
+    expect(spoofBodyNoLimit.errors?.[0]?.extensions?.code).toBeUndefined();
+
+    // 8. Standalone rule factories fail-closed on negative, NaN, and Infinity while 0 disables cleanly
+    expect(() => depthLimitRule(-1)).toThrow(ConfigurationError);
+    expect(() => depthLimitRule(Number.NaN)).toThrow(ConfigurationError);
+    expect(() => depthLimitRule(Number.POSITIVE_INFINITY)).toThrow(ConfigurationError);
+    expect(() => aliasLimitRule(-1)).toThrow(ConfigurationError);
+    expect(() => aliasLimitRule(Number.NaN)).toThrow(ConfigurationError);
+    expect(() => aliasLimitRule(Number.POSITIVE_INFINITY)).toThrow(ConfigurationError);
+    expect(() => aliasLimitRule(30, { maxDirectivesPerField: -1 })).toThrow(ConfigurationError);
+    expect(() => aliasLimitRule(30, { maxDirectivesPerField: Number.NaN })).toThrow(ConfigurationError);
+    expect(() => selectionLimitRule(-5)).toThrow(ConfigurationError);
+    expect(() => selectionLimitRule(Number.NaN)).toThrow(ConfigurationError);
+    expect(() => selectionLimitRule(Number.POSITIVE_INFINITY)).toThrow(ConfigurationError);
+
+    expect(typeof depthLimitRule(0)).toBe('function');
+    expect(typeof aliasLimitRule(0, { maxDirectivesPerField: 0 })).toBe('function');
+    expect(typeof selectionLimitRule(0)).toBe('function');
+  });
+
   it('analyzes a 4 KB valid GraphQL document in under 50 µs on average', () => {
     // Build a realistic >4 KB valid document with nested selections and fragment spreads
     const blocks: string[] = [];

@@ -43,39 +43,19 @@ export interface AliasLimitRuleOptions {
   readonly maxDirectivesPerField?: number;
 }
 
-interface SelectionMetrics {
+interface SpreadEdge {
+  readonly target: number;
+  readonly edgeDepth: number;
+  readonly skipDepth: boolean;
+}
+
+interface DirectScanResult {
   readonly maxDepth: number;
-  readonly aliasCount: number;
-  readonly selectionCount: number;
+  readonly aliases: number;
+  readonly selections: number;
   readonly offendingDirectiveNode: FieldNode | null;
+  readonly edges: SpreadEdge[];
 }
-
-interface FragmentEvalResult {
-  readonly metrics: SelectionMetrics;
-  readonly maxBackEdge: number;
-  readonly anyCycle: boolean;
-}
-
-interface EphemeralEntry {
-  readonly metrics: SelectionMetrics;
-  readonly maxBackEdge: number;
-}
-
-interface FrameState {
-  maxDepth: number;
-  aliasCount: number;
-  selectionCount: number;
-  offendingDirectiveNode: FieldNode | null;
-  maxBackEdge: number;
-  anyCycle: boolean;
-}
-
-const ZERO_METRICS: SelectionMetrics = Object.freeze({
-  maxDepth: 0,
-  aliasCount: 0,
-  selectionCount: 0,
-  offendingDirectiveNode: null,
-});
 
 function resolveOptionalLimit(
   name: string,
@@ -125,11 +105,9 @@ export function resolveGraphQLLimits(limits?: GraphQLLimits): ResolvedGraphQLLim
   };
 }
 
-function normalizeLimit(value: number | false | undefined): number {
-  if (value === undefined || value === false || typeof value !== 'number' || !Number.isFinite(value) || value <= 0) {
-    return 0;
-  }
-  return value;
+function resolveStrictLimit(name: string, value: number | false | undefined): number {
+  const resolved = resolveOptionalLimit(name, value, false);
+  return resolved === false ? 0 : resolved;
 }
 
 function capFor(limit: number): number {
@@ -146,16 +124,427 @@ function satAdd(a: number, b: number, cap: number): number {
   return a >= cap - b ? cap : a + b;
 }
 
+function satMul(a: number, b: number, cap: number): number {
+  if (a <= 0 || b <= 0) {
+    return 0;
+  }
+  if (a >= cap || b >= cap) {
+    return cap;
+  }
+  if (a > cap / b) {
+    return cap;
+  }
+  const product = a * b;
+  return product >= cap ? cap : product;
+}
+
 /**
- * Runs a single-pass, O(V + E) saturating memoized fragment-DAG analysis over
- * `document` to enforce depth, alias, per-field directive, and selection limits
- * synchronously BEFORE `graphql.validate()` executes.
+ * Iteratively walks a SelectionSet AST (zero JS call-stack recursion),
+ * collecting saturating direct metrics and outgoing `FragmentSpread` edges.
+ */
+function scanSelectionSetIterative(
+  rootSelectionSet: SelectionSetNode,
+  depthCap: number,
+  aliasCap: number,
+  directiveLimit: number,
+  selectionCap: number,
+  fragmentIndexByName: Map<string, number> | null,
+  ssStack: SelectionSetNode[],
+  depthStack: number[],
+  skipStack: boolean[]
+): DirectScanResult {
+  let maxDepth = 0;
+  let aliases = 0;
+  let selections = 0;
+  let offendingDirectiveNode: FieldNode | null = null;
+  const edges: SpreadEdge[] = [];
+
+  ssStack.length = 0;
+  depthStack.length = 0;
+  skipStack.length = 0;
+
+  ssStack.push(rootSelectionSet);
+  depthStack.push(0);
+  skipStack.push(false);
+
+  while (ssStack.length > 0) {
+    const ss = ssStack.pop();
+    const baseDepth = depthStack.pop();
+    const skipDepth = skipStack.pop();
+    if (ss === undefined || baseDepth === undefined || skipDepth === undefined) {
+      continue;
+    }
+
+    const items = ss.selections;
+    for (let i = 0; i < items.length; i += 1) {
+      const sel = items[i];
+      if (!sel) {
+        continue;
+      }
+
+      if (sel.kind === 'Field') {
+        if (selectionCap > 0) {
+          selections = satAdd(selections, 1, selectionCap);
+        }
+        if (aliasCap > 0 && sel.alias !== undefined) {
+          aliases = satAdd(aliases, 1, aliasCap);
+        }
+        if (
+          directiveLimit > 0 &&
+          offendingDirectiveNode === null &&
+          sel.directives !== undefined &&
+          sel.directives.length > directiveLimit
+        ) {
+          offendingDirectiveNode = sel;
+        }
+
+        const fieldName = sel.name.value;
+        const nextSkipDepth = skipDepth || fieldName === '__schema' || fieldName === '__type';
+        let nextDepth = baseDepth;
+
+        if (depthCap > 0 && !nextSkipDepth) {
+          nextDepth = baseDepth >= depthCap ? depthCap : baseDepth + 1;
+          if (nextDepth > maxDepth) {
+            maxDepth = nextDepth;
+          }
+        }
+
+        if (sel.selectionSet !== undefined) {
+          ssStack.push(sel.selectionSet);
+          depthStack.push(nextDepth);
+          skipStack.push(nextSkipDepth);
+        }
+      } else if (sel.kind === 'InlineFragment') {
+        ssStack.push(sel.selectionSet);
+        depthStack.push(baseDepth);
+        skipStack.push(skipDepth);
+      } else if (fragmentIndexByName !== null) {
+        const target = fragmentIndexByName.get(sel.name.value);
+        if (target !== undefined) {
+          edges.push({
+            target,
+            edgeDepth: skipDepth ? 0 : baseDepth,
+            skipDepth,
+          });
+        }
+      }
+    }
+  }
+
+  return { maxDepth, aliases, selections, offendingDirectiveNode, edges };
+}
+
+/**
+ * Computes a saturating lower/DAG bound for an additive metric (`aliases` or
+ * `selections`) on a cyclic SCC in strict `O(|C| + |E_C|)` iterative time.
+ *
+ * - For simple cycles (`|E_C| === |C|`), returns exact `sccBase` so benign
+ *   cycles like `A { hello ...B }`, `B { hello ...A }` pass through to
+ *   `NoFragmentCyclesRule` without false limit errors.
+ * - For branching cyclic SCCs (`|E_C| > |C|`), combines:
+ *   1. `sccBase` (sum of base metrics across `C`),
+ *   2. `branchBound` (per-node internal branching multiplier without saturated
+ *      subtraction underflow),
+ *   3. Reverse-BFS layered DAG DP from `{ w ∈ C : base[w] > 0 }`, and
+ *   4. Iterative forward-DAG DFS DP seeded from external entries + furthest
+ *      reverse-BFS nodes (with direct `base[target]` on back-edges).
+ */
+function computeCyclicSccAdditiveMetric(
+  component: readonly number[],
+  edges: readonly (readonly SpreadEdge[])[],
+  sccId: Int32Array,
+  cid: number,
+  baseVals: Float64Array,
+  isEntry: Uint8Array,
+  localIdx: Int32Array,
+  cap: number
+): number {
+  if (cap === 0) {
+    return 0;
+  }
+
+  const k = component.length;
+  let sccBase = 0;
+  let totalInternalEdges = 0;
+
+  for (let i = 0; i < k; i += 1) {
+    const w = component[i];
+    if (w === undefined) {
+      continue;
+    }
+    localIdx[w] = i;
+    const wBase = baseVals[w] ?? 0;
+    if (wBase > 0) {
+      sccBase = satAdd(sccBase, wBase, cap);
+    }
+    const wEdges = edges[w];
+    if (wEdges) {
+      for (let j = 0; j < wEdges.length; j += 1) {
+        const e = wEdges[j];
+        if (e && sccId[e.target] === cid) {
+          totalInternalEdges += 1;
+        }
+      }
+    }
+  }
+
+  if (sccBase === 0) {
+    return 0;
+  }
+  if (sccBase >= cap) {
+    return cap;
+  }
+
+  // Simple directed cycle (every node has internal in-degree 1 & out-degree 1):
+  // exact single-pass sum is `sccBase`.
+  if (totalInternalEdges === k) {
+    return sccBase;
+  }
+
+  let best = sccBase;
+
+  // 1. SCC-wide branching lower bound (since `sccBase < cap`, `sccBase` is
+  //    unsaturated and `sccBase - wBase >= 0` is exact with zero underflow).
+  for (let i = 0; i < k; i += 1) {
+    const w = component[i];
+    if (w === undefined) {
+      continue;
+    }
+    const wBase = baseVals[w] ?? 0;
+    const otherBase = sccBase - wBase;
+    let nonSelf = 0;
+    let selfLoops = 0;
+    const wEdges = edges[w];
+    if (wEdges) {
+      for (let j = 0; j < wEdges.length; j += 1) {
+        const e = wEdges[j];
+        if (!e || sccId[e.target] !== cid) {
+          continue;
+        }
+        if (e.target === w) {
+          selfLoops += 1;
+        } else {
+          nonSelf += 1;
+        }
+      }
+    }
+    const extraNonSelf = satMul(nonSelf, otherBase, cap);
+    const extraSelf = satMul(selfLoops, sccBase, cap);
+    const bound = satAdd(wBase, satAdd(extraNonSelf, extraSelf, cap), cap);
+    if (bound > best) {
+      best = bound;
+      if (best >= cap) {
+        return cap;
+      }
+    }
+  }
+
+  // 2. Reverse-BFS layered DAG DP from `S = { li : baseVals[component[li]] > 0 }`:
+  //    strictly decreasing distance to `S` forms an acyclic DAG that naturally
+  //    captures diamonds regardless of fragment definition order or entry node.
+  const revAdj: number[][] = [];
+  for (let i = 0; i < k; i += 1) {
+    revAdj.push([]);
+  }
+  for (let i = 0; i < k; i += 1) {
+    const u = component[i];
+    if (u === undefined) {
+      continue;
+    }
+    const uEdges = edges[u];
+    if (!uEdges) {
+      continue;
+    }
+    for (let j = 0; j < uEdges.length; j += 1) {
+      const e = uEdges[j];
+      if (!e || sccId[e.target] !== cid) {
+        continue;
+      }
+      const lv = localIdx[e.target];
+      if (lv !== undefined && lv >= 0) {
+        revAdj[lv]?.push(i);
+      }
+    }
+  }
+
+  const dist = new Int32Array(k);
+  dist.fill(-1);
+  const bfsOrder: number[] = [];
+  for (let i = 0; i < k; i += 1) {
+    const w = component[i];
+    if (w !== undefined && (baseVals[w] ?? 0) > 0) {
+      dist[i] = 0;
+      bfsOrder.push(i);
+    }
+  }
+
+  let head = 0;
+  while (head < bfsOrder.length) {
+    const cur = bfsOrder[head];
+    head += 1;
+    if (cur === undefined) {
+      continue;
+    }
+    const nextDist = (dist[cur] ?? 0) + 1;
+    const preds = revAdj[cur];
+    if (!preds) {
+      continue;
+    }
+    for (let j = 0; j < preds.length; j += 1) {
+      const p = preds[j];
+      if (p !== undefined && dist[p] === -1) {
+        dist[p] = nextDist;
+        bfsOrder.push(p);
+      }
+    }
+  }
+
+  const revDp = new Float64Array(k);
+  for (let idx = 0; idx < bfsOrder.length; idx += 1) {
+    const li = bfsOrder[idx];
+    if (li === undefined) {
+      continue;
+    }
+    const u = component[li];
+    if (u === undefined) {
+      continue;
+    }
+    const du = dist[li] ?? 0;
+    let acc = baseVals[u] ?? 0;
+    const uEdges = edges[u];
+    if (uEdges) {
+      for (let j = 0; j < uEdges.length; j += 1) {
+        const e = uEdges[j];
+        if (!e || sccId[e.target] !== cid) {
+          continue;
+        }
+        const lv = localIdx[e.target];
+        if (lv !== undefined && lv >= 0) {
+          const dv = dist[lv] ?? -1;
+          if (dv >= 0 && dv < du) {
+            acc = satAdd(acc, revDp[lv] ?? 0, cap);
+          }
+        }
+      }
+    }
+    revDp[li] = acc;
+    if (acc > best) {
+      best = acc;
+      if (best >= cap) {
+        return cap;
+      }
+    }
+  }
+
+  // 3. Iterative forward-DAG DFS DP seeded from external entries first, then
+  //    nodes furthest from `S` (reverse `bfsOrder`), then any remaining nodes.
+  const startOrder: number[] = [];
+  const queued = new Uint8Array(k);
+  for (let i = 0; i < k; i += 1) {
+    const w = component[i];
+    if (w !== undefined && isEntry[w] === 1 && queued[i] === 0) {
+      queued[i] = 1;
+      startOrder.push(i);
+    }
+  }
+  for (let idx = bfsOrder.length - 1; idx >= 0; idx -= 1) {
+    const li = bfsOrder[idx];
+    if (li !== undefined && queued[li] === 0) {
+      queued[li] = 1;
+      startOrder.push(li);
+    }
+  }
+  for (let i = 0; i < k; i += 1) {
+    if (queued[i] === 0) {
+      queued[i] = 1;
+      startOrder.push(i);
+    }
+  }
+
+  const state = new Uint8Array(k); // 0 = unvisited, 1 = on stack, 2 = finished
+  const fwdDp = new Float64Array(k);
+  const dfsNode: number[] = [];
+  const dfsEdgeIdx: number[] = [];
+
+  for (let s = 0; s < startOrder.length; s += 1) {
+    const root = startOrder[s];
+    if (root === undefined || state[root] !== 0) {
+      continue;
+    }
+    state[root] = 1;
+    dfsNode.push(root);
+    dfsEdgeIdx.push(0);
+
+    while (dfsNode.length > 0) {
+      const top = dfsNode.length - 1;
+      const li = dfsNode[top];
+      const ei = dfsEdgeIdx[top];
+      if (li === undefined || ei === undefined) {
+        dfsNode.pop();
+        dfsEdgeIdx.pop();
+        continue;
+      }
+      const u = component[li];
+      const uEdges = u !== undefined ? edges[u] : undefined;
+      if (uEdges && ei < uEdges.length) {
+        dfsEdgeIdx[top] = ei + 1;
+        const e = uEdges[ei];
+        if (e && sccId[e.target] === cid) {
+          const lv = localIdx[e.target];
+          if (lv !== undefined && lv >= 0 && state[lv] === 0) {
+            state[lv] = 1;
+            dfsNode.push(lv);
+            dfsEdgeIdx.push(0);
+          }
+        }
+      } else {
+        dfsNode.pop();
+        dfsEdgeIdx.pop();
+        let acc = u !== undefined ? (baseVals[u] ?? 0) : 0;
+        if (uEdges) {
+          for (let j = 0; j < uEdges.length; j += 1) {
+            const e = uEdges[j];
+            if (!e || sccId[e.target] !== cid) {
+              continue;
+            }
+            const lv = localIdx[e.target];
+            if (lv === undefined || lv < 0) {
+              continue;
+            }
+            if (state[lv] === 2) {
+              acc = satAdd(acc, fwdDp[lv] ?? 0, cap);
+            } else {
+              // Back-edge into active ancestor: seed with direct/external base only.
+              acc = satAdd(acc, baseVals[e.target] ?? 0, cap);
+            }
+          }
+        }
+        fwdDp[li] = acc;
+        state[li] = 2;
+        if (acc > best) {
+          best = acc;
+          if (best >= cap) {
+            return cap;
+          }
+        }
+      }
+    }
+  }
+
+  return best;
+}
+
+/**
+ * Runs an iterative, strict `O(V + E)` saturating Tarjan SCC condensation
+ * analysis over `document` to enforce depth, alias, per-field directive, and
+ * selection limits synchronously BEFORE `graphql.validate()` executes.
  *
  * Guarantees:
- * - Cycle-safe via per-path `visiting` tracking without poisoning memoized
- *   results for unrelated paths.
+ * - Zero-allocation fast path when no fragments are present.
+ * - Strictly `O(V + E)` iterative Tarjan SCC condensation (zero JS call-stack
+ *   recursion, zero exponential blowup on cyclic diamonds, zero cache poisoning).
  * - Inline fragments and named fragment spreads add 0 depth.
- * - Saturating arithmetic clamps fragment metrics at `limit + 1` so exponential
+ * - Saturating arithmetic clamps metrics at `limit + 1` so exponential
  *   fragment bombs (`F30 -> ...F29 ...F29`) never overflow or stall.
  * - Introspection subtrees rooted at `__schema` or `__type` are exempt from
  *   depth counting (including nested inline/named fragments) while still
@@ -167,10 +556,10 @@ export function analyzeDocumentLimits(
   limits: ResolvedValidationLimits,
   graphql?: GraphQLPeerModule
 ): GraphQLError[] {
-  const depthLimit = normalizeLimit(limits.depth);
-  const aliasLimit = normalizeLimit(limits.aliases);
-  const directiveLimit = normalizeLimit(limits.directives);
-  const selectionLimit = normalizeLimit(limits.selections);
+  const depthLimit = resolveStrictLimit('depth', limits.depth);
+  const aliasLimit = resolveStrictLimit('aliases', limits.aliases);
+  const directiveLimit = resolveStrictLimit('directives', limits.directives);
+  const selectionLimit = resolveStrictLimit('selections', limits.selections);
 
   if (depthLimit === 0 && aliasLimit === 0 && directiveLimit === 0 && selectionLimit === 0) {
     return [];
@@ -182,8 +571,9 @@ export function analyzeDocumentLimits(
 
   const definitions = document.definitions;
   let operations: OperationDefinitionNode[] | null = null;
-  let fragments: Map<string, FragmentDefinitionNode> | null = null;
-  let fragmentDefs: FragmentDefinitionNode[] | null = null;
+  let fragmentIndexByName: Map<string, number> | null = null;
+  let uniqueFragments: FragmentDefinitionNode[] | null = null;
+  let duplicateFragments: FragmentDefinitionNode[] | null = null;
 
   for (let i = 0; i < definitions.length; i += 1) {
     const def = definitions[i];
@@ -197,254 +587,29 @@ export function analyzeDocumentLimits(
         operations.push(def);
       }
     } else if (def.kind === 'FragmentDefinition') {
-      if (fragments === null) {
-        fragments = new Map<string, FragmentDefinitionNode>();
-        fragmentDefs = [def];
-      } else {
-        fragmentDefs?.push(def);
+      if (fragmentIndexByName === null || uniqueFragments === null) {
+        fragmentIndexByName = new Map<string, number>();
+        uniqueFragments = [];
       }
-      if (!fragments.has(def.name.value)) {
-        fragments.set(def.name.value, def);
+      const name = def.name.value;
+      if (!fragmentIndexByName.has(name)) {
+        fragmentIndexByName.set(name, uniqueFragments.length);
+        uniqueFragments.push(def);
+      } else if (duplicateFragments === null) {
+        duplicateFragments = [def];
+      } else {
+        duplicateFragments.push(def);
       }
     }
   }
 
-  if (operations === null && fragmentDefs === null) {
+  if (operations === null && uniqueFragments === null) {
     return [];
   }
 
-  // Lazy fragment memoization structures — zero allocation for fragment-free queries.
-  let memo: Map<string, FragmentEvalResult> | null = null;
-  let visiting: Map<string, number> | null = null;
-  const visitedFragments: Set<FragmentDefinitionNode> | null =
-    fragmentDefs !== null ? new Set<FragmentDefinitionNode>() : null;
-  let rootMemo: Map<string, SelectionMetrics> | null = null;
-  let ephemeralLookup: Map<string, EphemeralEntry> | null = null;
-  let ephemeralBuckets: Array<string[] | undefined> | null = null;
-
-  const storeEphemeral = (fragName: string, metrics: SelectionMetrics, bucketIndex: number): void => {
-    if (ephemeralLookup === null) {
-      ephemeralLookup = new Map<string, EphemeralEntry>();
-      ephemeralBuckets = [];
-    }
-    ephemeralLookup.set(fragName, { metrics, maxBackEdge: bucketIndex });
-    if (ephemeralBuckets !== null) {
-      let bucket = ephemeralBuckets[bucketIndex];
-      if (bucket === undefined) {
-        bucket = [fragName];
-        ephemeralBuckets[bucketIndex] = bucket;
-      } else {
-        bucket.push(fragName);
-      }
-    }
-  };
-
-  const evictEphemeralBucket = (bucketIndex: number): void => {
-    if (ephemeralBuckets === null || ephemeralLookup === null) {
-      return;
-    }
-    const bucket = ephemeralBuckets[bucketIndex];
-    if (bucket === undefined || bucket.length === 0) {
-      return;
-    }
-    for (let i = 0; i < bucket.length; i += 1) {
-      const name = bucket[i];
-      if (name !== undefined) {
-        ephemeralLookup.delete(name);
-      }
-    }
-    bucket.length = 0;
-  };
-
-  let walkSelectionSet: (
-    selectionSet: SelectionSetNode,
-    baseDepth: number,
-    skipDepth: boolean,
-    frame: FrameState,
-    currentStackDepth: number
-  ) => void;
-
-  const evalFragment = (fragName: string): FragmentEvalResult | null => {
-    if (fragments === null) {
-      return null;
-    }
-    const fragDef = fragments.get(fragName);
-    if (fragDef === undefined) {
-      return null;
-    }
-
-    if (visitedFragments !== null) {
-      visitedFragments.add(fragDef);
-    }
-
-    if (memo !== null) {
-      const cached = memo.get(fragName);
-      if (cached !== undefined) {
-        return cached;
-      }
-    }
-
-    if (visiting !== null) {
-      const activeDepth = visiting.get(fragName);
-      if (activeDepth !== undefined) {
-        return { metrics: ZERO_METRICS, maxBackEdge: activeDepth, anyCycle: true };
-      }
-    }
-
-    const stackSize = visiting === null ? 0 : visiting.size;
-    if (stackSize === 0) {
-      if (rootMemo !== null) {
-        const cachedRoot = rootMemo.get(fragName);
-        if (cachedRoot !== undefined) {
-          return { metrics: cachedRoot, maxBackEdge: -1, anyCycle: true };
-        }
-      }
-    } else if (ephemeralLookup !== null) {
-      const cachedEphemeral = ephemeralLookup.get(fragName);
-      if (cachedEphemeral !== undefined) {
-        return {
-          metrics: cachedEphemeral.metrics,
-          maxBackEdge: cachedEphemeral.maxBackEdge,
-          anyCycle: true,
-        };
-      }
-    }
-
-    if (visiting === null) {
-      visiting = new Map<string, number>();
-    }
-    const myDepth = visiting.size;
-    visiting.set(fragName, myDepth);
-
-    const frame: FrameState = {
-      maxDepth: 0,
-      aliasCount: 0,
-      selectionCount: 0,
-      offendingDirectiveNode: null,
-      maxBackEdge: -1,
-      anyCycle: false,
-    };
-
-    walkSelectionSet(fragDef.selectionSet, 0, false, frame, myDepth);
-
-    evictEphemeralBucket(myDepth);
-    visiting.delete(fragName);
-
-    const metrics: SelectionMetrics = {
-      maxDepth: frame.maxDepth,
-      aliasCount: frame.aliasCount,
-      selectionCount: frame.selectionCount,
-      offendingDirectiveNode: frame.offendingDirectiveNode,
-    };
-
-    if (!frame.anyCycle) {
-      const result: FragmentEvalResult = { metrics, maxBackEdge: -1, anyCycle: false };
-      if (memo === null) {
-        memo = new Map<string, FragmentEvalResult>();
-      }
-      memo.set(fragName, result);
-      return result;
-    }
-
-    if (frame.maxBackEdge >= 0) {
-      storeEphemeral(fragName, metrics, frame.maxBackEdge);
-      return { metrics, maxBackEdge: frame.maxBackEdge, anyCycle: true };
-    }
-
-    if (myDepth > 0) {
-      storeEphemeral(fragName, metrics, myDepth - 1);
-      return { metrics, maxBackEdge: -1, anyCycle: true };
-    }
-
-    if (rootMemo === null) {
-      rootMemo = new Map<string, SelectionMetrics>();
-    }
-    rootMemo.set(fragName, metrics);
-    return { metrics, maxBackEdge: -1, anyCycle: true };
-  };
-
-  walkSelectionSet = (
-    selectionSet: SelectionSetNode,
-    baseDepth: number,
-    skipDepth: boolean,
-    frame: FrameState,
-    currentStackDepth: number
-  ): void => {
-    const selections = selectionSet.selections;
-    for (let i = 0; i < selections.length; i += 1) {
-      const sel = selections[i];
-      if (!sel) {
-        continue;
-      }
-
-      if (sel.kind === 'Field') {
-        if (selectionCap > 0) {
-          frame.selectionCount = satAdd(frame.selectionCount, 1, selectionCap);
-        }
-        if (aliasCap > 0 && sel.alias !== undefined) {
-          frame.aliasCount = satAdd(frame.aliasCount, 1, aliasCap);
-        }
-        if (
-          directiveLimit > 0 &&
-          frame.offendingDirectiveNode === null &&
-          sel.directives !== undefined &&
-          sel.directives.length > directiveLimit
-        ) {
-          frame.offendingDirectiveNode = sel;
-        }
-
-        const fieldName = sel.name.value;
-        const nextSkipDepth = skipDepth || fieldName === '__schema' || fieldName === '__type';
-        let nextDepth = baseDepth;
-
-        if (depthCap > 0 && !nextSkipDepth) {
-          nextDepth = baseDepth >= depthCap ? depthCap : baseDepth + 1;
-          if (nextDepth > frame.maxDepth) {
-            frame.maxDepth = nextDepth;
-          }
-        }
-
-        if (sel.selectionSet !== undefined) {
-          walkSelectionSet(sel.selectionSet, nextDepth, nextSkipDepth, frame, currentStackDepth);
-        }
-      } else if (sel.kind === 'InlineFragment') {
-        walkSelectionSet(sel.selectionSet, baseDepth, skipDepth, frame, currentStackDepth);
-      } else {
-        const fragResult = evalFragment(sel.name.value);
-        if (fragResult === null) {
-          continue;
-        }
-
-        if (fragResult.anyCycle) {
-          frame.anyCycle = true;
-          if (
-            fragResult.maxBackEdge >= 0 &&
-            fragResult.maxBackEdge < currentStackDepth &&
-            fragResult.maxBackEdge > frame.maxBackEdge
-          ) {
-            frame.maxBackEdge = fragResult.maxBackEdge;
-          }
-        }
-
-        const m = fragResult.metrics;
-        if (selectionCap > 0 && m.selectionCount > 0) {
-          frame.selectionCount = satAdd(frame.selectionCount, m.selectionCount, selectionCap);
-        }
-        if (aliasCap > 0 && m.aliasCount > 0) {
-          frame.aliasCount = satAdd(frame.aliasCount, m.aliasCount, aliasCap);
-        }
-        if (frame.offendingDirectiveNode === null && m.offendingDirectiveNode !== null) {
-          frame.offendingDirectiveNode = m.offendingDirectiveNode;
-        }
-        if (depthCap > 0 && !skipDepth && m.maxDepth > 0) {
-          const combinedDepth = satAdd(baseDepth, m.maxDepth, depthCap);
-          if (combinedDepth > frame.maxDepth) {
-            frame.maxDepth = combinedDepth;
-          }
-        }
-      }
-    }
-  };
+  const ssStack: SelectionSetNode[] = [];
+  const depthStack: number[] = [];
+  const skipStack: boolean[] = [];
 
   let docMaxDepth = 0;
   let depthOffender: OperationDefinitionNode | FragmentDefinitionNode | null = null;
@@ -454,80 +619,544 @@ export function analyzeDocumentLimits(
   let selectionOffender: OperationDefinitionNode | FragmentDefinitionNode | null = null;
   let directiveOffender: FieldNode | null = null;
 
-  const mergeTopLevelMetrics = (
+  const mergeTopLevel = (
     sourceNode: OperationDefinitionNode | FragmentDefinitionNode,
-    metrics: SelectionMetrics
+    maxDepth: number,
+    aliases: number,
+    selections: number,
+    offendingDir: FieldNode | null
   ): void => {
-    if (depthCap > 0 && metrics.maxDepth > docMaxDepth) {
-      docMaxDepth = metrics.maxDepth;
+    if (depthCap > 0 && maxDepth > docMaxDepth) {
+      docMaxDepth = maxDepth;
       if (depthOffender === null && docMaxDepth > depthLimit) {
         depthOffender = sourceNode;
       }
     }
-    if (aliasCap > 0 && metrics.aliasCount > 0) {
-      docAliases = satAdd(docAliases, metrics.aliasCount, aliasCap);
+    if (aliasCap > 0 && aliases > 0) {
+      docAliases = satAdd(docAliases, aliases, aliasCap);
       if (aliasOffender === null && docAliases > aliasLimit) {
         aliasOffender = sourceNode;
       }
     }
-    if (directiveOffender === null && metrics.offendingDirectiveNode !== null) {
-      directiveOffender = metrics.offendingDirectiveNode;
+    if (directiveOffender === null && offendingDir !== null) {
+      directiveOffender = offendingDir;
     }
-    if (selectionCap > 0 && metrics.selectionCount > 0) {
-      docSelections = satAdd(docSelections, metrics.selectionCount, selectionCap);
+    if (selectionCap > 0 && selections > 0) {
+      docSelections = satAdd(docSelections, selections, selectionCap);
       if (selectionOffender === null && docSelections > selectionLimit) {
         selectionOffender = sourceNode;
       }
     }
   };
 
-  if (operations !== null) {
-    for (let i = 0; i < operations.length; i += 1) {
-      const op = operations[i];
-      if (!op) {
+  // Fast path: no fragment definitions in the document (zero Map/Set/Tarjan overhead).
+  if (uniqueFragments === null || fragmentIndexByName === null) {
+    if (operations !== null) {
+      for (let i = 0; i < operations.length; i += 1) {
+        const op = operations[i];
+        if (!op) {
+          continue;
+        }
+        const scan = scanSelectionSetIterative(
+          op.selectionSet,
+          depthCap,
+          aliasCap,
+          directiveLimit,
+          selectionCap,
+          null,
+          ssStack,
+          depthStack,
+          skipStack
+        );
+        mergeTopLevel(op, scan.maxDepth, scan.aliases, scan.selections, scan.offendingDirectiveNode);
+      }
+    }
+  } else {
+    const V = uniqueFragments.length;
+
+    // Step 1: Linear iterative pass extracting direct summary + spread edges per fragment.
+    const directMaxDepth = new Float64Array(V);
+    const directAliases = new Float64Array(V);
+    const directSelections = new Float64Array(V);
+    const directDirective: Array<FieldNode | null> = [];
+    directDirective.length = V;
+    directDirective.fill(null);
+    const fragEdges: SpreadEdge[][] = [];
+
+    for (let u = 0; u < V; u += 1) {
+      const fragDef = uniqueFragments[u];
+      if (!fragDef) {
+        fragEdges.push([]);
         continue;
       }
-      const frame: FrameState = {
-        maxDepth: 0,
-        aliasCount: 0,
-        selectionCount: 0,
-        offendingDirectiveNode: null,
-        maxBackEdge: -1,
-        anyCycle: false,
-      };
-      walkSelectionSet(op.selectionSet, 0, false, frame, -1);
-      mergeTopLevelMetrics(op, frame);
+      const scan = scanSelectionSetIterative(
+        fragDef.selectionSet,
+        depthCap,
+        aliasCap,
+        directiveLimit,
+        selectionCap,
+        fragmentIndexByName,
+        ssStack,
+        depthStack,
+        skipStack
+      );
+      directMaxDepth[u] = scan.maxDepth;
+      directAliases[u] = scan.aliases;
+      directSelections[u] = scan.selections;
+      directDirective[u] = scan.offendingDirectiveNode;
+      fragEdges.push(scan.edges);
     }
-  }
 
-  // Also analyze any unvisited/orphan fragments (including fragment-only documents
-  // and duplicate-named fragment definitions) so unreferenced fragment bombs cannot
-  // bypass pre-validation limits.
-  if (fragmentDefs !== null) {
-    for (let i = 0; i < fragmentDefs.length; i += 1) {
-      const fragDef = fragmentDefs[i];
+    // Scan operations to collect their direct summaries & spread edges, and mark
+    // entry points + reachable fragments from operations.
+    const opScans: DirectScanResult[] = [];
+    const isEntry = new Uint8Array(V);
+    const reachableFromOp = new Uint8Array(V);
+    const reachQueue: number[] = [];
+
+    if (operations !== null) {
+      for (let i = 0; i < operations.length; i += 1) {
+        const op = operations[i];
+        if (!op) {
+          continue;
+        }
+        const scan = scanSelectionSetIterative(
+          op.selectionSet,
+          depthCap,
+          aliasCap,
+          directiveLimit,
+          selectionCap,
+          fragmentIndexByName,
+          ssStack,
+          depthStack,
+          skipStack
+        );
+        opScans.push(scan);
+        for (let j = 0; j < scan.edges.length; j += 1) {
+          const e = scan.edges[j];
+          if (e) {
+            isEntry[e.target] = 1;
+            if (reachableFromOp[e.target] === 0) {
+              reachableFromOp[e.target] = 1;
+              reachQueue.push(e.target);
+            }
+          }
+        }
+      }
+    }
+
+    let rHead = 0;
+    while (rHead < reachQueue.length) {
+      const u = reachQueue[rHead];
+      rHead += 1;
+      if (u === undefined) {
+        continue;
+      }
+      const uEdges = fragEdges[u];
+      if (!uEdges) {
+        continue;
+      }
+      for (let j = 0; j < uEdges.length; j += 1) {
+        const e = uEdges[j];
+        if (e && reachableFromOp[e.target] === 0) {
+          reachableFromOp[e.target] = 1;
+          reachQueue.push(e.target);
+        }
+      }
+    }
+
+    // Step 2: Iterative Tarjan's SCC algorithm (strict O(V + E), zero recursion).
+    // Yields `sccs` in reverse topological order (sinks first).
+    const disc = new Int32Array(V);
+    disc.fill(-1);
+    const low = new Int32Array(V);
+    const onStack = new Uint8Array(V);
+    const tarjanStack: number[] = [];
+    const sccId = new Int32Array(V);
+    sccId.fill(-1);
+    const sccs: number[][] = [];
+    const callNode: number[] = [];
+    const callEdgeIdx: number[] = [];
+    let nextDisc = 0;
+
+    for (let start = 0; start < V; start += 1) {
+      if (disc[start] !== -1) {
+        continue;
+      }
+      disc[start] = nextDisc;
+      low[start] = nextDisc;
+      nextDisc += 1;
+      tarjanStack.push(start);
+      onStack[start] = 1;
+      callNode.push(start);
+      callEdgeIdx.push(0);
+
+      while (callNode.length > 0) {
+        const top = callNode.length - 1;
+        const u = callNode[top];
+        const ei = callEdgeIdx[top];
+        if (u === undefined || ei === undefined) {
+          callNode.pop();
+          callEdgeIdx.pop();
+          continue;
+        }
+        const uEdges = fragEdges[u];
+        if (uEdges && ei < uEdges.length) {
+          callEdgeIdx[top] = ei + 1;
+          const e = uEdges[ei];
+          if (!e) {
+            continue;
+          }
+          const v = e.target;
+          if (disc[v] === -1) {
+            disc[v] = nextDisc;
+            low[v] = nextDisc;
+            nextDisc += 1;
+            tarjanStack.push(v);
+            onStack[v] = 1;
+            callNode.push(v);
+            callEdgeIdx.push(0);
+          } else if (onStack[v] === 1) {
+            const dv = disc[v] ?? 0;
+            const lu = low[u] ?? 0;
+            if (dv < lu) {
+              low[u] = dv;
+            }
+          }
+        } else {
+          callNode.pop();
+          callEdgeIdx.pop();
+          if (callNode.length > 0) {
+            const parent = callNode[callNode.length - 1];
+            if (parent !== undefined) {
+              const lu = low[u] ?? 0;
+              const lp = low[parent] ?? 0;
+              if (lu < lp) {
+                low[parent] = lu;
+              }
+            }
+          }
+          if (low[u] === disc[u]) {
+            const cid = sccs.length;
+            const component: number[] = [];
+            while (tarjanStack.length > 0) {
+              const w = tarjanStack.pop();
+              if (w === undefined) {
+                break;
+              }
+              onStack[w] = 0;
+              sccId[w] = cid;
+              component.push(w);
+              if (w === u) {
+                break;
+              }
+            }
+            sccs.push(component);
+          }
+        }
+      }
+    }
+
+    // Mark cross-SCC target nodes as external entries into their SCC.
+    for (let u = 0; u < V; u += 1) {
+      const uEdges = fragEdges[u];
+      if (!uEdges) {
+        continue;
+      }
+      const cu = sccId[u];
+      for (let j = 0; j < uEdges.length; j += 1) {
+        const e = uEdges[j];
+        if (e && sccId[e.target] !== cu) {
+          isEntry[e.target] = 1;
+        }
+      }
+    }
+
+    // Step 3: Process each SCC in reverse topological order.
+    const finalMaxDepth = new Float64Array(V);
+    const finalAliases = new Float64Array(V);
+    const finalSelections = new Float64Array(V);
+    const finalDirective: Array<FieldNode | null> = [];
+    finalDirective.length = V;
+    finalDirective.fill(null);
+    const baseAliases = new Float64Array(V);
+    const baseSelections = new Float64Array(V);
+    const localIdx = new Int32Array(V);
+    localIdx.fill(-1);
+
+    for (let cid = 0; cid < sccs.length; cid += 1) {
+      const component = sccs[cid];
+      if (!component || component.length === 0) {
+        continue;
+      }
+
+      let isCyclic = component.length > 1;
+      if (!isCyclic) {
+        const sole = component[0];
+        const soleEdges = sole !== undefined ? fragEdges[sole] : undefined;
+        if (sole !== undefined && soleEdges) {
+          for (let j = 0; j < soleEdges.length; j += 1) {
+            if (soleEdges[j]?.target === sole) {
+              isCyclic = true;
+              break;
+            }
+          }
+        }
+      }
+
+      if (!isCyclic) {
+        // Acyclic 1-node SCC: exact saturating DAG DP from already-finalized targets.
+        const u = component[0];
+        if (u === undefined) {
+          continue;
+        }
+        let d = directMaxDepth[u] ?? 0;
+        let a = directAliases[u] ?? 0;
+        let s = directSelections[u] ?? 0;
+        let dir = directDirective[u] ?? null;
+        const uEdges = fragEdges[u];
+        if (uEdges) {
+          for (let j = 0; j < uEdges.length; j += 1) {
+            const e = uEdges[j];
+            if (!e) {
+              continue;
+            }
+            const v = e.target;
+            const vs = finalSelections[v] ?? 0;
+            const va = finalAliases[v] ?? 0;
+            const vd = finalMaxDepth[v] ?? 0;
+            const vDir = finalDirective[v] ?? null;
+            if (selectionCap > 0 && vs > 0) {
+              s = satAdd(s, vs, selectionCap);
+            }
+            if (aliasCap > 0 && va > 0) {
+              a = satAdd(a, va, aliasCap);
+            }
+            if (dir === null && vDir !== null) {
+              dir = vDir;
+            }
+            if (depthCap > 0 && !e.skipDepth && vd > 0) {
+              const combined = satAdd(e.edgeDepth, vd, depthCap);
+              if (combined > d) {
+                d = combined;
+              }
+            }
+          }
+        }
+        finalMaxDepth[u] = d;
+        finalAliases[u] = a;
+        finalSelections[u] = s;
+        finalDirective[u] = dir;
+      } else {
+        // Cyclic SCC: aggregate base metrics from direct fields + cross-SCC outgoing edges.
+        let sccMaxDepth = 0;
+        let hasPositiveDepthInternalEdge = false;
+        let sccDir: FieldNode | null = null;
+
+        for (let i = 0; i < component.length; i += 1) {
+          const w = component[i];
+          if (w === undefined) {
+            continue;
+          }
+          let wd = directMaxDepth[w] ?? 0;
+          let wa = directAliases[w] ?? 0;
+          let ws = directSelections[w] ?? 0;
+          const wDirectDir = directDirective[w] ?? null;
+          if (sccDir === null && wDirectDir !== null) {
+            sccDir = wDirectDir;
+          }
+          const wEdges = fragEdges[w];
+          if (wEdges) {
+            for (let j = 0; j < wEdges.length; j += 1) {
+              const e = wEdges[j];
+              if (!e) {
+                continue;
+              }
+              const v = e.target;
+              if (sccId[v] === cid) {
+                if (depthCap > 0 && !e.skipDepth && e.edgeDepth > 0) {
+                  hasPositiveDepthInternalEdge = true;
+                }
+              } else {
+                const vs = finalSelections[v] ?? 0;
+                const va = finalAliases[v] ?? 0;
+                const vd = finalMaxDepth[v] ?? 0;
+                const vDir = finalDirective[v] ?? null;
+                if (selectionCap > 0 && vs > 0) {
+                  ws = satAdd(ws, vs, selectionCap);
+                }
+                if (aliasCap > 0 && va > 0) {
+                  wa = satAdd(wa, va, aliasCap);
+                }
+                if (sccDir === null && vDir !== null) {
+                  sccDir = vDir;
+                }
+                if (depthCap > 0 && !e.skipDepth && vd > 0) {
+                  const combined = satAdd(e.edgeDepth, vd, depthCap);
+                  if (combined > wd) {
+                    wd = combined;
+                  }
+                }
+              }
+            }
+          }
+          if (wd > sccMaxDepth) {
+            sccMaxDepth = wd;
+          }
+          baseAliases[w] = wa;
+          baseSelections[w] = ws;
+        }
+
+        if (depthCap > 0 && hasPositiveDepthInternalEdge) {
+          sccMaxDepth = depthCap;
+        }
+
+        const sccAliases = computeCyclicSccAdditiveMetric(
+          component,
+          fragEdges,
+          sccId,
+          cid,
+          baseAliases,
+          isEntry,
+          localIdx,
+          aliasCap
+        );
+        const sccSelections = computeCyclicSccAdditiveMetric(
+          component,
+          fragEdges,
+          sccId,
+          cid,
+          baseSelections,
+          isEntry,
+          localIdx,
+          selectionCap
+        );
+
+        for (let i = 0; i < component.length; i += 1) {
+          const w = component[i];
+          if (w === undefined) {
+            continue;
+          }
+          finalMaxDepth[w] = sccMaxDepth;
+          finalAliases[w] = sccAliases;
+          finalSelections[w] = sccSelections;
+          finalDirective[w] = sccDir;
+          localIdx[w] = -1;
+        }
+      }
+    }
+
+    // Step 4: Finalize each operation using O(1) lookup of SCC metrics per spread.
+    if (operations !== null) {
+      for (let i = 0; i < operations.length; i += 1) {
+        const op = operations[i];
+        const scan = opScans[i];
+        if (!op || !scan) {
+          continue;
+        }
+        let d = scan.maxDepth;
+        let a = scan.aliases;
+        let s = scan.selections;
+        let dir = scan.offendingDirectiveNode;
+
+        for (let j = 0; j < scan.edges.length; j += 1) {
+          const e = scan.edges[j];
+          if (!e) {
+            continue;
+          }
+          const v = e.target;
+          const vs = finalSelections[v] ?? 0;
+          const va = finalAliases[v] ?? 0;
+          const vd = finalMaxDepth[v] ?? 0;
+          const vDir = finalDirective[v] ?? null;
+          if (selectionCap > 0 && vs > 0) {
+            s = satAdd(s, vs, selectionCap);
+          }
+          if (aliasCap > 0 && va > 0) {
+            a = satAdd(a, va, aliasCap);
+          }
+          if (dir === null && vDir !== null) {
+            dir = vDir;
+          }
+          if (depthCap > 0 && !e.skipDepth && vd > 0) {
+            const combined = satAdd(e.edgeDepth, vd, depthCap);
+            if (combined > d) {
+              d = combined;
+            }
+          }
+        }
+
+        mergeTopLevel(op, d, a, s, dir);
+      }
+    }
+
+    // Step 5: Also check unreferenced/orphan fragments and duplicate-named
+    // fragment definitions so unreferenced fragment bombs cannot bypass limits.
+    for (let u = 0; u < V; u += 1) {
+      if (reachableFromOp[u] === 1) {
+        continue;
+      }
+      const fragDef = uniqueFragments[u];
       if (!fragDef) {
         continue;
       }
-      if (visitedFragments !== null && visitedFragments.has(fragDef)) {
-        continue;
-      }
-      if (fragments !== null && fragments.get(fragDef.name.value) === fragDef) {
-        const res = evalFragment(fragDef.name.value);
-        if (res !== null) {
-          mergeTopLevelMetrics(fragDef, res.metrics);
+      mergeTopLevel(
+        fragDef,
+        finalMaxDepth[u] ?? 0,
+        finalAliases[u] ?? 0,
+        finalSelections[u] ?? 0,
+        finalDirective[u] ?? null
+      );
+    }
+
+    if (duplicateFragments !== null) {
+      for (let i = 0; i < duplicateFragments.length; i += 1) {
+        const fragDef = duplicateFragments[i];
+        if (!fragDef) {
+          continue;
         }
-      } else {
-        const frame: FrameState = {
-          maxDepth: 0,
-          aliasCount: 0,
-          selectionCount: 0,
-          offendingDirectiveNode: null,
-          maxBackEdge: -1,
-          anyCycle: false,
-        };
-        walkSelectionSet(fragDef.selectionSet, 0, false, frame, -1);
-        mergeTopLevelMetrics(fragDef, frame);
+        const scan = scanSelectionSetIterative(
+          fragDef.selectionSet,
+          depthCap,
+          aliasCap,
+          directiveLimit,
+          selectionCap,
+          fragmentIndexByName,
+          ssStack,
+          depthStack,
+          skipStack
+        );
+        let d = scan.maxDepth;
+        let a = scan.aliases;
+        let s = scan.selections;
+        let dir = scan.offendingDirectiveNode;
+        for (let j = 0; j < scan.edges.length; j += 1) {
+          const e = scan.edges[j];
+          if (!e) {
+            continue;
+          }
+          const v = e.target;
+          const vs = finalSelections[v] ?? 0;
+          const va = finalAliases[v] ?? 0;
+          const vd = finalMaxDepth[v] ?? 0;
+          const vDir = finalDirective[v] ?? null;
+          if (selectionCap > 0 && vs > 0) {
+            s = satAdd(s, vs, selectionCap);
+          }
+          if (aliasCap > 0 && va > 0) {
+            a = satAdd(a, va, aliasCap);
+          }
+          if (dir === null && vDir !== null) {
+            dir = vDir;
+          }
+          if (depthCap > 0 && !e.skipDepth && vd > 0) {
+            const combined = satAdd(e.edgeDepth, vd, depthCap);
+            if (combined > d) {
+              d = combined;
+            }
+          }
+        }
+        mergeTopLevel(fragDef, d, a, s, dir);
       }
     }
   }
@@ -586,11 +1215,12 @@ export function analyzeDocumentLimits(
 
 /**
  * Composable GraphQL validation rule enforcing maximum query nesting depth
- * with O(V + E) cycle-safe fragment memoization and `__schema`/`__type`
+ * with O(V + E) iterative Tarjan SCC condensation and `__schema`/`__type`
  * subtree exemption.
  */
 export function depthLimitRule(maxDepth: number): ValidationRule {
-  const resolvedDepth = normalizeLimit(maxDepth);
+  const resolved = resolveOptionalLimit('depth', maxDepth, false);
+  const resolvedDepth = resolved === false ? 0 : resolved;
   return (context: ValidationContext): ASTVisitor => ({
     Document(document: DocumentNode) {
       if (resolvedDepth > 0) {
@@ -612,9 +1242,10 @@ export function depthLimitRule(maxDepth: number): ValidationRule {
  * maximum directives per field (defaults to 50 directives per field).
  */
 export function aliasLimitRule(maxAliases: number, opts?: AliasLimitRuleOptions): ValidationRule {
-  const resolvedAliases = normalizeLimit(maxAliases);
-  const resolvedDirectives =
-    opts?.maxDirectivesPerField === undefined ? DEFAULT_MAX_DIRECTIVES : normalizeLimit(opts.maxDirectivesPerField);
+  const resolvedAliasesVal = resolveOptionalLimit('aliases', maxAliases, false);
+  const resolvedAliases = resolvedAliasesVal === false ? 0 : resolvedAliasesVal;
+  const resolvedDirectivesVal = resolveOptionalLimit('directives', opts?.maxDirectivesPerField, DEFAULT_MAX_DIRECTIVES);
+  const resolvedDirectives = resolvedDirectivesVal === false ? 0 : resolvedDirectivesVal;
 
   return (context: ValidationContext): ASTVisitor => ({
     Document(document: DocumentNode) {
@@ -637,10 +1268,11 @@ export function aliasLimitRule(maxAliases: number, opts?: AliasLimitRuleOptions)
 
 /**
  * Composable GraphQL validation rule enforcing maximum expanded field
- * selections with O(V + E) saturating fragment-DAG memoization.
+ * selections with O(V + E) saturating iterative Tarjan SCC condensation.
  */
 export function selectionLimitRule(maxSelections: number): ValidationRule {
-  const resolvedSelections = normalizeLimit(maxSelections);
+  const resolved = resolveOptionalLimit('selections', maxSelections, false);
+  const resolvedSelections = resolved === false ? 0 : resolved;
   return (context: ValidationContext): ASTVisitor => ({
     Document(document: DocumentNode) {
       if (resolvedSelections > 0) {

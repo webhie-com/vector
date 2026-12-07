@@ -34,7 +34,7 @@ const DEFAULT_MAX_CACHE_QUERY_BYTES = 32_768;
 const DEFAULT_MAX_VALIDATION_ERRORS = 100;
 
 const Q_VALUE_REGEX = /^(?:0(?:\.\d{0,3})?|1(?:\.0{0,3})?)$/;
-const TOKEN_LIMIT_ERROR_REGEX = /Document contains more than \d+ tokens/;
+const TOKEN_LIMIT_ERROR_REGEX = /^Syntax Error: Document contains more than \d+ tokens\./;
 const SUGGESTION_TEXT_REGEX = / Did you mean [^?]+\?/g;
 const EMPTY_GRAPHQL_ERRORS: readonly GraphQLError[] = Object.freeze([]);
 const UTF8_DECODER = new TextDecoder('utf-8', { fatal: true });
@@ -603,12 +603,16 @@ function stripSuggestionsFromErrors(
   return cleaned;
 }
 
-function normalizeParseError(parseError: unknown, GraphQLErrorCtor: GraphQLPeerModule['GraphQLError']): GraphQLError {
+function normalizeParseError(
+  parseError: unknown,
+  GraphQLErrorCtor: GraphQLPeerModule['GraphQLError'],
+  tokenLimitEnabled: boolean
+): GraphQLError {
   const baseError =
     parseError instanceof GraphQLErrorCtor
       ? parseError
       : new GraphQLErrorCtor(parseError instanceof Error ? parseError.message : String(parseError));
-  if (!TOKEN_LIMIT_ERROR_REGEX.test(baseError.message)) {
+  if (!tokenLimitEnabled || !TOKEN_LIMIT_ERROR_REGEX.test(baseError.message)) {
     return baseError;
   }
   const extensions = stripStackFromExtensions(baseError.extensions);
@@ -1033,7 +1037,7 @@ export function createGraphQLHandler<TExtra = Record<string, never>, TTypes exte
       try {
         document = maxTokens !== undefined ? parse(query, { maxTokens }) : parse(query);
       } catch (parseError) {
-        const gqlError = normalizeParseError(parseError, GraphQLError);
+        const gqlError = normalizeParseError(parseError, GraphQLError, maxTokens !== undefined);
         const errors = [gqlError];
         if (cacheable) {
           pipeline.errorCache.set(query, errors);
