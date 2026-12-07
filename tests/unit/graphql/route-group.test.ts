@@ -385,33 +385,75 @@ describe('graphql() startup ConfigurationError validation (including C4 safety)'
     });
     expectConfigError(() => graphql({ schema: invalidSchema }), /Invalid GraphQL schema/i);
 
-    // Invalid paths
-    for (const badPath of ['', 'graphql', 'api/graphql', '/graphql?query=1', '/graphql#section']) {
+    // Invalid paths (missing leading slash, query/hash, backslash, whitespace, control chars, null)
+    for (const badPath of [
+      '',
+      'graphql',
+      'api/graphql',
+      '/graphql?query=1',
+      '/graphql#section',
+      '/graphql\\x',
+      '/graphql ',
+      '/graph ql',
+      '/graphql\n',
+      '/graphql\t',
+      '/graphql\x00',
+      '/graphql\x7f',
+      null as unknown as string,
+    ]) {
       expectConfigError(() => graphql({ schema, path: badPath }), /option "path"/i);
     }
 
-    // Root path '/' normalizes cleanly.
+    // Root path '/' and repeated slashes normalize cleanly.
     const rootApi = graphql({ schema, path: '/' });
     expect(rootApi.routes[0]!.entry.path).toBe('/');
     const multiSlashRoot = graphql({ schema, path: '///' });
     expect(multiSlashRoot.routes[0]!.entry.path).toBe('/');
+    const collapsedApi = graphql({ schema, path: '//api///graphql/' });
+    expect(collapsedApi.routes[0]!.entry.path).toBe('/api/graphql');
+    expect(collapsedApi.routes[1]!.entry.path).toBe('/api/graphql');
   });
 
   it('enforces C4 explorer path and auth safety rules while accepting distinct explorer paths', () => {
-    // Invalid explorer option type
+    // Invalid explorer option type and invalid explorer.enabled values
     expectConfigError(
       () => graphql({ schema, explorer: null as unknown as GraphQLExplorerOptions }),
       /option "explorer"/i
     );
+    for (const badEnabled of ['bogus', 1, null]) {
+      expectConfigError(
+        () => graphql({ schema, explorer: { enabled: badEnabled as unknown as boolean } }),
+        /option "explorer\.enabled"/i
+      );
+    }
 
-    // explorer.path matching endpoint path (exact and with trailing slash variants)
+    // explorer.path matching endpoint path (exact, trailing slash, and repeated-slash variants)
     expectConfigError(() => graphql({ schema, path: '/graphql', explorer: { path: '/graphql' } }), /same path/i);
     expectConfigError(() => graphql({ schema, path: '/graphql', explorer: { path: '/graphql/' } }), /same path/i);
     expectConfigError(() => graphql({ schema, path: '/graphql/', explorer: { path: '/graphql' } }), /same path/i);
+    expectConfigError(
+      () => graphql({ schema, path: '/graphql', auth: true, explorer: { path: '//graphql', auth: false } }),
+      /same path/i
+    );
+    expectConfigError(
+      () => graphql({ schema, path: '/api/graphql', explorer: { path: '/api//graphql' } }),
+      /same path/i
+    );
     expectConfigError(() => graphql({ schema, path: '/', explorer: { path: '/' } }), /same path/i);
 
-    // Invalid explorer.path syntax
-    for (const badExplorerPath of ['', 'explorer', '/explorer?x=1', '/explorer#frag']) {
+    // Invalid explorer.path syntax (missing slash, query/hash, backslash, whitespace, control chars, null)
+    for (const badExplorerPath of [
+      '',
+      'explorer',
+      '/explorer?x=1',
+      '/explorer#frag',
+      '/explorer\\x',
+      '/explorer ',
+      '/exp lorer',
+      '/explorer\n',
+      '/explorer\x00',
+      null as unknown as string,
+    ]) {
       expectConfigError(() => graphql({ schema, explorer: { path: badExplorerPath } }), /option "explorer\.path"/i);
     }
 

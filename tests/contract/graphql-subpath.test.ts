@@ -745,4 +745,188 @@ console.log(
       await rm(bundleOutDir, { recursive: true, force: true });
     }
   }, 30_000);
+
+  it('never constant-folds NODE_ENV in built dist/ bundles or two-pass Bun.build bundles (production/unset stay fail-safe)', async () => {
+    // 1. Live runtime check against packed dist/index.mjs + dist/graphql/index.mjs under NODE_ENV=production, unset, and development.
+    const runtimeScript = `import { GraphQLObjectType, GraphQLSchema, GraphQLString } from 'graphql';
+import { startVector } from 'vector-framework';
+import { graphql, resolveDevFlag, resolveMaskErrors } from 'vector-framework/graphql';
+
+const schema = new GraphQLSchema({
+  query: new GraphQLObjectType({
+    name: 'Query',
+    fields: {
+      secretBoom: {
+        type: GraphQLString,
+        resolve: () => {
+          throw new Error('internal-db-password');
+        },
+      },
+    },
+  }),
+});
+
+const api = graphql({
+  schema,
+  introspection: 'development',
+  maskErrors: 'development',
+});
+
+const app = await startVector({
+  config: { port: 0, hostname: '127.0.0.1', openapi: false },
+  routes: [api],
+});
+
+const baseUrl = 'http://127.0.0.1:' + app.config.port;
+try {
+  const introRes = await fetch(baseUrl + '/graphql', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ query: '{ __schema { queryType { name } } }' }),
+  });
+  const introBody = await introRes.json();
+
+  const errRes = await fetch(baseUrl + '/graphql', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ query: '{ secretBoom }' }),
+  });
+  const errBody = await errRes.json();
+
+  console.log(JSON.stringify({
+    devFlag: resolveDevFlag('development'),
+    maskErrors: resolveMaskErrors('development'),
+    introspectionAllowed: Boolean(introBody.data),
+    errorMessage: errBody.errors?.[0]?.message ?? null,
+  }));
+} finally {
+  await app.shutdown();
+}`;
+
+    const baseEnvWithoutNodeEnv = Object.fromEntries(Object.entries(process.env).filter(([key]) => key !== 'NODE_ENV'));
+
+    const runWithEnv = (nodeEnv: string | undefined) => {
+      const env = nodeEnv === undefined ? baseEnvWithoutNodeEnv : { ...baseEnvWithoutNodeEnv, NODE_ENV: nodeEnv };
+      const res = Bun.spawnSync(['bun', '-e', runtimeScript], {
+        cwd: withGraphqlDir,
+        env,
+        timeout: SPAWN_TIMEOUT_MS,
+      });
+      expect(res.exitCode, `stderr:\n${res.stderr.toString()}`).toBe(0);
+      return JSON.parse(res.stdout.toString().trim());
+    };
+
+    expect(runWithEnv('production')).toEqual({
+      devFlag: false,
+      maskErrors: true,
+      introspectionAllowed: false,
+      errorMessage: 'Unexpected error.',
+    });
+    expect(runWithEnv(undefined)).toEqual({
+      devFlag: false,
+      maskErrors: true,
+      introspectionAllowed: false,
+      errorMessage: 'Unexpected error.',
+    });
+    expect(runWithEnv('development')).toEqual({
+      devFlag: true,
+      maskErrors: false,
+      introspectionAllowed: true,
+      errorMessage: 'internal-db-password',
+    });
+
+    // 2. Two-pass Bun.build (checkpoint-style re-bundle of packed dist/graphql/index.mjs with minify: true)
+    //    must STILL read NODE_ENV dynamically at runtime rather than constant-folding it!
+    const twoPassDir = await mkdtemp(join(tmpdir(), 'vector-graphql-twopass-env-'));
+    try {
+      const entryFile = join(withGraphqlDir, 'twopass-env-entry.ts');
+      await writeFile(
+        entryFile,
+        `import { GraphQLObjectType, GraphQLSchema, GraphQLString } from 'graphql';
+import { createGraphQLHandler, resolveDevFlag, resolveMaskErrors } from 'vector-framework/graphql';
+
+const schema = new GraphQLSchema({
+  query: new GraphQLObjectType({
+    name: 'Query',
+    fields: {
+      boom: {
+        type: GraphQLString,
+        resolve: () => {
+          throw new Error('two-pass-secret');
+        },
+      },
+    },
+  }),
+});
+
+const handler = createGraphQLHandler({ schema, introspection: 'development', maskErrors: 'development' });
+const introRes = await handler({
+  request: new Request('http://localhost/graphql', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ query: '{ __schema { queryType { name } } }' }),
+  }),
+});
+const introBody = await introRes.json();
+const errRes = await handler({
+  request: new Request('http://localhost/graphql', {
+    method: 'POST',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ query: '{ boom }' }),
+  }),
+});
+const errBody = await errRes.json();
+console.log(JSON.stringify({
+  devFlag: resolveDevFlag('development'),
+  maskErrors: resolveMaskErrors('development'),
+  introspectionAllowed: Boolean(introBody.data),
+  errorMessage: errBody.errors?.[0]?.message ?? null,
+}));
+`
+      );
+
+      const buildRes = await Bun.build({
+        entrypoints: [entryFile],
+        target: 'bun',
+        format: 'esm',
+        minify: true,
+        outdir: twoPassDir,
+        naming: 'twopass.mjs',
+      });
+      expect(buildRes.success, buildRes.logs.map((l) => l.message).join('\n')).toBe(true);
+
+      const bundleFile = join(twoPassDir, 'twopass.mjs');
+      const runTwoPass = (nodeEnv: string | undefined) => {
+        const env = nodeEnv === undefined ? baseEnvWithoutNodeEnv : { ...baseEnvWithoutNodeEnv, NODE_ENV: nodeEnv };
+        const res = Bun.spawnSync(['bun', bundleFile], {
+          cwd: twoPassDir,
+          env,
+          timeout: SPAWN_TIMEOUT_MS,
+        });
+        expect(res.exitCode, `stderr:\n${res.stderr.toString()}`).toBe(0);
+        return JSON.parse(res.stdout.toString().trim());
+      };
+
+      expect(runTwoPass('production')).toEqual({
+        devFlag: false,
+        maskErrors: true,
+        introspectionAllowed: false,
+        errorMessage: 'Unexpected error.',
+      });
+      expect(runTwoPass(undefined)).toEqual({
+        devFlag: false,
+        maskErrors: true,
+        introspectionAllowed: false,
+        errorMessage: 'Unexpected error.',
+      });
+      expect(runTwoPass('development')).toEqual({
+        devFlag: true,
+        maskErrors: false,
+        introspectionAllowed: true,
+        errorMessage: 'two-pass-secret',
+      });
+    } finally {
+      await rm(twoPassDir, { recursive: true, force: true });
+    }
+  }, 30_000);
 });

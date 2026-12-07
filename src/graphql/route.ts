@@ -246,11 +246,22 @@ const GRAPHQL_OUTPUT_MAP = Object.freeze({
 });
 
 function normalizePath(path: string): string {
-  if (path === '/') {
+  const collapsed = path.replace(/\/+/g, '/');
+  if (collapsed === '/') {
     return '/';
   }
-  const stripped = path.replace(/\/+$/, '');
+  const stripped = collapsed.replace(/\/+$/, '');
   return stripped.length === 0 ? '/' : stripped;
+}
+
+function hasDisallowedPathChar(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code <= 0x1f || code === 0x7f || code === 0x5c) {
+      return true;
+    }
+  }
+  return /\s/.test(value);
 }
 
 function validateAndNormalizePath(rawPath: unknown, optionName: string): string {
@@ -265,6 +276,11 @@ function validateAndNormalizePath(rawPath: unknown, optionName: string): string 
   if (rawPath.includes('?') || rawPath.includes('#')) {
     throw new ConfigurationError(
       `graphql() option "${optionName}" must not contain "?" or "#" characters (received ${JSON.stringify(rawPath)}).`
+    );
+  }
+  if (hasDisallowedPathChar(rawPath)) {
+    throw new ConfigurationError(
+      `graphql() option "${optionName}" must not contain backslashes, whitespace, or control characters (received ${JSON.stringify(rawPath)}).`
     );
   }
   return normalizePath(rawPath);
@@ -298,6 +314,17 @@ function resolveExplorerConfig(
   if (typeof explorer !== 'object' || explorer === null || Array.isArray(explorer)) {
     throw new ConfigurationError(
       'graphql() option "explorer" must be a boolean, "development", or an explorer options object.'
+    );
+  }
+
+  if (
+    explorer.enabled !== undefined &&
+    explorer.enabled !== true &&
+    explorer.enabled !== false &&
+    explorer.enabled !== 'development'
+  ) {
+    throw new ConfigurationError(
+      `graphql() option "explorer.enabled" must be a boolean or "development" (received ${typeof explorer.enabled === 'string' ? JSON.stringify(explorer.enabled) : String(explorer.enabled)}).`
     );
   }
 
@@ -452,7 +479,10 @@ export function graphql<
     throw new ConfigurationError('graphql() option "handler" must be a function.');
   }
 
-  const normalizedPath = validateAndNormalizePath(options.path ?? DEFAULT_GRAPHQL_PATH, 'path');
+  const normalizedPath = validateAndNormalizePath(
+    options.path === undefined ? DEFAULT_GRAPHQL_PATH : options.path,
+    'path'
+  );
   const explorerConfig = resolveExplorerConfig(options.explorer, normalizedPath, options.auth);
   const allowGet = options.allowGet !== false;
 
