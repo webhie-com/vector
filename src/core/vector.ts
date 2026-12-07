@@ -125,47 +125,8 @@ export class Vector<TTypes extends VectorTypes = DefaultVectorTypes> extends Vec
       throw new Error('Cannot enable checkpoint gateway before server is started. Call startServer() first.');
     }
 
-    const { CheckpointManager } = await import('../checkpoint/manager');
-    const { CheckpointProcessManager } = await import('../checkpoint/process-manager');
-    const { CheckpointResolver } = await import('../checkpoint/resolver');
-    const { CheckpointForwarder } = await import('../checkpoint/forwarder');
-    const { CheckpointGateway } = await import('../checkpoint/gateway');
-
-    if (this.checkpointProcessManager) {
-      await this.checkpointProcessManager.stopAll();
-      this.checkpointProcessManager = null;
-    }
-
-    const manager = new CheckpointManager(checkpointConfig);
-    const processManager = new CheckpointProcessManager({
-      idleTimeoutMs: checkpointConfig?.idleTimeoutMs,
-    });
-    this.checkpointProcessManager = processManager;
-
-    const resolver = new CheckpointResolver(manager, processManager, {
-      versionHeader: checkpointConfig?.versionHeader,
-      cacheKeyOverride: checkpointConfig?.cacheKeyOverride,
-    });
-    const forwarder = new CheckpointForwarder({
-      forwardTimeoutMs: checkpointConfig?.forwardTimeoutMs,
-    });
-    const gateway = new CheckpointGateway(resolver, forwarder, processManager);
-
-    this.server.setCheckpointGateway(gateway);
-
-    // Auto-start the active checkpoint if one exists
-    const active = await manager.getActive();
-    if (active) {
-      try {
-        const manifest = await manager.readManifest(active.version);
-        await processManager.spawn(manifest, manager.getStorageDir());
-        // VEC-24: keep the active child warm — exempt from the idle stop.
-        // "Active" means pre-start + pin; requests still route by header only.
-        processManager.pin(active.version);
-      } catch (err) {
-        logger.error(`[Checkpoint] Failed to start active checkpoint ${active.version}:`, err);
-      }
-    }
+    const { createCheckpointGateway } = await import('../checkpoint');
+    await this.attachCheckpointGateway(createCheckpointGateway(checkpointConfig));
   }
 
   // Reset instance for testing purposes only

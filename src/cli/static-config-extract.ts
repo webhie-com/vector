@@ -12,6 +12,14 @@ export interface StaticConfigExtractionResult {
   routesDirDynamic: boolean;
   routeExcludePatterns?: string[];
   routeExcludePatternsDynamic: boolean;
+  /**
+   * Static determination of whether `checkpoint` is enabled in the config:
+   * - `true`: `checkpoint` is a static object without `enabled: false` (since `enabled` defaults to `true`)
+   * - `false`: `checkpoint` is absent, `undefined`/`null`/`false`, or statically sets `enabled: false`
+   * - `undefined`: `checkpoint` (or its `enabled` flag) is dynamic/spread and cannot be determined statically
+   */
+  checkpointEnabled?: boolean;
+  checkpointDynamic: boolean;
 }
 
 export interface StaticConfigFileMetadata extends StaticConfigExtractionResult {
@@ -555,9 +563,151 @@ function unwrapSafeIdentifierRef(
   return null;
 }
 
+const OBJECT_MUTATING_METHODS = new Set(['assign', 'defineProperty', 'defineProperties']);
+const REFLECT_MUTATING_METHODS = new Set(['set', 'defineProperty', 'deleteProperty']);
+
+/**
+ * Scans forward from immediately after a declared binding name (`const x ...`),
+ * skipping an optional TypeScript type annotation `: Type<...>` while tracking
+ * nested `{}`, `()`, `[]`, and `<>` delimiters, and returns the index of the
+ * initializer `=` token (or `-1` if none is found before `;` at depth 0).
+ */
+function findDeclarationEqualsIndex(tokens: readonly StaticConfigToken[], startIndex: number): number {
+  let j = startIndex;
+  let typeBrace = 0;
+  let typeParen = 0;
+  let typeBracket = 0;
+  let typeAngle = 0;
+
+  while (j < tokens.length) {
+    const cur = tokens[j];
+    if (!cur) {
+      break;
+    }
+    if (typeBrace === 0 && typeParen === 0 && typeBracket === 0 && typeAngle === 0) {
+      if (isPunct(cur, '=')) {
+        return j;
+      }
+      if (isPunct(cur, ';')) {
+        return -1;
+      }
+    }
+    if (cur.kind === 'punct') {
+      if (cur.value === '{') typeBrace += 1;
+      else if (cur.value === '}') typeBrace = Math.max(0, typeBrace - 1);
+      else if (cur.value === '(') typeParen += 1;
+      else if (cur.value === ')') typeParen = Math.max(0, typeParen - 1);
+      else if (cur.value === '[') typeBracket += 1;
+      else if (cur.value === ']') typeBracket = Math.max(0, typeBracket - 1);
+      else if (cur.value === '<') typeAngle += 1;
+      else if (cur.value === '>') typeAngle = Math.max(0, typeAngle - 1);
+    }
+    j += 1;
+  }
+
+  return -1;
+}
+
+function isAssignmentOperatorAt(tokens: readonly StaticConfigToken[], index: number): boolean {
+  const tok = tokens[index];
+  if (isPunct(tok, '=')) {
+    return true;
+  }
+  // Logical assignment (`??=`, `||=`, `&&=`) tokenizes as two identical puncts followed by `=`.
+  if (
+    tok?.kind === 'punct' &&
+    (tok.value === '?' || tok.value === '|' || tok.value === '&') &&
+    isPunct(tokens[index + 1], tok.value) &&
+    isPunct(tokens[index + 2], '=')
+  ) {
+    return true;
+  }
+  return false;
+}
+
+function isVariableMutatedOrReassigned(
+  tokens: readonly StaticConfigToken[],
+  varName: string,
+  declNameIndex: number
+): boolean {
+  for (let m = 0; m < tokens.length; m += 1) {
+    const tok = tokens[m];
+    if (!tok) continue;
+
+    // Detect `Object.assign(varName, ...)`, `Object.defineProperty(varName, ...)`,
+    // `Reflect.set(varName, ...)`, etc.
+    if (
+      (isIdent(tok, 'Object') &&
+        isPunct(tokens[m + 1], '.') &&
+        tokens[m + 2]?.kind === 'ident' &&
+        OBJECT_MUTATING_METHODS.has(tokens[m + 2]?.value ?? '')) ||
+      (isIdent(tok, 'Reflect') &&
+        isPunct(tokens[m + 1], '.') &&
+        tokens[m + 2]?.kind === 'ident' &&
+        REFLECT_MUTATING_METHODS.has(tokens[m + 2]?.value ?? ''))
+    ) {
+      if (isPunct(tokens[m + 3], '(')) {
+        const argRef = unwrapSafeIdentifierRef(tokens, m + 4);
+        if (argRef && argRef.name === varName && isPunct(tokens[argRef.endIndex], ',')) {
+          return true;
+        }
+      }
+      continue;
+    }
+
+    if (m === declNameIndex || !isIdent(tok, varName)) {
+      continue;
+    }
+
+    const prev = tokens[m - 1];
+    // Property access on another object (`other.cfg`)
+    if (isPunct(prev, '.')) {
+      continue;
+    }
+
+    // Re-declaration (`var cfg = ...`)
+    if (prev?.kind === 'ident' && (prev.value === 'const' || prev.value === 'let' || prev.value === 'var')) {
+      return true;
+    }
+
+    // Direct reassignment (`cfg = ...`, `cfg ??= ...`, `cfg ||= ...`, `cfg &&= ...`)
+    if (isAssignmentOperatorAt(tokens, m + 1)) {
+      return true;
+    }
+
+    // Member access chain (`cfg.checkpoint = ...`, `cfg['checkpoint'] = ...`, `cfg.checkpoint.enabled = ...`, `delete cfg.checkpoint`)
+    let cursor = m + 1;
+    let hasMemberAccess = false;
+    while (cursor < tokens.length) {
+      if (isPunct(tokens[cursor], '.') && tokens[cursor + 1]?.kind === 'ident') {
+        hasMemberAccess = true;
+        cursor += 2;
+        continue;
+      }
+      if (isPunct(tokens[cursor], '[')) {
+        const closeBracket = findMatchingClose(tokens, cursor);
+        if (closeBracket === -1) {
+          return true;
+        }
+        hasMemberAccess = true;
+        cursor = closeBracket + 1;
+        continue;
+      }
+      break;
+    }
+
+    if (hasMemberAccess && (isIdent(prev, 'delete') || isAssignmentOperatorAt(tokens, cursor))) {
+      return true;
+    }
+  }
+
+  return false;
+}
+
 /**
  * Finds a top-level `const|let|var <name> [: Type] = <expr>` declaration and returns
- * the `{` token index if its initializer is a safe object literal (or pass-through wrapper).
+ * the `{` token index if its initializer is a safe object literal (or pass-through wrapper)
+ * and the binding is never subsequently reassigned or property-mutated.
  */
 function findTopLevelVariableObjectLiteral(tokens: readonly StaticConfigToken[], varName: string): number {
   let braceDepth = 0;
@@ -583,41 +733,22 @@ function findTopLevelVariableObjectLiteral(tokens: readonly StaticConfigToken[],
     }
 
     if (tok.kind === 'ident' && (tok.value === 'const' || tok.value === 'let' || tok.value === 'var')) {
-      const nameTok = tokens[i + 1];
-      if (!isIdent(nameTok, varName)) {
+      const declNameIndex = i + 1;
+      if (!isIdent(tokens[declNameIndex], varName)) {
         continue;
       }
-      // Scan forward over an optional TypeScript type annotation `: Type<...>` until `=` at depth 0.
-      let j = i + 2;
-      let typeBrace = 0;
-      let typeParen = 0;
-      let typeBracket = 0;
-      let typeAngle = 0;
-      while (j < tokens.length) {
-        const cur = tokens[j];
-        if (!cur) break;
-        if (typeBrace === 0 && typeParen === 0 && typeBracket === 0 && typeAngle === 0 && isPunct(cur, '=')) {
-          const unwrapped = unwrapSafeObjectLiteral(tokens, j + 1);
-          if (unwrapped && isValueTerminator(tokens[unwrapped.endIndex], STATEMENT_VALUE_TERMINATORS, true)) {
-            return unwrapped.openIndex;
-          }
-          return -1;
-        }
-        if (typeBrace === 0 && typeParen === 0 && typeBracket === 0 && typeAngle === 0 && isPunct(cur, ';')) {
-          break;
-        }
-        if (cur.kind === 'punct') {
-          if (cur.value === '{') typeBrace += 1;
-          else if (cur.value === '}') typeBrace = Math.max(0, typeBrace - 1);
-          else if (cur.value === '(') typeParen += 1;
-          else if (cur.value === ')') typeParen = Math.max(0, typeParen - 1);
-          else if (cur.value === '[') typeBracket += 1;
-          else if (cur.value === ']') typeBracket = Math.max(0, typeBracket - 1);
-          else if (cur.value === '<') typeAngle += 1;
-          else if (cur.value === '>') typeAngle = Math.max(0, typeAngle - 1);
-        }
-        j += 1;
+      const eqIndex = findDeclarationEqualsIndex(tokens, i + 2);
+      if (eqIndex === -1) {
+        return -1;
       }
+      if (isVariableMutatedOrReassigned(tokens, varName, declNameIndex)) {
+        return -1;
+      }
+      const unwrapped = unwrapSafeObjectLiteral(tokens, eqIndex + 1);
+      if (unwrapped && isValueTerminator(tokens[unwrapped.endIndex], STATEMENT_VALUE_TERMINATORS, true)) {
+        return unwrapped.openIndex;
+      }
+      return -1;
     }
   }
 
@@ -626,6 +757,146 @@ function findTopLevelVariableObjectLiteral(tokens: readonly StaticConfigToken[],
 
 const OBJECT_VALUE_TERMINATORS = new Set([',', '}']);
 const STATEMENT_VALUE_TERMINATORS = new Set([';', ',', '}']);
+
+interface CheckpointExtractionState {
+  enabled?: boolean;
+  dynamic: boolean;
+}
+
+function advanceToNextObjectProperty(
+  tokens: readonly StaticConfigToken[],
+  from: number,
+  closeBraceIndex: number
+): number {
+  let cur = from;
+  let b = 0;
+  let p = 0;
+  let k = 0;
+  while (cur < closeBraceIndex) {
+    const t = tokens[cur];
+    if (!t) break;
+    if (t.kind === 'punct') {
+      if (b === 0 && p === 0 && k === 0 && t.value === ',') {
+        return cur + 1;
+      }
+      if (t.value === '{') b += 1;
+      else if (t.value === '}') b = Math.max(0, b - 1);
+      else if (t.value === '(') p += 1;
+      else if (t.value === ')') p = Math.max(0, p - 1);
+      else if (t.value === '[') k += 1;
+      else if (t.value === ']') k = Math.max(0, k - 1);
+    }
+    cur += 1;
+  }
+  return closeBraceIndex;
+}
+
+function extractCheckpointFromObjectLiteral(
+  tokens: readonly StaticConfigToken[],
+  openBraceIndex: number
+): CheckpointExtractionState {
+  const closeBraceIndex = findMatchingClose(tokens, openBraceIndex);
+  if (closeBraceIndex === -1) {
+    return { enabled: undefined, dynamic: true };
+  }
+
+  // In VectorRuntime, a present `checkpoint` object defaults to enabled (`enabled !== false`).
+  let enabled: boolean | undefined = true;
+  let dynamic = false;
+
+  let i = openBraceIndex + 1;
+  while (i < closeBraceIndex) {
+    const startTok = tokens[i];
+    if (!startTok) {
+      break;
+    }
+
+    if (isPunct(startTok, ',')) {
+      i += 1;
+      continue;
+    }
+
+    // Spread or computed property key evaluates in source order and can override `enabled`.
+    if (isPunct(startTok, '...') || isPunct(startTok, '[')) {
+      enabled = undefined;
+      dynamic = true;
+      i = advanceToNextObjectProperty(tokens, isPunct(startTok, '[') ? i : i + 1, closeBraceIndex);
+      continue;
+    }
+
+    const nextTok = tokens[i + 1];
+
+    // Getter accessor (`get enabled() { ... }` or `get [k]() { ... }`)
+    if (
+      isIdent(startTok, 'get') &&
+      nextTok !== undefined &&
+      !isPunct(nextTok, ':') &&
+      !isPunct(nextTok, ',') &&
+      !isPunct(nextTok, '}') &&
+      !isPunct(nextTok, '(')
+    ) {
+      if (isPunct(nextTok, '[') || isPropertyKey(nextTok, 'enabled')) {
+        enabled = undefined;
+        dynamic = true;
+      }
+      i = advanceToNextObjectProperty(tokens, i + 1, closeBraceIndex);
+      continue;
+    }
+
+    if (isPropertyKey(startTok, 'enabled')) {
+      if (isPunct(nextTok, ':')) {
+        const valTok = tokens[i + 2];
+        const afterVal = tokens[i + 3];
+        if (
+          valTok?.kind === 'ident' &&
+          (valTok.value === 'true' || valTok.value === 'false' || valTok.value === 'undefined') &&
+          isValueTerminator(afterVal, OBJECT_VALUE_TERMINATORS)
+        ) {
+          enabled = valTok.value !== 'false';
+          dynamic = false;
+        } else {
+          enabled = undefined;
+          dynamic = true;
+        }
+      } else if (nextTok === undefined || isPunct(nextTok, ',') || isPunct(nextTok, '}')) {
+        // Shorthand `{ enabled }`
+        enabled = undefined;
+        dynamic = true;
+      }
+      i = advanceToNextObjectProperty(tokens, i + 1, closeBraceIndex);
+      continue;
+    }
+
+    i = advanceToNextObjectProperty(tokens, i + 1, closeBraceIndex);
+  }
+
+  return { enabled, dynamic };
+}
+
+function extractCheckpointValue(
+  tokens: readonly StaticConfigToken[],
+  valueStartIndex: number,
+  terminators: ReadonlySet<string>,
+  allowStatementKeyword: boolean
+): CheckpointExtractionState {
+  const directObject = unwrapSafeObjectLiteral(tokens, valueStartIndex);
+  if (directObject && isValueTerminator(tokens[directObject.endIndex], terminators, allowStatementKeyword)) {
+    return extractCheckpointFromObjectLiteral(tokens, directObject.openIndex);
+  }
+
+  const identRef = unwrapSafeIdentifierRef(tokens, valueStartIndex);
+  if (identRef && isValueTerminator(tokens[identRef.endIndex], terminators, allowStatementKeyword)) {
+    if (identRef.name === 'null' || identRef.name === 'undefined' || identRef.name === 'false') {
+      return { enabled: false, dynamic: false };
+    }
+    const varObjIndex = findTopLevelVariableObjectLiteral(tokens, identRef.name);
+    if (varObjIndex !== -1) {
+      return extractCheckpointFromObjectLiteral(tokens, varObjIndex);
+    }
+  }
+
+  return { enabled: undefined, dynamic: true };
+}
 
 function extractFromObjectLiteral(
   tokens: readonly StaticConfigToken[],
@@ -636,6 +907,8 @@ function extractFromObjectLiteral(
     return {
       routesDirDynamic: false,
       routeExcludePatternsDynamic: false,
+      checkpointEnabled: undefined,
+      checkpointDynamic: true,
     };
   }
 
@@ -643,6 +916,8 @@ function extractFromObjectLiteral(
   let routesDirDynamic = false;
   let routeExcludePatterns: string[] | undefined;
   let routeExcludePatternsDynamic = false;
+  let checkpointEnabled: boolean | undefined = false;
+  let checkpointDynamic = false;
 
   // Walk ONLY direct (depth-1) properties of `{ ... }`.
   let i = openBraceIndex + 1;
@@ -657,43 +932,50 @@ function extractFromObjectLiteral(
       continue;
     }
 
-    // Advance helper that skips the current depth-1 property to the next `,` or `}`.
-    const advanceToNextProperty = (from: number): number => {
-      let cur = from;
-      let b = 0;
-      let p = 0;
-      let k = 0;
-      while (cur < closeBraceIndex) {
-        const t = tokens[cur];
-        if (!t) break;
-        if (t.kind === 'punct') {
-          if (b === 0 && p === 0 && k === 0 && t.value === ',') {
-            return cur + 1;
-          }
-          if (t.value === '{') b += 1;
-          else if (t.value === '}') b = Math.max(0, b - 1);
-          else if (t.value === '(') p += 1;
-          else if (t.value === ')') p = Math.max(0, p - 1);
-          else if (t.value === '[') k += 1;
-          else if (t.value === ']') k = Math.max(0, k - 1);
-        }
-        cur += 1;
-      }
-      return closeBraceIndex;
-    };
-
-    // Spread evaluates in source order: it can override earlier static keys, while
-    // later static keys in the same object literal override the spread.
-    if (isPunct(startTok, '...')) {
+    // Spread or computed property key evaluates in source order: it can override earlier
+    // static keys, while later static keys in the same object literal override it.
+    if (isPunct(startTok, '...') || isPunct(startTok, '[')) {
       routesDir = undefined;
       routesDirDynamic = true;
       routeExcludePatterns = undefined;
       routeExcludePatternsDynamic = true;
-      i = advanceToNextProperty(i + 1);
+      checkpointEnabled = undefined;
+      checkpointDynamic = true;
+      i = advanceToNextObjectProperty(tokens, isPunct(startTok, '[') ? i : i + 1, closeBraceIndex);
       continue;
     }
 
     const nextTok = tokens[i + 1];
+
+    // Getter accessor (`get checkpoint() { ... }`, `get routesDir() { ... }`, `get [k]() { ... }`)
+    if (
+      isIdent(startTok, 'get') &&
+      nextTok !== undefined &&
+      !isPunct(nextTok, ':') &&
+      !isPunct(nextTok, ',') &&
+      !isPunct(nextTok, '}') &&
+      !isPunct(nextTok, '(')
+    ) {
+      if (isPunct(nextTok, '[')) {
+        routesDir = undefined;
+        routesDirDynamic = true;
+        routeExcludePatterns = undefined;
+        routeExcludePatternsDynamic = true;
+        checkpointEnabled = undefined;
+        checkpointDynamic = true;
+      } else if (isPropertyKey(nextTok, 'routesDir')) {
+        routesDir = undefined;
+        routesDirDynamic = true;
+      } else if (isPropertyKey(nextTok, 'routeExcludePatterns')) {
+        routeExcludePatterns = undefined;
+        routeExcludePatternsDynamic = true;
+      } else if (isPropertyKey(nextTok, 'checkpoint')) {
+        checkpointEnabled = undefined;
+        checkpointDynamic = true;
+      }
+      i = advanceToNextObjectProperty(tokens, i + 1, closeBraceIndex);
+      continue;
+    }
 
     if (isPropertyKey(startTok, 'routesDir')) {
       if (isPunct(nextTok, ':')) {
@@ -716,7 +998,7 @@ function extractFromObjectLiteral(
         routesDir = undefined;
         routesDirDynamic = true;
       }
-      i = advanceToNextProperty(i + 1);
+      i = advanceToNextObjectProperty(tokens, i + 1, closeBraceIndex);
       continue;
     }
 
@@ -742,11 +1024,25 @@ function extractFromObjectLiteral(
         routeExcludePatterns = undefined;
         routeExcludePatternsDynamic = true;
       }
-      i = advanceToNextProperty(i + 1);
+      i = advanceToNextObjectProperty(tokens, i + 1, closeBraceIndex);
       continue;
     }
 
-    i = advanceToNextProperty(i + 1);
+    if (isPropertyKey(startTok, 'checkpoint')) {
+      if (isPunct(nextTok, ':')) {
+        const parsed = extractCheckpointValue(tokens, i + 2, OBJECT_VALUE_TERMINATORS, false);
+        checkpointEnabled = parsed.enabled;
+        checkpointDynamic = parsed.dynamic;
+      } else if (nextTok === undefined || isPunct(nextTok, ',') || isPunct(nextTok, '}')) {
+        // Shorthand `{ checkpoint }`
+        checkpointEnabled = undefined;
+        checkpointDynamic = true;
+      }
+      i = advanceToNextObjectProperty(tokens, i + 1, closeBraceIndex);
+      continue;
+    }
+
+    i = advanceToNextObjectProperty(tokens, i + 1, closeBraceIndex);
   }
 
   return {
@@ -754,6 +1050,8 @@ function extractFromObjectLiteral(
     routesDirDynamic,
     routeExcludePatterns,
     routeExcludePatternsDynamic,
+    checkpointEnabled,
+    checkpointDynamic,
   };
 }
 
@@ -785,14 +1083,16 @@ function extractFromExportedExpression(
   return {
     routesDirDynamic: true,
     routeExcludePatternsDynamic: true,
+    checkpointEnabled: undefined,
+    checkpointDynamic: true,
   };
 }
 
 /**
- * Extracts static `routesDir` and `routeExcludePatterns` literals from a config
- * file's source without executing user code. Scopes inspection to the exported
- * config object (depth-1 properties only) so nested objects, helper code, and
- * TypeScript `interface`/`type` declarations never produce false matches.
+ * Extracts static `routesDir`, `routeExcludePatterns`, and `checkpoint` metadata
+ * from a config file's source without executing user code. Scopes inspection to
+ * the exported config object (depth-1 properties only) so nested objects, helper
+ * code, and TypeScript `interface`/`type` declarations never produce false matches.
  */
 export function extractStaticConfigMetadata(source: string): StaticConfigExtractionResult {
   const tokens = tokenizeConfigSource(source);
@@ -805,6 +1105,56 @@ export function extractStaticConfigMetadata(source: string): StaticConfigExtract
   let namedRoutesDirDynamic = false;
   let namedExcludes: string[] | undefined;
   let namedExcludesDynamic = false;
+  let namedCheckpointEnabled: boolean | undefined = false;
+  let namedCheckpointDynamic = false;
+
+  const applyNamedPropertyAssignment = (propTok: StaticConfigToken | undefined, valueStart: number): void => {
+    if (isPropertyKey(propTok, 'routesDir')) {
+      const valTok = tokens[valueStart];
+      const afterVal = tokens[valueStart + 1];
+      if (
+        valTok?.kind === 'string' &&
+        !valTok.interpolated &&
+        valTok.value.length > 0 &&
+        isValueTerminator(afterVal, STATEMENT_VALUE_TERMINATORS, true)
+      ) {
+        namedRoutesDir = valTok.value;
+        namedRoutesDirDynamic = false;
+      } else {
+        namedRoutesDir = undefined;
+        namedRoutesDirDynamic = true;
+      }
+    } else if (isPropertyKey(propTok, 'routeExcludePatterns')) {
+      const valTok = tokens[valueStart];
+      if (isPunct(valTok, '[')) {
+        const parsed = parseStaticStringArray(tokens, valueStart);
+        const afterClose = parsed.ok ? tokens[parsed.closeIndex + 1] : undefined;
+        if (parsed.ok && isValueTerminator(afterClose, STATEMENT_VALUE_TERMINATORS, true)) {
+          namedExcludes = parsed.values;
+          namedExcludesDynamic = false;
+        } else {
+          namedExcludes = undefined;
+          namedExcludesDynamic = true;
+        }
+      } else {
+        namedExcludes = undefined;
+        namedExcludesDynamic = true;
+      }
+    } else if (isPropertyKey(propTok, 'checkpoint')) {
+      const parsed = extractCheckpointValue(tokens, valueStart, STATEMENT_VALUE_TERMINATORS, true);
+      namedCheckpointEnabled = parsed.enabled;
+      namedCheckpointDynamic = parsed.dynamic;
+    }
+  };
+
+  const markAllDynamic = (): void => {
+    namedRoutesDir = undefined;
+    namedRoutesDirDynamic = true;
+    namedExcludes = undefined;
+    namedExcludesDynamic = true;
+    namedCheckpointEnabled = undefined;
+    namedCheckpointDynamic = true;
+  };
 
   for (let i = 0; i < tokens.length; i += 1) {
     const tok = tokens[i];
@@ -833,16 +1183,90 @@ export function extractStaticConfigMetadata(source: string): StaticConfigExtract
       continue;
     }
 
-    // Handle CommonJS `module.exports = ...`
-    if (
-      isIdent(tok, 'module') &&
-      isPunct(tokens[i + 1], '.') &&
-      isIdent(tokens[i + 2], 'exports') &&
-      isPunct(tokens[i + 3], '=')
-    ) {
-      const extracted = extractFromExportedExpression(tokens, i + 4);
-      if (extracted !== null) {
-        return extracted;
+    // Handle CommonJS `module.exports = ...` and `module.exports.<key> = ...` / `module.exports[<key>] = ...`
+    if (isIdent(tok, 'module') && isPunct(tokens[i + 1], '.') && isIdent(tokens[i + 2], 'exports')) {
+      if (isPunct(tokens[i + 3], '=')) {
+        const extracted = extractFromExportedExpression(tokens, i + 4);
+        if (extracted !== null) {
+          namedRoutesDir = extracted.routesDir;
+          namedRoutesDirDynamic = extracted.routesDirDynamic;
+          namedExcludes = extracted.routeExcludePatterns;
+          namedExcludesDynamic = extracted.routeExcludePatternsDynamic;
+          namedCheckpointEnabled = extracted.checkpointEnabled;
+          namedCheckpointDynamic = extracted.checkpointDynamic;
+        }
+        continue;
+      }
+      if (isPunct(tokens[i + 3], '.') && isPunct(tokens[i + 5], '=')) {
+        applyNamedPropertyAssignment(tokens[i + 4], i + 6);
+        continue;
+      }
+      if (isPunct(tokens[i + 3], '[')) {
+        const closeBracket = findMatchingClose(tokens, i + 3);
+        if (closeBracket !== -1 && isPunct(tokens[closeBracket + 1], '=')) {
+          const keyTok = tokens[i + 4];
+          if (closeBracket === i + 5 && keyTok?.kind === 'string' && !keyTok.interpolated) {
+            applyNamedPropertyAssignment(keyTok, closeBracket + 2);
+          } else {
+            markAllDynamic();
+          }
+          continue;
+        }
+      }
+    }
+
+    // Handle CommonJS `exports.<key> = ...` / `exports[<key>] = ...`
+    if (isIdent(tok, 'exports') && !isPunct(tokens[i - 1], '.')) {
+      if (isPunct(tokens[i + 1], '.') && isPunct(tokens[i + 3], '=')) {
+        applyNamedPropertyAssignment(tokens[i + 2], i + 4);
+        continue;
+      }
+      if (isPunct(tokens[i + 1], '[')) {
+        const closeBracket = findMatchingClose(tokens, i + 1);
+        if (closeBracket !== -1 && isPunct(tokens[closeBracket + 1], '=')) {
+          const keyTok = tokens[i + 2];
+          if (closeBracket === i + 3 && keyTok?.kind === 'string' && !keyTok.interpolated) {
+            applyNamedPropertyAssignment(keyTok, closeBracket + 2);
+          } else {
+            markAllDynamic();
+          }
+          continue;
+        }
+      }
+    }
+
+    // Handle `export * from '...'` conservatively
+    if (isIdent(tok, 'export') && isPunct(tokens[i + 1], '*')) {
+      markAllDynamic();
+      continue;
+    }
+
+    // Handle `export { ... }` re-exports / deferred named exports conservatively
+    if (isIdent(tok, 'export') && isPunct(tokens[i + 1], '{')) {
+      const closeExportBrace = findMatchingClose(tokens, i + 1);
+      if (closeExportBrace !== -1) {
+        for (let k = i + 2; k < closeExportBrace; k += 1) {
+          const item = tokens[k];
+          if (isPropertyKey(item, 'default') && !isIdent(tokens[k + 1], 'as')) {
+            // `export { default } from './base'` or `export { config as default }`
+            return {
+              routesDirDynamic: true,
+              routeExcludePatternsDynamic: true,
+              checkpointEnabled: undefined,
+              checkpointDynamic: true,
+            };
+          }
+          if (isPropertyKey(item, 'routesDir')) {
+            namedRoutesDir = undefined;
+            namedRoutesDirDynamic = true;
+          } else if (isPropertyKey(item, 'routeExcludePatterns')) {
+            namedExcludes = undefined;
+            namedExcludesDynamic = true;
+          } else if (isPropertyKey(item, 'checkpoint')) {
+            namedCheckpointEnabled = undefined;
+            namedCheckpointDynamic = true;
+          }
+        }
       }
       continue;
     }
@@ -853,50 +1277,26 @@ export function extractStaticConfigMetadata(source: string): StaticConfigExtract
       tokens[i + 1]?.kind === 'ident' &&
       (tokens[i + 1]?.value === 'const' || tokens[i + 1]?.value === 'let' || tokens[i + 1]?.value === 'var')
     ) {
-      const nameTok = tokens[i + 2];
-      // Skip optional `: Type` before `=`
-      let eqIndex = i + 3;
-      if (isPunct(tokens[eqIndex], ':')) {
-        while (eqIndex < tokens.length && !isPunct(tokens[eqIndex], '=') && !isPunct(tokens[eqIndex], ';')) {
-          eqIndex += 1;
+      const declNameIndex = i + 2;
+      const nameTok = tokens[declNameIndex];
+      const eqIndex = findDeclarationEqualsIndex(tokens, i + 3);
+      const isMutated =
+        nameTok?.kind === 'ident' && isVariableMutatedOrReassigned(tokens, nameTok.value, declNameIndex);
+      if (eqIndex === -1 || isMutated) {
+        if (isIdent(nameTok, 'routesDir')) {
+          namedRoutesDir = undefined;
+          namedRoutesDirDynamic = true;
+        } else if (isIdent(nameTok, 'routeExcludePatterns')) {
+          namedExcludes = undefined;
+          namedExcludesDynamic = true;
+        } else if (isIdent(nameTok, 'checkpoint')) {
+          namedCheckpointEnabled = undefined;
+          namedCheckpointDynamic = true;
         }
-      }
-      if (!isPunct(tokens[eqIndex], '=')) {
         continue;
       }
 
-      if (isIdent(nameTok, 'routesDir')) {
-        const valTok = tokens[eqIndex + 1];
-        const afterVal = tokens[eqIndex + 2];
-        if (
-          valTok?.kind === 'string' &&
-          !valTok.interpolated &&
-          valTok.value.length > 0 &&
-          isValueTerminator(afterVal, STATEMENT_VALUE_TERMINATORS, true)
-        ) {
-          namedRoutesDir = valTok.value;
-          namedRoutesDirDynamic = false;
-        } else {
-          namedRoutesDir = undefined;
-          namedRoutesDirDynamic = true;
-        }
-      } else if (isIdent(nameTok, 'routeExcludePatterns')) {
-        const valTok = tokens[eqIndex + 1];
-        if (isPunct(valTok, '[')) {
-          const parsed = parseStaticStringArray(tokens, eqIndex + 1);
-          const afterClose = parsed.ok ? tokens[parsed.closeIndex + 1] : undefined;
-          if (parsed.ok && isValueTerminator(afterClose, STATEMENT_VALUE_TERMINATORS, true)) {
-            namedExcludes = parsed.values;
-            namedExcludesDynamic = false;
-          } else {
-            namedExcludes = undefined;
-            namedExcludesDynamic = true;
-          }
-        } else {
-          namedExcludes = undefined;
-          namedExcludesDynamic = true;
-        }
-      }
+      applyNamedPropertyAssignment(nameTok, eqIndex + 1);
     }
   }
 
@@ -905,7 +1305,18 @@ export function extractStaticConfigMetadata(source: string): StaticConfigExtract
     routesDirDynamic: namedRoutesDirDynamic,
     routeExcludePatterns: namedExcludes,
     routeExcludePatternsDynamic: namedExcludesDynamic,
+    checkpointEnabled: namedCheckpointEnabled,
+    checkpointDynamic: namedCheckpointDynamic,
   };
+}
+
+/**
+ * Returns `true` when a generated static entrypoint should wire the opt-in
+ * checkpoint gateway factory (`checkpointEnabled === true` or conservative
+ * fallback when `checkpointDynamic` is `true`).
+ */
+export function shouldIncludeCheckpointGateway(meta: StaticConfigExtractionResult): boolean {
+  return meta.checkpointEnabled === true || meta.checkpointDynamic;
 }
 
 /**
@@ -933,6 +1344,8 @@ export function readStaticConfigMetadata(configPath?: string, cwd: string = proc
       resolvedPath,
       routesDirDynamic: false,
       routeExcludePatternsDynamic: false,
+      checkpointEnabled: false,
+      checkpointDynamic: false,
     };
   }
 
@@ -947,6 +1360,10 @@ export function readStaticConfigMetadata(configPath?: string, cwd: string = proc
           Array.isArray(obj.routeExcludePatterns) && obj.routeExcludePatterns.every((item) => typeof item === 'string')
             ? (obj.routeExcludePatterns as string[])
             : undefined;
+        const rawCheckpoint = obj.checkpoint;
+        const checkpointEnabled =
+          Boolean(rawCheckpoint && typeof rawCheckpoint === 'object' && !Array.isArray(rawCheckpoint)) &&
+          (rawCheckpoint as Record<string, unknown>).enabled !== false;
         return {
           exists: true,
           resolvedPath,
@@ -954,6 +1371,8 @@ export function readStaticConfigMetadata(configPath?: string, cwd: string = proc
           routesDirDynamic: false,
           routeExcludePatterns,
           routeExcludePatternsDynamic: false,
+          checkpointEnabled,
+          checkpointDynamic: false,
         };
       }
       return {
@@ -961,6 +1380,8 @@ export function readStaticConfigMetadata(configPath?: string, cwd: string = proc
         resolvedPath,
         routesDirDynamic: false,
         routeExcludePatternsDynamic: false,
+        checkpointEnabled: false,
+        checkpointDynamic: false,
       };
     }
 
@@ -976,6 +1397,8 @@ export function readStaticConfigMetadata(configPath?: string, cwd: string = proc
       resolvedPath,
       routesDirDynamic: false,
       routeExcludePatternsDynamic: false,
+      checkpointEnabled: undefined,
+      checkpointDynamic: true,
     };
   }
 }

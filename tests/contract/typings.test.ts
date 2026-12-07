@@ -5,6 +5,7 @@ import { getConsumer, peekConsumer, releaseConsumer } from './setup';
 
 const BUNDLER_CONSUMER_TS = `
 import { APIError, createResponse, depRoute, isRouteGroup, ROUTE_GROUP_KIND, routeGroup, startVector } from 'vector-framework';
+import { createCheckpointGateway, type ManagedCheckpointGateway } from 'vector-framework/checkpoint';
 import { isVectorError, VectorError } from 'vector-framework/errors';
 import {
   isRouteGroup as staticIsRouteGroup,
@@ -70,28 +71,46 @@ const staticRoutes: readonly StaticRouteInput[] = [
   mainGroup,
   { defaultPath: '/p', module: { staticDef, staticGroup } },
 ];
-const startStatic = () => startStaticVector({ config: staticConfig, routes: staticRoutes });
-const startDynamicWithStatic = () => startVector({ config: staticConfig, routes: staticRoutes });
+const checkpointGw: ManagedCheckpointGateway = createCheckpointGateway({ storageDir: './.vector/checkpoints' });
+const startStatic = () => startStaticVector({ config: staticConfig, routes: staticRoutes, checkpointGateway: checkpointGw });
+const startStaticWithFactory = () =>
+  startStaticVector({ config: staticConfig, routes: staticRoutes, checkpointGateway: createCheckpointGateway });
+const startDynamicWithStatic = () =>
+  startVector({ config: staticConfig, routes: staticRoutes, checkpointGateway: checkpointGw });
 
-export { checkedGroup, definition, deprecated, error, isVectorError, startDynamicWithStatic, startStatic, startVector };
+export {
+  checkedGroup,
+  checkpointGw,
+  definition,
+  deprecated,
+  error,
+  isVectorError,
+  startDynamicWithStatic,
+  startStatic,
+  startStaticWithFactory,
+  startVector,
+};
 `;
 
 const NODE16_MTS = `
 import { createResponse } from 'vector-framework';
+import { createCheckpointGateway } from 'vector-framework/checkpoint';
 import { isVectorError } from 'vector-framework/errors';
 import { startVector as startStaticVector } from 'vector-framework/static';
-import type { RouteDefinition, VectorContext } from 'vector-framework/types';
+import type { CheckpointGatewayLike, RouteDefinition, VectorContext } from 'vector-framework/types';
 
 export const definition: RouteDefinition = {
   options: { method: 'GET', path: '/contract' },
   handler: (context: VectorContext) => createResponse(200, { method: context.request.method }),
 };
 export const checked = isVectorError(new Error('x'));
-export { startStaticVector };
+export const checkpointGateway: CheckpointGatewayLike = createCheckpointGateway({ storageDir: './.vector/checkpoints' });
+export { createCheckpointGateway, startStaticVector };
 `;
 
 const NODE16_CTS = `
 import { APIError, createResponse, startVector } from 'vector-framework';
+import { createCheckpointGateway } from 'vector-framework/checkpoint';
 import { VectorError } from 'vector-framework/errors';
 import { startVector as startStaticVector } from 'vector-framework/static';
 import type { RouteDefinition } from 'vector-framework/types';
@@ -102,8 +121,9 @@ const definition: RouteDefinition = {
 };
 const apiError: Response = APIError.notFound('nope');
 const vectorError: VectorError = new VectorError('boom', 'CONTRACT_BOOM', 500);
+const checkpointGateway = createCheckpointGateway({ storageDir: './.vector/checkpoints' });
 
-export { apiError, definition, startStaticVector, startVector, vectorError };
+export { apiError, checkpointGateway, createCheckpointGateway, definition, startStaticVector, startVector, vectorError };
 `;
 
 const DECLARATION_CONSUMER_TS = `
@@ -117,6 +137,7 @@ import {
   depRoute,
   type ExtendedApiOptions,
   isRouteGroup,
+  type ManagedCheckpointGateway,
   type RedisCacheHandler,
   type ResponseCookie,
   type ResponseCookiePriority,
@@ -136,6 +157,7 @@ import {
   type VectorTypes,
 } from 'vector-framework';
 import { createRedisCache } from 'vector-framework/cache/redis';
+import { createCheckpointGateway } from 'vector-framework/checkpoint';
 import { isVectorError, mapErrorToResponse, VectorError } from 'vector-framework/errors';
 import { startVector as startStaticVector } from 'vector-framework/static';
 import type {
@@ -243,7 +265,13 @@ export const staticRouteList: readonly StaticRouteInput<AppTypes>[] = [
   { defaultPath: '/typed', module: { typedRoute, typedRouteGroup } },
 ];
 export const startStaticApp = () =>
-  startStaticVector<AppTypes>({ config: vectorConfigSchema, routes: staticRouteList });
+  startStaticVector<AppTypes>({
+    config: vectorConfigSchema,
+    routes: staticRouteList,
+    checkpointGateway: createCheckpointGateway,
+  });
+export const managedGateway = createCheckpointGateway(checkpointConfig);
+export const typedManagedGateway: ManagedCheckpointGateway = managedGateway;
 export const getRouteOptions = () => typedRoute.options;
 export const getCheckpointConfig = () => vectorConfig.checkpoint;
 export const getCookieSameSite = () => cookie.sameSite;
@@ -390,5 +418,9 @@ describe('packed package typings', () => {
       'export declare const redisCache: import("vector-framework/cache/redis").RedisCacheHandler'
     );
     expect(emittedDts).toContain('export declare const typedRedisCache: RedisCacheHandler');
+    expect(emittedDts).toContain(
+      'export declare const managedGateway: import("vector-framework/checkpoint").ManagedCheckpointGateway'
+    );
+    expect(emittedDts).toContain('export declare const typedManagedGateway: ManagedCheckpointGateway');
   }, 60_000);
 });

@@ -144,6 +144,29 @@ console.log('OK');`;
     expect(result.exitCode).toBe(0);
   });
 
+  it('ESM import and CJS require expose createCheckpointGateway from vector-framework/checkpoint', () => {
+    const esmScript = `import { createCheckpointGateway } from 'vector-framework/checkpoint';
+if (typeof createCheckpointGateway !== 'function') { process.exit(1); }
+const gw = createCheckpointGateway({ storageDir: './.vector/checkpoints' });
+if (typeof gw.handle !== 'function' || typeof gw.start !== 'function' || typeof gw.stop !== 'function') { process.exit(1); }
+await gw.stop();
+console.log('OK');`;
+    const esmResult = Bun.spawnSync(['bun', '-e', esmScript], { cwd: consumer.root, timeout: 60_000 });
+    expect(esmResult.stderr.toString()).toBe('');
+    expect(esmResult.stdout.toString().trim()).toBe('OK');
+    expect(esmResult.exitCode).toBe(0);
+
+    const cjsScript = `const { createCheckpointGateway } = require('vector-framework/checkpoint');
+if (typeof createCheckpointGateway !== 'function') { process.exit(1); }
+const gw = createCheckpointGateway({ storageDir: './.vector/checkpoints' });
+if (typeof gw.handle !== 'function' || typeof gw.start !== 'function' || typeof gw.stop !== 'function') { process.exit(1); }
+Promise.resolve(gw.stop()).then(() => console.log('OK'));`;
+    const cjsResult = Bun.spawnSync(['bun', '-e', cjsScript], { cwd: consumer.root, timeout: 60_000 });
+    expect(cjsResult.stderr.toString()).toBe('');
+    expect(cjsResult.stdout.toString().trim()).toBe('OK');
+    expect(cjsResult.exitCode).toBe(0);
+  });
+
   it('ESM and CJS expose ROUTE_GROUP_KIND, routeGroup, and isRouteGroup from vector-framework/types', () => {
     const esmScript = `import { ROUTE_GROUP_KIND, routeGroup, isRouteGroup } from 'vector-framework/types';
 if (ROUTE_GROUP_KIND !== 'vector:route-group' || !isRouteGroup(routeGroup([]))) { process.exit(1); }
@@ -171,6 +194,12 @@ console.log('OK');`;
     expect(staticBundle).not.toContain('RouteScanner');
     expect(staticBundle).not.toContain('ConfigLoader');
     expect(staticBundle).not.toContain('CheckpointManager');
+    expect(staticBundle).not.toContain('CheckpointBundler');
+    expect(staticBundle).not.toContain('CheckpointPackager');
+    expect(staticBundle).not.toContain('CheckpointProcessManager');
+    expect(staticBundle).not.toContain('CheckpointWorkerDecompressor');
+    expect(staticBundle).not.toContain('src/checkpoint/');
+    expect(/\bCheckpointGateway\b/.test(staticBundle)).toBe(false);
 
     const probeEntry = join(consumer.root, 'static-aot-probe.ts');
     const probeOut = join(consumer.root, process.platform === 'win32' ? 'static-aot-probe.exe' : 'static-aot-probe');
@@ -207,6 +236,8 @@ if (process.env.NEVER_RUN === '1') {
       'dist/index.d.cts',
       'dist/static.d.ts',
       'dist/static.d.cts',
+      'dist/checkpoint/index.d.ts',
+      'dist/checkpoint/index.d.cts',
       'dist/errors/index.d.ts',
       'dist/errors/index.d.cts',
       'dist/types/index.d.ts',
@@ -236,6 +267,7 @@ if (process.env.NEVER_RUN === '1') {
     expect(violations).toEqual([]);
     expect(tarballEntries).toContain('package/dist/index.mjs');
     expect(tarballEntries).toContain('package/dist/static.js');
+    expect(tarballEntries).toContain('package/dist/checkpoint/index.js');
     expect(tarballEntries).toContain('package/dist/cli.js');
     expect(tarballEntries).toContain('package/dist/openapi/assets/logo_dark.svg');
     expect(tarballEntries).toContain('package/dist/openapi/assets/logo_white.svg');

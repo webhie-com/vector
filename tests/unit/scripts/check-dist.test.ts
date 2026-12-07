@@ -82,13 +82,21 @@ describe('checkDist', () => {
       const distDir = join(root, 'dist');
       createValidDistFixture(distDir);
       mkdirSync(join(distDir, 'core'), { recursive: true });
+      mkdirSync(join(distDir, 'checkpoint/artifacts'), { recursive: true });
       writeFileSync(join(distDir, 'core/router.d.ts'), 'export {};\n', 'utf8');
+      writeFileSync(join(distDir, 'checkpoint/manager.d.ts'), 'export {};\n', 'utf8');
       writeFileSync(join(distDir, 'http.d.ts'), 'export {};\n', 'utf8');
 
       const result = checkDist({ distDir, buildDir: '/source' });
       expect(result.failures.some((f) => f.includes('unexpected internal directory') && f.includes('core'))).toBe(true);
       expect(
+        result.failures.some((f) => f.includes('unexpected internal directory') && f.includes('checkpoint/artifacts'))
+      ).toBe(true);
+      expect(
         result.failures.some((f) => f.includes('unexpected internal declaration file') && f.includes('router.d.ts'))
+      ).toBe(true);
+      expect(
+        result.failures.some((f) => f.includes('unexpected internal declaration file') && f.includes('manager.d.ts'))
       ).toBe(true);
       expect(
         result.failures.some((f) => f.includes('unexpected internal declaration file') && f.includes('http.d.ts'))

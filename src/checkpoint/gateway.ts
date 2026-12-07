@@ -22,6 +22,7 @@
  * live route table) return 404 from the live router and never reach the
  * checkpoint child, even when the header names that version.
  */
+import type { ManagedCheckpointGateway } from '../types';
 import { CheckpointConnectionError, type CheckpointContextPayload, type CheckpointForwarder } from './forwarder';
 import {
   CheckpointInvalidVersionError,
@@ -35,15 +36,35 @@ export interface CheckpointLifecycle {
   release(version: string, pid?: number): void;
 }
 
-export class CheckpointGateway {
+export interface CheckpointGatewayHooks {
+  start?: () => Promise<void> | void;
+  stop?: () => Promise<void> | void;
+}
+
+export class CheckpointGateway implements ManagedCheckpointGateway {
   private resolver: CheckpointResolver;
   private forwarder: CheckpointForwarder;
   private lifecycle: CheckpointLifecycle | null;
+  private hooks: CheckpointGatewayHooks | null;
 
-  constructor(resolver: CheckpointResolver, forwarder: CheckpointForwarder, lifecycle?: CheckpointLifecycle | null) {
+  constructor(
+    resolver: CheckpointResolver,
+    forwarder: CheckpointForwarder,
+    lifecycle?: CheckpointLifecycle | null,
+    hooks?: CheckpointGatewayHooks | null
+  ) {
     this.resolver = resolver;
     this.forwarder = forwarder;
     this.lifecycle = lifecycle ?? null;
+    this.hooks = hooks ?? null;
+  }
+
+  async start(): Promise<void> {
+    await this.hooks?.start?.();
+  }
+
+  async stop(): Promise<void> {
+    await this.hooks?.stop?.();
   }
 
   getRequestedVersion(request: Request): string | null {

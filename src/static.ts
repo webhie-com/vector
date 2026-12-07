@@ -45,6 +45,7 @@ export async function startVector<TTypes extends VectorTypes = DefaultVectorType
 
   runtime.setProtectedHandler(resolvedProtectedHandler ?? null);
   runtime.setCacheHandler(resolvedCacheHandler ?? null);
+  runtime.setCheckpointGatewayOption(options.checkpointGateway);
 
   const server = await runtime.startServer(config);
   const effectiveConfig: VectorConfig<TTypes> = {

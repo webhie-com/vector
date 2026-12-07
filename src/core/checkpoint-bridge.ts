@@ -1,13 +1,12 @@
-import type { CheckpointGateway } from '../checkpoint/gateway';
-import { isValidCheckpointVersion } from '../checkpoint/version';
-import { type DefaultVectorTypes, type VectorTypes } from '../types';
+import type { CheckpointGatewayLike, DefaultVectorTypes, VectorTypes } from '../types';
+import { isValidCheckpointVersion } from '../utils/checkpoint-version';
 import type { VectorRequestContext } from './context';
 
 /**
- * Checkpoint glue between the router and the `CheckpointGateway`: the requested version,
- * the cache-key override value and the context payload forwarded to the gateway. Typed
- * against `CheckpointGateway`; the gateway class always declares both resolver methods,
- * so they are called directly.
+ * Checkpoint glue between the router and an opt-in `CheckpointGatewayLike`: the
+ * requested version, the cache-key override value and the context payload forwarded
+ * to the gateway. Kept free of runtime imports from `src/checkpoint/**` so static
+ * bundles without checkpoints tree-shake all checkpoint modules cleanly.
  */
 
 /**
@@ -36,7 +35,7 @@ export function buildCheckpointContextPayload<TTypes extends VectorTypes = Defau
   return payload;
 }
 
-export function getRequestedCheckpointVersion(gateway: CheckpointGateway | null, request: Request): string | null {
+export function getRequestedCheckpointVersion(gateway: CheckpointGatewayLike | null, request: Request): string | null {
   if (!gateway) {
     return null;
   }
@@ -45,8 +44,11 @@ export function getRequestedCheckpointVersion(gateway: CheckpointGateway | null,
   return value && isValidCheckpointVersion(value) ? value : null;
 }
 
-export function getCheckpointCacheKeyOverrideValue(gateway: CheckpointGateway | null, request: Request): string | null {
-  if (!gateway) {
+export function getCheckpointCacheKeyOverrideValue(
+  gateway: CheckpointGatewayLike | null,
+  request: Request
+): string | null {
+  if (!gateway || typeof gateway.getCacheKeyOverrideValue !== 'function') {
     return null;
   }
 
@@ -60,7 +62,7 @@ export function getCheckpointCacheKeyOverrideValue(gateway: CheckpointGateway | 
 }
 
 export function getCheckpointRouteKeyOverrideVersion(
-  gateway: CheckpointGateway | null,
+  gateway: CheckpointGatewayLike | null,
   request: Request
 ): string | null {
   const override = getCheckpointCacheKeyOverrideValue(gateway, request);

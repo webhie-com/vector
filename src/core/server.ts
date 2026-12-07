@@ -1,7 +1,12 @@
 import type { Server } from 'bun';
-import type { CheckpointGateway } from '../checkpoint/gateway';
 import { type NormalizedOpenAPIConfig, OpenAPIEndpoints, type OpenAPIRouteSource } from '../openapi/serve';
-import type { BunNativeRouteTable, DefaultVectorTypes, VectorConfig, VectorTypes } from '../types';
+import type {
+  BunNativeRouteTable,
+  CheckpointGatewayLike,
+  DefaultVectorTypes,
+  VectorConfig,
+  VectorTypes,
+} from '../types';
 import { cors } from '../utils/cors';
 import { resolveDevelopmentMode } from '../utils/environment';
 import { logger } from '../utils/logger';
@@ -78,7 +83,7 @@ export class VectorServer<TTypes extends VectorTypes = DefaultVectorTypes> {
     this.cachedCorsState = { entries: this.corsHeadersEntries, handler: this.corsHandler?.corsify ?? null };
   }
 
-  setCheckpointGateway(gateway: CheckpointGateway | null): void {
+  setCheckpointGateway(gateway: CheckpointGatewayLike | null): void {
     this.router.setCheckpointGateway(gateway);
   }
 
