@@ -7,6 +7,6 @@
     "declaration": false,
     "declarationMap": false
   },
-  "include": ["src/openapi/ui/**/*.ts"],
+  "include": ["src/openapi/ui/**/*.ts", "src/graphql/ui/**/*.ts"],
   "exclude": ["node_modules", "dist"]
 }

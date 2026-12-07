@@ -61,7 +61,7 @@
   },
   "overrides": [
     {
-      "files": ["src/openapi/ui/**"],
+      "files": ["src/openapi/ui/**", "src/graphql/ui/**"],
       "env": {
         "browser": true,
         "node": false,

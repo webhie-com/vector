@@ -158,7 +158,7 @@
     "build:ts": "rm -rf .build-dts && tsc -p tsconfig.build.json && rm -rf .build-dts",
     "build:bundle": "bun run scripts/build-bundles.ts",
     "build:assets": "mkdir -p dist/openapi && cp -r src/openapi/assets dist/openapi/assets",
-    "build:ui": "bun build src/openapi/ui/docs.ts --target browser --minify-whitespace --outfile dist/openapi/assets/docs.js && bunx tailwindcss -i src/openapi/ui/docs.css -o dist/openapi/assets/docs.css --minify && mkdir -p dist/openapi/ui && cp src/openapi/ui/docs.html dist/openapi/ui/docs.html",
+    "build:ui": "bun build src/openapi/ui/docs.ts --target browser --minify-whitespace --outfile dist/openapi/assets/docs.js && bunx tailwindcss -i src/openapi/ui/docs.css -o dist/openapi/assets/docs.css --minify && mkdir -p dist/openapi/ui && cp src/openapi/ui/docs.html dist/openapi/ui/docs.html && bun build src/graphql/ui/explorer.ts --target browser --format iife --minify --outfile dist/graphql/assets/explorer.js && bunx tailwindcss -i src/graphql/ui/explorer.css -o dist/graphql/assets/explorer.css --minify && mkdir -p dist/graphql/ui && cp src/graphql/ui/explorer.html dist/graphql/ui/explorer.html",
     "build:ui:css": "bunx tailwindcss -i src/openapi/ui/docs.css -o src/openapi/assets/docs.css",
     "build:shims": "bun run scripts/write-cjs-shims.ts",
     "build:dts": "bun run scripts/bundle-dts.ts",

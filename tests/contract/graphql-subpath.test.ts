@@ -98,11 +98,23 @@ describe('vector-framework/graphql subpath contract', () => {
     });
   });
 
-  it('packs dist/graphql artifacts in the tarball', () => {
+  it('packs dist/graphql artifacts and lazy Explorer UI assets in the tarball within strict size budgets', async () => {
     expect(tarballEntries).toContain('package/dist/graphql/index.mjs');
     expect(tarballEntries).toContain('package/dist/graphql/index.cjs');
     expect(tarballEntries).toContain('package/dist/graphql/index.d.ts');
     expect(tarballEntries).toContain('package/dist/graphql/index.d.cts');
+    expect(tarballEntries).toContain('package/dist/graphql/assets/explorer.js');
+    expect(tarballEntries).toContain('package/dist/graphql/assets/explorer.css');
+    expect(tarballEntries).toContain('package/dist/graphql/ui/explorer.html');
+
+    const jsFile = Bun.file(join(consumer.packageDir, 'dist', 'graphql', 'assets', 'explorer.js'));
+    const cssFile = Bun.file(join(consumer.packageDir, 'dist', 'graphql', 'assets', 'explorer.css'));
+    const htmlFile = Bun.file(join(consumer.packageDir, 'dist', 'graphql', 'ui', 'explorer.html'));
+    expect(jsFile.size).toBeGreaterThan(0);
+    expect(cssFile.size).toBeGreaterThan(0);
+    expect(htmlFile.size).toBeGreaterThan(0);
+    expect(jsFile.size).toBeLessThan(80 * 1024);
+    expect(jsFile.size + cssFile.size).toBeLessThan(100 * 1024);
   });
 
   it('keeps main, static, and CLI bundles completely free of graphql references', async () => {
@@ -135,6 +147,11 @@ describe('vector-framework/graphql subpath contract', () => {
     expect(content).not.toContain('class GraphQLSchema');
     expect(content).not.toContain('buildASTSchema');
     expect(content).not.toContain('GraphQLSchema cannot be');
+    // Explorer HTML/UI must never be inlined into dist/graphql/index.mjs (kept strictly on disk for dev-only lazy loading).
+    expect(content).not.toContain('<!DOCTYPE html>');
+    expect(content).not.toContain('data-endpoint');
+    expect(content).not.toContain('explorer-root');
+    expect(content).not.toContain('IntrospectionQuery');
   });
 
   it('ESM import of vector-framework/graphql succeeds and shares a single GraphQLSchema realm when graphql@17.1.0 is installed', () => {
@@ -381,6 +398,8 @@ import {
   object,
   printSchemaWithDirectives,
   query,
+  type RenderGraphQLExplorerOptions,
+  renderGraphQLExplorer,
   requireGraphqlPeer,
   type ResolvedGraphQLLimits,
   type ResolvedValidationLimits,
@@ -452,6 +471,8 @@ export const codeFirstExports = {
   withArgs,
 };
 export const printedSdl: string = printSchemaWithDirectives(schema);
+export const renderExplorerOpts: RenderGraphQLExplorerOptions = { endpoint: '/graphql', title: 'Studio' };
+export const renderedExplorerHtml: string = renderGraphQLExplorer(renderExplorerOpts);
 export type CodeFirstTypes = [CreateSchemaOptions, DirectiveApplication, DirectiveDef, FederationOptions];
 `
     );
@@ -472,6 +493,8 @@ import {
   object,
   printSchemaWithDirectives,
   query,
+  type RenderGraphQLExplorerOptions,
+  renderGraphQLExplorer,
   requireGraphqlPeer,
   withArgs,
 } from 'vector-framework/graphql';
@@ -489,9 +512,11 @@ const schema = new GraphQLSchema({
 });
 const handler = createGraphQLHandler({ schema, loaders: defs });
 const sdl: string = printSchemaWithDirectives(schema);
+const explorerOpts: RenderGraphQLExplorerOptions = { endpoint: '/graphql' };
+const explorerHtml: string = renderGraphQLExplorer(explorerOpts);
 const helpers = { createSchema, gqlId, gqlScalar, listOf, mutation, nullable, object, query, withArgs };
 const routeGroup = graphql({ schema, loaders: defs });
-export { defs, handler, helpers, loaders, peer, routeGroup, schema, sdl, version };
+export { defs, explorerHtml, handler, helpers, loaders, peer, routeGroup, schema, sdl, version };
 `
     );
     await writeFile(
@@ -528,8 +553,9 @@ export { defs, handler, helpers, loaders, peer, routeGroup, schema, sdl, version
     await writeFile(
       join(declDir, 'consumer.ts'),
       `import { GraphQLObjectType, GraphQLSchema, GraphQLString } from 'graphql';
-import { createGraphQLHandler, defineLoaders, GRAPHQL_SUPPORT_VERSION, graphql, importGraphqlPeer, requireGraphqlPeer } from 'vector-framework/graphql';
+import { createGraphQLHandler, defineLoaders, GRAPHQL_SUPPORT_VERSION, graphql, importGraphqlPeer, renderGraphQLExplorer, requireGraphqlPeer } from 'vector-framework/graphql';
 export const version = GRAPHQL_SUPPORT_VERSION;
+export const renderExplorer = () => renderGraphQLExplorer({ endpoint: '/graphql' });
 export const getPeer = () => requireGraphqlPeer();
 export const loadPeer = () => importGraphqlPeer();
 export const loaderDefs = defineLoaders({
@@ -929,4 +955,67 @@ console.log(JSON.stringify({
       await rm(twoPassDir, { recursive: true, force: true });
     }
   }, 30_000);
+
+  it('serves packed Explorer HTML and lazy content-hashed assets in dev mode and blocks them in production', () => {
+    const script = `import { GraphQLObjectType, GraphQLSchema, GraphQLString } from 'graphql';
+import { startVector } from 'vector-framework';
+import { graphql } from 'vector-framework/graphql';
+
+const schema = new GraphQLSchema({
+  query: new GraphQLObjectType({
+    name: 'Query',
+    fields: { ok: { type: GraphQLString, resolve: () => 'ok' } },
+  }),
+});
+
+const devApp = await startVector({
+  config: { port: 0, hostname: '127.0.0.1', openapi: false, development: true },
+  routes: [graphql({ schema })],
+});
+const devBase = 'http://127.0.0.1:' + devApp.config.port;
+let devHtmlStatus = 0;
+let devJsStatus = 0;
+let devCssStatus = 0;
+let hasCdn = true;
+try {
+  const htmlRes = await fetch(devBase + '/graphql', { headers: { accept: 'text/html' } });
+  devHtmlStatus = htmlRes.status;
+  const html = await htmlRes.text();
+  hasCdn = /https?:\\/\\//i.test(html);
+  const jsUrl = html.match(/src="([^"]+explorer\\.js)"/)?.[1];
+  const cssUrl = html.match(/href="([^"]+explorer\\.css)"/)?.[1];
+  devJsStatus = jsUrl ? (await fetch(devBase + jsUrl)).status : 0;
+  devCssStatus = cssUrl ? (await fetch(devBase + cssUrl)).status : 0;
+} finally {
+  await devApp.shutdown();
+}
+
+const prodApp = await startVector({
+  config: { port: 0, hostname: '127.0.0.1', openapi: false, development: false },
+  routes: [graphql({ schema })],
+});
+const prodBase = 'http://127.0.0.1:' + prodApp.config.port;
+let prodHtmlStatus = 0;
+let prodAssetStatus = 0;
+try {
+  prodHtmlStatus = (await fetch(prodBase + '/graphql', { headers: { accept: 'text/html' } })).status;
+  prodAssetStatus = (await fetch(prodBase + '/graphql/_explorer/0123456789abcdef/explorer.js')).status;
+} finally {
+  await prodApp.shutdown();
+}
+
+console.log(JSON.stringify({ devHtmlStatus, devJsStatus, devCssStatus, hasCdn, prodHtmlStatus, prodAssetStatus }));`;
+
+    const res = Bun.spawnSync(['bun', '-e', script], { cwd: withGraphqlDir, timeout: SPAWN_TIMEOUT_MS });
+    expect(res.stderr.toString()).toBe('');
+    expect(res.exitCode).toBe(0);
+    expect(JSON.parse(res.stdout.toString().trim())).toEqual({
+      devHtmlStatus: 200,
+      devJsStatus: 200,
+      devCssStatus: 200,
+      hasCdn: false,
+      prodHtmlStatus: 406,
+      prodAssetStatus: 404,
+    });
+  });
 });
