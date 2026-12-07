@@ -244,6 +244,63 @@ describe('createGraphQLHandler', () => {
     });
     expect(clTooBig.status).toBe(413);
 
+    // Content-Length: 0 with empty body -> 400
+    const clZero = await handler({
+      request: new Request('http://localhost/graphql', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'content-length': '0' },
+        body: '',
+      }),
+    });
+    expect(clZero.status).toBe(400);
+
+    // Content-Length > 0 with missing body -> 400
+    const clMissingBody = await handler({
+      request: new Request('http://localhost/graphql', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'content-length': '16' },
+      }),
+    });
+    expect(clMissingBody.status).toBe(400);
+
+    // Spoofed/stale Content-Length <= limit on an unbounded ReadableStream -> 413 after 1 pull & cancels stream
+    let spoofedPullCount = 0;
+    let spoofedCancelled = false;
+    const spoofedInfiniteStream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        spoofedPullCount += 1;
+        controller.enqueue(new TextEncoder().encode('x'.repeat(100)));
+      },
+      cancel() {
+        spoofedCancelled = true;
+      },
+    });
+    const clSpoofedStream = await handler({
+      request: new Request('http://localhost/graphql', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'content-length': '10' },
+        body: spoofedInfiniteStream,
+      }),
+    });
+    expect(clSpoofedStream.status).toBe(413);
+    expect(spoofedPullCount).toBeLessThanOrEqual(1);
+    expect(spoofedCancelled).toBe(true);
+
+    // Valid Content-Length <= limit -> 200 via incremental streaming reader
+    const validPayload = JSON.stringify({ query: '{ hello }' });
+    const clValid = await handler({
+      request: new Request('http://localhost/graphql', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'content-length': String(Buffer.byteLength(validPayload, 'utf8')),
+        },
+        body: validPayload,
+      }),
+    });
+    expect(clValid.status).toBe(200);
+    expect(await clValid.json()).toEqual({ data: { hello: 'Hello, world!' } });
+
     // Streaming body exceeding limit without Content-Length -> 413 & cancels stream
     let cancelled = false;
     const hugeStream = new ReadableStream<Uint8Array>({

@@ -179,6 +179,7 @@
     "bench:soak": "bun run bench/soak.ts",
     "bench": "bun run bench/benchmark.ts",
     "bench:checkpoint": "bun run bench/checkpoint-raw-fetch.ts",
+    "bench:graphql": "bun run bench/graphql.ts",
     "bench:io-schema": "bun run bench/io-schema-concurrency.ts",
     "bench:all": "bun run bench:load && bun run bench:soak && bun run bench",
     "docker:build": "docker build -t vector:example --target example .",

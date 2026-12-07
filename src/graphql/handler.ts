@@ -28,6 +28,37 @@ const MEDIA_TYPE_JSON = 'application/json';
 const CONTENT_TYPE_GRAPHQL_RESPONSE = 'application/graphql-response+json; charset=utf-8';
 const CONTENT_TYPE_JSON = 'application/json; charset=utf-8';
 
+const RESPONSE_200_JSON: ResponseInit = Object.freeze({
+  status: 200,
+  headers: Object.freeze({
+    'content-type': CONTENT_TYPE_JSON,
+    'x-content-type-options': 'nosniff',
+  }),
+});
+const RESPONSE_200_JSON_VARY: ResponseInit = Object.freeze({
+  status: 200,
+  headers: Object.freeze({
+    'content-type': CONTENT_TYPE_JSON,
+    'x-content-type-options': 'nosniff',
+    vary: 'Accept',
+  }),
+});
+const RESPONSE_200_GQL: ResponseInit = Object.freeze({
+  status: 200,
+  headers: Object.freeze({
+    'content-type': CONTENT_TYPE_GRAPHQL_RESPONSE,
+    'x-content-type-options': 'nosniff',
+  }),
+});
+const RESPONSE_200_GQL_VARY: ResponseInit = Object.freeze({
+  status: 200,
+  headers: Object.freeze({
+    'content-type': CONTENT_TYPE_GRAPHQL_RESPONSE,
+    'x-content-type-options': 'nosniff',
+    vary: 'Accept',
+  }),
+});
+
 const DEFAULT_DOCUMENT_CACHE_SIZE = 1000;
 const DEFAULT_ERROR_CACHE_SIZE = 128;
 const DEFAULT_MAX_CACHE_QUERY_BYTES = 32_768;
@@ -248,6 +279,9 @@ export function negotiateAcceptMediaType(acceptHeader: string | null): Negotiate
 function isValidJsonContentType(contentTypeHeader: string | null): boolean {
   if (!contentTypeHeader) {
     return false;
+  }
+  if (contentTypeHeader === MEDIA_TYPE_JSON || contentTypeHeader === CONTENT_TYPE_JSON) {
+    return true;
   }
   const parts = contentTypeHeader.split(';');
   const mediaType = parts[0]?.trim().toLowerCase();
@@ -518,6 +552,17 @@ function createJsonResponse(
   includeVary: boolean,
   allow?: string
 ): Response {
+  if (status === 200 && allow === undefined) {
+    const init =
+      contentType === CONTENT_TYPE_GRAPHQL_RESPONSE
+        ? includeVary
+          ? RESPONSE_200_GQL_VARY
+          : RESPONSE_200_GQL
+        : includeVary
+          ? RESPONSE_200_JSON_VARY
+          : RESPONSE_200_JSON;
+    return new Response(isHead ? null : body, init);
+  }
   return new Response(isHead ? null : body, {
     status,
     headers: buildResponseHeaders(contentType, includeVary, allow),

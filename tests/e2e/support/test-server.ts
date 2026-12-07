@@ -1,6 +1,8 @@
 import { getVectorInstance } from '../../../src/core/vector';
+import { isRouteGroup } from '../../../src/http';
 import type { VectorConfig } from '../../../src/types';
 import testAuth from './test-auth';
+import * as testGraphQLRoutes from './test-graphql-routes';
 import * as testRoutes from './test-routes';
 import * as testZodRoutes from './test-zod-routes';
 
@@ -9,7 +11,11 @@ interface RouteModule {
   [key: string]: unknown;
 }
 
-const ROUTE_MODULES: RouteModule[] = [testRoutes as RouteModule, testZodRoutes as RouteModule];
+const ROUTE_MODULES: RouteModule[] = [
+  testRoutes as RouteModule,
+  testZodRoutes as RouteModule,
+  testGraphQLRoutes as RouteModule,
+];
 
 // Simple test server setup for benchmarks and e2e tests
 const testServer = {
@@ -33,20 +39,30 @@ const testServer = {
       })
     );
 
+    const registerRouteDef = (routeDef: any) => {
+      if (routeDef && routeDef.options && routeDef.handler) {
+        // Filter out null cache values for TypeScript compatibility
+        const options = {
+          ...routeDef.options,
+          cache: routeDef.options.cache === null ? undefined : routeDef.options.cache,
+        };
+        vector.addRoute(options, routeDef.handler);
+      }
+    };
+
     // Register all test route modules.
     for (const routeModule of ROUTE_MODULES) {
       if (typeof routeModule.resetState === 'function') {
         routeModule.resetState();
       }
 
-      Object.values(routeModule).forEach((routeDef: any) => {
-        if (routeDef && routeDef.options && routeDef.handler) {
-          // Filter out null cache values for TypeScript compatibility
-          const options = {
-            ...routeDef.options,
-            cache: routeDef.options.cache === null ? undefined : routeDef.options.cache,
-          };
-          vector.addRoute(options, routeDef.handler);
+      Object.values(routeModule).forEach((exported: any) => {
+        if (isRouteGroup(exported)) {
+          exported.routes.forEach((member: any) => {
+            registerRouteDef(member);
+          });
+        } else {
+          registerRouteDef(exported);
         }
       });
     }
