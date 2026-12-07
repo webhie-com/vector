@@ -131,30 +131,42 @@ describe('graphql() route group shape, defaults immunity, and VEC-65 fast path',
     expect(api.kind).toBe(ROUTE_GROUP_KIND);
     expect(Object.isFrozen(api)).toBe(true);
     expect(Object.isFrozen(api.routes)).toBe(true);
-    expect(api.routes).toHaveLength(2);
+    expect(api.routes).toHaveLength(3);
     expect(Object.keys(api)).toEqual(['kind', 'routes']);
 
-    const [getRoute, postRoute] = api.routes;
+    const [getRoute, postRoute, assetRoute] = api.routes;
     expect(getRoute).toBeDefined();
     expect(postRoute).toBeDefined();
+    expect(assetRoute).toBeDefined();
     expect(Object.isFrozen(getRoute)).toBe(true);
     expect(Object.isFrozen(postRoute)).toBe(true);
+    expect(Object.isFrozen(assetRoute)).toBe(true);
     expect(Object.isFrozen(getRoute!.options)).toBe(true);
     expect(Object.isFrozen(postRoute!.options)).toBe(true);
+    expect(Object.isFrozen(assetRoute!.options)).toBe(true);
 
-    // Normalized path without trailing slash and shared handler instance across GET & POST.
+    // Normalized path without trailing slash, shared handler across GET & POST, plus endpoint-scoped Explorer asset route.
     expect(getRoute!.entry).toEqual({ method: 'GET', path: '/api/graphql' });
     expect(postRoute!.entry).toEqual({ method: 'POST', path: '/api/graphql' });
+    expect(assetRoute!.entry).toEqual({ method: 'GET', path: '/api/graphql/_explorer/:hash/:file' });
+    expect(assetRoute!.options.auth).toBe(false);
+    expect(assetRoute!.options.openapi).toBe(false);
     expect(getRoute!.handler).toBe(postRoute!.handler);
 
-    // Explicit transport invariants prevent defaults.route from breaking GraphQL routes.
+    // Explicit transport invariants prevent defaults.route from breaking GraphQL or Explorer routes.
     for (const member of api.routes) {
       expect(member.options.rawRequest).toBe(true);
       expect(member.options.rawResponse).toBe(true);
       expect(member.options.validate).toBe(false);
+    }
+    for (const member of [getRoute!, postRoute!]) {
       expect(member.options.deprecated).toBe(true);
       expect(member.options.metadata).toEqual({ feature: 'gql-api' });
     }
+
+    // Disabling Explorer omits the asset route completely.
+    const noExplorerApi = graphql({ schema, path: '/no-explorer', explorer: false });
+    expect(noExplorerApi.routes).toHaveLength(2);
 
     // Hostile defaults.route cannot flip rawRequest/rawResponse/validate back on.
     const { router } = makeRouter();
@@ -167,7 +179,7 @@ describe('graphql() route group shape, defaults immunity, and VEC-65 fast path',
     registerStaticRoutes(router, [api]);
 
     const defs = router.getRouteDefinitions();
-    expect(defs).toHaveLength(2);
+    expect(defs).toHaveLength(3);
     for (const def of defs) {
       expect(def.options.rawRequest).toBe(true);
       expect(def.options.rawResponse).toBe(true);
@@ -424,6 +436,12 @@ describe('graphql() startup ConfigurationError validation (including C4 safety)'
       expectConfigError(
         () => graphql({ schema, explorer: { enabled: badEnabled as unknown as boolean } }),
         /option "explorer\.enabled"/i
+      );
+    }
+    for (const badHeaders of [['x-a'], null, 'invalid', { 'x-num': 123 }]) {
+      expectConfigError(
+        () => graphql({ schema, explorer: { headers: badHeaders as unknown as Record<string, string> } }),
+        /option "explorer\.headers/i
       );
     }
 

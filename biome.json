@@ -11,6 +11,7 @@
       "!!**/dist",
       "!!**/node_modules",
       "!!src/openapi/ui/docs.html",
+      "!!src/graphql/ui/explorer.html",
       "!!tests/fixtures/routes-syntax-error"
     ]
   },

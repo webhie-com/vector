@@ -17,6 +17,14 @@ import {
   type VectorTypes,
 } from '../types';
 import type { LoaderDefinitionSetLike } from './context';
+import { resolveDevFlag } from './env';
+import {
+  buildExplorerAssetRoutePath,
+  hasQuerySearchParam,
+  prefersHtmlAccept,
+  serveGraphQLExplorerAsset,
+  serveGraphQLExplorerHtml,
+} from './explorer';
 import { createGraphQLHandler } from './handler';
 import type { LoaderDefinitionSet, LoaderDefinitions } from './loaders';
 import { requireGraphqlPeer } from './require-peer';
@@ -348,10 +356,22 @@ function resolveExplorerConfig(
     );
   }
 
-  const frozenHeaders =
-    explorer.headers !== undefined && typeof explorer.headers === 'object' && explorer.headers !== null
-      ? Object.freeze({ ...explorer.headers })
-      : undefined;
+  let frozenHeaders: Readonly<Record<string, string>> | undefined;
+  if (explorer.headers !== undefined) {
+    if (typeof explorer.headers !== 'object' || explorer.headers === null || Array.isArray(explorer.headers)) {
+      throw new ConfigurationError(
+        'graphql() option "explorer.headers" must be a plain object mapping header names to string values.'
+      );
+    }
+    const cleanHeaders: Record<string, string> = {};
+    for (const [key, value] of Object.entries(explorer.headers)) {
+      if (typeof value !== 'string') {
+        throw new ConfigurationError(`graphql() option "explorer.headers[${JSON.stringify(key)}]" must be a string.`);
+      }
+      cleanHeaders[key] = value;
+    }
+    frozenHeaders = Object.freeze(cleanHeaders);
+  }
 
   return Object.freeze({
     enabled: explorer.enabled ?? 'development',
@@ -420,15 +440,82 @@ function buildRouteDefinition<TTypes extends VectorTypes>(
   });
 }
 
+const EXPLORER_NOT_FOUND_HEADERS: Readonly<Record<string, string>> = Object.freeze({
+  'content-type': 'text/plain; charset=utf-8',
+  'cache-control': 'no-store',
+  'x-content-type-options': 'nosniff',
+  'referrer-policy': 'no-referrer',
+});
+
 /**
- * Internal Explorer mount hook reserved for VEC-54. Returns additional routes
- * (e.g. a dedicated `GET <explorer.path>` endpoint) once the Explorer UI module
- * is wired in; returns an empty list in VEC-52 without shipping UI assets.
+ * Mounts GraphQL Explorer routes (VEC-54): optional distinct-path HTML route
+ * and an endpoint-scoped content-hashed asset route (`<endpoint>/_explorer/:hash/:file`).
+ * Returns an empty list when Explorer is statically disabled (`explorer: false`).
  */
 function buildExplorerMountRoutes<TTypes extends VectorTypes>(
-  _explorerConfig: GraphQLExplorerConfig
+  explorerConfig: GraphQLExplorerConfig,
+  expose: boolean | undefined
 ): readonly StaticRouteDefinitionLike<TTypes>[] {
-  return [];
+  if (explorerConfig.enabled === false) {
+    return [];
+  }
+
+  const routes: StaticRouteDefinitionLike<TTypes>[] = [];
+
+  if (!explorerConfig.samePathAsEndpoint) {
+    const explorerPageHandler = ((ctx: VectorContext<TTypes, never>): Response | Promise<Response> => {
+      const req = ctx.request as unknown as Request;
+      if (!resolveDevFlag(explorerConfig.enabled, ctx)) {
+        const isHead = req.method.toUpperCase() === 'HEAD';
+        return new Response(isHead ? null : 'Not Found', {
+          status: 404,
+          headers: EXPLORER_NOT_FOUND_HEADERS,
+        });
+      }
+      return serveGraphQLExplorerHtml(explorerConfig, req);
+    }) as StaticRouteDefinitionLike<TTypes>['handler'];
+
+    routes.push(
+      buildRouteDefinition<TTypes>(
+        {
+          method: 'GET',
+          path: explorerConfig.path,
+          ...(explorerConfig.auth !== undefined ? { auth: explorerConfig.auth } : {}),
+          ...(expose !== undefined ? { expose } : {}),
+          openapi: false,
+          rawRequest: true,
+          rawResponse: true,
+          validate: false,
+        },
+        explorerPageHandler
+      )
+    );
+  }
+
+  const assetRoutePath = buildExplorerAssetRoutePath(explorerConfig.endpointPath);
+  const assetHandler = ((ctx: VectorContext<TTypes, never>): Response | Promise<Response> =>
+    serveGraphQLExplorerAsset(
+      explorerConfig,
+      ctx as unknown as { readonly request: Request; readonly params?: Readonly<Record<string, string>> }
+    )) as StaticRouteDefinitionLike<TTypes>['handler'];
+
+  routes.push(
+    buildRouteDefinition<TTypes>(
+      {
+        method: 'GET',
+        path: assetRoutePath,
+        auth: false,
+        ...(expose !== undefined ? { expose } : {}),
+        openapi: false,
+        rawRequest: true,
+        rawResponse: true,
+        validate: false,
+      },
+      assetHandler
+    )
+  );
+
+  return routes;
 }
 
 /**
@@ -544,6 +631,23 @@ export function graphql<
     }) as StaticRouteDefinitionLike<TTypes>['handler'];
   }
 
+  if (explorerConfig.enabled !== false && explorerConfig.samePathAsEndpoint) {
+    const baseHandler = sharedHandler;
+    sharedHandler = ((ctx: VectorContext<TTypes, never>): unknown => {
+      const req = ctx.request as unknown as Request;
+      const method = req.method;
+      if (
+        (method === 'GET' || method === 'HEAD') &&
+        !hasQuerySearchParam(req.url) &&
+        prefersHtmlAccept(req.headers.get('accept')) &&
+        resolveDevFlag(explorerConfig.enabled, ctx)
+      ) {
+        return serveGraphQLExplorerHtml(explorerConfig, req);
+      }
+      return baseHandler(ctx);
+    }) as StaticRouteDefinitionLike<TTypes>['handler'];
+  }
+
   const openapiMeta = resolveOpenAPIMetadata(options.openapi, options.schemaInfo);
 
   const sharedRouteFlags: Partial<RouteOptions<TTypes>> = {
@@ -594,7 +698,7 @@ export function graphql<
     sharedHandler
   );
 
-  const explorerRoutes = buildExplorerMountRoutes<TTypes>(explorerConfig);
+  const explorerRoutes = buildExplorerMountRoutes<TTypes>(explorerConfig, options.expose);
   const routes: readonly StaticRouteDefinitionLike<TTypes>[] = Object.freeze([getRoute, postRoute, ...explorerRoutes]);
 
   const group: GraphQLRouteGroup<TTypes> = {

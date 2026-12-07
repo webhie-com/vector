@@ -10,6 +10,7 @@
     "dist",
     "coverage",
     "src/openapi/ui",
+    "src/graphql/ui",
     "tests/fixtures/routes-syntax-error",
     "tests/fixtures/checkpoint-contract"
   ]

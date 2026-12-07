@@ -1,0 +1,206 @@
+@import "tailwindcss" source(none);
+
+@source "./explorer.html";
+@source "./explorer.ts";
+@source "./lib.ts";
+
+@custom-variant dark (&:where(.dark, .dark *));
+
+@theme {
+  --color-brand: #00a1ff;
+  --color-brand-mint: #00ff8f;
+  --color-brand-soft: #e4f5ff;
+  --color-brand-deep: #007bc5;
+  --color-dark-bg: #0a0a0a;
+  --color-dark-surface: #111111;
+  --color-dark-border: #1f1f1f;
+  --color-dark-text: #ededed;
+  --color-light-bg: #ffffff;
+  --color-light-surface: #f9f9f9;
+  --color-light-border: #e5e5e5;
+  --color-light-text: #111111;
+  --font-sans:
+    ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, "Noto Sans", sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, "Liberation Mono", "Courier New", monospace;
+}
+
+::-webkit-scrollbar {
+  width: 8px;
+  height: 8px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: #333;
+  border-radius: 4px;
+}
+
+body {
+  transition:
+    background-color 150ms ease,
+    color 150ms ease;
+}
+
+@keyframes spin {
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+.button-spinner {
+  display: inline-block;
+  width: 0.75rem;
+  height: 0.75rem;
+  border: 2px solid currentColor;
+  border-right-color: transparent;
+  border-radius: 9999px;
+  animation: spin 700ms linear infinite;
+}
+
+.editor-gutter {
+  min-width: 2.5rem;
+  font-variant-numeric: tabular-nums;
+}
+
+.editor-layer {
+  position: absolute;
+  inset: 0;
+  white-space: pre;
+  tab-size: 2;
+  word-wrap: normal;
+}
+
+.editor-textarea {
+  -webkit-text-fill-color: transparent;
+}
+
+/* GraphQL syntax highlighting (light) */
+.gql-keyword {
+  color: #007bc5;
+  font-weight: 600;
+}
+.gql-type {
+  color: #0f766e;
+}
+.gql-variable {
+  color: #b45309;
+}
+.gql-directive {
+  color: #7c3aed;
+}
+.gql-string {
+  color: #15803d;
+}
+.gql-number {
+  color: #00a1ff;
+}
+.gql-boolean,
+.gql-null {
+  color: #475569;
+  font-weight: 600;
+}
+.gql-comment {
+  color: #6b7280;
+  font-style: italic;
+}
+.gql-punctuator {
+  color: #64748b;
+}
+.gql-name {
+  color: #111111;
+}
+
+/* GraphQL syntax highlighting (dark) */
+.dark .gql-keyword {
+  color: #38bdf8;
+}
+.dark .gql-type {
+  color: #2dd4bf;
+}
+.dark .gql-variable {
+  color: #fbbf24;
+}
+.dark .gql-directive {
+  color: #c084fc;
+}
+.dark .gql-string {
+  color: #4ade80;
+}
+.dark .gql-number {
+  color: #7dc9ff;
+}
+.dark .gql-boolean,
+.dark .gql-null {
+  color: #93a4bf;
+}
+.dark .gql-comment {
+  color: #737373;
+}
+.dark .gql-punctuator {
+  color: #8b949e;
+}
+.dark .gql-name {
+  color: #ededed;
+}
+
+/* JSON syntax highlighting matching docs.css */
+.json-key {
+  color: #007bc5;
+}
+.json-string {
+  color: #334155;
+}
+.json-number {
+  color: #00a1ff;
+}
+.json-boolean {
+  color: #475569;
+}
+.json-null {
+  color: #64748b;
+}
+.dark .json-key {
+  color: #7dc9ff;
+}
+.dark .json-string {
+  color: #d1d9e6;
+}
+.dark .json-number {
+  color: #7dc9ff;
+}
+.dark .json-boolean {
+  color: #93a4bf;
+}
+.dark .json-null {
+  color: #7c8ba3;
+}
+
+.json-tree details > summary {
+  cursor: pointer;
+  list-style: none;
+}
+.json-tree details > summary::-webkit-details-marker {
+  display: none;
+}
+.json-tree details > summary::before {
+  content: "▸ ";
+  opacity: 0.55;
+}
+.json-tree details[open] > summary::before {
+  content: "▾ ";
+}
+.json-tree-children {
+  padding-left: 1rem;
+  border-left: 1px dashed rgba(128, 128, 128, 0.25);
+  margin-left: 0.3rem;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation: none !important;
+    transition: none !important;
+  }
+}

@@ -1,0 +1,180 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>{{TITLE}}</title>
+  <link rel="stylesheet" href="{{CSS_URL}}">
+  <script src="{{JS_URL}}" defer data-endpoint="{{ENDPOINT}}" data-explorer-path="{{EXPLORER_PATH}}" data-headers="{{DEFAULT_HEADERS}}"></script>
+</head>
+<body id="explorer-root" class="bg-light-bg text-light-text dark:bg-dark-bg dark:text-dark-text font-sans antialiased flex flex-col h-screen overflow-hidden">
+  <header class="h-13 flex items-center gap-3 px-4 border-b border-light-border dark:border-dark-border bg-light-surface dark:bg-dark-surface flex-shrink-0">
+    <button id="sidebar-toggle" class="p-1.5 rounded border border-light-border dark:border-dark-border hover:border-brand/60 transition-colors lg:hidden" aria-label="Toggle Schema Sidebar" title="Toggle Schema Sidebar">
+      <svg class="w-4 h-4" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 6h16M4 12h16M4 18h16"></path></svg>
+    </button>
+    <div class="flex items-center gap-2.5 flex-shrink-0">
+      <svg viewBox="0 0 15.000000000000002 2.8668130259787783" preserveAspectRatio="xMidYMid meet" class="h-4 w-auto block dark:hidden" role="img" aria-label="Vector">
+        <g transform="matrix(0.09366995975118918,0,0,0.09366995975118918,-0.3622393421406193,-0.9696304427369192)" fill="#111">
+          <path d="M25.664063 26.71875 l-7.5 13.359375 l-9.433594 0 l-1.386719 -13.359375 l-1.796875 0 l-1.679687 -15.957031 l10.214844 0 l1.191406 14.082031 c2.636719 -4.628906 5.019531 -9.472656 7.636719 -14.082031 l9.960938 0 l-8.964844 15.957031 l1.757813 0 z M31.503906 27.34375 l-1.992187 0 l3.828125 -16.484375 l20.917969 0 l-1.679687 7.402344 l-11.152344 0 l-0.585937 2.5 l10.253906 0 l-1.503906 6.582031 l1.992188 0 l-0.175781 0.78125 l-10.273437 0 l-1.035156 4.570313 l11.113281 0 l-1.679687 7.382813 l-20.957031 0 z M62.363281 27.265625 l2.226563 0 c-0.351562 4.707031 2.851563 8.242188 11.875 2.441406 l2.929688 0 l-1.835937 7.96875 c-9.902344 5.703125 -24.589844 3.984375 -22.441406 -10.410156 l-2.207031 0 c0.117188 -0.527344 0.234375 -1.152344 0.390625 -1.835937 c1.992188 -8.730469 8.652344 -15.078125 17.929688 -15.078125 c5.117188 0 8.066406 1.464844 9.824219 2.675781 l-1.894531 8.164063 l-3.144531 0 c-7.070312 -7.617187 -13.183594 0.15625 -13.652344 6.074219 z M99.101563 26.71875 l-2.96875 13.359375 l-9.902344 0 l3.046875 -13.359375 l-1.777344 0 l1.972656 -8.554687 l-7.8125 0 l1.71875 -7.402344 l25.351563 0 l-1.660156 7.402344 l-7.792969 0 l-1.914062 8.554688 l1.738281 0 z M134.003907 25.683594 c-0.15625 0.625 -0.332031 1.25 -0.566406 1.894531 l2.128906 0 c-2.480469 7.753906 -8.789062 13.378906 -17.441406 13.378906 c-8.925781 0 -12.402344 -5.625 -11.269531 -13.378906 l-2.070312 0 c0.078125 -0.644531 0.175781 -1.269531 0.3125 -1.894531 c2.070313 -8.925781 8.535156 -15.3125 17.929688 -15.3125 c9.199219 0 12.988281 6.445313 10.976563 15.3125 z M125.429688 27.578125 l-2.109375 0 c0.195313 -0.644531 0.390625 -1.269531 0.527344 -1.933594 c2.480469 -10.722656 -6.171875 -10.410156 -8.59375 0.039063 c-0.136719 0.683594 -0.234375 1.308594 -0.332031 1.894531 l2.109375 0 c-1.015625 8.164063 5.644531 7.988281 8.398438 0 z M138.457031 26.71875 l-1.777344 0 l3.632813 -15.957031 c3.398438 0 9.53125 -0.332031 14.375 0.3125 c4.277344 0.625 8.417969 2.207031 7.695313 7.34375 c-0.410156 3.105469 -2.792969 6.289063 -5.371094 8.300781 l1.757813 0 c-0.46875 0.351563 -0.9375 0.722656 -1.445312 0.976563 l6.679688 12.382813 l-11.71875 0 l-4.882812 -9.550781 l-2.167969 9.550781 l-9.84375 0 z M148.535156 17.988281 l-1.191406 5.039063 c4.707031 0 7.34375 -5.039062 1.191406 -5.039062 z"/>
+        </g>
+      </svg>
+      <svg viewBox="0 0 15.000000000000002 2.8668130259787783" preserveAspectRatio="xMidYMid meet" class="h-4 w-auto hidden dark:block" role="img" aria-label="Vector">
+        <g transform="matrix(0.09366995975118918,0,0,0.09366995975118918,-0.3622393421406193,-0.9696304427369192)" fill="#fff">
+          <path d="M25.664063 26.71875 l-7.5 13.359375 l-9.433594 0 l-1.386719 -13.359375 l-1.796875 0 l-1.679687 -15.957031 l10.214844 0 l1.191406 14.082031 c2.636719 -4.628906 5.019531 -9.472656 7.636719 -14.082031 l9.960938 0 l-8.964844 15.957031 l1.757813 0 z M31.503906 27.34375 l-1.992187 0 l3.828125 -16.484375 l20.917969 0 l-1.679687 7.402344 l-11.152344 0 l-0.585937 2.5 l10.253906 0 l-1.503906 6.582031 l1.992188 0 l-0.175781 0.78125 l-10.273437 0 l-1.035156 4.570313 l11.113281 0 l-1.679687 7.382813 l-20.957031 0 z M62.363281 27.265625 l2.226563 0 c-0.351562 4.707031 2.851563 8.242188 11.875 2.441406 l2.929688 0 l-1.835937 7.96875 c-9.902344 5.703125 -24.589844 3.984375 -22.441406 -10.410156 l-2.207031 0 c0.117188 -0.527344 0.234375 -1.152344 0.390625 -1.835937 c1.992188 -8.730469 8.652344 -15.078125 17.929688 -15.078125 c5.117188 0 8.066406 1.464844 9.824219 2.675781 l-1.894531 8.164063 l-3.144531 0 c-7.070312 -7.617187 -13.183594 0.15625 -13.652344 6.074219 z M99.101563 26.71875 l-2.96875 13.359375 l-9.902344 0 l3.046875 -13.359375 l-1.777344 0 l1.972656 -8.554687 l-7.8125 0 l1.71875 -7.402344 l25.351563 0 l-1.660156 7.402344 l-7.792969 0 l-1.914062 8.554688 l1.738281 0 z M134.003907 25.683594 c-0.15625 0.625 -0.332031 1.25 -0.566406 1.894531 l2.128906 0 c-2.480469 7.753906 -8.789062 13.378906 -17.441406 13.378906 c-8.925781 0 -12.402344 -5.625 -11.269531 -13.378906 l-2.070312 0 c0.078125 -0.644531 0.175781 -1.269531 0.3125 -1.894531 c2.070313 -8.925781 8.535156 -15.3125 17.929688 -15.3125 c9.199219 0 12.988281 6.445313 10.976563 15.3125 z M125.429688 27.578125 l-2.109375 0 c0.195313 -0.644531 0.390625 -1.269531 0.527344 -1.933594 c2.480469 -10.722656 -6.171875 -10.410156 -8.59375 0.039063 c-0.136719 0.683594 -0.234375 1.308594 -0.332031 1.894531 l2.109375 0 c-1.015625 8.164063 5.644531 7.988281 8.398438 0 z M138.457031 26.71875 l-1.777344 0 l3.632813 -15.957031 c3.398438 0 9.53125 -0.332031 14.375 0.3125 c4.277344 0.625 8.417969 2.207031 7.695313 7.34375 c-0.410156 3.105469 -2.792969 6.289063 -5.371094 8.300781 l1.757813 0 c-0.46875 0.351563 -0.9375 0.722656 -1.445312 0.976563 l6.679688 12.382813 l-11.71875 0 l-4.882812 -9.550781 l-2.167969 9.550781 l-9.84375 0 z M148.535156 17.988281 l-1.191406 5.039063 c4.707031 0 7.34375 -5.039062 1.191406 -5.039062 z"/>
+        </g>
+      </svg>
+      <span class="px-2 py-0.5 text-[11px] font-mono font-semibold rounded-full bg-brand-soft text-brand-deep dark:bg-brand/20 dark:text-brand">GraphQL</span>
+      <span id="endpoint-badge" class="hidden sm:inline-block text-xs font-mono opacity-65 truncate max-w-[220px]" title="GraphQL Endpoint"></span>
+    </div>
+
+    <div class="flex-1 flex items-center gap-1.5 overflow-x-auto min-w-0 px-2" id="query-tabs"></div>
+
+    <div class="flex items-center gap-2 flex-shrink-0">
+      <select id="operation-select" class="hidden text-xs font-mono px-2 py-1.5 rounded border border-light-border dark:border-dark-border bg-light-bg dark:bg-dark-bg focus:outline-none focus:border-brand" aria-label="Select Operation"></select>
+      <button id="prettify-btn" class="px-2.5 py-1.5 text-xs font-medium rounded border border-light-border dark:border-dark-border hover:border-brand/60 transition-colors" title="Prettify Query">Prettify</button>
+      <button id="run-btn" class="px-3.5 py-1.5 text-xs font-semibold rounded bg-brand text-white hover:bg-brand-deep transition-colors flex items-center gap-1.5" title="Execute Query (Cmd/Ctrl+Enter)">
+        <span id="run-spinner" class="button-spinner hidden" aria-hidden="true"></span>
+        <span id="run-label">Run</span>
+      </button>
+      <button id="theme-toggle" class="p-1.5 rounded hover:bg-black/5 dark:hover:bg-white/5 transition-colors" aria-label="Toggle Dark Mode" title="Toggle Dark Mode">
+        <svg class="w-4 h-4 hidden dark:block text-dark-text" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M12 3v1m0 16v1m9-9h-1M4 12H3m15.364 6.364l-.707-.707M6.343 6.343l-.707-.707m12.728 0l-.707.707M6.343 17.657l-.707.707M16 12a4 4 0 11-8 0 4 4 0 018 0z"></path></svg>
+        <svg class="w-4 h-4 block dark:hidden text-light-text" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M20.354 15.354A9 9 0 018.646 3.646 9.003 9.003 0 0012 21a9.003 9.003 0 008.354-5.646z"></path></svg>
+      </button>
+    </div>
+  </header>
+
+  <div class="flex-1 flex min-h-0 relative">
+    <div id="sidebar-backdrop" class="fixed inset-0 z-20 bg-black/40 hidden lg:hidden"></div>
+    <aside id="schema-sidebar" class="fixed inset-y-13 left-0 z-30 w-80 max-w-[85vw] border-r border-light-border dark:border-dark-border bg-light-surface dark:bg-dark-surface flex flex-col flex-shrink-0 -translate-x-full lg:translate-x-0 lg:static lg:inset-auto lg:w-72 transition-transform duration-200">
+      <div class="p-3 border-b border-light-border dark:border-dark-border space-y-2">
+        <div class="flex items-center justify-between gap-2">
+          <span class="text-xs font-semibold uppercase tracking-wider opacity-70">Schema Explorer</span>
+          <div class="flex items-center gap-1">
+            <button id="copy-sdl-btn" class="px-2 py-0.5 text-[11px] rounded border border-light-border dark:border-dark-border hover:border-brand/60 transition-colors" title="Copy Schema SDL">Copy SDL</button>
+            <button id="reload-schema-btn" class="p-1 rounded border border-light-border dark:border-dark-border hover:border-brand/60 transition-colors" aria-label="Reload Schema" title="Reload Schema">
+              <svg class="w-3.5 h-3.5" fill="none" stroke="currentColor" viewBox="0 0 24 24"><path stroke-linecap="round" stroke-linejoin="round" stroke-width="2" d="M4 4v5h.582m15.356 2A8.001 8.001 0 004.582 9m0 0H9m11 11v-5h-.581m0 0a8.003 8.003 0 01-15.357-2m15.357 2H15"></path></svg>
+            </button>
+          </div>
+        </div>
+        <div class="relative">
+          <input id="schema-search" type="text" placeholder="Search fields &amp; types..." class="w-full px-2.5 py-1.5 text-xs rounded border border-light-border dark:border-dark-border bg-light-bg dark:bg-dark-bg focus:outline-none focus:border-brand" />
+        </div>
+        <div id="schema-tabs" class="flex items-center gap-1 text-[11px] font-medium">
+          <button data-schema-tab="queries" class="schema-tab-btn px-2 py-1 rounded transition-colors">Queries</button>
+          <button data-schema-tab="mutations" class="schema-tab-btn px-2 py-1 rounded transition-colors">Mutations</button>
+          <button data-schema-tab="types" class="schema-tab-btn px-2 py-1 rounded transition-colors">Types</button>
+        </div>
+      </div>
+
+      <div id="schema-banner" class="hidden m-3 p-2.5 rounded border border-amber-400/50 bg-amber-500/10 text-xs space-y-1.5"></div>
+      <div id="schema-breadcrumbs" class="hidden px-3 py-1.5 border-b border-light-border dark:border-dark-border text-[11px] font-mono flex items-center flex-wrap gap-1"></div>
+      <div id="schema-content" class="flex-1 overflow-y-auto p-2 space-y-1 text-xs"></div>
+    </aside>
+
+    <main class="flex-1 flex flex-col lg:flex-row min-w-0 min-h-0">
+      <section class="flex-1 flex flex-col min-w-0 min-h-0 border-b lg:border-b-0 lg:border-r border-light-border dark:border-dark-border">
+        <div class="flex-1 flex flex-col min-h-[180px] relative">
+          <div class="h-8 px-3 flex items-center justify-between border-b border-light-border dark:border-dark-border bg-light-surface/60 dark:bg-dark-surface/60 text-[11px]">
+            <span class="font-semibold uppercase tracking-wider opacity-65">Operation</span>
+            <span class="font-mono opacity-55">Ctrl/Cmd+Enter to run · Ctrl+Space to autocomplete</span>
+          </div>
+          <div class="flex-1 flex min-h-0 relative bg-light-bg dark:bg-dark-bg overflow-hidden">
+            <pre id="editor-gutter" aria-hidden="true" class="editor-gutter select-none text-right pr-2.5 pl-2 py-3 text-xs font-mono leading-5 opacity-40 border-r border-light-border dark:border-dark-border bg-light-surface/50 dark:bg-dark-surface/50 overflow-hidden"></pre>
+            <div class="flex-1 relative min-w-0 overflow-hidden">
+              <pre id="query-highlight" aria-hidden="true" class="editor-layer m-0 p-3 text-xs font-mono leading-5 overflow-auto pointer-events-none"></pre>
+              <textarea id="query-input" class="editor-layer editor-textarea w-full h-full p-3 text-xs font-mono leading-5 bg-transparent text-transparent caret-black dark:caret-white resize-none focus:outline-none overflow-auto" spellcheck="false" autocapitalize="off" autocorrect="off" autocomplete="off" placeholder="# Write a GraphQL query or click a field in the Schema Explorer&#10;query {&#10;  __typename&#10;}"></textarea>
+            </div>
+            <div id="autocomplete-popup" class="hidden absolute top-10 left-14 z-40 w-72 max-h-56 overflow-y-auto rounded-md border border-light-border dark:border-dark-border bg-light-surface dark:bg-dark-surface shadow-lg text-xs"></div>
+          </div>
+        </div>
+
+        <div id="request-drawer" class="h-56 flex flex-col border-t border-light-border dark:border-dark-border bg-light-surface dark:bg-dark-surface flex-shrink-0">
+          <div class="h-9 px-3 flex items-center justify-between border-b border-light-border dark:border-dark-border gap-2">
+            <div class="flex items-center gap-1 text-xs font-medium">
+              <button data-drawer-tab="variables" class="drawer-tab-btn px-2 py-1 rounded transition-colors">Variables</button>
+              <button data-drawer-tab="headers" class="drawer-tab-btn px-2 py-1 rounded transition-colors">Headers</button>
+              <button data-drawer-tab="auth" class="drawer-tab-btn px-2 py-1 rounded transition-colors">Auth</button>
+              <button data-drawer-tab="history" class="drawer-tab-btn px-2 py-1 rounded transition-colors">History</button>
+            </div>
+            <div id="variables-toolbar" class="flex items-center gap-2 text-[11px]">
+              <span id="variables-status" class="font-mono opacity-65"></span>
+              <button id="autofill-vars-btn" class="px-2 py-0.5 rounded border border-light-border dark:border-dark-border hover:border-brand/60 transition-colors">Auto-fill Skeleton</button>
+            </div>
+          </div>
+
+          <div id="drawer-variables" class="flex-1 flex flex-col min-h-0 p-2">
+            <textarea id="variables-input" class="flex-1 w-full p-2 text-xs font-mono leading-5 rounded border border-light-border dark:border-dark-border bg-light-bg dark:bg-dark-bg resize-none focus:outline-none focus:border-brand" spellcheck="false" placeholder="{}"></textarea>
+          </div>
+
+          <div id="drawer-headers" class="hidden flex-1 flex-col min-h-0 overflow-y-auto p-2.5 space-y-2 text-xs">
+            <div class="flex flex-wrap items-center gap-2">
+              <button id="add-header-btn" class="px-2 py-1 rounded border border-light-border dark:border-dark-border hover:border-brand/60 transition-colors">+ Add Header</button>
+              <button id="add-checkpoint-header-btn" class="px-2 py-1 rounded border border-light-border dark:border-dark-border hover:border-brand/60 font-mono text-[11px] transition-colors">+ x-vector-checkpoint-version</button>
+            </div>
+            <div id="headers-list" class="space-y-1.5"></div>
+          </div>
+
+          <div id="drawer-auth" class="hidden flex-1 flex-col min-h-0 overflow-y-auto p-2.5 space-y-2.5 text-xs">
+            <div class="flex flex-wrap items-center gap-2">
+              <label for="auth-type" class="opacity-70">Type:</label>
+              <select id="auth-type" class="px-2 py-1 rounded border border-light-border dark:border-dark-border bg-light-bg dark:bg-dark-bg focus:outline-none focus:border-brand">
+                <option value="none">None</option>
+                <option value="bearer">Bearer Token</option>
+                <option value="apikey">API Key</option>
+                <option value="basic">Basic Auth</option>
+              </select>
+            </div>
+            <div id="auth-fields" class="space-y-2"></div>
+            <label class="flex items-center gap-2 text-[11px] opacity-75 pt-1 cursor-pointer">
+              <input id="persist-creds-toggle" type="checkbox" class="rounded" />
+              <span>Save auth &amp; headers in localStorage (opt-in; off by default)</span>
+            </label>
+          </div>
+
+          <div id="drawer-history" class="hidden flex-1 flex-col min-h-0 overflow-y-auto p-2.5 space-y-2 text-xs">
+            <div class="flex items-center justify-between gap-2">
+              <label class="flex items-center gap-2 text-[11px] opacity-80 cursor-pointer">
+                <input id="history-enabled-toggle" type="checkbox" class="rounded" />
+                <span>Save query history locally (opt-in; auth headers never saved)</span>
+              </label>
+              <button id="clear-history-btn" class="px-2 py-0.5 text-[11px] rounded border border-light-border dark:border-dark-border hover:border-brand/60">Clear</button>
+            </div>
+            <div id="history-list" class="space-y-1.5"></div>
+          </div>
+        </div>
+      </section>
+
+      <section class="flex-1 flex flex-col min-w-0 min-h-0 bg-light-bg dark:bg-dark-bg">
+        <div class="min-h-8 px-3 py-1.5 flex flex-wrap items-center justify-between gap-2 border-b border-light-border dark:border-dark-border bg-light-surface/60 dark:bg-dark-surface/60 text-xs">
+          <div class="flex items-center gap-2">
+            <span class="text-[11px] font-semibold uppercase tracking-wider opacity-65">Response</span>
+            <span id="resp-status" class="hidden px-2 py-0.5 rounded-full text-[11px] font-mono font-semibold"></span>
+            <span id="resp-latency" class="text-[11px] font-mono opacity-65"></span>
+            <span id="resp-size" class="text-[11px] font-mono opacity-65"></span>
+          </div>
+          <div class="flex flex-wrap items-center gap-1.5 text-[11px]">
+            <button data-resp-view="tree" class="resp-view-btn px-2 py-0.5 rounded transition-colors">Tree</button>
+            <button data-resp-view="raw" class="resp-view-btn px-2 py-0.5 rounded transition-colors">Raw</button>
+            <button data-resp-view="headers" class="resp-view-btn px-2 py-0.5 rounded transition-colors">Headers</button>
+            <button id="copy-response-btn" class="px-2 py-0.5 rounded border border-light-border dark:border-dark-border hover:border-brand/60">Copy</button>
+            <button id="copy-curl-btn" class="px-2 py-0.5 rounded border border-light-border dark:border-dark-border hover:border-brand/60">Copy cURL</button>
+            <label class="flex items-center gap-1 opacity-70 cursor-pointer" title="Include Authorization, Cookie, and API Key headers in copied cURL">
+              <input id="curl-include-auth" type="checkbox" class="rounded" />
+              <span>+Auth</span>
+            </label>
+          </div>
+        </div>
+
+        <div id="resp-errors" class="hidden border-b border-red-500/30 bg-red-500/5 p-3 space-y-2 max-h-52 overflow-y-auto text-xs"></div>
+
+        <div class="flex-1 overflow-auto p-3 font-mono text-xs leading-5">
+          <div id="resp-tree" class="space-y-0.5"></div>
+          <pre id="resp-raw" class="hidden m-0 whitespace-pre-wrap break-words"></pre>
+          <div id="resp-headers" class="hidden space-y-1"></div>
+          <div id="resp-empty" class="h-full flex items-center justify-center text-xs opacity-50 font-sans">Run an operation to inspect the response.</div>
+        </div>
+      </section>
+    </main>
+  </div>
+</body>
+</html>

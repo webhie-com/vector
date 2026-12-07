@@ -74,6 +74,7 @@ export {
 } from './define';
 export { resolveDevFlag, resolveMaskErrors, VECTOR_DEVELOPMENT_SYMBOL } from './env';
 export { type GraphQLErrorMappingOptions, stripStackFromExtensions, toGraphQLError } from './errors';
+export { type RenderGraphQLExplorerOptions, renderGraphQLExplorer } from './explorer';
 export { printSchemaWithDirectives } from './federation';
 export { createGraphQLHandler } from './handler';
 export {
