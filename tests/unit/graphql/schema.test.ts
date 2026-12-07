@@ -200,7 +200,7 @@ describe('createSchema — code-first Standard JSON Schema compiler', () => {
     // End-to-end execution on BOTH compiledExecution: true and false with auto-wired loader batching!
     for (const compiledExecution of [true, false]) {
       batchCalls.length = 0;
-      const handler = createGraphQLHandler({ schema, compiledExecution });
+      const handler = createGraphQLHandler({ schema, compiledExecution, introspection: true });
 
       const feedRes = await postGraphQL(handler, {
         query: '{ feed { id title author { id name hasPassword } } }',
@@ -449,7 +449,7 @@ describe('createSchema — code-first Standard JSON Schema compiler', () => {
     for (const compiledExecution of [true, false]) {
       refineCalls = 0;
       handlerCalls = 0;
-      const handler = createGraphQLHandler({ schema, compiledExecution });
+      const handler = createGraphQLHandler({ schema, compiledExecution, introspection: true });
 
       // Unauthenticated call with INVALID input ("x") -> MUST fail with UNAUTHENTICATED, NOT BAD_USER_INPUT,
       // and refine MUST NOT be invoked!
@@ -1190,6 +1190,140 @@ describe('createSchema — code-first Standard JSON Schema compiler', () => {
       const res = await graphql({ schema, source: '{ idEcho emailEcho }' });
       expect(res.errors).toBeUndefined();
       expect(res.data).toEqual({ idEcho: 'id-99', emailEcho: 'frozen@example.com' });
+    });
+
+    it('supports gqlScalar and gqlId on Object.freeze() callable-function custom Standard Schemas without violating Proxy invariants', async () => {
+      const callableSchema = Object.freeze(
+        Object.assign((val: unknown) => `called:${String(val)}`, {
+          '~standard': Object.freeze({
+            version: 1 as const,
+            vendor: 'frozen-fn-lib',
+            validate: (val: unknown) =>
+              typeof val === 'string' ? { value: val } : { issues: [{ message: 'expected string' }] },
+            jsonSchema: Object.freeze({
+              input: (_opts: { target: string }): Record<string, unknown> => ({ type: 'string' }),
+              output: (_opts: { target: string }): Record<string, unknown> => ({ type: 'string' }),
+            }),
+          }),
+        })
+      );
+
+      const taggedId = gqlId(callableSchema);
+      const taggedEmail = gqlScalar(callableSchema, 'Email');
+
+      expect(taggedId('abc')).toBe('called:abc');
+      expect((taggedId as unknown as Record<symbol, unknown>)[GRAPHQL_SCALAR_SYMBOL]).toBe('ID');
+      expect((taggedEmail as unknown as Record<symbol, unknown>)[GRAPHQL_SCALAR_SYMBOL]).toBe('Email');
+      expect(GRAPHQL_SCALAR_SYMBOL in taggedId).toBe(true);
+      expect(Object.keys(taggedId)).toContain('~standard');
+      expect(taggedId['~standard'].jsonSchema.output({ target: 'draft-2020-12' })).toEqual({
+        type: 'string',
+        graphqlType: 'ID',
+      });
+      // Original frozen callable stays unmutated
+      expect(GRAPHQL_SCALAR_SYMBOL in callableSchema).toBe(false);
+      expect(callableSchema['~standard'].jsonSchema.output({ target: 'draft-2020-12' })).toEqual({
+        type: 'string',
+      });
+
+      const schema = createSchema({
+        scalars: [EmailScalar],
+        query: {
+          fnId: query({ output: taggedId, handler: () => 'fn-1' }),
+          fnEmail: query({ output: taggedEmail, handler: () => 'fn@example.com' }),
+        },
+      });
+      const sdl = printSchema(schema);
+      expect(sdl).toContain('fnId: ID!');
+      expect(sdl).toContain('fnEmail: Email!');
+
+      const res = await graphql({ schema, source: '{ fnId fnEmail }' });
+      expect(res.errors).toBeUndefined();
+      expect(res.data).toEqual({ fnId: 'fn-1', fnEmail: 'fn@example.com' });
+    });
+
+    it('matches recursive ArkType and Zod object() schemas inside .array() / z.array() with ZERO duplicate types', async () => {
+      // ArkType recursive scope() + .array()
+      const arkTypes = scope({
+        Node: {
+          id: 'string',
+          'next?': 'Node | null',
+        },
+      }).export();
+
+      // Zod recursive z.lazy() + z.array()
+      interface ZNode {
+        id: string;
+        label: string;
+        next: ZNode | null;
+      }
+      const ZNodeSchema: z.ZodType<ZNode> = z.lazy(() =>
+        z.object({
+          id: gqlId(z.string()),
+          label: z.string(),
+          next: ZNodeSchema.nullable(),
+        })
+      );
+
+      const ArkNode = object({
+        name: 'ArkNode',
+        schema: arkTypes.Node,
+        fields: {
+          depthHint: {
+            schema: { output: z.number().int() },
+            handler: ({ parent }) => (parent.next ? 2 : 1),
+          },
+        },
+      });
+
+      const ZNodeObj = object({
+        name: 'ZNode',
+        schema: ZNodeSchema,
+        fields: {
+          upperLabel: {
+            schema: { output: z.string() },
+            handler: ({ parent }) => parent.label.toUpperCase(),
+          },
+        },
+      });
+
+      const schema = createSchema({
+        objects: [ArkNode, ZNodeObj],
+        query: {
+          arkNodes: query({
+            output: arkTypes.Node.array(),
+            handler: () => [{ id: 'a1', next: { id: 'a2', next: null } }],
+          }),
+          zNodes: query({
+            output: z.array(ZNodeSchema),
+            handler: () => [{ id: 'z1', label: 'root', next: { id: 'z2', label: 'leaf', next: null } }],
+          }),
+        },
+      });
+
+      const sdl = printSchema(schema);
+      expect(sdl).toContain('arkNodes: [ArkNode!]!');
+      expect(sdl).toContain('zNodes: [ZNode!]!');
+      expect(sdl).not.toMatch(/Intersection\d+/);
+      expect(sdl).not.toMatch(/Schema\d+/);
+
+      const typeNames = Object.keys(schema.getTypeMap()).filter(
+        (name) => !name.startsWith('__') && !['Query', 'String', 'Int', 'Float', 'Boolean', 'ID'].includes(name)
+      );
+      expect(typeNames.sort()).toEqual(['ArkNode', 'ZNode']);
+
+      const res = await graphql({
+        schema,
+        source: `{
+          arkNodes { id depthHint next { id depthHint next { id } } }
+          zNodes { id upperLabel next { id upperLabel next { id } } }
+        }`,
+      });
+      expect(res.errors).toBeUndefined();
+      expect(res.data).toEqual({
+        arkNodes: [{ id: 'a1', depthHint: 2, next: { id: 'a2', depthHint: 1, next: null } }],
+        zNodes: [{ id: 'z1', upperLabel: 'ROOT', next: { id: 'z2', upperLabel: 'LEAF', next: null } }],
+      });
     });
   });
 });

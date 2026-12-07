@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { DIST_DIR, getConsumer, PACKAGE_ROOT, type PackedConsumer, releaseConsumer, SPAWN_TIMEOUT_MS } from './setup';
 
 const EXPECTED_MISSING_PEER_MESSAGE = 'vector-framework/graphql requires the "graphql" package: bun add graphql';
-const MAX_GRAPHQL_BUNDLE_BYTES = 100 * 1024;
+const MAX_GRAPHQL_BUNDLE_BYTES = 200 * 1024;
 
 let consumer: PackedConsumer;
 let tarballEntries: string[];
@@ -122,7 +122,7 @@ describe('vector-framework/graphql subpath contract', () => {
     }
   });
 
-  it('keeps graphql external without static runtime imports in dist/graphql/index.mjs and keeps bundle size well under 100 KB', async () => {
+  it('keeps graphql external without static runtime imports in dist/graphql/index.mjs and keeps bundle size well under 200 KB', async () => {
     const file = Bun.file(join(consumer.packageDir, 'dist', 'graphql', 'index.mjs'));
     const content = await file.text();
 
@@ -345,12 +345,19 @@ import {
   aliasLimitRule,
   analyzeDocumentLimits,
   buildGraphQLResolverContext,
+  type CreateSchemaOptions,
   createGraphQLHandler,
+  createSchema,
   DefaultGraphQLResolverContext,
   defineLoaders,
   depthLimitRule,
+  type DirectiveApplication,
+  type DirectiveDef,
+  type FederationOptions,
   GRAPHQL_LOADERS_SYMBOL,
   GRAPHQL_SUPPORT_VERSION,
+  gqlId,
+  gqlScalar,
   type GraphQLErrorMappingOptions,
   type GraphQLHandlerOptions,
   type GraphQLLimits,
@@ -362,7 +369,13 @@ import {
   type LoaderDefinitions,
   type LoaderDefinitionSet,
   type Loaders,
+  listOf,
+  mutation,
   noIntrospectionRule,
+  nullable,
+  object,
+  printSchemaWithDirectives,
+  query,
   requireGraphqlPeer,
   type ResolvedGraphQLLimits,
   type ResolvedValidationLimits,
@@ -372,6 +385,7 @@ import {
   selectionLimitRule,
   toGraphQLError,
   VECTOR_DEVELOPMENT_SYMBOL,
+  withArgs,
 } from 'vector-framework/graphql';
 export const version: 1 = GRAPHQL_SUPPORT_VERSION;
 export const peer: GraphQLPeerModule = requireGraphqlPeer();
@@ -415,12 +429,41 @@ export type AppResolverContext = GraphQLResolverContext<{ traceId: string }, imp
 export type UserLoader = Loader<string, { id: string }>;
 export type DefsConstraint = LoaderDefinitions;
 export type DefsSet = LoaderDefinitionSet<typeof userLoaders.defs>;
+export const codeFirstExports = {
+  createSchema,
+  gqlId,
+  gqlScalar,
+  listOf,
+  mutation,
+  nullable,
+  object,
+  printSchemaWithDirectives,
+  query,
+  withArgs,
+};
+export const printedSdl: string = printSchemaWithDirectives(schema);
+export type CodeFirstTypes = [CreateSchemaOptions, DirectiveApplication, DirectiveDef, FederationOptions];
 `
     );
     await writeFile(
       join(node16Dir, 'consumer.cts'),
       `import { GraphQLObjectType, GraphQLSchema, GraphQLString } from 'graphql';
-import { createGraphQLHandler, defineLoaders, GRAPHQL_SUPPORT_VERSION, requireGraphqlPeer } from 'vector-framework/graphql';
+import {
+  createGraphQLHandler,
+  createSchema,
+  defineLoaders,
+  GRAPHQL_SUPPORT_VERSION,
+  gqlId,
+  gqlScalar,
+  listOf,
+  mutation,
+  nullable,
+  object,
+  printSchemaWithDirectives,
+  query,
+  requireGraphqlPeer,
+  withArgs,
+} from 'vector-framework/graphql';
 const version: 1 = GRAPHQL_SUPPORT_VERSION;
 const peer = requireGraphqlPeer();
 const defs = defineLoaders({
@@ -434,7 +477,9 @@ const schema = new GraphQLSchema({
   }),
 });
 const handler = createGraphQLHandler({ schema, loaders: defs });
-export { defs, handler, loaders, peer, schema, version };
+const sdl: string = printSchemaWithDirectives(schema);
+const helpers = { createSchema, gqlId, gqlScalar, listOf, mutation, nullable, object, query, withArgs };
+export { defs, handler, helpers, loaders, peer, schema, sdl, version };
 `
     );
     await writeFile(

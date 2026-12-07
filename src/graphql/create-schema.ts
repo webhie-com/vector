@@ -309,38 +309,49 @@ function normalizeNodeForFingerprint(
   value: unknown,
   root: JsonSchema,
   defs: ReadonlyMap<string, JsonSchema>,
-  seenRefs: Set<string>
+  ancestors: Map<object, number>,
+  depth: number
 ): unknown {
   if (Array.isArray(value)) {
-    return value.map((item) => normalizeNodeForFingerprint(item, root, defs, seenRefs));
+    return value.map((item) => normalizeNodeForFingerprint(item, root, defs, ancestors, depth + 1));
   }
   if (!isPlainObject(value)) {
     return value;
   }
 
+  const existingDepth = ancestors.get(value);
+  if (existingDepth !== undefined) {
+    return { $circularDepth: depth - existingDepth };
+  }
+
   if (typeof value.$ref === 'string') {
-    const ref = value.$ref;
-    if (seenRefs.has(ref)) {
-      return { $circularRef: ref };
-    }
-    const target = resolveLocalRefTarget(ref, root, defs);
+    const target = resolveLocalRefTarget(value.$ref, root, defs);
     if (target) {
-      const nextSeen = new Set<string>(seenRefs);
-      nextSeen.add(ref);
-      const resolved = normalizeNodeForFingerprint(target, root, defs, nextSeen);
+      const targetDepth = ancestors.get(target);
+      if (targetDepth !== undefined) {
+        return { $circularDepth: depth - targetDepth };
+      }
+      const nextAncestors = new Map<object, number>(ancestors);
+      nextAncestors.set(value, depth);
+      // `$ref` wrappers are transparent for de Bruijn depth so standalone and
+      // `$defs`-embedded recursive schemas produce identical canonical fingerprints.
+      const resolved = normalizeNodeForFingerprint(target, root, defs, nextAncestors, depth);
       if (isPlainObject(resolved)) {
         const merged: JsonSchema = { ...resolved };
         for (const [k, v] of Object.entries(value)) {
           if (k === '$ref' || FINGERPRINT_IGNORED_KEYS.has(k)) {
             continue;
           }
-          merged[k] = normalizeNodeForFingerprint(v, root, defs, nextSeen);
+          merged[k] = normalizeNodeForFingerprint(v, root, defs, nextAncestors, depth + 1);
         }
         return merged;
       }
       return resolved;
     }
   }
+
+  const nextAncestors = new Map<object, number>(ancestors);
+  nextAncestors.set(value, depth);
 
   const out: JsonSchema = {};
   for (const [key, entry] of Object.entries(value)) {
@@ -351,7 +362,7 @@ function normalizeNodeForFingerprint(
       out[key] = [...entry].filter((item): item is string => typeof item === 'string').sort();
       continue;
     }
-    out[key] = normalizeNodeForFingerprint(entry, root, defs, seenRefs);
+    out[key] = normalizeNodeForFingerprint(entry, root, defs, nextAncestors, depth + 1);
   }
   return out;
 }
@@ -361,7 +372,7 @@ function computeStructuralFingerprint(
   root: JsonSchema,
   defs: ReadonlyMap<string, JsonSchema>
 ): string {
-  return stableStringify(normalizeNodeForFingerprint(node, root, defs, new Set<string>()));
+  return stableStringify(normalizeNodeForFingerprint(node, root, defs, new Map<object, number>(), 0));
 }
 
 function extractJsonSchema(schema: StandardSchemaV1, direction: 'input' | 'output', location: string): JsonSchema {
@@ -777,7 +788,7 @@ class SchemaCompiler {
       );
       schemaJson = resolvedRoot.schema;
       rootRefs = resolvedRoot.traversedRefs;
-      fingerprint = computeStructuralFingerprint(rootSchemaJson, rootSchemaJson, schemaDefs);
+      fingerprint = computeStructuralFingerprint(schemaJson, rootSchemaJson, schemaDefs);
     }
 
     const isResolvableEntity = this.federationOpts.enabled && normalizedKeys.some((key) => key.resolvable);
@@ -1647,6 +1658,9 @@ class SchemaCompiler {
     // 1. Structural fingerprint matching against registered `object()` definitions
     const matchedRegistered = this.fingerprintToObjects.get(fingerprint);
     if (matchedRegistered && matchedRegistered.length === 1 && matchedRegistered[0]) {
+      if (activeRef && !scope.refCache.has(activeRef)) {
+        scope.refCache.set(activeRef, matchedRegistered[0].objectType);
+      }
       return matchedRegistered[0].objectType;
     }
     if (matchedRegistered && matchedRegistered.length > 1) {

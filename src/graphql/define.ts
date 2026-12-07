@@ -326,21 +326,63 @@ export function gqlScalar<T>(schema: T, name: string): T {
       : undefined;
 
   if (typeof schema === 'function') {
-    return new Proxy(schema as unknown as (...args: unknown[]) => unknown, {
-      get(target, prop, receiver) {
+    const origFn = schema as unknown as ((...args: unknown[]) => unknown) & (new (...args: unknown[]) => object);
+    // Proxy a fresh extensible forwarding function instead of `schema` directly so
+    // ES Proxy `[[Get]]` invariants are never violated when `schema` is `Object.freeze()`d.
+    const forwarder = function (this: unknown, ...args: unknown[]): unknown {
+      return origFn.apply(this, args);
+    };
+    return new Proxy(forwarder, {
+      apply(_target, thisArg, argArray) {
+        return Reflect.apply(origFn, thisArg, argArray);
+      },
+      construct(_target, argArray, newTarget) {
+        return Reflect.construct(origFn, argArray, newTarget === forwarder ? origFn : newTarget);
+      },
+      get(_target, prop) {
         if (prop === GRAPHQL_SCALAR_SYMBOL) {
           return name;
         }
         if (prop === '~standard' && wrappedStandard !== undefined) {
           return wrappedStandard;
         }
-        return Reflect.get(target, prop, receiver);
+        return Reflect.get(origFn, prop, origFn);
       },
-      has(target, prop) {
+      has(_target, prop) {
         if (prop === GRAPHQL_SCALAR_SYMBOL) {
           return true;
         }
-        return Reflect.has(target, prop);
+        return Reflect.has(origFn, prop);
+      },
+      getPrototypeOf() {
+        return Reflect.getPrototypeOf(origFn);
+      },
+      ownKeys(target) {
+        const keys = Reflect.ownKeys(origFn);
+        for (const targetKey of Reflect.ownKeys(target)) {
+          const desc = Reflect.getOwnPropertyDescriptor(target, targetKey);
+          if (desc && !desc.configurable && !keys.includes(targetKey)) {
+            keys.push(targetKey);
+          }
+        }
+        return keys;
+      },
+      getOwnPropertyDescriptor(target, prop) {
+        const targetDesc = Reflect.getOwnPropertyDescriptor(target, prop);
+        if (targetDesc && !targetDesc.configurable) {
+          return targetDesc;
+        }
+        if (prop === GRAPHQL_SCALAR_SYMBOL) {
+          return { value: name, enumerable: false, configurable: true, writable: false };
+        }
+        if (prop === '~standard' && wrappedStandard !== undefined) {
+          return { value: wrappedStandard, enumerable: true, configurable: true, writable: false };
+        }
+        const origDesc = Reflect.getOwnPropertyDescriptor(origFn, prop);
+        if (origDesc) {
+          return { ...origDesc, configurable: true };
+        }
+        return targetDesc;
       },
     }) as unknown as T;
   }
