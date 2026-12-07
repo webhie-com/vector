@@ -39,8 +39,6 @@ export interface GraphQLHandlerOptions<TExtra = Record<string, never>, TTypes ex
   schema: GraphQLSchema;
   context?: (ctx: VectorContext<TTypes>) => TExtra | Promise<TExtra>;
   loaders?: LoaderDefinitionSet<Record<string, AnyLoaderBatchFn>>;
-  maskErrors?: boolean | 'development';
-  formatError?: GraphQLFormatErrorFn<TTypes>;
   documentCache?: number;
   errorCache?: number;
   documentCacheMaxQueryBytes?: number;

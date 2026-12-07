@@ -108,6 +108,42 @@ function isGraphQLErrorInstance(
   );
 }
 
+function formatUnknownErrorValue(value: unknown): string {
+  if (typeof value === 'string') {
+    return value;
+  }
+  if (value === null) {
+    return 'null';
+  }
+  if (value === undefined) {
+    return 'undefined';
+  }
+  if (typeof value === 'object') {
+    if (Object.getPrototypeOf(value) === null) {
+      return '[Object: null prototype]';
+    }
+    try {
+      return String(value);
+    } catch {
+      return '[Object]';
+    }
+  }
+  try {
+    return String(value);
+  } catch {
+    return typeof value;
+  }
+}
+
+function isNonErrorUndefinedArtifact(value: unknown): boolean {
+  return (
+    value instanceof Error &&
+    value.name === 'NonErrorThrown' &&
+    'thrownValue' in value &&
+    (value as Error & { thrownValue: unknown }).thrownValue === undefined
+  );
+}
+
 function unwrapNonErrorThrown(value: unknown): unknown {
   if (
     value instanceof Error &&
@@ -142,6 +178,12 @@ function unwrapError(
       }
       visited.add(current);
       current = next;
+    }
+
+    // graphql@17's validateInputLiteral / validateInputValue wraps `undefined` returns from
+    // custom scalars in `ensureGraphQLError(undefined)` -> `NonErrorThrown(undefined)` with no `path`.
+    if (!Array.isArray(thrown.path) && isNonErrorUndefinedArtifact(current)) {
+      return { base, underlying: thrown, isPureGraphQLError: true };
     }
 
     return {
@@ -192,13 +234,14 @@ export async function toGraphQLError<TTypes extends VectorTypes = DefaultVectorT
 
   const { base, underlying, isPureGraphQLError } = unwrapError(thrown, opts?.base, GraphQLErrorCtor);
 
-  // 1. Pure GraphQLError with no foreign originalError: preserve message/locations/path/extensions
+  // 1. Pure GraphQLError with no foreign originalError: preserve outer message/locations/path/extensions
   //    while always stripping stack / exception.stacktrace even when maskErrors is false.
   if (isPureGraphQLError && isGraphQLErrorInstance(underlying, GraphQLErrorCtor)) {
+    const outerMessage = isGraphQLErrorInstance(thrown, GraphQLErrorCtor) ? thrown.message : underlying.message;
     const baseExtensions = base?.extensions && Object.keys(base.extensions).length > 0 ? base.extensions : undefined;
     const rawExtensions = baseExtensions ?? underlying.extensions;
     const safeExtensions = stripStackFromExtensions(rawExtensions);
-    return buildMappedGraphQLError(GraphQLErrorCtor, underlying.message, base, safeExtensions);
+    return buildMappedGraphQLError(GraphQLErrorCtor, outerMessage, base, safeExtensions);
   }
 
   // 2. Response (e.g. thrown APIError.*): map HTTP status to GraphQL code and mask non-4xx when masking is on.
@@ -224,7 +267,8 @@ export async function toGraphQLError<TTypes extends VectorTypes = DefaultVectorT
       typeof statusCode === 'number' && Number.isInteger(statusCode) && statusCode >= 400 && statusCode < 500;
     const rawCode =
       typeof underlying.code === 'string' && underlying.code.length > 0 ? underlying.code : 'INTERNAL_SERVER_ERROR';
-    const rawMessage = typeof underlying.message === 'string' ? underlying.message : String(underlying);
+    const rawMessage =
+      typeof underlying.message === 'string' ? underlying.message : formatUnknownErrorValue(underlying);
     let message: string;
     if (!isClientError && shouldMask) {
       console.error('GraphQL resolver error:', underlying);
@@ -252,7 +296,7 @@ export async function toGraphQLError<TTypes extends VectorTypes = DefaultVectorT
     ? MASKED_ERROR_MESSAGE
     : underlying instanceof Error
       ? underlying.message
-      : String(underlying);
+      : formatUnknownErrorValue(underlying);
   const extensions = stripStackFromExtensions({ code: 'INTERNAL_SERVER_ERROR' });
   return buildMappedGraphQLError(
     GraphQLErrorCtor,

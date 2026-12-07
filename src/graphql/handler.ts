@@ -8,7 +8,7 @@ import type {
 } from 'graphql';
 import type { DefaultVectorTypes, VectorContext, VectorTypes } from '../types';
 import { buildGraphQLResolverContext, resolveSchemaLoaderDefs } from './context';
-import { toGraphQLError } from './errors';
+import { stripStackFromExtensions, toGraphQLError } from './errors';
 import {
   type CompiledOperationPlan,
   compileOperationPlan,
@@ -630,6 +630,31 @@ export function createGraphQLHandler<TExtra = Record<string, never>, TTypes exte
   const maskErrorsOption = options.maskErrors ?? 'development';
   const formatError = options.formatError;
 
+  const sanitizeProtocolError = (error: GraphQLError): GraphQLError =>
+    new GraphQLError(error.message, {
+      nodes: error.nodes,
+      source: error.source,
+      positions: error.positions,
+      path: error.path,
+      extensions: stripStackFromExtensions(error.extensions),
+    });
+
+  const formatProtocolErrors = (
+    errors: readonly GraphQLError[],
+    ctx: GraphQLHandlerContext<TTypes>
+  ): readonly (GraphQLError | GraphQLFormattedError)[] => {
+    const formatted: Array<GraphQLError | GraphQLFormattedError> = [];
+    for (let i = 0; i < errors.length; i += 1) {
+      const err = errors[i];
+      if (!err) {
+        continue;
+      }
+      const sanitized = sanitizeProtocolError(err);
+      formatted.push(formatError ? formatError(sanitized, ctx as VectorContext<TTypes>) : sanitized);
+    }
+    return formatted;
+  };
+
   const mapAndFormatErrors = async (
     errors: readonly GraphQLError[],
     ctx: GraphQLHandlerContext<TTypes>
@@ -675,15 +700,22 @@ export function createGraphQLHandler<TExtra = Record<string, never>, TTypes exte
     isHead: boolean,
     includeVary: boolean,
     explicitStatus?: number
-  ): Promise<Response> => {
+  ): Response => {
     const status = explicitStatus ?? (mediaType === MEDIA_TYPE_GRAPHQL_RESPONSE ? 400 : 200);
     const contentType = contentTypeForMediaType(mediaType);
-    return finalizeResult({ errors }, ctx)
-      .then((finalized) => createJsonResponse(safeJsonStringify(finalized), status, contentType, isHead, includeVary))
-      .catch((formatErr: unknown) => {
-        console.error('[vector-framework/graphql] Unexpected error while formatting GraphQL errors:', formatErr);
-        return createSimpleErrorResponse(500, 'Internal server error', contentType, isHead, includeVary);
-      });
+    try {
+      const formattedErrors = formatProtocolErrors(errors, ctx);
+      return createJsonResponse(
+        safeJsonStringify({ errors: formattedErrors }),
+        status,
+        contentType,
+        isHead,
+        includeVary
+      );
+    } catch (formatErr) {
+      console.error('[vector-framework/graphql] Unexpected error while formatting GraphQL errors:', formatErr);
+      return createSimpleErrorResponse(500, 'Internal server error', contentType, isHead, includeVary);
+    }
   };
 
   const respondWithExecutionError = (
@@ -751,6 +783,23 @@ export function createGraphQLHandler<TExtra = Record<string, never>, TTypes exte
     const status = hasData ? 200 : mediaType === MEDIA_TYPE_GRAPHQL_RESPONSE ? 400 : 200;
     if (!hasErrors) {
       return createJsonResponse(safeJsonStringify(result), status, contentType, isHead, includeVary);
+    }
+
+    // Pre-execution errors (no `data` key — e.g. variable coercion failures) are protocol
+    // errors: sanitize extensions and run `formatError`, without resolver error masking.
+    if (!hasData) {
+      try {
+        const finalized: Record<string, unknown> = {
+          errors: formatProtocolErrors(result.errors as readonly GraphQLError[], ctx),
+        };
+        if (result.extensions !== undefined) {
+          finalized.extensions = result.extensions;
+        }
+        return createJsonResponse(safeJsonStringify(finalized), status, contentType, isHead, includeVary);
+      } catch (formatErr) {
+        console.error('[vector-framework/graphql] Unexpected error while formatting GraphQL errors:', formatErr);
+        return createSimpleErrorResponse(500, 'Internal server error', contentType, isHead, includeVary);
+      }
     }
 
     return finalizeResult(result, ctx)

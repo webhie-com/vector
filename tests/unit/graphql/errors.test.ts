@@ -20,7 +20,19 @@ import { APIError } from '../../../src/http';
 import { makeRouter } from '../../helpers/router';
 
 const gql = requireGraphqlPeer();
-const { GraphQLError, GraphQLObjectType, GraphQLSchema, GraphQLString } = gql;
+const {
+  GraphQLEnumType,
+  GraphQLError,
+  GraphQLInputObjectType,
+  GraphQLInt,
+  GraphQLNonNull,
+  GraphQLObjectType,
+  GraphQLScalarType,
+  GraphQLSchema,
+  GraphQLString,
+  parse,
+  validate,
+} = gql;
 
 const VECTOR_ERROR_SYMBOL = Symbol.for('vector-framework.error');
 
@@ -715,5 +727,333 @@ describe('createGraphQLHandler error mapping integration', () => {
     } finally {
       errorSpy.mockRestore();
     }
+  });
+
+  it('preserves custom scalar validation/variable errors and variable coercion prefixes under maskErrors: true', async () => {
+    const UrlScalar = new GraphQLScalarType({
+      name: 'Url',
+      serialize: (v) => String(v),
+      parseValue: (v) => {
+        if (typeof v !== 'string') {
+          return undefined;
+        }
+        return new URL(v).toString();
+      },
+      parseLiteral: (ast) => {
+        if (ast.kind !== 'StringValue') {
+          return undefined;
+        }
+        return new URL(ast.value).toString();
+      },
+    });
+
+    const UndefScalar = new GraphQLScalarType({
+      name: 'UndefScalar',
+      serialize: (v) => String(v),
+      parseValue: () => undefined,
+      parseLiteral: () => undefined,
+    });
+
+    const ColorEnum = new GraphQLEnumType({
+      name: 'Color',
+      values: { RED: { value: 'RED' }, BLUE: { value: 'BLUE' } },
+    });
+
+    const FilterInput = new GraphQLInputObjectType({
+      name: 'Filter',
+      fields: {
+        count: { type: new GraphQLNonNull(GraphQLInt) },
+      },
+    });
+
+    const schema = new GraphQLSchema({
+      query: new GraphQLObjectType({
+        name: 'Query',
+        fields: {
+          url: { type: GraphQLString, args: { u: { type: UrlScalar } }, resolve: (_p, a) => String(a.u ?? '') },
+          undef: { type: GraphQLString, args: { u: { type: UndefScalar } }, resolve: () => 'ok' },
+          color: { type: GraphQLString, args: { c: { type: ColorEnum } }, resolve: (_p, a) => String(a.c ?? '') },
+          filter: { type: GraphQLString, args: { f: { type: FilterInput } }, resolve: () => 'ok' },
+          reqVar: {
+            type: GraphQLString,
+            args: { id: { type: new GraphQLNonNull(GraphQLString) } },
+            resolve: (_p, a) => String(a.id),
+          },
+          nonNullBoom: {
+            type: new GraphQLNonNull(GraphQLString),
+            resolve: () => {
+              throw new Error('non-null root secret');
+            },
+          },
+        },
+      }),
+    });
+
+    const errorSpy = spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      for (const compiledExecution of [true, false]) {
+        errorSpy.mockClear();
+        const handler = createGraphQLHandler({ schema, maskErrors: true, compiledExecution });
+
+        const postGql = (payload: Record<string, unknown>) =>
+          handler({
+            request: new Request('http://localhost/graphql', {
+              method: 'POST',
+              headers: { 'content-type': 'application/json', accept: 'application/graphql-response+json' },
+              body: JSON.stringify(payload),
+            }),
+          });
+
+        // 1. Custom scalar returning `undefined` on invalid literal (validate()) -> HTTP 400, unmasked validation msg
+        const undefLitRes = await postGql({ query: '{ undef(u: "bad") }' });
+        expect(undefLitRes.status).toBe(400);
+        const undefLitBody = (await undefLitRes.json()) as { errors: Array<{ message: string; extensions?: unknown }> };
+        expect(undefLitBody.errors[0]?.message).toContain('UndefScalar');
+        expect(undefLitBody.errors[0]?.message).not.toBe('Unexpected error.');
+        expect(undefLitBody.errors[0]?.extensions).toBeUndefined();
+
+        // 2. Custom scalar returning `undefined` on invalid variable (getVariableValues()) -> HTTP 400, full Variable prefix
+        const undefVarRes = await postGql({
+          query: 'query ($u: UndefScalar) { undef(u: $u) }',
+          variables: { u: 'bad' },
+        });
+        expect(undefVarRes.status).toBe(400);
+        const undefVarBody = (await undefVarRes.json()) as { errors: Array<{ message: string; extensions?: unknown }> };
+        expect(undefVarBody.errors[0]?.message).toContain('Variable "$u"');
+        expect(undefVarBody.errors[0]?.message).toContain('UndefScalar');
+        expect(undefVarBody.errors[0]?.message).not.toBe('Unexpected error.');
+        expect(undefVarBody.errors[0]?.extensions).toBeUndefined();
+
+        // 3. Custom scalar throwing TypeError in parseLiteral -> HTTP 400, client validation msg
+        const urlLitRes = await postGql({ query: '{ url(u: "not-a-url") }' });
+        expect(urlLitRes.status).toBe(400);
+        const urlLitBody = (await urlLitRes.json()) as { errors: Array<{ message: string; extensions?: unknown }> };
+        expect(urlLitBody.errors[0]?.message).toContain('Url');
+        expect(urlLitBody.errors[0]?.message).not.toBe('Unexpected error.');
+        expect(urlLitBody.errors[0]?.extensions).toBeUndefined();
+
+        // 4. Custom scalar throwing TypeError in parseValue -> HTTP 400, client variable msg
+        const urlVarRes = await postGql({
+          query: 'query ($u: Url) { url(u: $u) }',
+          variables: { u: 'not-a-url' },
+        });
+        expect(urlVarRes.status).toBe(400);
+        const urlVarBody = (await urlVarRes.json()) as { errors: Array<{ message: string; extensions?: unknown }> };
+        expect(urlVarBody.errors[0]?.message).toContain('Variable "$u"');
+        expect(urlVarBody.errors[0]?.message).toContain('Url');
+        expect(urlVarBody.errors[0]?.message).not.toBe('Unexpected error.');
+        expect(urlVarBody.errors[0]?.extensions).toBeUndefined();
+
+        // 5. Missing required variable -> HTTP 400 with full Variable "$id" prefix
+        const missingVarRes = await postGql({
+          query: 'query ($id: String!) { reqVar(id: $id) }',
+          variables: {},
+        });
+        expect(missingVarRes.status).toBe(400);
+        const missingVarBody = (await missingVarRes.json()) as { errors: Array<{ message: string }> };
+        expect(missingVarBody.errors[0]?.message).toContain('Variable "$id"');
+
+        // 6. Invalid nested input field -> HTTP 400 with full Variable "$f" ... .count prefix
+        const nestedInputRes = await postGql({
+          query: 'query ($f: Filter) { filter(f: $f) }',
+          variables: { f: { count: 'not-an-int' } },
+        });
+        expect(nestedInputRes.status).toBe(400);
+        const nestedInputBody = (await nestedInputRes.json()) as { errors: Array<{ message: string }> };
+        expect(nestedInputBody.errors[0]?.message).toContain('Variable "$f"');
+        expect(nestedInputBody.errors[0]?.message).toContain('.count');
+
+        // 7. Invalid Enum variable -> HTTP 400 with full Variable "$c" prefix
+        const enumVarRes = await postGql({
+          query: 'query ($c: Color) { color(c: $c) }',
+          variables: { c: 'GREEN' },
+        });
+        expect(enumVarRes.status).toBe(400);
+        const enumVarBody = (await enumVarRes.json()) as { errors: Array<{ message: string }> };
+        expect(enumVarBody.errors[0]?.message).toContain('Variable "$c"');
+        expect(enumVarBody.errors[0]?.message).toContain('GREEN');
+
+        // None of the pre-execution / validation protocol errors should log `GraphQL resolver error:`
+        expect(errorSpy).not.toHaveBeenCalled();
+
+        // 8. NonNull root field throwing during execution produces `{ data: null, errors }` -> STILL masked (HTTP 200)
+        const nonNullRes = await postGql({ query: '{ nonNullBoom }' });
+        expect(nonNullRes.status).toBe(200);
+        const nonNullBody = (await nonNullRes.json()) as {
+          data: unknown;
+          errors: Array<{ message: string; extensions?: Record<string, unknown> }>;
+        };
+        expect(nonNullBody.data).toBeNull();
+        expect(nonNullBody.errors[0]).toMatchObject({
+          message: 'Unexpected error.',
+          extensions: { code: 'INTERNAL_SERVER_ERROR' },
+        });
+        expect(errorSpy).toHaveBeenCalledTimes(1);
+      }
+
+      // Direct toGraphQLError calls:
+      // a) graphql@17 NonErrorThrown(undefined) inside a validate() GraphQLError (no path) must NOT mask
+      errorSpy.mockClear();
+      const valErrors = validate(schema, parse('{ undef(u: "bad") }'));
+      expect(valErrors.length).toBe(1);
+      const mappedDirectVal = await toGraphQLError(valErrors[0], { maskErrors: true });
+      expect(mappedDirectVal.message).toContain('UndefScalar');
+      expect(mappedDirectVal.message).not.toBe('Unexpected error.');
+      expect(mappedDirectVal.extensions).toEqual({});
+      expect(errorSpy).not.toHaveBeenCalled();
+
+      // b) Nested outer GraphQLError (variable coercion shape) preserves FULL outer message
+      const innerCoercion = new GraphQLError('Int cannot represent non-integer value: "x"');
+      const outerCoercion = new GraphQLError(
+        'Variable "$f" has invalid value at .count: Int cannot represent non-integer value: "x"',
+        {
+          originalError: innerCoercion,
+        }
+      );
+      const mappedCoercion = await toGraphQLError(outerCoercion, { maskErrors: true });
+      expect(mappedCoercion.message).toBe(
+        'Variable "$f" has invalid value at .count: Int cannot represent non-integer value: "x"'
+      );
+
+      // c) A located resolver error (HAS path) wrapping NonErrorThrown(undefined) MUST still be masked!
+      const locatedUndef = gql.locatedError(undefined, [], ['badField']);
+      const mappedLocatedUndef = await toGraphQLError(locatedUndef, { maskErrors: true });
+      expect(mappedLocatedUndef.message).toBe('Unexpected error.');
+      expect(mappedLocatedUndef.extensions).toEqual({ code: 'INTERNAL_SERVER_ERROR' });
+      expect(errorSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
+
+  it('safely formats null-prototype and throwing-toString thrown values when maskErrors: false without crashing to HTTP 500', async () => {
+    const schema = new GraphQLSchema({
+      query: new GraphQLObjectType({
+        name: 'Query',
+        fields: {
+          ok: { type: GraphQLString, resolve: () => 'fine' },
+          nullProto: {
+            type: GraphQLString,
+            resolve: () => throwValue(Object.create(null)),
+          },
+          badToString: {
+            type: GraphQLString,
+            resolve: () =>
+              throwValue({
+                toString() {
+                  throw new Error('toString exploded');
+                },
+              }),
+          },
+        },
+      }),
+    });
+
+    const errorSpy = spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      for (const compiledExecution of [true, false]) {
+        const handler = createGraphQLHandler({ schema, maskErrors: false, compiledExecution });
+        const res = await handler({
+          request: new Request('http://localhost/graphql', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ query: '{ ok nullProto badToString }' }),
+          }),
+        });
+
+        expect(res.status).toBe(200);
+        const body = (await res.json()) as {
+          data: Record<string, unknown>;
+          errors: Array<{ message: string; path?: readonly (string | number)[]; extensions?: Record<string, unknown> }>;
+        };
+        expect(body.data).toEqual({ ok: 'fine', nullProto: null, badToString: null });
+
+        const byField = new Map(body.errors.map((e) => [String(e.path?.[0]), e]));
+        expect(byField.get('nullProto')).toMatchObject({
+          message: '[Object: null prototype]',
+          extensions: { code: 'INTERNAL_SERVER_ERROR' },
+        });
+        expect(byField.get('badToString')).toMatchObject({
+          message: '[Object]',
+          extensions: { code: 'INTERNAL_SERVER_ERROR' },
+        });
+      }
+
+      // Direct toGraphQLError with branded VectorError whose message is missing and toString throws
+      const badBranded = {
+        [VECTOR_ERROR_SYMBOL]: true,
+        code: 'WEIRD_VEC',
+        statusCode: 400,
+        toString() {
+          throw new Error('boom');
+        },
+      };
+      const mappedBadBranded = await toGraphQLError(badBranded, { maskErrors: false });
+      expect(mappedBadBranded.message).toBe('[Object]');
+      expect(mappedBadBranded.extensions).toEqual({ code: 'WEIRD_VEC' });
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
+
+  it('attaches thrownValue for graphql@16 locatedError compatibility so APIError maps cleanly in compiled executor', async () => {
+    const schema = new GraphQLSchema({
+      query: new GraphQLObjectType({
+        name: 'Query',
+        fields: {
+          ok: { type: GraphQLString, resolve: () => 'v16-ok' },
+          missing: {
+            type: GraphQLString,
+            resolve: () => {
+              throw APIError.notFound('v16 missing resource');
+            },
+          },
+        },
+      }),
+    });
+
+    // Simulate graphql@16's locatedError, which wraps non-Error throws in a plain Error without `.thrownValue`
+    const v16Peer = {
+      ...gql,
+      locatedError: (rawOriginalError: unknown, nodes: unknown, path: readonly (string | number)[]) => {
+        const originalError =
+          rawOriginalError instanceof Error
+            ? rawOriginalError
+            : new Error(`Unexpected error value: ${String(rawOriginalError)}`);
+        return new GraphQLError(originalError.message, {
+          nodes: nodes as any,
+          path,
+          originalError,
+        });
+      },
+    } as typeof gql;
+
+    const handler = createGraphQLHandler({
+      schema,
+      graphql: v16Peer,
+      compiledExecution: true,
+      maskErrors: true,
+    });
+
+    const res = await handler({
+      request: new Request('http://localhost/graphql', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ query: '{ ok missing }' }),
+      }),
+    });
+
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as {
+      data: Record<string, unknown>;
+      errors: Array<{ message: string; path?: readonly (string | number)[]; extensions?: Record<string, unknown> }>;
+    };
+    expect(body.data).toEqual({ ok: 'v16-ok', missing: null });
+    expect(body.errors).toHaveLength(1);
+    expect(body.errors[0]).toMatchObject({
+      message: 'v16 missing resource',
+      path: ['missing'],
+      extensions: { code: 'NOT_FOUND', http: { status: 404 } },
+    });
   });
 });
