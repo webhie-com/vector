@@ -1,6 +1,6 @@
 import { mkdir } from 'node:fs/promises';
 import { z } from 'zod';
-import { startVector } from '../src';
+import { APIError, route, startVector } from '../src';
 import {
   createSchema,
   type DefaultGraphQLSchemaContext,
@@ -15,6 +15,7 @@ import {
 } from '../src/graphql';
 import {
   type FixtureUser,
+  fixturePublicUsers,
   fixtureSchema,
   fixtureUsers,
   fixtureUsersById,
@@ -31,6 +32,7 @@ const NPLUS1_MEASURED_REQS = 20;
 const NPLUS1_USER_LIMIT = 20;
 
 const TRIVIAL_QUERY = '{ user(id: "1") { id name email } }';
+const TRIVIAL_GET_ENDPOINT = `/graphql?query=${encodeURIComponent(TRIVIAL_QUERY)}`;
 const LIST_500_QUERY = '{ users(limit: 500) { id name email } }';
 const UNCACHED_QUERY_TEMPLATE = '# req-__UNIQUE__\n{ user(id: "1") { id name email } }';
 const NPLUS1_QUERY = `{ users(limit: ${NPLUS1_USER_LIMIT}) { id name friends { id name } } }`;
@@ -39,6 +41,35 @@ const GRAPHQL_HEADERS: Record<string, string> = {
   'content-type': 'application/json',
   accept: 'application/graphql-response+json',
 };
+
+const GRAPHQL_GET_HEADERS: Record<string, string> = {
+  accept: 'application/graphql-response+json',
+};
+
+const REST_POST_HEADERS: Record<string, string> = {
+  'content-type': 'application/json',
+};
+
+const fixturePublicUsersById = new Map(fixturePublicUsers.map((user) => [user.id, user]));
+
+// Matching JSON POST REST baseline with the same 1 MiB bodyLimit as GraphQL's default limits.bodyBytes.
+const postRestUser = route(
+  {
+    method: 'POST',
+    path: '/rest/user',
+    expose: true,
+    bodyLimit: 1_048_576,
+  },
+  (ctx) => {
+    const body = ctx.content as { id?: string } | undefined;
+    const id = typeof body?.id === 'string' ? body.id : '';
+    const user = fixturePublicUsersById.get(id);
+    if (!user) {
+      throw APIError.notFound('User not found');
+    }
+    return user;
+  }
+);
 
 interface ScenarioMetrics {
   id: string;
@@ -269,24 +300,33 @@ async function runThroughputScenario(params: {
     isGraphQL: params.isGraphQL,
   });
 
+  const warmupBody =
+    params.uniqueToken && params.body
+      ? params.body.replace(params.uniqueToken, `warmup_${params.uniqueToken}`)
+      : params.body;
+  const measuredBody =
+    params.uniqueToken && params.body
+      ? params.body.replace(params.uniqueToken, `run_${params.uniqueToken}`)
+      : params.body;
+
   // Warmup phase (populates JIT, TCP connections, LRU document cache, and compiled plans).
   await runWorkers(params.workerCount, params.concurrencyPerWorker, {
     baseUrl: params.baseUrl,
     duration: WARMUP_MS,
     endpoints: [params.endpoint],
     method: params.method,
-    body: params.body,
+    body: warmupBody,
     headers: params.headers,
     uniqueToken: params.uniqueToken,
   });
 
-  // Measured phase.
+  // Measured phase (distinct uniqueToken prefix prevents any LRU hits from warmup keys).
   const { results, wallElapsedMs } = await runWorkers(params.workerCount, params.concurrencyPerWorker, {
     baseUrl: params.baseUrl,
     duration: DURATION_MS,
     endpoints: [params.endpoint],
     method: params.method,
-    body: params.body,
+    body: measuredBody,
     headers: params.headers,
     uniqueToken: params.uniqueToken,
   });
@@ -365,18 +405,18 @@ async function runNPlus1Mode(
 }
 
 function printThroughputTable(title: string, rows: readonly ScenarioMetrics[]): void {
-  console.log(`\n${'═'.repeat(100)}`);
+  console.log(`\n${'═'.repeat(104)}`);
   console.log(` ${title}`);
-  console.log('═'.repeat(100));
-  const header = `${'Scenario'.padEnd(44)} ${'Req/s'.padStart(10)} ${'Avg ms'.padStart(9)} ${'P50 ms'.padStart(9)} ${'P99 ms'.padStart(9)} ${'Reqs'.padStart(8)} ${'Err'.padStart(5)}`;
+  console.log('═'.repeat(104));
+  const header = `${'Scenario'.padEnd(48)} ${'Req/s'.padStart(10)} ${'Avg ms'.padStart(9)} ${'P50 ms'.padStart(9)} ${'P99 ms'.padStart(9)} ${'Reqs'.padStart(8)} ${'Err'.padStart(5)}`;
   console.log(header);
-  console.log('─'.repeat(100));
+  console.log('─'.repeat(104));
   for (const row of rows) {
     console.log(
-      `${row.name.padEnd(44)} ${row.rps.toFixed(0).padStart(10)} ${row.avgMs.toFixed(2).padStart(9)} ${row.p50Ms.toFixed(2).padStart(9)} ${row.p99Ms.toFixed(2).padStart(9)} ${String(row.totalRequests).padStart(8)} ${String(row.failedRequests).padStart(5)}`
+      `${row.name.padEnd(48)} ${row.rps.toFixed(0).padStart(10)} ${row.avgMs.toFixed(2).padStart(9)} ${row.p50Ms.toFixed(2).padStart(9)} ${row.p99Ms.toFixed(2).padStart(9)} ${String(row.totalRequests).padStart(8)} ${String(row.failedRequests).padStart(5)}`
     );
   }
-  console.log('─'.repeat(100));
+  console.log('─'.repeat(104));
 }
 
 async function main(): Promise<void> {
@@ -423,7 +463,7 @@ async function main(): Promise<void> {
       development: false,
       openapi: false,
     },
-    routes: [compiledApi, plainApi, batchedNPlus1Api, unbatchedNPlus1Api, getRestUser, getRestUsers],
+    routes: [compiledApi, plainApi, batchedNPlus1Api, unbatchedNPlus1Api, getRestUser, postRestUser, getRestUsers],
   });
 
   const baseUrl = `http://127.0.0.1:${app.config.port}`;
@@ -437,10 +477,10 @@ async function main(): Promise<void> {
   );
 
   try {
-    // Scenario 5: REST baseline (GET /rest/user/1)
-    const restBaseline = await runThroughputScenario({
-      id: 'rest-baseline',
-      name: '5. REST baseline (GET /rest/user/1)',
+    // Scenario 5a: REST GET baseline (GET /rest/user/1)
+    const restGetBaseline = await runThroughputScenario({
+      id: 'rest-get-baseline',
+      name: '5a. REST GET baseline (GET /rest/user/1)',
       baseUrl,
       endpoint: '/rest/user/1',
       isGraphQL: false,
@@ -448,10 +488,36 @@ async function main(): Promise<void> {
       concurrencyPerWorker,
     });
 
-    // Scenario 1: Cached compiled plan (compiledExecution: true) — trivial query
-    const compiledTrivial = await runThroughputScenario({
-      id: 'graphql-compiled-trivial',
-      name: '1. GraphQL compiled (cached trivial)',
+    // Scenario 5b: REST POST baseline (POST /rest/user with matching 1 MiB bodyLimit)
+    const restPostBaseline = await runThroughputScenario({
+      id: 'rest-post-baseline',
+      name: '5b. REST POST baseline (POST /rest/user)',
+      baseUrl,
+      endpoint: '/rest/user',
+      method: 'POST',
+      headers: REST_POST_HEADERS,
+      body: JSON.stringify({ id: '1' }),
+      isGraphQL: false,
+      workerCount,
+      concurrencyPerWorker,
+    });
+
+    // Scenario 1a: Cached compiled plan over GET (apples-to-apples vs GET /rest/user/1)
+    const compiledGetTrivial = await runThroughputScenario({
+      id: 'graphql-compiled-get-trivial',
+      name: '1a. GraphQL compiled GET (cached trivial)',
+      baseUrl,
+      endpoint: TRIVIAL_GET_ENDPOINT,
+      headers: GRAPHQL_GET_HEADERS,
+      isGraphQL: true,
+      workerCount,
+      concurrencyPerWorker,
+    });
+
+    // Scenario 1b: Cached compiled plan over POST (apples-to-apples vs POST /rest/user)
+    const compiledPostTrivial = await runThroughputScenario({
+      id: 'graphql-compiled-post-trivial',
+      name: '1b. GraphQL compiled POST (cached trivial)',
       baseUrl,
       endpoint: '/graphql',
       method: 'POST',
@@ -465,7 +531,7 @@ async function main(): Promise<void> {
     // Scenario 2: Cached plain graphql-js (compiledExecution: false) — same trivial query
     const plainTrivial = await runThroughputScenario({
       id: 'graphql-plain-trivial',
-      name: '2. GraphQL plain graphql-js (cached trivial)',
+      name: '2. GraphQL plain graphql-js POST (cached)',
       baseUrl,
       endpoint: '/graphql-plain',
       method: 'POST',
@@ -535,19 +601,23 @@ async function main(): Promise<void> {
     const nplus1Unbatched = await runNPlus1Mode(baseUrl, '/graphql-nplus1-unbatched', 'unbatched', unbatchedStore);
 
     const allThroughputScenarios = [
-      compiledTrivial,
+      compiledGetTrivial,
+      compiledPostTrivial,
       plainTrivial,
       compiledList500,
       plainList500,
       restList500,
       uncachedQuery,
-      restBaseline,
+      restGetBaseline,
+      restPostBaseline,
     ];
 
     printThroughputTable('GraphQL vs REST Throughput & Latency', allThroughputScenarios);
 
-    const compiledVsRestOverhead =
-      compiledTrivial.rps > 0 ? restBaseline.rps / compiledTrivial.rps : Number.POSITIVE_INFINITY;
+    const compiledGetVsRestGetOverhead =
+      compiledGetTrivial.rps > 0 ? restGetBaseline.rps / compiledGetTrivial.rps : Number.POSITIVE_INFINITY;
+    const compiledPostVsRestPostOverhead =
+      compiledPostTrivial.rps > 0 ? restPostBaseline.rps / compiledPostTrivial.rps : Number.POSITIVE_INFINITY;
     const compiledVsPlainListSpeedup = plainList500.rps > 0 ? compiledList500.rps / plainList500.rps : 0;
     const nplus1LatencySpeedup = nplus1Batched.avgMs > 0 ? nplus1Unbatched.avgMs / nplus1Batched.avgMs : 0;
     const nplus1QueryReduction =
@@ -555,29 +625,34 @@ async function main(): Promise<void> {
         ? nplus1Unbatched.backendCallsPerRequest / nplus1Batched.backendCallsPerRequest
         : 0;
 
-    console.log(`\n${'═'.repeat(100)}`);
+    console.log(`\n${'═'.repeat(104)}`);
     console.log(' 6. N+1 vs defineLoaders (20 users + relational friends, 1 ms simulated async backend)');
-    console.log('═'.repeat(100));
+    console.log('═'.repeat(104));
     console.log(
       `${'Mode'.padEnd(32)} ${'Calls/Req'.padStart(12)} ${'Total Calls'.padStart(13)} ${'Avg ms'.padStart(10)} ${'P50 ms'.padStart(10)} ${'P99 ms'.padStart(10)}`
     );
-    console.log('─'.repeat(100));
+    console.log('─'.repeat(104));
     for (const row of [nplus1Batched, nplus1Unbatched]) {
       const label = row.mode === 'batched' ? 'defineLoaders (batched)' : 'Unbatched (N+1)';
       console.log(
         `${label.padEnd(32)} ${row.backendCallsPerRequest.toFixed(1).padStart(12)} ${String(row.totalBackendCalls).padStart(13)} ${row.avgMs.toFixed(2).padStart(10)} ${row.p50Ms.toFixed(2).padStart(10)} ${row.p99Ms.toFixed(2).padStart(10)}`
       );
     }
-    console.log('─'.repeat(100));
+    console.log('─'.repeat(104));
     console.log(
       `  Batch reduction: ${nplus1QueryReduction.toFixed(1)}× fewer backend calls | Latency speedup: ${nplus1LatencySpeedup.toFixed(2)}× faster`
     );
 
     const guards = [
       {
-        name: 'Cached trivial GraphQL (compiled) overhead <= 3x REST baseline',
-        passed: compiledTrivial.rps >= restBaseline.rps / 3,
-        detail: `compiled=${compiledTrivial.rps.toFixed(0)} req/s vs REST=${restBaseline.rps.toFixed(0)} req/s (overhead=${compiledVsRestOverhead.toFixed(2)}x, limit<=3.00x)`,
+        name: 'Cached trivial GraphQL GET (compiled) overhead <= 3x REST GET baseline',
+        passed: compiledGetTrivial.rps >= restGetBaseline.rps / 3,
+        detail: `compiled GET=${compiledGetTrivial.rps.toFixed(0)} req/s vs REST GET=${restGetBaseline.rps.toFixed(0)} req/s (overhead=${compiledGetVsRestGetOverhead.toFixed(2)}x, limit<=3.00x)`,
+      },
+      {
+        name: 'Cached trivial GraphQL POST (compiled) overhead <= 3x REST POST baseline',
+        passed: compiledPostTrivial.rps >= restPostBaseline.rps / 3,
+        detail: `compiled POST=${compiledPostTrivial.rps.toFixed(0)} req/s vs REST POST=${restPostBaseline.rps.toFixed(0)} req/s (overhead=${compiledPostVsRestPostOverhead.toFixed(2)}x, limit<=3.00x)`,
       },
       {
         name: 'Compiled plan >= plain graphql-js execute() on 500-row list payload',
@@ -599,9 +674,9 @@ async function main(): Promise<void> {
       },
     ];
 
-    console.log(`\n${'═'.repeat(100)}`);
+    console.log(`\n${'═'.repeat(104)}`);
     console.log(' Regression Guards');
-    console.log('═'.repeat(100));
+    console.log('═'.repeat(104));
     for (const guard of guards) {
       const marker = guard.passed ? 'PASS' : 'FAIL';
       console.log(`  [${marker}] ${guard.name}`);
@@ -620,13 +695,15 @@ async function main(): Promise<void> {
         nplus1MeasuredRequests: NPLUS1_MEASURED_REQS,
       },
       scenarios: {
-        compiledTrivial,
+        compiledGetTrivial,
+        compiledPostTrivial,
         plainTrivial,
         compiledList500,
         plainList500,
         restList500,
         uncachedQuery,
-        restBaseline,
+        restGetBaseline,
+        restPostBaseline,
       },
       nplus1: {
         batched: nplus1Batched,
@@ -635,7 +712,8 @@ async function main(): Promise<void> {
         latencySpeedup: round3(nplus1LatencySpeedup),
       },
       comparisons: {
-        compiledTrivialVsRestOverhead: round3(compiledVsRestOverhead),
+        compiledGetVsRestGetOverhead: round3(compiledGetVsRestGetOverhead),
+        compiledPostVsRestPostOverhead: round3(compiledPostVsRestPostOverhead),
         compiledList500VsPlainSpeedup: round3(compiledVsPlainListSpeedup),
       },
       guards,

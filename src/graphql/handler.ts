@@ -374,7 +374,6 @@ async function parsePostRequest(request: Request, maxBodyBytes: number): Promise
   }
 
   const contentLengthHeader = request.headers.get('content-length');
-  let knownContentLength = -1;
   if (contentLengthHeader !== null) {
     const trimmedLength = contentLengthHeader.trim();
     if (/^\d+$/.test(trimmedLength)) {
@@ -386,77 +385,58 @@ async function parsePostRequest(request: Request, maxBodyBytes: number): Promise
           message: `Request body exceeds maximum size of ${maxBodyBytes} bytes`,
         };
       }
-      knownContentLength = parsedLength;
     }
   }
 
-  let bytes: Uint8Array;
-  if (knownContentLength >= 0 && request.headers.get('transfer-encoding') === null) {
-    if (knownContentLength === 0) {
-      return { ok: false, status: 400, message: 'Request body is empty' };
-    }
-    bytes = new Uint8Array(await request.arrayBuffer());
-    if (bytes.byteLength === 0) {
-      return { ok: false, status: 400, message: 'Request body is empty' };
-    }
-    if (bytes.byteLength > maxBodyBytes) {
-      return {
-        ok: false,
-        status: 413,
-        message: `Request body exceeds maximum size of ${maxBodyBytes} bytes`,
-      };
-    }
-  } else {
-    const bodyStream = request.body;
-    if (bodyStream === null) {
-      return { ok: false, status: 400, message: 'Request body is missing' };
-    }
+  const bodyStream = request.body;
+  if (bodyStream === null) {
+    return { ok: false, status: 400, message: 'Request body is missing' };
+  }
 
-    const reader = bodyStream.getReader();
-    let totalBytes = 0;
-    let firstChunk: Uint8Array | null = null;
-    let chunks: Uint8Array[] | null = null;
+  const reader = bodyStream.getReader();
+  let totalBytes = 0;
+  let firstChunk: Uint8Array | null = null;
+  let chunks: Uint8Array[] | null = null;
 
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) {
+        break;
+      }
+      if (!value || value.byteLength === 0) {
+        continue;
+      }
+      totalBytes += value.byteLength;
+      if (totalBytes > maxBodyBytes) {
+        await reader.cancel().catch(() => {});
+        return {
+          ok: false,
+          status: 413,
+          message: `Request body exceeds maximum size of ${maxBodyBytes} bytes`,
+        };
+      }
+      if (firstChunk === null) {
+        firstChunk = value;
+      } else if (chunks === null) {
+        chunks = [firstChunk, value];
+      } else {
+        chunks.push(value);
+      }
+    }
+  } finally {
     try {
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) {
-          break;
-        }
-        if (!value || value.byteLength === 0) {
-          continue;
-        }
-        totalBytes += value.byteLength;
-        if (totalBytes > maxBodyBytes) {
-          await reader.cancel().catch(() => {});
-          return {
-            ok: false,
-            status: 413,
-            message: `Request body exceeds maximum size of ${maxBodyBytes} bytes`,
-          };
-        }
-        if (firstChunk === null) {
-          firstChunk = value;
-        } else if (chunks === null) {
-          chunks = [firstChunk, value];
-        } else {
-          chunks.push(value);
-        }
-      }
-    } finally {
-      try {
-        reader.releaseLock();
-      } catch {
-        // Lock may already be released after cancel.
-      }
+      reader.releaseLock();
+    } catch {
+      // Lock may already be released after cancel.
     }
-
-    if (totalBytes === 0 || firstChunk === null) {
-      return { ok: false, status: 400, message: 'Request body is empty' };
-    }
-
-    bytes = chunks === null ? firstChunk : concatUint8Arrays(chunks, totalBytes);
   }
+
+  if (totalBytes === 0 || firstChunk === null) {
+    return { ok: false, status: 400, message: 'Request body is empty' };
+  }
+
+  const bytes = chunks === null ? firstChunk : concatUint8Arrays(chunks, totalBytes);
 
   let rawText: string;
   try {

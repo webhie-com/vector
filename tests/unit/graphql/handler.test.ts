@@ -244,7 +244,7 @@ describe('createGraphQLHandler', () => {
     });
     expect(clTooBig.status).toBe(413);
 
-    // Content-Length: 0 fast path -> 400
+    // Content-Length: 0 with empty body -> 400
     const clZero = await handler({
       request: new Request('http://localhost/graphql', {
         method: 'POST',
@@ -254,7 +254,7 @@ describe('createGraphQLHandler', () => {
     });
     expect(clZero.status).toBe(400);
 
-    // Content-Length > 0 with empty body -> 400
+    // Content-Length > 0 with missing body -> 400
     const clMissingBody = await handler({
       request: new Request('http://localhost/graphql', {
         method: 'POST',
@@ -263,17 +263,30 @@ describe('createGraphQLHandler', () => {
     });
     expect(clMissingBody.status).toBe(400);
 
-    // Lying Content-Length <= limit with actual body > limit -> 413
-    const clLyingTooBig = await handler({
+    // Spoofed/stale Content-Length <= limit on an unbounded ReadableStream -> 413 after 1 pull & cancels stream
+    let spoofedPullCount = 0;
+    let spoofedCancelled = false;
+    const spoofedInfiniteStream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        spoofedPullCount += 1;
+        controller.enqueue(new TextEncoder().encode('x'.repeat(100)));
+      },
+      cancel() {
+        spoofedCancelled = true;
+      },
+    });
+    const clSpoofedStream = await handler({
       request: new Request('http://localhost/graphql', {
         method: 'POST',
-        headers: { 'content-type': 'application/json', 'content-length': '16' },
-        body: JSON.stringify({ query: `{ hello(name: "${'x'.repeat(100)}") }` }),
+        headers: { 'content-type': 'application/json', 'content-length': '10' },
+        body: spoofedInfiniteStream,
       }),
     });
-    expect(clLyingTooBig.status).toBe(413);
+    expect(clSpoofedStream.status).toBe(413);
+    expect(spoofedPullCount).toBeLessThanOrEqual(1);
+    expect(spoofedCancelled).toBe(true);
 
-    // Valid Content-Length <= limit -> 200 via request.bytes() fast path
+    // Valid Content-Length <= limit -> 200 via incremental streaming reader
     const validPayload = JSON.stringify({ query: '{ hello }' });
     const clValid = await handler({
       request: new Request('http://localhost/graphql', {
