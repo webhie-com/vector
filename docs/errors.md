@@ -64,3 +64,7 @@ export const createUser = route(
   },
 );
 ```
+
+## GraphQL Error Mapping
+
+Inside `vector-framework/graphql` resolvers, thrown `APIError.*` responses and `VectorError` instances (`vector-framework/errors`) are mapped automatically to GraphQL errors with `extensions.code` (and `extensions.http.status` for `APIError.*`), stripped stack traces, and production 5xx masking. See [GraphQL Error Mapping](./graphql.md#error-mapping-and-production-security-checklist).

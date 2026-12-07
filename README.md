@@ -10,6 +10,7 @@ Vector is a Bun-first framework for building HTTP APIs with declarative route fi
 - **Bun Native**: TypeScript-first workflow with the Bun runtime
 - **Type Safe**: Typed request/auth/context with schema-driven validation
 - **Built In**: Middleware, auth hooks, caching, CORS, OpenAPI generation, and [versioned checkpoints](docs/checkpoints.md)
+- **Optional GraphQL**: Code-first schemas, batching loaders, Federation v2 subgraphs, and a zero-CDN Query Explorer via [`vector-framework/graphql`](docs/graphql.md) (zero impact on REST bundles)
 
 ## Installation
 
@@ -162,6 +163,38 @@ openapi: {
 }
 ```
 
+## Optional: GraphQL
+
+Install the optional `graphql` peer dependency (`^16.9.0 || ^17.0.0`):
+
+```bash
+bun add graphql
+```
+
+Mount a code-first schema (or any `GraphQLSchema`) in your `routes/` directory with `vector-framework/graphql`:
+
+```ts
+// routes/graphql.ts
+import { createSchema, graphql, query } from "vector-framework/graphql";
+import { z } from "zod";
+
+const schema = createSchema({
+  query: {
+    hello: query({
+      schema: {
+        input: z.object({ name: z.string().trim().min(1).optional() }),
+        output: z.string(),
+      },
+      handler: ({ args }) => `Hello, ${args.name ?? "Vector"}!`,
+    }),
+  },
+});
+
+export const graphqlApi = graphql({ schema });
+```
+
+See the [GraphQL Guide](docs/graphql.md) for `object()`, `defineLoaders()`, Apollo Federation v2 subgraphs, the zero-CDN Query Explorer, security defaults, standalone `vector compile` binaries, and checkpoints.
+
 ## Documentation
 
 Start here for deeper guides:
@@ -169,6 +202,7 @@ Start here for deeper guides:
 - [Docs Index](docs/README.md)
 - [Configuration](docs/configuration.md)
 - [Routing and Request API](docs/routing.md)
+- [GraphQL](docs/graphql.md)
 - [TypeScript Types](docs/typescript.md)
 - [Schema Validation](docs/schema-validation.md)
 - [OpenAPI and Docs UI](docs/openapi.md)
@@ -184,6 +218,7 @@ Start here for deeper guides:
 - [examples/routes/health.ts](examples/routes/health.ts)
 - [examples/routes/events.ts](examples/routes/events.ts)
 - [examples/routes/commerce.ts](examples/routes/commerce.ts)
+- [examples/routes/graphql.ts](examples/routes/graphql.ts) ([schema](examples/graphql/schema.ts), [loaders](examples/graphql/loaders.ts))
 - [tests/e2e/support/test-routes.ts](tests/e2e/support/test-routes.ts) (broader endpoint patterns)
 - [tests/e2e/support/test-zod-routes.ts](tests/e2e/support/test-zod-routes.ts) (Zod + I/O validation flows)
 

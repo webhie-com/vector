@@ -6,7 +6,7 @@ Checkpoints let a Vector server run **frozen, versioned snapshots of your route 
 
 When you run `vector checkpoint publish`, Vector compiles your route modules into a self-contained ESM bundle (`checkpoint.js`, default `compileMode: "js"`) or an opt-in native standalone executable (`checkpoint` with `--aot` / `compileMode: "aot"`) and stores it under `storageDir`. At runtime, your live Vector process remains the single entry point and gateway:
 
-- **Frozen at publish time (runs in the checkpoint child):** `route()` handlers, their static route options (`rawRequest`, `rawResponse`, `bodyLimit`, `responseContentType`, fallback `metadata`), their imported route code, and any published `--embed` / `--sidecar` assets.
+- **Frozen at publish time (runs in the checkpoint child):** `route()` handlers, `graphql()` route groups (see [GraphQL Standalone Binaries and Checkpoints](./graphql.md#standalone-binaries-and-checkpoints)), their static route options (`rawRequest`, `rawResponse`, `bodyLimit`, `responseContentType`, fallback `metadata`), their imported route code, and any published `--embed` / `--sidecar` assets.
 - **Live in the parent server:** `vector.config.ts`, `before` and `after` middleware, `auth`, `cache`, `cors`, `expose` checks, `schema.input` validation, `maxRequestBodySize`, and the live route table.
 
 ### When to Use Checkpoints
@@ -340,8 +340,11 @@ Unix domain socket paths are capped at 104 bytes on macOS and 108 bytes on Linux
 | `ctx.cookies` | Yes | Parsed fresh in the child from the forwarded `Cookie` header. |
 | `ctx.content` | Yes | Parsed fresh in the child from the forwarded request body (same `parseBody`, `rawRequest`, `bodyLimit`, and `responseContentType` rules as the live router; skipped on `GET`/`HEAD`). |
 | `ctx.state` | **No** (fresh `{}`) | **Not forwarded** to current bundles (`readyProtocol >= 3`). Parent `before` middleware mutations to `ctx.state` stay in the parent and remain available to `after` middleware, while the child starts with an empty `{}`. |
+| `ctx.cache` | **No** (`undefined`) | `CacheManager` runs in the parent gateway only; handlers and GraphQL resolvers (`ctx.vector.cache`) should fall back to invoking the factory directly when absent. |
 
 Notes on context serialization:
+
+- The parent's resolved `development` flag is forwarded once at child spawn via `VECTOR_CHECKPOINT_DEVELOPMENT` (`'true'` / `'false'`, or stripped when unset) so development-gated behavior such as GraphQL `introspection`, `explorer`, and `maskErrors` matches the parent gateway (see [GraphQL Standalone Binaries and Checkpoints](./graphql.md#standalone-binaries-and-checkpoints)).
 
 - `metadata`, `authUser`, and `validatedInput` must be JSON-serializable. `BigInt` values or circular references cause the forwarder to return JSON `500` (`Failed to serialize checkpoint context`) without forwarding.
 - On `GET` and `HEAD` (and all requests to legacy `readyProtocol < 3` bundles), the encoded `x-vector-checkpoint-context` header is capped at **12 KiB** to stay under Bun's ~16 KiB header limit; larger payloads return JSON `413` (`Checkpoint context too large`).

@@ -195,6 +195,7 @@ Outside development:
 - Auth failures return `401` with `message: "Unauthorized"` (the inner message is only exposed in development).
 - `422` validation bodies omit per-issue `raw` details.
 - `/openapi.json` is not published unless `openapi: true` or `openapi: { enabled: true }` forces it on (a startup warning notes the public surface when `development` is not `true`).
+- GraphQL endpoints from `vector-framework/graphql` default `introspection`, `explorer`, and `maskErrors` to `'development'` (off/masked outside development; see [GraphQL Security](./graphql.md#error-mapping-and-production-security-checklist)).
 
 In development (`development: true` or `NODE_ENV=development`) the original messages and `raw` issues are returned. `vector dev` passes `development: true`; `vector start` sets `NODE_ENV=production`.
 
@@ -212,6 +213,8 @@ Example precedence:
 - route has `auth: false`
 - effective value is `false` (route override wins)
 
+GraphQL route groups created with `graphql()` explicitly set `rawRequest: true`, `rawResponse: true`, and `validate: false`, so `defaults.route` never breaks GraphQL HTTP transport (see [GraphQL Options Reference](./graphql.md#options-reference)).
+
 ## Request/Context Notes
 
 - Route handlers, `before`, `after`, and `auth` all receive `context` (not a mutable request object).
@@ -219,7 +222,7 @@ Example precedence:
 - Use `context.params`, `context.query`, and `context.cookies` for baseline route/query/cookie access. Repeated query keys become arrays, cookies keep the last duplicate, and prototype-named keys (`__proto__`, `constructor`, `toString`) are plain own properties.
 - Use `context.content`, `context.validatedInput`, `context.authUser`, `context.state`, and `context.metadata` for framework values (`state` and `metadata` always exist and default to `{}`).
 - Body parsing by media type: `application/json` and `*/*+json` parse as JSON (empty body → `content: undefined`, malformed → `400 "Malformed JSON body"`), urlencoded repeats become arrays, `multipart/form-data` stays a `FormData`, `text/*` or missing content types become text, and any other type (e.g. `application/octet-stream`) is left **unread** (`content: undefined`; read `context.request` in the handler) so binary data is never corrupted.
-- `maxRequestBodySize` (default 10 MB) rejects oversized requests with `413` before any handler runs; per-route `bodyLimit` adds a tighter cap (`Content-Length` is checked up front, chunked bodies while reading).
+- `maxRequestBodySize` (default 10 MB) rejects oversized requests with `413` before any handler runs; per-route `bodyLimit` adds a tighter cap (`Content-Length` is checked up front, chunked bodies while reading). GraphQL routes additionally apply `limits.bodyBytes` (default 1 MB; see [GraphQL Request Body Limits](./graphql.md#request-body-limits-vs-server-max-body-size)).
 - Do not mutate `context.request`; store per-request middleware values in `context.state` (for example, `context.state.startTime`), and reserve `context.metadata` for static route metadata declared in route options.
 - For checkpoint compatibility, avoid adding custom top-level fields on `context`; current checkpoint bundles (`readyProtocol >= 3`) forward `metadata`, `validatedInput`, and `authUser`, re-parse `params`/`query`/`cookies`/`content` in the child, and keep `state` in the parent (see [Checkpoints](./checkpoints.md#forwarded-context-fields)).
 

@@ -1,6 +1,6 @@
 # Routing and Request API
 
-Use `route()` to define endpoints in route files.
+Use `route()` to define HTTP endpoints in route files. For GraphQL endpoints, see [GraphQL](./graphql.md).
 
 ## Route Definition
 
@@ -201,6 +201,7 @@ lowercased and `;` parameters are stripped before matching:
 
 - Server-wide: `maxRequestBodySize` in `vector.config.ts` caps request bodies (framework default **10 MB**; `0` or `Infinity` restores Bun's 128 MB default). Oversized requests are rejected by `Bun.serve` with `413` before any route runs.
 - Per-route: `bodyLimit: <bytes>` rejects a request whose `Content-Length` exceeds the limit with `413` **before** the body is read, and counts bytes through the stream for chunked bodies, aborting with `413` as soon as the limit is crossed. The handler never runs.
+- GraphQL routes also enforce a tighter `limits.bodyBytes` cap (default **1 MB**; see [GraphQL Request Body Limits](./graphql.md#request-body-limits-vs-server-max-body-size)).
 
 ## Caching
 
@@ -208,6 +209,7 @@ lowercased and `;` parameters are stripped before matching:
 - `cache: { ttl: 60 }` is equivalent to `cache: 60`.
 - `cache: null` explicitly disables caching for the route.
 - Only `GET` and `HEAD` routes are cached by default. Other methods bypass the cache unless `cache.key` is a function (a one-time `[vector] cache ignored for ...` warning is logged at registration).
+- GraphQL endpoints reject route-level `cache`; use `defineLoaders()` or `ctx.vector.cache(key, factory, ttl)` inside resolvers instead (see [GraphQL Loaders and Caching](./graphql.md#loaders-and-caching)).
 
 ### What is (and is not) stored
 
@@ -258,7 +260,7 @@ Handlers may throw `APIError` responses, plain `Error`s, or `vector-framework/er
 - `schema.input` failures return `422` with normalized `issues` (`message`, `path`, `code`); per-issue `raw` validator output is included only in development. If the validator itself throws a non-issue value, the `500` message is `"Internal Server Error"` outside development (with the real error logged). A malformed schema object (not a Standard Schema) keeps the stable `"Invalid route schema configuration"` message.
 - `expose: false` yields `403` and auth failures yield `401` (`"Unauthorized"` outside development, the inner message in development); `after` middleware runs for both (`context.authUser` is unset on them).
 
-Development mode is `development ?? (NODE_ENV === "development")` (see `docs/configuration.md`); an unset `NODE_ENV` is production-safe.
+Development mode is `development ?? (NODE_ENV === "development")` (see [Configuration](./configuration.md)); an unset `NODE_ENV` is production-safe. For GraphQL resolver error mapping and masking, see [GraphQL Error Mapping](./graphql.md#error-mapping-and-production-security-checklist).
 
 ## Authentication
 
