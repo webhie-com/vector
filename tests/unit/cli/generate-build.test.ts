@@ -305,6 +305,185 @@ describe('static-config-extract', () => {
     }
   });
 
+  it('handles export-default re-exports, inline object type annotations with semicolons, CJS property exports, computed keys/getters, and mutated config variables', () => {
+    // 1. `export { default } from ...` and `export { config as default }`
+    for (const src of [
+      `export { default } from './base.config';`,
+      `const config = { port: 3000 }; export { config as default };`,
+      `export { default, port } from './base.config';`,
+      `export { config as 'default' };`,
+    ]) {
+      expect(extractStaticConfigMetadata(src), src).toEqual({
+        routesDir: undefined,
+        routesDirDynamic: true,
+        routeExcludePatterns: undefined,
+        routeExcludePatternsDynamic: true,
+        checkpointEnabled: undefined,
+        checkpointDynamic: true,
+      });
+    }
+    // `export { default as helper }` does NOT re-export default or checkpoint.
+    expect(extractStaticConfigMetadata(`export { default as helper } from './helper';`)).toEqual({
+      routesDir: undefined,
+      routesDirDynamic: false,
+      routeExcludePatterns: undefined,
+      routeExcludePatternsDynamic: false,
+      checkpointEnabled: false,
+      checkpointDynamic: false,
+    });
+    expect(extractStaticConfigMetadata(`export { default as checkpoint } from './ckpt';`)).toMatchObject({
+      checkpointEnabled: undefined,
+      checkpointDynamic: true,
+    });
+
+    // 2. Named exports with inline object type annotations containing `;`
+    expect(
+      extractStaticConfigMetadata(
+        `export const checkpoint: { enabled: boolean; storageDir?: string } = { enabled: true };`
+      )
+    ).toMatchObject({ checkpointEnabled: true, checkpointDynamic: false });
+    expect(
+      extractStaticConfigMetadata(
+        `export const checkpoint: { enabled: boolean; storageDir?: string } = { enabled: false };`
+      )
+    ).toMatchObject({ checkpointEnabled: false, checkpointDynamic: false });
+    expect(
+      extractStaticConfigMetadata(
+        `export const checkpoint: Record<string, { enabled?: boolean; storageDir?: string; }> = { storageDir: './ckpts' };`
+      )
+    ).toMatchObject({ checkpointEnabled: true, checkpointDynamic: false });
+    expect(extractStaticConfigMetadata(`export let checkpoint: { enabled: boolean; };`)).toMatchObject({
+      checkpointEnabled: undefined,
+      checkpointDynamic: true,
+    });
+
+    // 3. CommonJS property exports (`exports.<key> = ...` and `module.exports.<key> = ...`)
+    expect(
+      extractStaticConfigMetadata(`
+        exports.routesDir = './cjs-routes';
+        exports.routeExcludePatterns = ['*.draft.ts'];
+        exports.checkpoint = { enabled: true };
+      `)
+    ).toEqual({
+      routesDir: './cjs-routes',
+      routesDirDynamic: false,
+      routeExcludePatterns: ['*.draft.ts'],
+      routeExcludePatternsDynamic: false,
+      checkpointEnabled: true,
+      checkpointDynamic: false,
+    });
+    expect(
+      extractStaticConfigMetadata(`
+        module.exports = { port: 3000, routesDir: './base-routes' };
+        module.exports.checkpoint = { storageDir: './.vector/checkpoints' };
+      `)
+    ).toEqual({
+      routesDir: './base-routes',
+      routesDirDynamic: false,
+      routeExcludePatterns: undefined,
+      routeExcludePatternsDynamic: false,
+      checkpointEnabled: true,
+      checkpointDynamic: false,
+    });
+    expect(extractStaticConfigMetadata(`module.exports.checkpoint = { enabled: false };`)).toMatchObject({
+      checkpointEnabled: false,
+      checkpointDynamic: false,
+    });
+    expect(extractStaticConfigMetadata(`module.exports['checkpoint'] = { enabled: true };`)).toMatchObject({
+      checkpointEnabled: true,
+      checkpointDynamic: false,
+    });
+    expect(extractStaticConfigMetadata(`exports[dynamicKey] = { enabled: true };`)).toMatchObject({
+      routesDirDynamic: true,
+      routeExcludePatternsDynamic: true,
+      checkpointEnabled: undefined,
+      checkpointDynamic: true,
+    });
+
+    // 4. Computed property keys & getter accessors in object literals
+    for (const src of [
+      `export default { [key]: { enabled: true } };`,
+      `export default { ['checkpoint']: { enabled: true } };`,
+      `export default { [fn(a, b)]: true };`,
+      `export default { get [k]() { return { enabled: true }; } };`,
+    ]) {
+      expect(extractStaticConfigMetadata(src), src).toEqual({
+        routesDir: undefined,
+        routesDirDynamic: true,
+        routeExcludePatterns: undefined,
+        routeExcludePatternsDynamic: true,
+        checkpointEnabled: undefined,
+        checkpointDynamic: true,
+      });
+    }
+    for (const src of [
+      `export default { checkpoint: { enabled: false, [k]: true } };`,
+      `export default { get checkpoint() { return { enabled: true }; } };`,
+      `export default { checkpoint: { enabled: false, get enabled() { return true; } } };`,
+      `export default { checkpoint: { enabled: false, get [k]() { return true; } } };`,
+    ]) {
+      const meta = extractStaticConfigMetadata(src);
+      expect(meta.checkpointEnabled, src).toBeUndefined();
+      expect(meta.checkpointDynamic, src).toBe(true);
+    }
+    expect(extractStaticConfigMetadata(`export default { get routesDir() { return './api'; }, port: 3000 };`)).toEqual({
+      routesDir: undefined,
+      routesDirDynamic: true,
+      routeExcludePatterns: undefined,
+      routeExcludePatternsDynamic: false,
+      checkpointEnabled: false,
+      checkpointDynamic: false,
+    });
+    // A regular property named `get` must NOT trigger getter handling.
+    expect(extractStaticConfigMetadata(`export default { get: 'value', port: 3000 };`)).toEqual({
+      routesDir: undefined,
+      routesDirDynamic: false,
+      routeExcludePatterns: undefined,
+      routeExcludePatternsDynamic: false,
+      checkpointEnabled: false,
+      checkpointDynamic: false,
+    });
+
+    // 5. Reassigned or mutated top-level config variables
+    for (const src of [
+      `const cfg = { port: 3000 }; cfg.checkpoint = { enabled: true }; export default cfg;`,
+      `const cfg = { port: 3000 }; if (process.env.CKPT) { cfg.checkpoint = { enabled: true }; } export default cfg;`,
+      `const cfg = { port: 3000 }; cfg['checkpoint'] = { enabled: true }; export default cfg;`,
+      `const cfg = { port: 3000 }; Object.assign(cfg, { checkpoint: { enabled: true } }); export default cfg;`,
+      `const cfg = { port: 3000 }; Object.defineProperty(cfg, 'checkpoint', { value: { enabled: true } }); export default cfg;`,
+      `const cfg = { port: 3000 }; Reflect.set(cfg, 'checkpoint', { enabled: true }); export default cfg;`,
+      `let cfg = { port: 3000 }; cfg = { port: 3000, checkpoint: { enabled: true } }; export default cfg;`,
+      `const cfg = { port: 3000, checkpoint: { enabled: false } }; cfg.checkpoint.enabled = true; export default cfg;`,
+      `const cfg = { port: 3000, checkpoint: { enabled: false } }; delete cfg.checkpoint.enabled; export default cfg;`,
+    ]) {
+      const meta = extractStaticConfigMetadata(src);
+      expect(meta.checkpointEnabled, src).toBeUndefined();
+      expect(meta.checkpointDynamic, src).toBe(true);
+      expect(shouldIncludeCheckpointGateway(meta), src).toBe(true);
+    }
+    expect(
+      extractStaticConfigMetadata(
+        `const ckpt = { enabled: false }; ckpt.enabled = true; export default { checkpoint: ckpt };`
+      )
+    ).toMatchObject({ checkpointEnabled: undefined, checkpointDynamic: true });
+    expect(
+      extractStaticConfigMetadata(`export const checkpoint = { enabled: false }; checkpoint.enabled = true;`)
+    ).toMatchObject({ checkpointEnabled: undefined, checkpointDynamic: true });
+    // Read-only usage of a bound config variable still extracts statically.
+    expect(
+      extractStaticConfigMetadata(
+        `const cfg = { port: 3000, routesDir: './ok' }; console.log(cfg.port); export default cfg;`
+      )
+    ).toEqual({
+      routesDir: './ok',
+      routesDirDynamic: false,
+      routeExcludePatterns: undefined,
+      routeExcludePatternsDynamic: false,
+      checkpointEnabled: false,
+      checkpointDynamic: false,
+    });
+  });
+
   it('reads JSON configs and missing files cleanly', async () => {
     const dir = await makeTempDir('vec-static-extract-');
     const jsonPath = join(dir, 'vector.config.json');
