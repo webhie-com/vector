@@ -1,0 +1,719 @@
+import { describe, expect, it, spyOn } from 'bun:test';
+import {
+  AuthenticationError,
+  ConfigurationError,
+  RouteNotFoundError,
+  ServerError,
+  ValidationError,
+  VectorError,
+} from '../../../src/errors';
+import {
+  createGraphQLHandler,
+  requireGraphqlPeer,
+  resolveDevFlag,
+  resolveMaskErrors,
+  stripStackFromExtensions,
+  toGraphQLError,
+  VECTOR_DEVELOPMENT_SYMBOL,
+} from '../../../src/graphql';
+import { APIError } from '../../../src/http';
+import { makeRouter } from '../../helpers/router';
+
+const gql = requireGraphqlPeer();
+const { GraphQLError, GraphQLObjectType, GraphQLSchema, GraphQLString } = gql;
+
+const VECTOR_ERROR_SYMBOL = Symbol.for('vector-framework.error');
+
+function throwValue(value: unknown): never {
+  throw value;
+}
+
+function withNodeEnv(value: string | undefined, fn: () => void | Promise<void>): void | Promise<void> {
+  const prev = process.env.NODE_ENV;
+  if (value === undefined) {
+    delete process.env.NODE_ENV;
+  } else {
+    process.env.NODE_ENV = value;
+  }
+  const restore = () => {
+    if (prev === undefined) {
+      delete process.env.NODE_ENV;
+    } else {
+      process.env.NODE_ENV = prev;
+    }
+  };
+  try {
+    const out = fn();
+    if (out && typeof (out as Promise<void>).then === 'function') {
+      return (out as Promise<void>).finally(restore);
+    }
+    restore();
+    return out;
+  } catch (err) {
+    restore();
+    throw err;
+  }
+}
+
+describe('resolveDevFlag and resolveMaskErrors', () => {
+  it('honors explicit booleans, context VECTOR_DEVELOPMENT_SYMBOL, and fail-safe NODE_ENV fallback', () => {
+    withNodeEnv(undefined, () => {
+      expect(resolveDevFlag(true)).toBe(true);
+      expect(resolveDevFlag(false)).toBe(false);
+      expect(resolveDevFlag('development')).toBe(false);
+      expect(resolveDevFlag(undefined)).toBe(false);
+      expect(resolveDevFlag('development', { [VECTOR_DEVELOPMENT_SYMBOL]: true })).toBe(true);
+      expect(resolveDevFlag(undefined, { [VECTOR_DEVELOPMENT_SYMBOL]: true })).toBe(true);
+      expect(resolveDevFlag('development', { [VECTOR_DEVELOPMENT_SYMBOL]: 'yes' })).toBe(false);
+      expect(resolveDevFlag('development', null)).toBe(false);
+
+      expect(resolveMaskErrors(true)).toBe(true);
+      expect(resolveMaskErrors(false)).toBe(false);
+      expect(resolveMaskErrors('development')).toBe(true);
+      expect(resolveMaskErrors(undefined)).toBe(true);
+      expect(resolveMaskErrors('development', { [VECTOR_DEVELOPMENT_SYMBOL]: true })).toBe(false);
+    });
+
+    withNodeEnv('development', () => {
+      expect(resolveDevFlag(false)).toBe(false);
+      expect(resolveDevFlag('development')).toBe(true);
+      expect(resolveDevFlag(undefined)).toBe(true);
+      expect(resolveDevFlag('development', { [VECTOR_DEVELOPMENT_SYMBOL]: false })).toBe(false);
+
+      expect(resolveMaskErrors(true)).toBe(true);
+      expect(resolveMaskErrors(false)).toBe(false);
+      expect(resolveMaskErrors('development')).toBe(false);
+      expect(resolveMaskErrors(undefined)).toBe(false);
+      expect(resolveMaskErrors('development', { [VECTOR_DEVELOPMENT_SYMBOL]: false })).toBe(true);
+    });
+
+    withNodeEnv('production', () => {
+      expect(resolveDevFlag('development')).toBe(false);
+      expect(resolveMaskErrors('development')).toBe(true);
+      expect(resolveMaskErrors('development', { [VECTOR_DEVELOPMENT_SYMBOL]: true })).toBe(false);
+    });
+  });
+
+  it('propagates VectorRouter.setDevelopmentMode() across bundle boundaries via VECTOR_DEVELOPMENT_SYMBOL', async () => {
+    const errorSpy = spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      await withNodeEnv('production', async () => {
+        const schema = new GraphQLSchema({
+          query: new GraphQLObjectType({
+            name: 'Query',
+            fields: {
+              boom: {
+                type: GraphQLString,
+                resolve: () => {
+                  throw new Error('secret internal detail');
+                },
+              },
+            },
+          }),
+        });
+
+        const { router } = makeRouter();
+        router.route(
+          { method: 'POST', path: '/graphql', expose: true, rawRequest: true },
+          createGraphQLHandler({ schema })
+        );
+
+        router.setDevelopmentMode(false);
+        const prodRes = await router.handle(
+          new Request('http://localhost/graphql', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ query: '{ boom }' }),
+          })
+        );
+        expect(prodRes.status).toBe(200);
+        expect(await prodRes.json()).toMatchObject({
+          data: { boom: null },
+          errors: [{ message: 'Unexpected error.', extensions: { code: 'INTERNAL_SERVER_ERROR' } }],
+        });
+
+        router.setDevelopmentMode(true);
+        const devRes = await router.handle(
+          new Request('http://localhost/graphql', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ query: '{ boom }' }),
+          })
+        );
+        expect(devRes.status).toBe(200);
+        expect(await devRes.json()).toMatchObject({
+          data: { boom: null },
+          errors: [{ message: 'secret internal detail', extensions: { code: 'INTERNAL_SERVER_ERROR' } }],
+        });
+      });
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
+});
+
+describe('stripStackFromExtensions', () => {
+  it('removes stack and exception.stacktrace without mutating input objects', () => {
+    const originalException = { stacktrace: ['at resolver.ts:1:1'], detail: 'keep-me' };
+    const original = {
+      code: 'CUSTOM',
+      stack: 'Error: secret\n    at foo.ts:1:1',
+      exception: originalException,
+    };
+
+    const stripped = stripStackFromExtensions(original);
+    expect(stripped).toEqual({ code: 'CUSTOM', exception: { detail: 'keep-me' } });
+    expect('stack' in stripped).toBe(false);
+    expect('stacktrace' in (stripped.exception as Record<string, unknown>)).toBe(false);
+    expect(original.stack).toContain('Error: secret');
+    expect(originalException.stacktrace).toEqual(['at resolver.ts:1:1']);
+
+    // Drops `exception` altogether when `stacktrace` was its only key.
+    const stackOnlyException = { code: 'ONLY_STACK', exception: { stacktrace: ['at a.ts:1'] } };
+    expect(stripStackFromExtensions(stackOnlyException)).toEqual({ code: 'ONLY_STACK' });
+    expect(stripStackFromExtensions(undefined)).toEqual({});
+  });
+});
+
+describe('toGraphQLError', () => {
+  it('maps the full APIError status table, non-JSON bodies, and already-consumed responses safely', async () => {
+    const errorSpy = spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const cases: Array<{
+        response: Response;
+        expectedCode: string;
+        expectedStatus: number;
+        expectedMessage: string;
+      }> = [
+        {
+          response: APIError.badRequest('bad input'),
+          expectedCode: 'BAD_REQUEST',
+          expectedStatus: 400,
+          expectedMessage: 'bad input',
+        },
+        {
+          response: APIError.unauthorized('login required'),
+          expectedCode: 'UNAUTHENTICATED',
+          expectedStatus: 401,
+          expectedMessage: 'login required',
+        },
+        {
+          response: APIError.forbidden('access denied'),
+          expectedCode: 'FORBIDDEN',
+          expectedStatus: 403,
+          expectedMessage: 'access denied',
+        },
+        {
+          response: APIError.notFound('user missing'),
+          expectedCode: 'NOT_FOUND',
+          expectedStatus: 404,
+          expectedMessage: 'user missing',
+        },
+        {
+          response: APIError.conflict('already exists'),
+          expectedCode: 'CONFLICT',
+          expectedStatus: 409,
+          expectedMessage: 'already exists',
+        },
+        {
+          response: APIError.unprocessableEntity('invalid email'),
+          expectedCode: 'BAD_USER_INPUT',
+          expectedStatus: 422,
+          expectedMessage: 'invalid email',
+        },
+        {
+          response: APIError.tooManyRequests('slow down'),
+          expectedCode: 'RATE_LIMITED',
+          expectedStatus: 429,
+          expectedMessage: 'slow down',
+        },
+        {
+          response: APIError.imATeapot('short and stout'),
+          expectedCode: 'BAD_REQUEST',
+          expectedStatus: 418,
+          expectedMessage: 'short and stout',
+        },
+      ];
+
+      for (const { response, expectedCode, expectedStatus, expectedMessage } of cases) {
+        const mapped = await toGraphQLError(response, { maskErrors: true });
+        expect(mapped.message).toBe(expectedMessage);
+        expect(mapped.extensions).toEqual({
+          code: expectedCode,
+          http: { status: expectedStatus },
+        });
+      }
+
+      // 500 APIError: masked when maskErrors: true, unmasked when maskErrors: false
+      const err500Masked = await toGraphQLError(APIError.internalServerError('pg connection pool exhausted'), {
+        maskErrors: true,
+      });
+      expect(err500Masked.message).toBe('Unexpected error.');
+      expect(err500Masked.extensions).toEqual({ code: 'INTERNAL_SERVER_ERROR', http: { status: 500 } });
+      expect(errorSpy).toHaveBeenCalledTimes(1);
+
+      const err500Unmasked = await toGraphQLError(APIError.internalServerError('pg connection pool exhausted'), {
+        maskErrors: false,
+      });
+      expect(err500Unmasked.message).toBe('pg connection pool exhausted');
+      expect(err500Unmasked.extensions).toEqual({ code: 'INTERNAL_SERVER_ERROR', http: { status: 500 } });
+
+      // Non-4xx status (e.g. 302) maps to INTERNAL_SERVER_ERROR and masks in production
+      const err302 = await toGraphQLError(new Response(JSON.stringify({ message: 'redirect' }), { status: 302 }), {
+        maskErrors: true,
+      });
+      expect(err302.message).toBe('Unexpected error.');
+      expect(err302.extensions).toEqual({ code: 'INTERNAL_SERVER_ERROR', http: { status: 302 } });
+
+      // Already-consumed Response (bodyUsed === true) must NOT throw TypeError
+      const consumed = APIError.notFound('already read');
+      await consumed.text();
+      expect(consumed.bodyUsed).toBe(true);
+      const mappedConsumed = await toGraphQLError(consumed, { maskErrors: true });
+      expect(mappedConsumed.message).toBe(consumed.statusText || 'HTTP 404');
+      expect(mappedConsumed.extensions).toEqual({ code: 'NOT_FOUND', http: { status: 404 } });
+
+      // Non-JSON Response falls back to statusText or `HTTP <status>`
+      const nonJsonWithStatusText = new Response('<html>bad</html>', { status: 400, statusText: 'Bad Input' });
+      const mappedNonJson1 = await toGraphQLError(nonJsonWithStatusText, { maskErrors: true });
+      expect(mappedNonJson1.message).toBe('Bad Input');
+      expect(mappedNonJson1.extensions).toEqual({ code: 'BAD_REQUEST', http: { status: 400 } });
+
+      const nonJsonNoStatusText = new Response('plain error', { status: 403 });
+      const mappedNonJson2 = await toGraphQLError(nonJsonNoStatusText, { maskErrors: true });
+      expect(mappedNonJson2.message).toBe('HTTP 403');
+      expect(mappedNonJson2.extensions).toEqual({ code: 'FORBIDDEN', http: { status: 403 } });
+
+      // JSON `{ error: string }` fallback when `message` is absent
+      const errorFieldResp = new Response(JSON.stringify({ error: 'Token expired' }), {
+        status: 401,
+        headers: { 'content-type': 'application/json' },
+      });
+      const mappedErrorField = await toGraphQLError(errorFieldResp, { maskErrors: true });
+      expect(mappedErrorField.message).toBe('Token expired');
+      expect(mappedErrorField.extensions).toEqual({ code: 'UNAUTHENTICATED', http: { status: 401 } });
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
+
+  it('maps VectorError subclasses and cross-bundle Symbol.for("vector-framework.error") objects', async () => {
+    const errorSpy = spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const authErr = await toGraphQLError(new AuthenticationError('Invalid session'), { maskErrors: true });
+      expect(authErr.message).toBe('Invalid session');
+      expect(authErr.extensions).toEqual({ code: 'AUTH_ERROR' });
+
+      const valErrWithField = await toGraphQLError(new ValidationError('Must be an email', 'email'), {
+        maskErrors: true,
+      });
+      expect(valErrWithField.message).toBe('Must be an email');
+      expect(valErrWithField.extensions).toEqual({ code: 'VALIDATION_ERROR', field: 'email' });
+
+      const valErrNoField = await toGraphQLError(new ValidationError('Malformed payload'), { maskErrors: true });
+      expect(valErrNoField.message).toBe('Malformed payload');
+      expect(valErrNoField.extensions).toEqual({ code: 'VALIDATION_ERROR' });
+
+      const notFoundErr = await toGraphQLError(new RouteNotFoundError('/items/1'), { maskErrors: true });
+      expect(notFoundErr.message).toBe('Route not found: /items/1');
+      expect(notFoundErr.extensions).toEqual({ code: 'ROUTE_NOT_FOUND' });
+
+      // ConfigurationError has statusCode: undefined -> masked when maskErrors: true
+      const cfgMasked = await toGraphQLError(new ConfigurationError('Missing JWT_SECRET env var'), {
+        maskErrors: true,
+      });
+      expect(cfgMasked.message).toBe('Unexpected error.');
+      expect(cfgMasked.extensions).toEqual({ code: 'CONFIG_ERROR' });
+
+      const cfgUnmasked = await toGraphQLError(new ConfigurationError('Missing JWT_SECRET env var'), {
+        maskErrors: false,
+      });
+      expect(cfgUnmasked.message).toBe('Missing JWT_SECRET env var');
+      expect(cfgUnmasked.extensions).toEqual({ code: 'CONFIG_ERROR' });
+
+      // ServerError (500) -> masked when maskErrors: true
+      const srvMasked = await toGraphQLError(new ServerError('Disk full at /var/db'), { maskErrors: true });
+      expect(srvMasked.message).toBe('Unexpected error.');
+      expect(srvMasked.extensions).toEqual({ code: 'SERVER_ERROR' });
+
+      // Custom VectorError with non-4xx / non-integer statusCodes (200, NaN, 404.5) -> masked!
+      for (const badStatus of [200, Number.NaN, 404.5]) {
+        const customErr = await toGraphQLError(new VectorError('internal leak', 'CUSTOM_CODE', badStatus), {
+          maskErrors: true,
+        });
+        expect(customErr.message).toBe('Unexpected error.');
+        expect(customErr.extensions).toEqual({ code: 'CUSTOM_CODE' });
+      }
+
+      // Cross-bundle branded object (`Symbol.for('vector-framework.error')`)
+      const crossBundleClient = {
+        [VECTOR_ERROR_SYMBOL]: true,
+        name: 'VectorError',
+        code: 'CROSS_BUNDLE_403',
+        message: 'Cross-bundle forbidden',
+        statusCode: 403,
+        field: 'scope',
+      };
+      const mappedCrossClient = await toGraphQLError(crossBundleClient, { maskErrors: true });
+      expect(mappedCrossClient.message).toBe('Cross-bundle forbidden');
+      expect(mappedCrossClient.extensions).toEqual({ code: 'CROSS_BUNDLE_403', field: 'scope' });
+
+      const crossBundleServer = {
+        [VECTOR_ERROR_SYMBOL]: true,
+        name: 'VectorError',
+        code: 'CROSS_BUNDLE_500',
+        message: 'Cross-bundle internal secret',
+        statusCode: 500,
+      };
+      const mappedCrossServer = await toGraphQLError(crossBundleServer, { maskErrors: true });
+      expect(mappedCrossServer.message).toBe('Unexpected error.');
+      expect(mappedCrossServer.extensions).toEqual({ code: 'CROSS_BUNDLE_500' });
+
+      expect(errorSpy).toHaveBeenCalled();
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
+
+  it('masks foreign errors with .code (ENOENT, PostgresError, RedisError, raw strings) under maskErrors: true', async () => {
+    const errorSpy = spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const enoent = Object.assign(new Error('open /etc/secret'), { code: 'ENOENT' });
+      const mappedEnoent = await toGraphQLError(enoent, { maskErrors: true });
+      expect(mappedEnoent.message).toBe('Unexpected error.');
+      expect(mappedEnoent.extensions).toEqual({ code: 'INTERNAL_SERVER_ERROR' });
+      expect(errorSpy).toHaveBeenCalledWith('GraphQL resolver error:', enoent);
+
+      const pgPlain = { name: 'PostgresError', code: '23505', message: 'duplicate key in secret_users' };
+      const mappedPgPlain = await toGraphQLError(pgPlain, { maskErrors: true });
+      expect(mappedPgPlain.message).toBe('Unexpected error.');
+      expect(mappedPgPlain.extensions).toEqual({ code: 'INTERNAL_SERVER_ERROR' });
+
+      const pgError = Object.assign(new Error('duplicate key in secret_users'), {
+        name: 'PostgresError',
+        code: '23505',
+      });
+      const mappedPgError = await toGraphQLError(pgError, { maskErrors: true });
+      expect(mappedPgError.message).toBe('Unexpected error.');
+      expect(mappedPgError.extensions).toEqual({ code: 'INTERNAL_SERVER_ERROR' });
+
+      const redisError = Object.assign(new Error('NOAUTH redis://user:pass@host'), {
+        name: 'ReplyError',
+        code: 'NOAUTH',
+      });
+      const mappedRedis = await toGraphQLError(redisError, { maskErrors: true });
+      expect(mappedRedis.message).toBe('Unexpected error.');
+      expect(mappedRedis.extensions).toEqual({ code: 'INTERNAL_SERVER_ERROR' });
+
+      const rawStringMasked = await toGraphQLError('raw secret string', { maskErrors: true });
+      expect(rawStringMasked.message).toBe('Unexpected error.');
+      expect(rawStringMasked.extensions).toEqual({ code: 'INTERNAL_SERVER_ERROR' });
+
+      // When maskErrors: false, original messages come through with INTERNAL_SERVER_ERROR and zero stack
+      const mappedEnoentDev = await toGraphQLError(enoent, { maskErrors: false });
+      expect(mappedEnoentDev.message).toBe('open /etc/secret');
+      expect(mappedEnoentDev.extensions).toEqual({ code: 'INTERNAL_SERVER_ERROR' });
+      expect(JSON.stringify(mappedEnoentDev)).not.toContain('stack');
+
+      const rawStringUnmasked = await toGraphQLError('raw secret string', { maskErrors: false });
+      expect(rawStringUnmasked.message).toBe('raw secret string');
+      expect(rawStringUnmasked.extensions).toEqual({ code: 'INTERNAL_SERVER_ERROR' });
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
+});
+
+describe('createGraphQLHandler error mapping integration', () => {
+  function buildErrorSchema() {
+    return new GraphQLSchema({
+      query: new GraphQLObjectType({
+        name: 'Query',
+        fields: {
+          ok: {
+            type: GraphQLString,
+            resolve: () => 'still-works',
+          },
+          apiNotFound: {
+            type: GraphQLString,
+            resolve: () => {
+              throw APIError.notFound('Item 42 missing');
+            },
+          },
+          apiInternal: {
+            type: GraphQLString,
+            resolve: () => {
+              throw APIError.internalServerError('upstream secret');
+            },
+          },
+          vectorValidation: {
+            type: GraphQLString,
+            resolve: () => {
+              throw new ValidationError('Invalid slug', 'slug');
+            },
+          },
+          crossBundleVector: {
+            type: GraphQLString,
+            resolve: () =>
+              throwValue({
+                [VECTOR_ERROR_SYMBOL]: true,
+                code: 'TENANT_BLOCKED',
+                message: 'Tenant suspended',
+                statusCode: 403,
+              }),
+          },
+          enoent: {
+            type: GraphQLString,
+            resolve: () => {
+              throw Object.assign(new Error('open /etc/secret'), { code: 'ENOENT' });
+            },
+          },
+          pgPlain: {
+            type: GraphQLString,
+            resolve: () =>
+              throwValue({
+                name: 'PostgresError',
+                code: '23505',
+                message: 'duplicate key in secret_users',
+              }),
+          },
+          userGraphQLError: {
+            type: GraphQLString,
+            resolve: () => {
+              throw new GraphQLError('Domain rejection', {
+                extensions: {
+                  code: 'DOMAIN_REJECTED',
+                  stack: 'Error: leaked stack\n  at secret.ts:10',
+                  exception: {
+                    stacktrace: ['Error: leaked stacktrace', 'at secret.ts:10'],
+                    hint: 'keep-this',
+                  },
+                },
+              });
+            },
+          },
+        },
+      }),
+    });
+  }
+
+  it('keeps HTTP 200 with sibling fields resolved, preserves path/locations, masks unexpected errors, and logs original', async () => {
+    const schema = buildErrorSchema();
+    const errorSpy = spyOn(console, 'error').mockImplementation(() => {});
+
+    try {
+      for (const compiledExecution of [true, false]) {
+        errorSpy.mockClear();
+        const handler = createGraphQLHandler({ schema, maskErrors: true, compiledExecution });
+
+        const res = await handler({
+          request: new Request('http://localhost/graphql', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json', accept: 'application/graphql-response+json' },
+            body: JSON.stringify({
+              query:
+                '{ ok apiNotFound apiInternal vectorValidation crossBundleVector enoent pgPlain userGraphQLError }',
+            }),
+          }),
+        });
+
+        // HTTP status MUST remain 200 whenever `data` is present (never promoted from extensions.http.status)
+        expect(res.status).toBe(200);
+        const body = (await res.json()) as {
+          data: Record<string, unknown>;
+          errors: Array<{
+            message: string;
+            path?: readonly (string | number)[];
+            locations?: readonly { line: number; column: number }[];
+            extensions?: Record<string, unknown>;
+          }>;
+        };
+
+        expect(body.data).toEqual({
+          ok: 'still-works',
+          apiNotFound: null,
+          apiInternal: null,
+          vectorValidation: null,
+          crossBundleVector: null,
+          enoent: null,
+          pgPlain: null,
+          userGraphQLError: null,
+        });
+
+        const byField = new Map(body.errors.map((e) => [String(e.path?.[0]), e]));
+
+        expect(byField.get('apiNotFound')).toMatchObject({
+          message: 'Item 42 missing',
+          path: ['apiNotFound'],
+          extensions: { code: 'NOT_FOUND', http: { status: 404 } },
+        });
+        expect(byField.get('apiNotFound')?.locations?.length).toBeGreaterThan(0);
+
+        expect(byField.get('apiInternal')).toMatchObject({
+          message: 'Unexpected error.',
+          path: ['apiInternal'],
+          extensions: { code: 'INTERNAL_SERVER_ERROR', http: { status: 500 } },
+        });
+
+        expect(byField.get('vectorValidation')).toMatchObject({
+          message: 'Invalid slug',
+          path: ['vectorValidation'],
+          extensions: { code: 'VALIDATION_ERROR', field: 'slug' },
+        });
+
+        expect(byField.get('crossBundleVector')).toMatchObject({
+          message: 'Tenant suspended',
+          path: ['crossBundleVector'],
+          extensions: { code: 'TENANT_BLOCKED' },
+        });
+
+        expect(byField.get('enoent')).toMatchObject({
+          message: 'Unexpected error.',
+          path: ['enoent'],
+          extensions: { code: 'INTERNAL_SERVER_ERROR' },
+        });
+
+        expect(byField.get('pgPlain')).toMatchObject({
+          message: 'Unexpected error.',
+          path: ['pgPlain'],
+          extensions: { code: 'INTERNAL_SERVER_ERROR' },
+        });
+
+        // Pure user-thrown GraphQLError preserves message/code/hint while stripping stack & exception.stacktrace
+        expect(byField.get('userGraphQLError')).toMatchObject({
+          message: 'Domain rejection',
+          path: ['userGraphQLError'],
+          extensions: { code: 'DOMAIN_REJECTED', exception: { hint: 'keep-this' } },
+        });
+        expect(JSON.stringify(body)).not.toContain('leaked stack');
+        expect(JSON.stringify(body)).not.toContain('open /etc/secret');
+        expect(JSON.stringify(body)).not.toContain('secret_users');
+
+        // console.error called for apiInternal, enoent, and pgPlain
+        expect(errorSpy).toHaveBeenCalledTimes(3);
+      }
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
+
+  it('reveals original messages when maskErrors: false while still stripping stack & exception.stacktrace', async () => {
+    const schema = buildErrorSchema();
+    const errorSpy = spyOn(console, 'error').mockImplementation(() => {});
+
+    try {
+      const handler = createGraphQLHandler({ schema, maskErrors: false });
+      const res = await handler({
+        request: new Request('http://localhost/graphql', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ query: '{ ok enoent apiInternal userGraphQLError }' }),
+        }),
+      });
+
+      expect(res.status).toBe(200);
+      const body = (await res.json()) as {
+        data: Record<string, unknown>;
+        errors: Array<{ message: string; path?: readonly (string | number)[]; extensions?: Record<string, unknown> }>;
+      };
+
+      expect(body.data).toEqual({
+        ok: 'still-works',
+        enoent: null,
+        apiInternal: null,
+        userGraphQLError: null,
+      });
+
+      const byField = new Map(body.errors.map((e) => [String(e.path?.[0]), e]));
+      expect(byField.get('enoent')).toMatchObject({
+        message: 'open /etc/secret',
+        extensions: { code: 'INTERNAL_SERVER_ERROR' },
+      });
+      expect(byField.get('apiInternal')).toMatchObject({
+        message: 'upstream secret',
+        extensions: { code: 'INTERNAL_SERVER_ERROR', http: { status: 500 } },
+      });
+      expect(byField.get('userGraphQLError')).toMatchObject({
+        message: 'Domain rejection',
+        extensions: { code: 'DOMAIN_REJECTED', exception: { hint: 'keep-this' } },
+      });
+
+      // Even with maskErrors: false, NO stack or stacktrace leaks in JSON output!
+      expect(JSON.stringify(body)).not.toContain('leaked stack');
+      expect(JSON.stringify(body)).not.toContain('stacktrace');
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
+
+  it('runs formatError last with the mapped GraphQLError and VectorContext', async () => {
+    const schema = buildErrorSchema();
+    const errorSpy = spyOn(console, 'error').mockImplementation(() => {});
+    const seen: Array<{ message: string; code: unknown; traceId: unknown; userId: unknown }> = [];
+
+    try {
+      const handler = createGraphQLHandler({
+        schema,
+        maskErrors: true,
+        formatError: (err, ctx) => {
+          seen.push({
+            message: err.message,
+            code: err.extensions?.code,
+            traceId: ctx.state?.traceId,
+            userId: ctx.authUser?.id,
+          });
+          return {
+            message: `[${String(ctx.state?.traceId ?? 'none')}] ${err.message}`,
+            path: err.path,
+            extensions: {
+              ...err.extensions,
+              formatted: true,
+            },
+          };
+        },
+      });
+
+      const res = await handler({
+        request: new Request('http://localhost/graphql', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ query: '{ ok apiNotFound enoent userGraphQLError }' }),
+        }),
+        authUser: { id: 'u-42' },
+        metadata: {},
+        state: { traceId: 'req-99' },
+        params: {},
+        query: {},
+        cookies: {},
+      });
+
+      expect(res.status).toBe(200);
+      const body = (await res.json()) as {
+        data: Record<string, unknown>;
+        errors: Array<{ message: string; path?: readonly (string | number)[]; extensions?: Record<string, unknown> }>;
+      };
+
+      expect(seen).toEqual([
+        { message: 'Item 42 missing', code: 'NOT_FOUND', traceId: 'req-99', userId: 'u-42' },
+        { message: 'Unexpected error.', code: 'INTERNAL_SERVER_ERROR', traceId: 'req-99', userId: 'u-42' },
+        { message: 'Domain rejection', code: 'DOMAIN_REJECTED', traceId: 'req-99', userId: 'u-42' },
+      ]);
+
+      expect(body.errors[0]).toMatchObject({
+        message: '[req-99] Item 42 missing',
+        extensions: { code: 'NOT_FOUND', http: { status: 404 }, formatted: true },
+      });
+      expect(body.errors[1]).toMatchObject({
+        message: '[req-99] Unexpected error.',
+        extensions: { code: 'INTERNAL_SERVER_ERROR', formatted: true },
+      });
+      expect(body.errors[2]).toMatchObject({
+        message: '[req-99] Domain rejection',
+        extensions: { code: 'DOMAIN_REJECTED', exception: { hint: 'keep-this' }, formatted: true },
+      });
+      expect(JSON.stringify(body)).not.toContain('leaked stack');
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
+});

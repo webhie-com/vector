@@ -19,7 +19,7 @@ export type GraphQLHandlerContext<TTypes extends VectorTypes = DefaultVectorType
 
 export type GraphQLFormatErrorFn<TTypes extends VectorTypes = DefaultVectorTypes> = (
   error: GraphQLError,
-  ctx: GraphQLHandlerContext<TTypes>
+  ctx: VectorContext<TTypes>
 ) => GraphQLFormattedError;
 
 export type GraphQLPreValidateHook = (
@@ -29,8 +29,8 @@ export type GraphQLPreValidateHook = (
 
 export interface GraphQLHandlerExtensionHooks<TTypes extends VectorTypes = DefaultVectorTypes> {
   formatError?: GraphQLFormatErrorFn<TTypes>;
-  maskErrors?: boolean;
-  introspection?: boolean;
+  maskErrors?: boolean | 'development';
+  introspection?: boolean | 'development';
   preValidate?: GraphQLPreValidateHook;
 }
 
@@ -39,6 +39,8 @@ export interface GraphQLHandlerOptions<TExtra = Record<string, never>, TTypes ex
   schema: GraphQLSchema;
   context?: (ctx: VectorContext<TTypes>) => TExtra | Promise<TExtra>;
   loaders?: LoaderDefinitionSet<Record<string, AnyLoaderBatchFn>>;
+  maskErrors?: boolean | 'development';
+  formatError?: GraphQLFormatErrorFn<TTypes>;
   documentCache?: number;
   errorCache?: number;
   documentCacheMaxQueryBytes?: number;

@@ -21,10 +21,11 @@ import {
 import { resolveDevelopmentMode } from '../utils/environment';
 import { logger } from '../utils/logger';
 import { parseUrl } from '../utils/url-parse';
+import type { VectorContextCacheRuntime } from './context';
 import { applyCors, type CorsRuntimeState } from './cors-runtime';
 import type { RequestRoutingInfo } from './request-input';
 import { createRequestHandler, finalizeUnmatched, type RequestHandlerDeps } from './request-pipeline';
-import { type RouteCacheDeps, warnIfCacheIgnored } from './route-cache';
+import { buildContextCacheKey, type RouteCacheDeps, warnIfCacheIgnored } from './route-cache';
 import { type RegisteredRouteDefinition, RouteTable } from './route-table';
 
 const AUTH_KIND_VALUES = new Set<string>(Object.values(AuthKind));
@@ -59,6 +60,7 @@ export class VectorRouter<TTypes extends VectorTypes = DefaultVectorTypes> {
     getCacheIdentityResolver: () => this.cacheIdentityResolver,
     identityWarningRoutes: this.cacheIdentityWarningRoutes,
   };
+  private readonly contextCacheRuntime: VectorContextCacheRuntime;
   private requestHandlerDeps: RequestHandlerDeps<TTypes>;
 
   /** The flat, specificity-sorted matcher list; kept as a router instance member for tests. */
@@ -71,6 +73,12 @@ export class VectorRouter<TTypes extends VectorTypes = DefaultVectorTypes> {
     cacheManager: CacheManager<TTypes>
   ) {
     this.middlewareManager = middlewareManager;
+    this.contextCacheRuntime = Object.freeze({
+      get: <T>(request: Request, key: string, factory: () => Promise<T>, ttl: number): Promise<T> => {
+        const fullKey = buildContextCacheKey(key, this.checkpointGateway, request);
+        return cacheManager.get<T>(fullKey, factory, ttl);
+      },
+    });
     this.requestHandlerDeps = {
       middlewareManager,
       authManager,
@@ -80,6 +88,7 @@ export class VectorRouter<TTypes extends VectorTypes = DefaultVectorTypes> {
       isDevelopmentMode: () => resolveDevelopmentMode(this.developmentMode),
       getDevelopmentMode: () => this.developmentMode,
       routeCacheDeps: this.routeCacheDeps,
+      contextCacheRuntime: this.contextCacheRuntime,
     };
   }
 

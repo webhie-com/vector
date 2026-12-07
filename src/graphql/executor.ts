@@ -961,6 +961,18 @@ class PlanRunner {
     return this.gql.getArgumentValues(fieldDef, field.firstNode, this.argVarInput);
   }
 
+  private locateError(rawError: unknown, fieldNodes: readonly FieldNode[], path: Array<string | number>): GraphQLError {
+    const located = this.gql.locatedError(rawError, fieldNodes, path);
+    if (!(rawError instanceof Error) && located.originalError && !('thrownValue' in located.originalError)) {
+      Object.defineProperty(located.originalError, 'thrownValue', {
+        value: rawError,
+        enumerable: false,
+        configurable: true,
+      });
+    }
+    return located;
+  }
+
   private handleError(
     rawError: unknown,
     nonNull: boolean,
@@ -968,7 +980,7 @@ class PlanRunner {
     path: Path,
     scope: ExecutionScope
   ): null | NonNullBubble {
-    const located = this.gql.locatedError(rawError, field.fieldNodes, pathToArray(path));
+    const located = this.locateError(rawError, field.fieldNodes, pathToArray(path));
     if (nonNull) {
       return new NonNullBubble(located);
     }
@@ -1741,7 +1753,7 @@ class PlanRunner {
         } catch (rawError) {
           done = true;
           listScope.cancelled = true;
-          throw this.gql.locatedError(rawError, field.fieldNodes, pathToArray(listPath));
+          throw this.locateError(rawError, field.fieldNodes, pathToArray(listPath));
         }
         if (step.done) {
           done = true;

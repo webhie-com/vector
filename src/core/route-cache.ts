@@ -44,6 +44,15 @@ export function applyCheckpointCacheNamespace(
 }
 
 /**
+ * Builds the cache key for `ctx.cache(key, factory, ttl)` using the same JSON-array
+ * part encoding as `buildRouteCacheKey` (`['ctx', key]`) plus the active checkpoint
+ * version namespace when present.
+ */
+export function buildContextCacheKey(key: string, gateway: CheckpointGatewayLike | null, request: Request): string {
+  return applyCheckpointCacheNamespace(JSON.stringify(['ctx', key]), gateway, request);
+}
+
+/**
  * Builds the cache key for a route as `JSON.stringify([...parts])` so parts are encoded
  * unambiguously (never by joining raw values with ':'). Returns `null` when the route must
  * bypass the cache: a non-GET/HEAD method without a function `cache.key`, or an `auth`

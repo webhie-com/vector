@@ -1,5 +1,14 @@
-import type { DocumentNode, ExecutionResult, GraphQLError, OperationDefinitionNode, ValidationRule } from 'graphql';
+import type {
+  DocumentNode,
+  ExecutionResult,
+  GraphQLError,
+  GraphQLFormattedError,
+  OperationDefinitionNode,
+  ValidationRule,
+} from 'graphql';
 import type { DefaultVectorTypes, VectorContext, VectorTypes } from '../types';
+import { buildGraphQLResolverContext, resolveSchemaLoaderDefs } from './context';
+import { toGraphQLError } from './errors';
 import {
   type CompiledOperationPlan,
   compileOperationPlan,
@@ -614,20 +623,42 @@ export function createGraphQLHandler<TExtra = Record<string, never>, TTypes exte
       ? [...specifiedRules, ...options.validationRules]
       : specifiedRules;
 
-  const contextFn = options.context;
-  const loadersDef = options.loaders;
+  const contextOptions = { context: options.context };
+  const resolvedLoaderDefs = resolveSchemaLoaderDefs(schema, options.loaders);
   const rootValue = options.rootValue;
   const preValidate = options.preValidate;
+  const maskErrorsOption = options.maskErrors ?? 'development';
   const formatError = options.formatError;
 
-  // Single internal error-finalization seam for VEC-50 (`formatError` / `maskErrors`).
-  const finalizeResult = (result: ExecutionResult, ctx: GraphQLHandlerContext<TTypes>): unknown => {
-    const errors = result.errors;
-    if (!errors || errors.length === 0 || !formatError) {
-      return result;
+  const mapAndFormatErrors = async (
+    errors: readonly GraphQLError[],
+    ctx: GraphQLHandlerContext<TTypes>
+  ): Promise<readonly (GraphQLError | GraphQLFormattedError)[]> => {
+    const mapped: Array<GraphQLError | GraphQLFormattedError> = [];
+    for (let i = 0; i < errors.length; i += 1) {
+      const err = errors[i];
+      if (!err) {
+        continue;
+      }
+      const mappedErr = await toGraphQLError(err, {
+        maskErrors: maskErrorsOption,
+        ctx,
+        graphql: gql,
+      });
+      mapped.push(formatError ? formatError(mappedErr, ctx as VectorContext<TTypes>) : mappedErr);
     }
-    const formattedErrors = errors.map((error) => formatError(error, ctx));
-    const finalized: Record<string, unknown> = { errors: formattedErrors };
+    return mapped;
+  };
+
+  const finalizeResult = async (
+    result: ExecutionResult,
+    ctx: GraphQLHandlerContext<TTypes>
+  ): Promise<Record<string, unknown>> => {
+    const errors = result.errors;
+    const finalized: Record<string, unknown> = {};
+    if (errors && errors.length > 0) {
+      finalized.errors = await mapAndFormatErrors(errors, ctx);
+    }
     if ('data' in result && result.data !== undefined) {
       finalized.data = result.data;
     }
@@ -637,27 +668,6 @@ export function createGraphQLHandler<TExtra = Record<string, never>, TTypes exte
     return finalized;
   };
 
-  const respondWithResult = (
-    result: ExecutionResult,
-    ctx: GraphQLHandlerContext<TTypes>,
-    mediaType: NegotiatedMediaType,
-    isHead: boolean,
-    includeVary: boolean
-  ): Response => {
-    const contentType = contentTypeForMediaType(mediaType);
-    const hasData = 'data' in result && result.data !== undefined;
-    const hasErrors = result.errors !== undefined && result.errors.length > 0;
-
-    // Fast path: no errors and data present -> zero error-formatting overhead.
-    if (!hasErrors && hasData) {
-      return createJsonResponse(safeJsonStringify(result), 200, contentType, isHead, includeVary);
-    }
-
-    const status = hasData ? 200 : mediaType === MEDIA_TYPE_GRAPHQL_RESPONSE ? 400 : 200;
-    const finalized = finalizeResult(result, ctx);
-    return createJsonResponse(safeJsonStringify(finalized), status, contentType, isHead, includeVary);
-  };
-
   const respondWithGraphQLErrors = (
     errors: readonly GraphQLError[],
     ctx: GraphQLHandlerContext<TTypes>,
@@ -665,11 +675,15 @@ export function createGraphQLHandler<TExtra = Record<string, never>, TTypes exte
     isHead: boolean,
     includeVary: boolean,
     explicitStatus?: number
-  ): Response => {
+  ): Promise<Response> => {
     const status = explicitStatus ?? (mediaType === MEDIA_TYPE_GRAPHQL_RESPONSE ? 400 : 200);
     const contentType = contentTypeForMediaType(mediaType);
-    const finalized = finalizeResult({ errors }, ctx);
-    return createJsonResponse(safeJsonStringify(finalized), status, contentType, isHead, includeVary);
+    return finalizeResult({ errors }, ctx)
+      .then((finalized) => createJsonResponse(safeJsonStringify(finalized), status, contentType, isHead, includeVary))
+      .catch((formatErr: unknown) => {
+        console.error('[vector-framework/graphql] Unexpected error while formatting GraphQL errors:', formatErr);
+        return createSimpleErrorResponse(500, 'Internal server error', contentType, isHead, includeVary);
+      });
   };
 
   const respondWithExecutionError = (
@@ -678,24 +692,13 @@ export function createGraphQLHandler<TExtra = Record<string, never>, TTypes exte
     mediaType: NegotiatedMediaType,
     isHead: boolean,
     includeVary: boolean
-  ): Response => {
+  ): Response | Promise<Response> => {
     if (isAbortedExecutionError(error, gql)) {
-      try {
-        const timeoutError = new GraphQLError('GraphQL execution timed out', {
-          extensions: { code: 'TIMEOUT' },
-        });
-        const status = mediaType === MEDIA_TYPE_GRAPHQL_RESPONSE ? 504 : 200;
-        return respondWithGraphQLErrors([timeoutError], ctx, mediaType, isHead, includeVary, status);
-      } catch (formatErr) {
-        console.error('[vector-framework/graphql] Unexpected error while formatting timeout error:', formatErr);
-        return createSimpleErrorResponse(
-          500,
-          'Internal server error',
-          contentTypeForMediaType(mediaType),
-          isHead,
-          includeVary
-        );
-      }
+      const timeoutError = new GraphQLError('GraphQL execution timed out', {
+        extensions: { code: 'TIMEOUT' },
+      });
+      const status = mediaType === MEDIA_TYPE_GRAPHQL_RESPONSE ? 504 : 200;
+      return respondWithGraphQLErrors([timeoutError], ctx, mediaType, isHead, includeVary, status);
     }
     console.error('[vector-framework/graphql] Unexpected execution error:', error);
     return createSimpleErrorResponse(
@@ -705,6 +708,54 @@ export function createGraphQLHandler<TExtra = Record<string, never>, TTypes exte
       isHead,
       includeVary
     );
+  };
+
+  const respondWithContextError = async (
+    error: unknown,
+    ctx: GraphQLHandlerContext<TTypes>,
+    mediaType: NegotiatedMediaType,
+    isHead: boolean,
+    includeVary: boolean
+  ): Promise<Response> => {
+    const contentType = contentTypeForMediaType(mediaType);
+    try {
+      const mapped = await toGraphQLError(error, {
+        maskErrors: maskErrorsOption,
+        ctx,
+        graphql: gql,
+      });
+      const formatted = formatError ? formatError(mapped, ctx as VectorContext<TTypes>) : mapped;
+      return createJsonResponse(safeJsonStringify({ errors: [formatted] }), 500, contentType, isHead, includeVary);
+    } catch (formatErr) {
+      console.error('[vector-framework/graphql] Unexpected error while formatting context error:', formatErr);
+      return createSimpleErrorResponse(500, 'Internal server error', contentType, isHead, includeVary);
+    }
+  };
+
+  const respondWithResult = (
+    result: ExecutionResult,
+    ctx: GraphQLHandlerContext<TTypes>,
+    mediaType: NegotiatedMediaType,
+    isHead: boolean,
+    includeVary: boolean
+  ): Response | Promise<Response> => {
+    const contentType = contentTypeForMediaType(mediaType);
+    const hasData = 'data' in result && result.data !== undefined;
+    const hasErrors = result.errors !== undefined && result.errors.length > 0;
+
+    // Fast path: no errors and data present -> 100% synchronous, zero error-mapping overhead.
+    if (!hasErrors && hasData) {
+      return createJsonResponse(safeJsonStringify(result), 200, contentType, isHead, includeVary);
+    }
+
+    const status = hasData ? 200 : mediaType === MEDIA_TYPE_GRAPHQL_RESPONSE ? 400 : 200;
+    if (!hasErrors) {
+      return createJsonResponse(safeJsonStringify(result), status, contentType, isHead, includeVary);
+    }
+
+    return finalizeResult(result, ctx)
+      .then((finalized) => createJsonResponse(safeJsonStringify(finalized), status, contentType, isHead, includeVary))
+      .catch((error: unknown) => respondWithExecutionError(error, ctx, mediaType, isHead, includeVary));
   };
 
   const getOrCompilePlan = (
@@ -726,28 +777,6 @@ export function createGraphQLHandler<TExtra = Record<string, never>, TTypes exte
     const compiled = compileOperationPlan(gql, schema, cachedDoc.document, operation);
     cachedDoc.compiledPlans.set(operationName, compiled);
     return compiled;
-  };
-
-  const resolveContextValue = (
-    ctx: GraphQLHandlerContext<TTypes>,
-    loaders: Record<string, unknown> | undefined
-  ): unknown | Promise<unknown> => {
-    if (!contextFn) {
-      return loaders !== undefined ? { ...ctx, loaders } : ctx;
-    }
-    const extraOrPromise = contextFn(ctx as VectorContext<TTypes>);
-    if (isPromiseLike<TExtra>(extraOrPromise)) {
-      return Promise.resolve(extraOrPromise).then((extra) => {
-        if (extra && typeof extra === 'object') {
-          return loaders !== undefined ? { ...ctx, loaders, ...extra } : { ...ctx, ...extra };
-        }
-        return loaders !== undefined ? { ...ctx, loaders } : ctx;
-      });
-    }
-    if (extraOrPromise && typeof extraOrPromise === 'object') {
-      return loaders !== undefined ? { ...ctx, loaders, ...extraOrPromise } : { ...ctx, ...extraOrPromise };
-    }
-    return loaders !== undefined ? { ...ctx, loaders } : ctx;
   };
 
   const runOperation = (
@@ -940,29 +969,20 @@ export function createGraphQLHandler<TExtra = Record<string, never>, TTypes exte
     const selectedOperation = operation;
     const selectedDoc = cachedDoc;
 
+    let contextOrPromise: unknown;
     try {
-      const loaders = loadersDef ? (loadersDef.create() as Record<string, unknown>) : undefined;
-      const contextOrPromise = resolveContextValue(ctx, loaders);
-      if (isPromiseLike(contextOrPromise)) {
-        return Promise.resolve(contextOrPromise)
-          .then((contextValue) =>
-            runOperation(selectedDoc, selectedOperation, params, ctx, contextValue, mediaType, isHead, isGetOrHead)
-          )
-          .catch((error: unknown) => respondWithExecutionError(error, ctx, mediaType, isHead, isGetOrHead));
-      }
-      return runOperation(
-        selectedDoc,
-        selectedOperation,
-        params,
-        ctx,
-        contextOrPromise,
-        mediaType,
-        isHead,
-        isGetOrHead
-      );
+      contextOrPromise = buildGraphQLResolverContext(ctx, contextOptions, resolvedLoaderDefs);
     } catch (error) {
-      return respondWithExecutionError(error, ctx, mediaType, isHead, isGetOrHead);
+      return respondWithContextError(error, ctx, mediaType, isHead, isGetOrHead);
     }
+    if (isPromiseLike(contextOrPromise)) {
+      return Promise.resolve(contextOrPromise).then(
+        (contextValue) =>
+          runOperation(selectedDoc, selectedOperation, params, ctx, contextValue, mediaType, isHead, isGetOrHead),
+        (error: unknown) => respondWithContextError(error, ctx, mediaType, isHead, isGetOrHead)
+      );
+    }
+    return runOperation(selectedDoc, selectedOperation, params, ctx, contextOrPromise, mediaType, isHead, isGetOrHead);
   };
 
   return function handleGraphQLRequest(ctx: GraphQLHandlerContext<TTypes>): Response | Promise<Response> {

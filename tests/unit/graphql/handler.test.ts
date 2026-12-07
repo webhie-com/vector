@@ -660,7 +660,7 @@ describe('createGraphQLHandler', () => {
       errors: [{ message: 'GraphQL execution timed out', extensions: { code: 'TIMEOUT' } }],
     });
 
-    // Unexpected throw in context -> 500 + console.error
+    // Unexpected throw in context -> 500 + toGraphQLError (masked by default, unmasked with maskErrors: false)
     const errorSpy = spyOn(console, 'error').mockImplementation(() => {});
     try {
       const brokenCtxHandler = createGraphQLHandler({
@@ -677,8 +677,29 @@ describe('createGraphQLHandler', () => {
         }),
       });
       expect(err500.status).toBe(500);
-      expect(await err500.json()).toEqual({ errors: [{ message: 'Internal server error' }] });
+      expect(await err500.json()).toEqual({
+        errors: [{ message: 'Unexpected error.', extensions: { code: 'INTERNAL_SERVER_ERROR' } }],
+      });
       expect(errorSpy).toHaveBeenCalledTimes(1);
+
+      const unmaskedBrokenCtxHandler = createGraphQLHandler({
+        schema,
+        maskErrors: false,
+        context: () => {
+          throw new Error('database connection dropped');
+        },
+      });
+      const unmasked500 = await unmaskedBrokenCtxHandler({
+        request: new Request('http://localhost/graphql', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ query: '{ hello }' }),
+        }),
+      });
+      expect(unmasked500.status).toBe(500);
+      expect(await unmasked500.json()).toEqual({
+        errors: [{ message: 'database connection dropped', extensions: { code: 'INTERNAL_SERVER_ERROR' } }],
+      });
     } finally {
       errorSpy.mockRestore();
     }
