@@ -10,6 +10,10 @@ export const REQUIRED_DIST_FILES: readonly string[] = [
   'static.cjs',
   'static.d.ts',
   'static.d.cts',
+  'checkpoint/index.js',
+  'checkpoint/index.cjs',
+  'checkpoint/index.d.ts',
+  'checkpoint/index.d.cts',
   'errors/index.js',
   'errors/index.cjs',
   'errors/index.d.ts',
@@ -47,6 +51,8 @@ export const ALLOWED_DECLARATION_FILES: ReadonlySet<string> = new Set([
   'index.d.cts',
   'static.d.ts',
   'static.d.cts',
+  'checkpoint/index.d.ts',
+  'checkpoint/index.d.cts',
   'errors/index.d.ts',
   'errors/index.d.cts',
   'types/index.d.ts',
@@ -59,7 +65,7 @@ export const ALLOWED_DECLARATION_FILES: ReadonlySet<string> = new Set([
 
 export const FORBIDDEN_INTERNAL_DIRS: readonly string[] = [
   'auth',
-  'checkpoint',
+  'checkpoint/artifacts',
   'cli',
   'constants',
   'core',

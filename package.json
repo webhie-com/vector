@@ -52,6 +52,17 @@
       },
       "default": "./dist/static.js"
     },
+    "./checkpoint": {
+      "import": {
+        "types": "./dist/checkpoint/index.d.ts",
+        "default": "./dist/checkpoint/index.js"
+      },
+      "require": {
+        "types": "./dist/checkpoint/index.d.cts",
+        "default": "./dist/checkpoint/index.cjs"
+      },
+      "default": "./dist/checkpoint/index.js"
+    },
     "./types": {
       "import": {
         "types": "./dist/types/index.d.ts",

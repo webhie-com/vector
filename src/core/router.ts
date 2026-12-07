@@ -1,6 +1,5 @@
 import type { AuthManager } from '../auth/protected';
 import type { CacheManager } from '../cache/manager';
-import type { CheckpointGateway } from '../checkpoint/gateway';
 import { STATIC_RESPONSES } from '../constants';
 import { APIError } from '../http';
 import type { MiddlewareManager } from '../middleware/manager';
@@ -8,6 +7,7 @@ import {
   AuthKind,
   type BunNativeRouteTable,
   type BunRouteTable,
+  type CheckpointGatewayLike,
   type DefaultVectorTypes,
   type GetAuthType,
   type InferRouteInputFromSchemaDefinition,
@@ -50,7 +50,7 @@ export class VectorRouter<TTypes extends VectorTypes = DefaultVectorTypes> {
   private corsHeadersEntries: [string, string][] | null = null;
   private corsHandler: ((response: Response, request: Request) => Response) | null = null;
   private cachedCorsState: CorsRuntimeState = { entries: null, handler: null };
-  private checkpointGateway: CheckpointGateway | null = null;
+  private checkpointGateway: CheckpointGatewayLike | null = null;
   private cacheIdentityResolver: ((authUser: GetAuthType<TTypes>) => string | null | undefined) | null = null;
   private cacheIdentityWarningRoutes = new Set<string>();
   private routesChangedListener: (() => void) | null = null;
@@ -93,7 +93,7 @@ export class VectorRouter<TTypes extends VectorTypes = DefaultVectorTypes> {
     this.cachedCorsState = { entries: this.corsHeadersEntries, handler: this.corsHandler };
   }
 
-  setCheckpointGateway(gateway: CheckpointGateway | null): void {
+  setCheckpointGateway(gateway: CheckpointGatewayLike | null): void {
     this.checkpointGateway = gateway;
   }
 

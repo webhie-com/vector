@@ -5,6 +5,8 @@ import type { CheckpointConfig } from '../checkpoint/types';
 import { MiddlewareManager } from '../middleware/manager';
 import type {
   CacheHandler,
+  CheckpointGatewayLike,
+  CheckpointGatewayOption,
   DefaultVectorTypes,
   InferRouteInputFromSchemaDefinition,
   ProtectedHandler,
@@ -35,7 +37,8 @@ export class VectorRuntime<TTypes extends VectorTypes = DefaultVectorTypes> {
   protected _protectedHandler: ProtectedHandler<TTypes> | null = null;
   protected _cacheHandler: CacheHandler | null = null;
   protected shutdownPromise: Promise<void> | null = null;
-  protected checkpointProcessManager: { stopAll: () => Promise<void> } | null = null;
+  protected activeCheckpointGateway: CheckpointGatewayLike | null = null;
+  protected checkpointGatewayOption: CheckpointGatewayOption | undefined = undefined;
 
   constructor() {
     this.middlewareManager = new MiddlewareManager<TTypes>();
@@ -68,6 +71,10 @@ export class VectorRuntime<TTypes extends VectorTypes = DefaultVectorTypes> {
 
   getCacheHandler(): CacheHandler | null {
     return this._cacheHandler;
+  }
+
+  setCheckpointGatewayOption(gateway: CheckpointGatewayOption | undefined): void {
+    this.checkpointGatewayOption = gateway;
   }
 
   addRoute<TSchemaDef extends RouteSchemaDefinition | undefined>(
@@ -149,9 +156,23 @@ export class VectorRuntime<TTypes extends VectorTypes = DefaultVectorTypes> {
     const nextServer = new VectorServer<TTypes>(this.router, this.config);
     const bunServer = await nextServer.start();
     this.server = nextServer;
-    if (this.config.checkpoint && this.config.checkpoint.enabled !== false) {
+
+    const checkpointEnabledByConfig = Boolean(this.config.checkpoint && this.config.checkpoint.enabled !== false);
+    const checkpointExplicitlyDisabled = this.config.checkpoint?.enabled === false;
+    const gatewayOption = this.checkpointGatewayOption;
+
+    if (gatewayOption !== null && !checkpointExplicitlyDisabled) {
       try {
-        await this.enableCheckpointGateway(this.config.checkpoint);
+        if (typeof gatewayOption === 'function') {
+          if (checkpointEnabledByConfig) {
+            const gateway = await gatewayOption(this.config.checkpoint);
+            await this.attachCheckpointGateway(gateway);
+          }
+        } else if (gatewayOption !== undefined) {
+          await this.attachCheckpointGateway(gatewayOption);
+        } else if (checkpointEnabledByConfig) {
+          await this.enableCheckpointGateway(this.config.checkpoint);
+        }
       } catch (error) {
         await this.stopCheckpointGateway().catch(() => {});
         if (this.server === nextServer) {
@@ -171,18 +192,29 @@ export class VectorRuntime<TTypes extends VectorTypes = DefaultVectorTypes> {
     );
   }
 
+  protected async attachCheckpointGateway(gateway: CheckpointGatewayLike): Promise<void> {
+    if (!this.server) {
+      throw new Error('Cannot enable checkpoint gateway before server is started. Call startServer() first.');
+    }
+
+    await this.stopCheckpointGateway();
+    this.activeCheckpointGateway = gateway;
+    this.server.setCheckpointGateway(gateway);
+    await gateway.start?.();
+  }
+
   async enableCheckpointGateway(_checkpointConfig?: CheckpointConfig): Promise<void> {
     throw new Error(
-      "Checkpoint gateway is not available in 'vector-framework/static'. Import startVector from 'vector-framework' when checkpoints are enabled."
+      "Checkpoint gateway is not available in 'vector-framework/static' without an opt-in gateway. Pass 'checkpointGateway: createCheckpointGateway(config.checkpoint)' from 'vector-framework/checkpoint' or import startVector from 'vector-framework'."
     );
   }
 
   protected async stopCheckpointGateway(): Promise<void> {
     this.router.setCheckpointGateway(null);
-    const manager = this.checkpointProcessManager;
-    this.checkpointProcessManager = null;
-    if (manager) {
-      await manager.stopAll();
+    const gateway = this.activeCheckpointGateway;
+    this.activeCheckpointGateway = null;
+    if (gateway?.stop) {
+      await gateway.stop();
     }
   }
 

@@ -360,6 +360,42 @@ export type StartVectorConfigInput<TTypes extends VectorTypes = DefaultVectorTyp
   | VectorConfigSchema<TTypes>
   | (Partial<VectorConfig<TTypes>> & Partial<VectorConfigSchema<TTypes>>);
 
+/**
+ * Minimal structural contract between Vector's runtime/router and an opt-in
+ * checkpoint gateway (e.g. returned by `createCheckpointGateway()` from
+ * `vector-framework/checkpoint`).
+ */
+export interface CheckpointGatewayLike {
+  getRequestedVersion(request: Request): string | null;
+  getCacheKeyOverrideValue?(request: Request): string | null;
+  handle(request: Request, contextPayload?: Record<string, unknown>): Promise<Response | null>;
+  /** Optional startup hook (e.g. pre-spawning and pinning the active checkpoint). */
+  start?(): Promise<void> | void;
+  /** Optional teardown hook invoked on server restart and `app.shutdown()`. */
+  stop?(): Promise<void> | void;
+}
+
+/**
+ * Managed checkpoint gateway returned by `createCheckpointGateway()` from
+ * `vector-framework/checkpoint`.
+ */
+export interface ManagedCheckpointGateway extends CheckpointGatewayLike {
+  getCacheKeyOverrideValue(request: Request): string | null;
+  start(): Promise<void>;
+  stop(): Promise<void>;
+}
+
+/**
+ * Factory creating a `CheckpointGatewayLike` from the resolved `VectorConfig.checkpoint`
+ * configuration (e.g. `createCheckpointGateway` from `vector-framework/checkpoint`).
+ */
+export type CheckpointGatewayFactory = (
+  config?: CheckpointConfig
+) => CheckpointGatewayLike | Promise<CheckpointGatewayLike>;
+
+/** Value accepted by `StartVectorOptions.checkpointGateway`. */
+export type CheckpointGatewayOption = CheckpointGatewayLike | CheckpointGatewayFactory | null;
+
 export interface StartVectorOptions<TTypes extends VectorTypes = DefaultVectorTypes> {
   configPath?: string;
   /**
@@ -373,6 +409,15 @@ export interface StartVectorOptions<TTypes extends VectorTypes = DefaultVectorTy
   autoDiscover?: boolean;
   protectedHandler?: ProtectedHandler<TTypes> | null;
   cacheHandler?: CacheHandler | null;
+  /**
+   * Opt-in checkpoint gateway instance (from `createCheckpointGateway(config)`) or
+   * factory (e.g. `createCheckpointGateway` from `vector-framework/checkpoint`).
+   *
+   * - Passing an instance attaches and starts it unless `config.checkpoint?.enabled === false`.
+   * - Passing a factory invokes it with `config.checkpoint` whenever checkpoints are enabled in config.
+   * - Passing `null` explicitly disables checkpoint gateway registration.
+   */
+  checkpointGateway?: CheckpointGatewayOption;
   mutateConfig?: (
     config: VectorConfig<TTypes>,
     context: StartVectorContext

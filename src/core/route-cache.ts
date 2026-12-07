@@ -1,7 +1,7 @@
 import { identifyCacheUser } from '../cache/manager';
-import type { CheckpointGateway } from '../checkpoint/gateway';
 import {
   type CacheOptions,
+  type CheckpointGatewayLike,
   type DefaultVectorTypes,
   type GetAuthType,
   type RouteOptions,
@@ -19,7 +19,7 @@ import type { RequestRoutingInfo } from './request-input';
  */
 export interface RouteCacheDeps<TTypes extends VectorTypes = DefaultVectorTypes> {
   /** Live gateway accessor: `setCheckpointGateway()` may run after route registration. */
-  getCheckpointGateway: () => CheckpointGateway | null;
+  getCheckpointGateway: () => CheckpointGatewayLike | null;
   /** Live identity resolver accessor: `setCacheIdentity()` may run after route registration. */
   getCacheIdentityResolver: () => ((authUser: GetAuthType<TTypes>) => string | null | undefined) | null;
   /** Warning-once bookkeeping, shared for the router's lifetime. */
@@ -32,7 +32,7 @@ export interface RouteCacheDeps<TTypes extends VectorTypes = DefaultVectorTypes>
  */
 export function applyCheckpointCacheNamespace(
   cacheKey: string,
-  gateway: CheckpointGateway | null,
+  gateway: CheckpointGatewayLike | null,
   request: Request
 ): string {
   const checkpointVersion = getRequestedCheckpointVersion(gateway, request);

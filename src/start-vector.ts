@@ -110,6 +110,7 @@ export async function startVector<TTypes extends VectorTypes = DefaultVectorType
 
   vector.setProtectedHandler(resolvedProtectedHandler ?? null);
   vector.setCacheHandler(resolvedCacheHandler ?? null);
+  vector.setCheckpointGatewayOption(options.checkpointGateway);
 
   const server = await vector.startServer(config);
   const effectiveConfig: VectorConfig<TTypes> = {

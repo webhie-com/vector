@@ -8,11 +8,11 @@ import {
   UncacheableResult,
 } from '../cache/envelope';
 import type { CacheManager } from '../cache/manager';
-import type { CheckpointGateway } from '../checkpoint/gateway';
 import { isVectorError } from '../errors';
 import { APIError, createResponse } from '../http';
 import type { MiddlewareManager } from '../middleware/manager';
 import {
+  type CheckpointGatewayLike,
   type DefaultVectorTypes,
   type GetMetadataType,
   type RouteHandler,
@@ -50,7 +50,7 @@ export interface RequestHandlerDeps<TTypes extends VectorTypes = DefaultVectorTy
   /** Live CORS state accessor: CORS wiring may change after route registration. */
   getCorsState: () => CorsRuntimeState;
   /** Live gateway accessor: `setCheckpointGateway()` may run after route registration. */
-  getCheckpointGateway: () => CheckpointGateway | null;
+  getCheckpointGateway: () => CheckpointGatewayLike | null;
   /** `development ?? NODE_ENV === 'development'` at request time. */
   isDevelopmentMode: () => boolean;
   /** Raw `development` config value (`undefined` = resolve from environment) for error mapping. */
