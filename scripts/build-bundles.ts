@@ -1,10 +1,11 @@
-import { mkdirSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { basename, dirname } from 'node:path';
 
 interface BundleTarget {
   entrypoint: string;
   outfile: string;
   external?: string[];
+  preserveLiteralGraphqlRequire?: boolean;
 }
 
 const targets: readonly BundleTarget[] = [
@@ -13,11 +14,77 @@ const targets: readonly BundleTarget[] = [
   { entrypoint: 'src/errors/index.ts', outfile: 'dist/errors/index.js' },
   { entrypoint: 'src/types/index.ts', outfile: 'dist/types/index.js' },
   { entrypoint: 'src/cache/redis.ts', outfile: 'dist/cache/redis.js' },
-  { entrypoint: 'src/graphql/index.ts', outfile: 'dist/graphql/index.mjs', external: ['graphql'] },
+  {
+    entrypoint: 'src/graphql/index.ts',
+    outfile: 'dist/graphql/index.mjs',
+    external: ['graphql'],
+    preserveLiteralGraphqlRequire: true,
+  },
 ];
 
+function escapeRegex(value: string): string {
+  return value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+/**
+ * `Bun.build(..., { format: 'esm', external: ['graphql'] })` lowers bare
+ * `require('graphql')` into `var <alias>=import.meta.require; ... <alias>("graphql")`,
+ * which prevents downstream `Bun.build` and `bun build --compile` from statically
+ * linking `"graphql"` into a single shared module realm with consumer imports.
+ * Rewriting the lowered alias call back to literal `require("graphql")` preserves
+ * both lazy try/catch missing-peer detection and single-realm bundling.
+ */
+function rewriteGraphqlPeerRequire(outfile: string): void {
+  let code = readFileSync(outfile, 'utf8');
+
+  // Strip the `// @bun` pre-transpiled pragma so direct Bun ESM imports of
+  // `dist/graphql/index.mjs` still lower literal `require("graphql")` at load
+  // time instead of throwing `ReferenceError: require is not defined`, while
+  // downstream `Bun.build` and `bun build --compile` statically link `"graphql"`
+  // into a single shared module realm.
+  code = code.replace(/^\/\/\s*@bun\r?\n/, '');
+
+  // Direct `import.meta.require("graphql")` if emitted without an alias.
+  code = code.replace(/\bimport\.meta\.require\s*\(\s*["']graphql["']\s*\)/g, 'require("graphql")');
+
+  // Aliased `var <alias>=import.meta.require` (standalone or comma-joined).
+  const aliasDeclRegex = /(?:^|[;,\n]\s*|\b(?:var|let|const)\s+)([A-Za-z_$][\w$]*)\s*=\s*import\.meta\.require\b/g;
+  const aliases = new Set<string>();
+  for (const match of code.matchAll(aliasDeclRegex)) {
+    const alias = match[1];
+    if (alias) {
+      aliases.add(alias);
+    }
+  }
+
+  for (const alias of aliases) {
+    const escaped = escapeRegex(alias);
+    const callRegex = new RegExp(`(?<![.\\w$])${escaped}\\s*\\(\\s*["']graphql["']\\s*\\)`, 'g');
+    code = code.replace(callRegex, 'require("graphql")');
+
+    // Remove the alias declaration if the alias is no longer referenced anywhere else.
+    const declOnlyStripped = code
+      .replace(new RegExp(`\\b(?:var|let|const)\\s+${escaped}\\s*=\\s*import\\.meta\\.require\\s*;`, 'g'), '')
+      .replace(new RegExp(`(\\b(?:var|let|const)\\s+)${escaped}\\s*=\\s*import\\.meta\\.require\\s*,`, 'g'), '$1')
+      .replace(new RegExp(`,\\s*${escaped}\\s*=\\s*import\\.meta\\.require(?=[,;\\n])`, 'g'), '');
+    const remainingRefRegex = new RegExp(`(?<![.\\w$])${escaped}(?![\\w$])`);
+    if (!remainingRefRegex.test(declOnlyStripped)) {
+      code = declOnlyStripped;
+    }
+  }
+
+  if (!code.includes('require("graphql")')) {
+    throw new Error(`[build:bundle] Expected literal require("graphql") in ${outfile} after post-processing.`);
+  }
+  if (/from\s*["']graphql["']/.test(code)) {
+    throw new Error(`[build:bundle] Unexpected static runtime import from "graphql" in ${outfile}.`);
+  }
+
+  writeFileSync(outfile, code, 'utf8');
+}
+
 await Promise.all(
-  targets.map(async ({ entrypoint, outfile, external }) => {
+  targets.map(async ({ entrypoint, outfile, external, preserveLiteralGraphqlRequire }) => {
     const outdir = dirname(outfile);
     mkdirSync(outdir, { recursive: true });
 
@@ -34,6 +101,10 @@ await Promise.all(
     if (!result.success) {
       const details = result.logs.map((log) => log.message).join('\n');
       throw new Error(`[build:bundle] Failed to bundle ${entrypoint} -> ${outfile}:\n${details}`);
+    }
+
+    if (preserveLiteralGraphqlRequire) {
+      rewriteGraphqlPeerRequire(outfile);
     }
 
     console.log(`[build:bundle] wrote ${outfile}.`);

@@ -24,6 +24,7 @@ import './ensure-peer';
 
 export const GRAPHQL_SUPPORT_VERSION = 1 as const;
 
+export { createGraphQLHandler } from './handler';
 export {
   type AnyLoaderBatchFn,
   defineLoaders,
@@ -42,3 +43,15 @@ export {
   MISSING_GRAPHQL_PEER_MESSAGE,
   requireGraphqlPeer,
 } from './require-peer';
+export type {
+  DefaultVectorTypes,
+  GraphQLFormatErrorFn,
+  GraphQLHandlerContext,
+  GraphQLHandlerExtensionHooks,
+  GraphQLHandlerOptions,
+  GraphQLLimits,
+  GraphQLPreValidateHook,
+  GraphQLRequestHandler,
+  VectorContext,
+  VectorTypes,
+} from './types';
