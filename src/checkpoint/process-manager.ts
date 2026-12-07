@@ -72,6 +72,46 @@ const STALE_ROOT_SOCKET = /^vector-(?:[a-z0-9-]+-)?[0-9a-f]{16}-(\d+)-[0-9a-f]{8
 export interface CheckpointProcessManagerOptions {
   readyTimeoutMs?: number;
   idleTimeoutMs?: number;
+  development?: boolean;
+}
+
+export interface CheckpointChildEnvOptions {
+  socketPath: string;
+  version: string;
+  readyNonce: string;
+  secret: string;
+  assetsDir: string;
+  development?: boolean;
+  baseEnv?: NodeJS.ProcessEnv;
+}
+
+/**
+ * Builds the environment passed to a spawned checkpoint child process.
+ *
+ * When the host app explicitly configures `development: true` or `development: false`,
+ * forwards `VECTOR_CHECKPOINT_DEVELOPMENT` as `'true'` or `'false'`. When `development`
+ * is `undefined`, explicitly strips any inherited `VECTOR_CHECKPOINT_DEVELOPMENT` so the
+ * child cleanly falls back to `resolveDevelopmentMode()`.
+ */
+export function buildCheckpointChildEnv(options: CheckpointChildEnvOptions): Record<string, string | undefined> {
+  const env: Record<string, string | undefined> = {
+    ...(options.baseEnv ?? process.env),
+    VECTOR_CHECKPOINT_SOCKET: options.socketPath,
+    VECTOR_CHECKPOINT_VERSION: options.version,
+    VECTOR_CHECKPOINT_READY_NONCE: options.readyNonce,
+    VECTOR_CHECKPOINT_SECRET: options.secret,
+    // `resolveCheckpointAsset(logicalPath)` maps to `<versionDir>/_materialized`
+    // inside the child (CKPT-24).
+    VECTOR_CHECKPOINT_ASSETS_DIR: options.assetsDir,
+  };
+
+  if (typeof options.development === 'boolean') {
+    env.VECTOR_CHECKPOINT_DEVELOPMENT = options.development ? 'true' : 'false';
+  } else {
+    delete env.VECTOR_CHECKPOINT_DEVELOPMENT;
+  }
+
+  return env;
 }
 
 export class CheckpointProcessManager {
@@ -81,6 +121,7 @@ export class CheckpointProcessManager {
   private closed = false;
   private readyTimeoutMs: number;
   private idleTimeoutMs: number;
+  private development: boolean | undefined;
   private idleTimers: Map<string, ReturnType<typeof setTimeout>> = new Map();
   private lastUsedAt: Map<string, number> = new Map();
   private inFlight: Map<string, number> = new Map();
@@ -95,13 +136,19 @@ export class CheckpointProcessManager {
     if (typeof options === 'number') {
       this.readyTimeoutMs = options;
       this.idleTimeoutMs = DEFAULT_IDLE_TIMEOUT_MS;
+      this.development = undefined;
     } else {
       this.readyTimeoutMs = options.readyTimeoutMs ?? DEFAULT_READY_TIMEOUT_MS;
       this.idleTimeoutMs = options.idleTimeoutMs ?? DEFAULT_IDLE_TIMEOUT_MS;
+      this.development = options.development;
     }
 
     this.materializer = new CheckpointArtifactMaterializer();
     this.sweepStaleSocketRoots();
+  }
+
+  setDevelopmentMode(development?: boolean): void {
+    this.development = development;
   }
 
   async spawn(manifest: CheckpointManifest, storageDir: string): Promise<SpawnedCheckpoint> {
@@ -195,16 +242,14 @@ export class CheckpointProcessManager {
     const spawnBundlePath = manifest.compileMode === 'aot' ? toAbsolute(bundlePath) : bundlePath;
     const spawnCommand = buildCheckpointSpawnCommand(manifest, spawnBundlePath);
     const proc = Bun.spawn(spawnCommand, {
-      env: {
-        ...process.env,
-        VECTOR_CHECKPOINT_SOCKET: socketPath,
-        VECTOR_CHECKPOINT_VERSION: manifest.version,
-        VECTOR_CHECKPOINT_READY_NONCE: readyNonce,
-        VECTOR_CHECKPOINT_SECRET: secret,
-        // `resolveCheckpointAsset(logicalPath)` maps to `<versionDir>/_materialized`
-        // inside the child (CKPT-24).
-        VECTOR_CHECKPOINT_ASSETS_DIR: join(versionDir, '_materialized'),
-      },
+      env: buildCheckpointChildEnv({
+        socketPath,
+        version: manifest.version,
+        readyNonce,
+        secret,
+        assetsDir: join(versionDir, '_materialized'),
+        development: this.development,
+      }),
       stdin: 'pipe',
       stdout: 'pipe',
       stderr: 'inherit',

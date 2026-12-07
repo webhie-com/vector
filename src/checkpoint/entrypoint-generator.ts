@@ -177,6 +177,7 @@ import {
   checkpointForbiddenResponse,
   createCheckpointRouter,
   isCheckpointRequestAuthorized,
+  readCheckpointDevelopmentMode,
   readCheckpointSecret,
   registerCheckpointModule,
 } from ${JSON.stringify(childRuntimePath)};
@@ -188,6 +189,9 @@ const checkpointVersion = ${JSON.stringify(options.version)};
 // route handlers can never observe it, and every request (health check included) must
 // carry a matching \`x-vector-checkpoint-auth\` header or receive 403.
 const checkpointSecret = readCheckpointSecret();
+// Read and cache explicit host development mode ONCE at startup so child contexts
+// preserve \`development: false\` even when \`NODE_ENV=development\` is present.
+readCheckpointDevelopmentMode();
 
 const routeTable = {};
 

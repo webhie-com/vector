@@ -199,6 +199,7 @@ export class VectorRuntime<TTypes extends VectorTypes = DefaultVectorTypes> {
 
     await this.stopCheckpointGateway();
     this.activeCheckpointGateway = gateway;
+    gateway.setDevelopmentMode?.(this.config.development);
     this.server.setCheckpointGateway(gateway);
     await gateway.start?.();
   }

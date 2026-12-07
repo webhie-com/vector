@@ -359,11 +359,16 @@ import {
   gqlId,
   gqlScalar,
   type GraphQLErrorMappingOptions,
+  type GraphQLExplorerOptions,
   type GraphQLHandlerOptions,
   type GraphQLLimits,
   type GraphQLPeerModule,
   type GraphQLRequestHandler,
   type GraphQLResolverContext,
+  type GraphQLRouteGroup,
+  type GraphQLRouteOptions,
+  type GraphQLSchemaInfo,
+  graphql,
   importGraphqlPeer,
   type Loader,
   type LoaderDefinitions,
@@ -416,6 +421,11 @@ export const handlerOptions: GraphQLHandlerOptions<{ traceId: string }> = {
   context: () => ({ traceId: 't1' }),
 };
 export const handler: GraphQLRequestHandler = createGraphQLHandler(handlerOptions);
+export const explorerOptions: GraphQLExplorerOptions = { enabled: 'development', path: '/graphql/explorer', auth: false };
+export const schemaInfo: GraphQLSchemaInfo = { tag: 'API', summary: 'GraphQL' };
+export const routeOptions: GraphQLRouteOptions = { schema, loaders: userLoaders, explorer: explorerOptions, schemaInfo };
+export const routeGroupExport: GraphQLRouteGroup = graphql(routeOptions);
+export const authedRouteGroup: GraphQLRouteGroup = graphql({ schema, auth: true, context: (ctx) => ({ id: ctx.authUser.id }) });
 export const devFlag: boolean = resolveDevFlag('development');
 export const masked: boolean = resolveMaskErrors('development');
 export const mapOpts: GraphQLErrorMappingOptions = { maskErrors: true };
@@ -455,6 +465,7 @@ import {
   GRAPHQL_SUPPORT_VERSION,
   gqlId,
   gqlScalar,
+  graphql,
   listOf,
   mutation,
   nullable,
@@ -479,7 +490,8 @@ const schema = new GraphQLSchema({
 const handler = createGraphQLHandler({ schema, loaders: defs });
 const sdl: string = printSchemaWithDirectives(schema);
 const helpers = { createSchema, gqlId, gqlScalar, listOf, mutation, nullable, object, query, withArgs };
-export { defs, handler, helpers, loaders, peer, schema, sdl, version };
+const routeGroup = graphql({ schema, loaders: defs });
+export { defs, handler, helpers, loaders, peer, routeGroup, schema, sdl, version };
 `
     );
     await writeFile(
@@ -516,7 +528,7 @@ export { defs, handler, helpers, loaders, peer, schema, sdl, version };
     await writeFile(
       join(declDir, 'consumer.ts'),
       `import { GraphQLObjectType, GraphQLSchema, GraphQLString } from 'graphql';
-import { createGraphQLHandler, defineLoaders, GRAPHQL_SUPPORT_VERSION, importGraphqlPeer, requireGraphqlPeer } from 'vector-framework/graphql';
+import { createGraphQLHandler, defineLoaders, GRAPHQL_SUPPORT_VERSION, graphql, importGraphqlPeer, requireGraphqlPeer } from 'vector-framework/graphql';
 export const version = GRAPHQL_SUPPORT_VERSION;
 export const getPeer = () => requireGraphqlPeer();
 export const loadPeer = () => importGraphqlPeer();
@@ -532,6 +544,7 @@ export const schema = new GraphQLSchema({
   }),
 });
 export const graphqlHandler = createGraphQLHandler({ schema, loaders: loaderDefs });
+export const graphqlRoutes = graphql({ schema, loaders: loaderDefs, auth: true, context: (ctx) => ({ userId: ctx.authUser.id }) });
 `
     );
     await writeFile(

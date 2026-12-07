@@ -39,6 +39,7 @@ export interface CheckpointLifecycle {
 export interface CheckpointGatewayHooks {
   start?: () => Promise<void> | void;
   stop?: () => Promise<void> | void;
+  setDevelopmentMode?: (development?: boolean) => void;
 }
 
 export class CheckpointGateway implements ManagedCheckpointGateway {
@@ -65,6 +66,10 @@ export class CheckpointGateway implements ManagedCheckpointGateway {
 
   async stop(): Promise<void> {
     await this.hooks?.stop?.();
+  }
+
+  setDevelopmentMode(development?: boolean): void {
+    this.hooks?.setDevelopmentMode?.(development);
   }
 
   getRequestedVersion(request: Request): string | null {
