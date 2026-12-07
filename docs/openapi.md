@@ -53,7 +53,7 @@ Three independent mechanisms, pick by intent:
 | `route({ expose: false })` | No (`403 Forbidden`) | No | No |
 | `openapi.docs.exposePaths: [...]` | Yes | Yes (unfiltered) | Only matching paths |
 
-- `openapi: false` (default `true`) keeps the route live but omits it from the OpenAPI document and docs UI — useful for internal endpoints (e.g. health checks or a future `graphql()` route) that must not appear in the spec.
+- `openapi: false` (default `true`) keeps the route live but omits it from the OpenAPI document and docs UI — useful for internal endpoints (e.g. health checks or a [GraphQL](./graphql.md#options-reference) endpoint configured with `openapi: false`) that must not appear in the spec.
 - `expose: false` both hides the route and blocks it at runtime with `403`.
 - `docs.exposePaths` filters only the `/docs` UI view; `GET /openapi.json` still lists every exposed route.
 
@@ -207,6 +207,7 @@ Expected result:
 - Greedy `:name+` and `*` parameters carry `x-vector-greedy: true` plus a description noting they may contain `/` (`*` may also be empty); the docs UI keeps `/` unencoded for those values.
 - Non-object input roots (`anyOf`/`oneOf`/`allOf`/root `$ref`) are resolved and merged before splitting `params`/`query`/`headers`/`cookies`; `GET`/`HEAD`/`DELETE` never receive a `requestBody` from an unsplit root (warned).
 - `operationId`s are unique: `schema.operationId` overrides are honored verbatim (duplicates throw at generation naming both routes); generated ids get stable `_2`, `_3` suffixes on collision.
+- GraphQL route groups (`graphql()` from `vector-framework/graphql`) emit `GET`/`POST` operations under the `'GraphQL'` tag by default (customizable via `openapi` / `schemaInfo`, or omitted with `openapi: false`; Query Explorer routes are always excluded from OpenAPI). See [GraphQL Options Reference](./graphql.md#options-reference).
 - If a schema converter throws for unsupported types, Vector now falls back instead of dropping the route:
   - `z.date()` is mapped to `{ type: "string", format: "date-time" }`
   - `z.custom()` is mapped to `{ type: "object", additionalProperties: true }`
