@@ -460,7 +460,6 @@ function buildExplorerMountRoutes<TTypes extends VectorTypes>(
     return [];
   }
 
-  const resolvedExpose = expose ?? true;
   const routes: StaticRouteDefinitionLike<TTypes>[] = [];
 
   if (!explorerConfig.samePathAsEndpoint) {
@@ -482,7 +481,7 @@ function buildExplorerMountRoutes<TTypes extends VectorTypes>(
           method: 'GET',
           path: explorerConfig.path,
           ...(explorerConfig.auth !== undefined ? { auth: explorerConfig.auth } : {}),
-          expose: resolvedExpose,
+          ...(expose !== undefined ? { expose } : {}),
           openapi: false,
           rawRequest: true,
           rawResponse: true,
@@ -506,7 +505,7 @@ function buildExplorerMountRoutes<TTypes extends VectorTypes>(
         method: 'GET',
         path: assetRoutePath,
         auth: false,
-        expose: resolvedExpose,
+        ...(expose !== undefined ? { expose } : {}),
         openapi: false,
         rawRequest: true,
         rawResponse: true,

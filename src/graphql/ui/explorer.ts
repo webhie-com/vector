@@ -168,8 +168,7 @@ function bootExplorer(
   function fallbackCopy(text: string, onDone: () => void): void {
     const ta = document.createElement('textarea');
     ta.value = text;
-    ta.style.position = 'fixed';
-    ta.style.opacity = '0';
+    ta.className = 'fixed opacity-0 pointer-events-none';
     document.body?.appendChild(ta);
     ta.select();
     try {
@@ -272,7 +271,27 @@ function bootExplorer(
       try {
         const parsed = JSON.parse(savedHist) as unknown;
         if (Array.isArray(parsed)) {
-          historyItems = (parsed as HistoryItem[]).slice(0, MAX_HISTORY_ITEMS);
+          const valid: HistoryItem[] = [];
+          for (const entry of parsed) {
+            if (
+              typeof entry === 'object' &&
+              entry !== null &&
+              typeof (entry as HistoryItem).id === 'string' &&
+              typeof (entry as HistoryItem).query === 'string' &&
+              typeof (entry as HistoryItem).variables === 'string' &&
+              typeof (entry as HistoryItem).operationName === 'string' &&
+              typeof (entry as HistoryItem).status === 'number' &&
+              Number.isFinite((entry as HistoryItem).status) &&
+              typeof (entry as HistoryItem).latencyMs === 'number' &&
+              Number.isFinite((entry as HistoryItem).latencyMs) &&
+              typeof (entry as HistoryItem).timestamp === 'number' &&
+              Number.isFinite((entry as HistoryItem).timestamp)
+            ) {
+              valid.push(entry as HistoryItem);
+              if (valid.length >= MAX_HISTORY_ITEMS) break;
+            }
+          }
+          historyItems = valid;
         }
       } catch {
         // Ignore corrupt history.
@@ -350,7 +369,7 @@ function bootExplorer(
     }
   }
 
-  function collectRequestHeaders(): Record<string, string> {
+  function collectRequestHeaders(includeAuth = true): Record<string, string> {
     const out: Record<string, string> = {};
     for (const row of headerRows) {
       const key = row.key.trim();
@@ -358,16 +377,18 @@ function bootExplorer(
         out[key] = row.value;
       }
     }
-    if (authState.mode === 'bearer' && authState.token.trim().length > 0) {
-      out.Authorization = `Bearer ${authState.token.trim()}`;
-    } else if (
-      authState.mode === 'apikey' &&
-      authState.apiKeyHeader.trim().length > 0 &&
-      authState.apiKeyValue.length > 0
-    ) {
-      out[authState.apiKeyHeader.trim()] = authState.apiKeyValue;
-    } else if (authState.mode === 'basic' && (authState.username.length > 0 || authState.password.length > 0)) {
-      out.Authorization = buildBasicAuthHeader(authState.username, authState.password);
+    if (includeAuth) {
+      if (authState.mode === 'bearer' && authState.token.trim().length > 0) {
+        out.Authorization = `Bearer ${authState.token.trim()}`;
+      } else if (
+        authState.mode === 'apikey' &&
+        authState.apiKeyHeader.trim().length > 0 &&
+        authState.apiKeyValue.length > 0
+      ) {
+        out[authState.apiKeyHeader.trim()] = authState.apiKeyValue;
+      } else if (authState.mode === 'basic' && (authState.username.length > 0 || authState.password.length > 0)) {
+        out.Authorization = buildBasicAuthHeader(authState.username, authState.password);
+      }
     }
     return out;
   }
@@ -545,8 +566,6 @@ function bootExplorer(
       })
       .join('');
 
-    autocompletePopup.style.top = '2.5rem';
-    autocompletePopup.style.left = '3.5rem';
     autocompletePopup.classList.remove('hidden');
 
     autocompletePopup.querySelectorAll<HTMLButtonElement>('[data-ac-idx]').forEach((btn) => {
@@ -1045,7 +1064,7 @@ function bootExplorer(
             <div class="font-mono font-semibold truncate">${escapeHtml(item.operationName || 'Anonymous Operation')}</div>
             <div class="font-mono text-[10px] opacity-60 truncate">${escapeHtml(item.query.replace(/\s+/g, ' ').slice(0, 80))}</div>
           </div>
-          <div class="text-[10px] font-mono opacity-65 flex-shrink-0">${String(item.status)} · ${String(item.latencyMs)}ms</div>
+          <div class="text-[10px] font-mono opacity-65 flex-shrink-0">${escapeHtml(String(item.status))} · ${escapeHtml(String(item.latencyMs))}ms</div>
         </button>`
       )
       .join('');
@@ -1496,7 +1515,7 @@ function bootExplorer(
     const includeSensitive = getEl<HTMLInputElement>('curl-include-auth')?.checked === true;
     const origin = typeof window !== 'undefined' && window.location?.origin ? window.location.origin : '';
     const fullUrl = `${origin}${endpointPath}`;
-    const allHeaders = collectRequestHeaders();
+    const allHeaders = collectRequestHeaders(includeSensitive);
     const safeHeaders: Record<string, string> = {};
     for (const [k, v] of Object.entries(allHeaders)) {
       if (includeSensitive || !isSensitiveHeader(k)) {

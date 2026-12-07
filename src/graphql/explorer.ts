@@ -442,8 +442,10 @@ export function prefersHtmlAccept(acceptHeader: string | null): boolean {
   }
 
   let htmlQ = -1;
-  let apiQ = -1;
-  let apiSpecificity = -1;
+  let gqlSpecificity = -1;
+  let gqlQ = -1;
+  let jsonSpecificity = -1;
+  let jsonQ = -1;
 
   for (const rawRange of acceptHeader.split(',')) {
     const trimmed = rawRange.trim();
@@ -483,31 +485,65 @@ export function prefersHtmlAccept(acceptHeader: string | null): boolean {
       continue;
     }
 
-    let specificity = -1;
+    let matchesGql = -1;
+    let matchesJson = -1;
     if (type === '*' && subtype === '*') {
-      specificity = 0;
+      matchesGql = 0;
+      matchesJson = 0;
     } else if (type === 'application' && subtype === '*') {
-      specificity = 1;
-    } else if (type === 'application' && (subtype === 'json' || subtype === 'graphql-response+json')) {
-      specificity = 2;
+      matchesGql = 1;
+      matchesJson = 1;
+    } else if (type === 'application' && subtype === 'graphql-response+json') {
+      matchesGql = 2;
+    } else if (type === 'application' && subtype === 'json') {
+      matchesJson = 2;
     }
 
-    if (specificity >= 0 && (specificity > apiSpecificity || (specificity === apiSpecificity && q > apiQ))) {
-      apiSpecificity = specificity;
-      apiQ = q;
+    if (matchesGql >= 0 && (matchesGql > gqlSpecificity || (matchesGql === gqlSpecificity && q > gqlQ))) {
+      gqlSpecificity = matchesGql;
+      gqlQ = q;
+    }
+    if (matchesJson >= 0 && (matchesJson > jsonSpecificity || (matchesJson === jsonSpecificity && q > jsonQ))) {
+      jsonSpecificity = matchesJson;
+      jsonQ = q;
     }
   }
 
   if (htmlQ <= 0) {
     return false;
   }
-  if (apiQ <= 0) {
+
+  const gqlAcceptable = gqlQ > 0;
+  const jsonAcceptable = jsonQ > 0;
+  let bestApiQ = -1;
+  let bestApiSpecificity = -1;
+
+  if (gqlAcceptable && !jsonAcceptable) {
+    bestApiQ = gqlQ;
+    bestApiSpecificity = gqlSpecificity;
+  } else if (!gqlAcceptable && jsonAcceptable) {
+    bestApiQ = jsonQ;
+    bestApiSpecificity = jsonSpecificity;
+  } else if (gqlAcceptable && jsonAcceptable) {
+    if (gqlQ > jsonQ) {
+      bestApiQ = gqlQ;
+      bestApiSpecificity = gqlSpecificity;
+    } else if (jsonQ > gqlQ) {
+      bestApiQ = jsonQ;
+      bestApiSpecificity = jsonSpecificity;
+    } else {
+      bestApiQ = gqlQ;
+      bestApiSpecificity = Math.max(gqlSpecificity, jsonSpecificity);
+    }
+  }
+
+  if (bestApiQ <= 0) {
     return true;
   }
-  if (htmlQ > apiQ) {
+  if (htmlQ > bestApiQ) {
     return true;
   }
-  if (htmlQ === apiQ && apiSpecificity < 2) {
+  if (htmlQ === bestApiQ && bestApiSpecificity < 2) {
     return true;
   }
   return false;

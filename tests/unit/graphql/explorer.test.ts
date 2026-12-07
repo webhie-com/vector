@@ -93,6 +93,13 @@ describe('GraphQL Explorer HTML rendering, CSP, and zero-CDN security audit', ()
     expect(prefersHtmlAccept('application/json, text/html;q=0.5')).toBe(false);
     expect(prefersHtmlAccept('application/json, text/html')).toBe(false);
     expect(prefersHtmlAccept('text/html;q=0, */*')).toBe(false);
+    // RFC 9110 independent media-type tracking: rejecting one API media type must not shadow another matching via wildcard
+    expect(prefersHtmlAccept('application/json;q=0, */*;q=0.9, text/html;q=0.5')).toBe(false);
+    expect(prefersHtmlAccept('application/graphql-response+json;q=0, */*;q=0.9, text/html;q=0.5')).toBe(false);
+    expect(prefersHtmlAccept('application/json;q=0.2, application/*;q=0.9, text/html;q=0.5')).toBe(false);
+    expect(
+      prefersHtmlAccept('application/json;q=0, application/graphql-response+json;q=0, */*;q=0.9, text/html;q=0.5')
+    ).toBe(true);
 
     expect(hasQuerySearchParam('http://localhost/graphql')).toBe(false);
     expect(hasQuerySearchParam('http://localhost/graphql?foo=bar')).toBe(false);
@@ -454,6 +461,63 @@ describe('Multi-endpoint coexistence & distinct explorer.path with independent a
     } finally {
       readSpy.mockRestore();
       await prodApp.shutdown();
+    }
+  });
+
+  it('honors config.defaults.route.expose = false on distinct explorer.path and asset routes (403) while respecting explicit expose: true', async () => {
+    const html = renderGraphQLExplorer({ endpoint: '/graphql' });
+    const { hash } = extractAssetUrls(html);
+
+    const app = await startVector({
+      config: {
+        port: 0,
+        hostname: '127.0.0.1',
+        openapi: false,
+        development: true,
+        defaults: { route: { expose: false } },
+      },
+      routes: [
+        graphql({
+          schema: buildSchema('hidden-by-default'),
+          path: '/graphql',
+          explorer: { path: '/graphql/explorer' },
+        }),
+        graphql({
+          schema: buildSchema('explicitly-exposed'),
+          path: '/public/graphql',
+          expose: true,
+          explorer: { path: '/public/graphql/explorer' },
+        }),
+      ],
+    });
+    const baseUrl = `http://127.0.0.1:${app.config.port}`;
+
+    try {
+      // Routes without explicit `expose` inherit `defaults.route.expose = false` -> 403
+      expect((await fetch(`${baseUrl}/graphql/explorer`)).status).toBe(403);
+      expect((await fetch(`${baseUrl}/graphql/_explorer/${hash}/explorer.js`)).status).toBe(403);
+      expect(
+        (
+          await fetch(`${baseUrl}/graphql`, {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ query: '{ ping }' }),
+          })
+        ).status
+      ).toBe(403);
+
+      // Routes with explicit `expose: true` remain accessible -> 200
+      expect((await fetch(`${baseUrl}/public/graphql/explorer`)).status).toBe(200);
+      expect((await fetch(`${baseUrl}/public/graphql/_explorer/${hash}/explorer.js`)).status).toBe(200);
+      const okPost = await fetch(`${baseUrl}/public/graphql`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ query: '{ ping }' }),
+      });
+      expect(okPost.status).toBe(200);
+      expect(await okPost.json()).toEqual({ data: { ping: 'pong:explicitly-exposed' } });
+    } finally {
+      await app.shutdown();
     }
   });
 });
