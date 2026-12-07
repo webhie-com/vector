@@ -22,6 +22,13 @@ export function resolveDevFlag(option: boolean | 'development' | undefined, ctx?
     if (typeof explicit === 'boolean') {
       return explicit;
     }
+    const vector = (ctx as { vector?: unknown }).vector;
+    if (vector !== null && typeof vector === 'object') {
+      const vectorExplicit = (vector as Record<symbol, unknown>)[VECTOR_DEVELOPMENT_SYMBOL];
+      if (typeof vectorExplicit === 'boolean') {
+        return vectorExplicit;
+      }
+    }
   }
   return resolveDevelopmentMode();
 }
