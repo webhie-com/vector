@@ -244,6 +244,50 @@ describe('createGraphQLHandler', () => {
     });
     expect(clTooBig.status).toBe(413);
 
+    // Content-Length: 0 fast path -> 400
+    const clZero = await handler({
+      request: new Request('http://localhost/graphql', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'content-length': '0' },
+        body: '',
+      }),
+    });
+    expect(clZero.status).toBe(400);
+
+    // Content-Length > 0 with empty body -> 400
+    const clMissingBody = await handler({
+      request: new Request('http://localhost/graphql', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'content-length': '16' },
+      }),
+    });
+    expect(clMissingBody.status).toBe(400);
+
+    // Lying Content-Length <= limit with actual body > limit -> 413
+    const clLyingTooBig = await handler({
+      request: new Request('http://localhost/graphql', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', 'content-length': '16' },
+        body: JSON.stringify({ query: `{ hello(name: "${'x'.repeat(100)}") }` }),
+      }),
+    });
+    expect(clLyingTooBig.status).toBe(413);
+
+    // Valid Content-Length <= limit -> 200 via request.bytes() fast path
+    const validPayload = JSON.stringify({ query: '{ hello }' });
+    const clValid = await handler({
+      request: new Request('http://localhost/graphql', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/json',
+          'content-length': String(Buffer.byteLength(validPayload, 'utf8')),
+        },
+        body: validPayload,
+      }),
+    });
+    expect(clValid.status).toBe(200);
+    expect(await clValid.json()).toEqual({ data: { hello: 'Hello, world!' } });
+
     // Streaming body exceeding limit without Content-Length -> 413 & cancels stream
     let cancelled = false;
     const hugeStream = new ReadableStream<Uint8Array>({

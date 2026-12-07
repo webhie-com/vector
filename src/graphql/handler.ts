@@ -28,6 +28,37 @@ const MEDIA_TYPE_JSON = 'application/json';
 const CONTENT_TYPE_GRAPHQL_RESPONSE = 'application/graphql-response+json; charset=utf-8';
 const CONTENT_TYPE_JSON = 'application/json; charset=utf-8';
 
+const RESPONSE_200_JSON: ResponseInit = Object.freeze({
+  status: 200,
+  headers: Object.freeze({
+    'content-type': CONTENT_TYPE_JSON,
+    'x-content-type-options': 'nosniff',
+  }),
+});
+const RESPONSE_200_JSON_VARY: ResponseInit = Object.freeze({
+  status: 200,
+  headers: Object.freeze({
+    'content-type': CONTENT_TYPE_JSON,
+    'x-content-type-options': 'nosniff',
+    vary: 'Accept',
+  }),
+});
+const RESPONSE_200_GQL: ResponseInit = Object.freeze({
+  status: 200,
+  headers: Object.freeze({
+    'content-type': CONTENT_TYPE_GRAPHQL_RESPONSE,
+    'x-content-type-options': 'nosniff',
+  }),
+});
+const RESPONSE_200_GQL_VARY: ResponseInit = Object.freeze({
+  status: 200,
+  headers: Object.freeze({
+    'content-type': CONTENT_TYPE_GRAPHQL_RESPONSE,
+    'x-content-type-options': 'nosniff',
+    vary: 'Accept',
+  }),
+});
+
 const DEFAULT_DOCUMENT_CACHE_SIZE = 1000;
 const DEFAULT_ERROR_CACHE_SIZE = 128;
 const DEFAULT_MAX_CACHE_QUERY_BYTES = 32_768;
@@ -249,6 +280,9 @@ function isValidJsonContentType(contentTypeHeader: string | null): boolean {
   if (!contentTypeHeader) {
     return false;
   }
+  if (contentTypeHeader === MEDIA_TYPE_JSON || contentTypeHeader === CONTENT_TYPE_JSON) {
+    return true;
+  }
   const parts = contentTypeHeader.split(';');
   const mediaType = parts[0]?.trim().toLowerCase();
   if (mediaType !== MEDIA_TYPE_JSON) {
@@ -340,6 +374,7 @@ async function parsePostRequest(request: Request, maxBodyBytes: number): Promise
   }
 
   const contentLengthHeader = request.headers.get('content-length');
+  let knownContentLength = -1;
   if (contentLengthHeader !== null) {
     const trimmedLength = contentLengthHeader.trim();
     if (/^\d+$/.test(trimmedLength)) {
@@ -351,58 +386,77 @@ async function parsePostRequest(request: Request, maxBodyBytes: number): Promise
           message: `Request body exceeds maximum size of ${maxBodyBytes} bytes`,
         };
       }
+      knownContentLength = parsedLength;
     }
   }
 
-  const bodyStream = request.body;
-  if (bodyStream === null) {
-    return { ok: false, status: 400, message: 'Request body is missing' };
-  }
-
-  const reader = bodyStream.getReader();
-  let totalBytes = 0;
-  let firstChunk: Uint8Array | null = null;
-  let chunks: Uint8Array[] | null = null;
-
-  try {
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) {
-        break;
-      }
-      if (!value || value.byteLength === 0) {
-        continue;
-      }
-      totalBytes += value.byteLength;
-      if (totalBytes > maxBodyBytes) {
-        await reader.cancel().catch(() => {});
-        return {
-          ok: false,
-          status: 413,
-          message: `Request body exceeds maximum size of ${maxBodyBytes} bytes`,
-        };
-      }
-      if (firstChunk === null) {
-        firstChunk = value;
-      } else if (chunks === null) {
-        chunks = [firstChunk, value];
-      } else {
-        chunks.push(value);
-      }
+  let bytes: Uint8Array;
+  if (knownContentLength >= 0 && request.headers.get('transfer-encoding') === null) {
+    if (knownContentLength === 0) {
+      return { ok: false, status: 400, message: 'Request body is empty' };
     }
-  } finally {
+    bytes = new Uint8Array(await request.arrayBuffer());
+    if (bytes.byteLength === 0) {
+      return { ok: false, status: 400, message: 'Request body is empty' };
+    }
+    if (bytes.byteLength > maxBodyBytes) {
+      return {
+        ok: false,
+        status: 413,
+        message: `Request body exceeds maximum size of ${maxBodyBytes} bytes`,
+      };
+    }
+  } else {
+    const bodyStream = request.body;
+    if (bodyStream === null) {
+      return { ok: false, status: 400, message: 'Request body is missing' };
+    }
+
+    const reader = bodyStream.getReader();
+    let totalBytes = 0;
+    let firstChunk: Uint8Array | null = null;
+    let chunks: Uint8Array[] | null = null;
+
     try {
-      reader.releaseLock();
-    } catch {
-      // Lock may already be released after cancel.
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) {
+          break;
+        }
+        if (!value || value.byteLength === 0) {
+          continue;
+        }
+        totalBytes += value.byteLength;
+        if (totalBytes > maxBodyBytes) {
+          await reader.cancel().catch(() => {});
+          return {
+            ok: false,
+            status: 413,
+            message: `Request body exceeds maximum size of ${maxBodyBytes} bytes`,
+          };
+        }
+        if (firstChunk === null) {
+          firstChunk = value;
+        } else if (chunks === null) {
+          chunks = [firstChunk, value];
+        } else {
+          chunks.push(value);
+        }
+      }
+    } finally {
+      try {
+        reader.releaseLock();
+      } catch {
+        // Lock may already be released after cancel.
+      }
     }
-  }
 
-  if (totalBytes === 0 || firstChunk === null) {
-    return { ok: false, status: 400, message: 'Request body is empty' };
-  }
+    if (totalBytes === 0 || firstChunk === null) {
+      return { ok: false, status: 400, message: 'Request body is empty' };
+    }
 
-  const bytes = chunks === null ? firstChunk : concatUint8Arrays(chunks, totalBytes);
+    bytes = chunks === null ? firstChunk : concatUint8Arrays(chunks, totalBytes);
+  }
 
   let rawText: string;
   try {
@@ -518,6 +572,17 @@ function createJsonResponse(
   includeVary: boolean,
   allow?: string
 ): Response {
+  if (status === 200 && allow === undefined) {
+    const init =
+      contentType === CONTENT_TYPE_GRAPHQL_RESPONSE
+        ? includeVary
+          ? RESPONSE_200_GQL_VARY
+          : RESPONSE_200_GQL
+        : includeVary
+          ? RESPONSE_200_JSON_VARY
+          : RESPONSE_200_JSON;
+    return new Response(isHead ? null : body, init);
+  }
   return new Response(isHead ? null : body, {
     status,
     headers: buildResponseHeaders(contentType, includeVary, allow),
