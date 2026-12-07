@@ -95,6 +95,17 @@ export {
   requireGraphqlPeer,
 } from './require-peer';
 export {
+  GRAPHQL_EXPLORER_CONFIG_SYMBOL,
+  type GraphQLCustomRequestHandler,
+  type GraphQLExplorerConfig,
+  type GraphQLExplorerOptions,
+  type GraphQLRouteContext,
+  type GraphQLRouteGroup,
+  type GraphQLRouteOptions,
+  type GraphQLSchemaInfo,
+  graphql,
+} from './route';
+export {
   type AliasLimitRuleOptions,
   aliasLimitRule,
   analyzeDocumentLimits,

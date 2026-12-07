@@ -3,6 +3,7 @@ import { join, resolve } from 'node:path';
 import { startVector as defaultStartVector } from '../start-vector';
 import type { StartedVectorApp, VectorConfig } from '../types';
 import type { BunCompilerCapabilities } from '../utils/bun-compiler';
+import { resolveDevelopmentMode } from '../utils/environment';
 import { CHILD_ENV_FLAG, runDevSupervisor as defaultRunDevSupervisor, type SupervisorChild } from './dev-supervisor';
 import { type BuildSpawnFn, runBuildCli, runCompileCli, runGenerateCli } from './generate-build';
 import { installGracefulShutdownHandlers } from './graceful-shutdown';
@@ -328,7 +329,7 @@ export async function main(argv: string[], deps: CliDeps = {}): Promise<number> 
 
       log(`\n${red}Error: ${message || String(error)}${reset}\n`, 'error');
 
-      if (error instanceof Error && error.stack && process.env.NODE_ENV === 'development') {
+      if (error instanceof Error && error.stack && resolveDevelopmentMode()) {
         log(error.stack, 'error');
       }
 

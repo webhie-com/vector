@@ -86,6 +86,36 @@ const UTF8_DECODER = new TextDecoder();
 let cachedCheckpointSecret: string | null | undefined;
 let cachedSecretValue: string | null = null;
 let cachedSecretDigest: Buffer | null = null;
+let hasReadCheckpointDevelopment = false;
+let cachedCheckpointDevelopment: boolean | undefined;
+
+export function parseCheckpointDevelopmentEnv(raw: string | undefined): boolean | undefined {
+  if (raw === 'true') {
+    return true;
+  }
+  if (raw === 'false') {
+    return false;
+  }
+  return undefined;
+}
+
+/**
+ * Reads `VECTOR_CHECKPOINT_DEVELOPMENT` ONCE at startup and caches the explicit
+ * boolean (`'true' -> true`, `'false' -> false`, else `undefined`).
+ */
+export function readCheckpointDevelopmentMode(): boolean | undefined {
+  if (!hasReadCheckpointDevelopment) {
+    cachedCheckpointDevelopment = parseCheckpointDevelopmentEnv(process.env.VECTOR_CHECKPOINT_DEVELOPMENT);
+    hasReadCheckpointDevelopment = true;
+  }
+  return cachedCheckpointDevelopment;
+}
+
+/** Resets the cached `VECTOR_CHECKPOINT_DEVELOPMENT` value (for unit tests). */
+export function resetCheckpointDevelopmentModeCache(): void {
+  hasReadCheckpointDevelopment = false;
+  cachedCheckpointDevelopment = undefined;
+}
 
 function getSecretDigest(secret: string): Buffer {
   if (cachedSecretValue === secret && cachedSecretDigest !== null) {
@@ -175,16 +205,23 @@ export function createCheckpointRouteHandler(
   handler: (context: VectorContext) => unknown
 ): (request: Request, fallbackParams?: Record<string, string>) => Promise<Response> {
   const routeMatcher = options.path.includes(':') ? buildRouteRegex(options.path) : null;
+  const development = readCheckpointDevelopmentMode();
   return async (request: Request, fallbackParams?: Record<string, string>): Promise<Response> => {
     try {
       if (!isCheckpointRequestAuthorized(request, readCheckpointSecret())) {
         return checkpointForbiddenResponse();
       }
-      const context = await createCheckpointContext(request, options, fallbackParams, routeMatcher);
+      const context = await createCheckpointContext(request, options, fallbackParams, routeMatcher, development);
       const result = await handler(context);
       return stripBodyForHead(resultToResponse(result, options), request.method);
     } catch (error) {
-      return stripBodyForHead(errorToResponse(error, options), request.method);
+      return stripBodyForHead(
+        errorToResponse(error, {
+          responseContentType: options.responseContentType,
+          development,
+        }),
+        request.method
+      );
     }
   };
 }
@@ -561,7 +598,8 @@ async function createCheckpointContext(
   request: Request,
   options: CheckpointRouteOptions,
   fallbackParams?: Record<string, string>,
-  routeMatcher: RegExp | null = null
+  routeMatcher: RegExp | null = null,
+  development?: boolean
 ): Promise<VectorRequestContext> {
   const frameLength = parseFrameLength(request);
 
@@ -586,6 +624,7 @@ async function createCheckpointContext(
     query: parseRequestQuery(request),
     cookies: parseCookies(request.headers.get('cookie')),
     metadata: (forwardedContext.metadata ?? options.metadata ?? {}) as Record<string, unknown>,
+    development,
   });
   context.authUser = forwardedContext.authUser as typeof context.authUser;
   context.validatedInput = forwardedContext.validatedInput;

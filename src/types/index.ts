@@ -373,6 +373,8 @@ export interface CheckpointGatewayLike {
   getRequestedVersion(request: Request): string | null;
   getCacheKeyOverrideValue?(request: Request): string | null;
   handle(request: Request, contextPayload?: Record<string, unknown>): Promise<Response | null>;
+  /** Optional hook receiving the host app's explicit `development` flag before `start()`. */
+  setDevelopmentMode?(development?: boolean): void;
   /** Optional startup hook (e.g. pre-spawning and pinning the active checkpoint). */
   start?(): Promise<void> | void;
   /** Optional teardown hook invoked on server restart and `app.shutdown()`. */

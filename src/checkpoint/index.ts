@@ -71,6 +71,9 @@ export function createCheckpointGateway(config?: CheckpointConfig): ManagedCheck
       stopped = true;
       await processManager.stopAll();
     },
+    setDevelopmentMode: (development?: boolean) => {
+      processManager.setDevelopmentMode(development);
+    },
   });
 }
 
