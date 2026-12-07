@@ -12,7 +12,6 @@ import type {
   GraphQLObjectType,
   GraphQLOutputType,
   GraphQLResolveInfo,
-  GraphQLResolveInfoHelpers,
   GraphQLScalarType,
   GraphQLSchema,
   GraphQLTypeResolver,
@@ -20,7 +19,6 @@ import type {
   SelectionSetNode,
   ValueNode,
   VariableDefinitionNode,
-  VariableValues,
 } from 'graphql';
 import type { Path } from 'graphql/jsutils/Path';
 import type { GraphQLPeerModule } from './require-peer';
@@ -72,6 +70,7 @@ interface CompiledScalarPlan {
   readonly nonNull: boolean;
   readonly scalarType: GraphQLScalarType;
   readonly serialize: (value: unknown) => unknown;
+  readonly serializeMethodName: 'coerceOutputValue' | 'serialize';
 }
 
 interface CompiledEnumPlan {
@@ -137,12 +136,23 @@ interface CompiledField {
   readonly typePlan: CompiledTypePlan | null;
 }
 
+interface CompatResolveInfoHelpers {
+  readonly promiseAll: <T>(values: ReadonlyArray<PromiseLike<T> | T>) => Promise<Array<T>>;
+  readonly track: (maybePromises: ReadonlyArray<unknown>) => void;
+}
+
 type CompatVariableValuesResult =
-  | { readonly variableValues: VariableValues; readonly errors?: undefined }
+  | { readonly variableValues: unknown; readonly errors?: undefined }
   | { readonly coerced: Readonly<Record<string, unknown>>; readonly errors?: undefined }
   | { readonly errors: readonly GraphQLError[] };
 
 type GraphQLPeerWithCompat = GraphQLPeerModule & {
+  getVariableValues: (
+    schema: GraphQLSchema,
+    varDefNodes: readonly VariableDefinitionNode[],
+    inputs: Readonly<Record<string, unknown>>,
+    options?: { readonly maxErrors?: number; readonly hideSuggestions?: boolean }
+  ) => CompatVariableValuesResult;
   getArgumentValues: (
     def: GraphQLField<unknown, unknown>,
     node: FieldNode,
@@ -342,11 +352,10 @@ function coerceVariablesCompat(
   rawVariables: Readonly<Record<string, unknown>>,
   hideSuggestions?: boolean
 ): { readonly errors: readonly GraphQLError[] } | { readonly argVarInput: unknown } {
-  const varResult = (
-    hideSuggestions
-      ? gql.getVariableValues(schema, variableDefinitions, rawVariables, { hideSuggestions: true })
-      : gql.getVariableValues(schema, variableDefinitions, rawVariables)
-  ) as CompatVariableValuesResult;
+  const peer = gql as GraphQLPeerWithCompat;
+  const varResult = hideSuggestions
+    ? peer.getVariableValues(schema, variableDefinitions, rawVariables, { hideSuggestions: true })
+    : peer.getVariableValues(schema, variableDefinitions, rawVariables);
   if ('errors' in varResult && varResult.errors) {
     return { errors: varResult.errors };
   }
@@ -654,10 +663,13 @@ class PlanCompiler {
 
     if (this.gql.isScalarType(currentType)) {
       const scalar = currentType as ScalarWithCoerceOutput;
-      const serializeFn =
-        typeof scalar.coerceOutputValue === 'function'
-          ? (value: unknown): unknown => scalar.coerceOutputValue?.(value)
-          : (value: unknown): unknown => scalar.serialize(value);
+      const hasCoerceOutputValue = typeof scalar.coerceOutputValue === 'function';
+      const serializeMethodName: 'coerceOutputValue' | 'serialize' = hasCoerceOutputValue
+        ? 'coerceOutputValue'
+        : 'serialize';
+      const serializeFn = hasCoerceOutputValue
+        ? (value: unknown): unknown => scalar.coerceOutputValue?.(value)
+        : (value: unknown): unknown => scalar.serialize(value);
 
       let kind: CompiledScalarPlan['kind'] = TypePlanKind.CustomScalar;
       if (currentType === this.gql.GraphQLString) {
@@ -677,6 +689,7 @@ class PlanCompiler {
         nonNull,
         scalarType: currentType,
         serialize: serializeFn,
+        serializeMethodName,
       };
     }
 
@@ -802,7 +815,7 @@ class PlanRunner {
   private readonly rootScope: ExecutionScope;
   private finished: boolean;
   private readonly getAbortSignal: () => AbortSignal | undefined;
-  private readonly getAsyncHelpers: () => GraphQLResolveInfoHelpers;
+  private readonly getAsyncHelpers: () => CompatResolveInfoHelpers;
 
   constructor(
     plan: CompiledOperationPlan,
@@ -823,7 +836,7 @@ class PlanRunner {
     this.rootScope = new ExecutionScope(null);
     this.finished = false;
     this.getAbortSignal = () => this.abortSignal;
-    const asyncHelpers: GraphQLResolveInfoHelpers = {
+    const asyncHelpers: CompatResolveInfoHelpers = {
       promiseAll: <T>(values: ReadonlyArray<PromiseLike<T> | T>): Promise<Array<T>> => Promise.all(values),
       track: (_maybePromises: ReadonlyArray<unknown>): void => {},
     };
@@ -952,10 +965,10 @@ class PlanRunner {
       fragments: template.fragments,
       rootValue: this.rootValue,
       operation: template.operation,
-      variableValues: this.argVarInput as VariableValues,
+      variableValues: this.argVarInput as GraphQLResolveInfo['variableValues'],
       getAbortSignal: this.getAbortSignal,
       getAsyncHelpers: this.getAsyncHelpers,
-    };
+    } as GraphQLResolveInfo;
   }
 
   private resolveArgs(field: CompiledField): Record<string, unknown> {
@@ -1415,7 +1428,7 @@ class PlanRunner {
     const coerced = plan.serialize(value);
     if (coerced === null || coerced === undefined) {
       throw new Error(
-        `Expected \`${plan.scalarType.name}.coerceOutputValue(${formatValueForError(value)})\` to return non-nullable value, returned: ${formatValueForError(coerced)}`
+        `Expected \`${plan.scalarType.name}.${plan.serializeMethodName}(${formatValueForError(value)})\` to return non-nullable value, returned: ${formatValueForError(coerced)}`
       );
     }
     return coerced;

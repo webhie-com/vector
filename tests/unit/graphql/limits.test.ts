@@ -257,7 +257,7 @@ describe('VEC-51 GraphQL security limits, introspection, suggestion hiding, and 
     const tok5001Res = await postGraphQL(handler, { query: tok5001 });
     expect(tok5001Res.status).toBe(400);
     const tok5001Body = (await tok5001Res.json()) as ErrorBody;
-    expect(tok5001Body.errors?.[0]?.message).toMatch(/Document contains more than 5000 tokens/);
+    expect(tok5001Body.errors?.[0]?.message).toMatch(/Document contains more tha[nt] 5000 tokens/);
     expect(tok5001Body.errors?.[0]?.locations?.length).toBeGreaterThan(0);
     expect(tok5001Body.errors?.[0]?.extensions?.code).toBe('TOKEN_LIMIT_EXCEEDED');
   });
@@ -665,7 +665,7 @@ describe('VEC-51 GraphQL security limits, introspection, suggestion hiding, and 
         defs: Parameters<typeof gql.getVariableValues>[1],
         inputs: Parameters<typeof gql.getVariableValues>[2]
       ) => gql.getVariableValues(s, defs, inputs),
-      execute: (args: Parameters<typeof gql.execute>[0]) => {
+      execute: (args: Parameters<typeof gql.execute>[0] & { hideSuggestions?: boolean }) => {
         const { hideSuggestions: _ignored, ...rest } = args;
         return gql.execute(rest);
       },
@@ -722,7 +722,7 @@ describe('VEC-51 GraphQL security limits, introspection, suggestion hiding, and 
       const v16Peer = {
         ...gql,
         AbortedGraphQLExecutionError: undefined,
-        execute: (args: Parameters<typeof gql.execute>[0]) => {
+        execute: (args: Parameters<typeof gql.execute>[0] & { abortSignal?: AbortSignal }) => {
           const { abortSignal: _ignored, ...rest } = args;
           return gql.execute(rest);
         },

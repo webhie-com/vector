@@ -1,4 +1,5 @@
 import type {
+  DirectiveLocation,
   GraphQLArgumentConfig,
   GraphQLDirective,
   GraphQLEnumType,
@@ -696,7 +697,7 @@ class SchemaCompiler {
       const built = new this.gql.GraphQLDirective({
         name: item.name,
         description: item.description,
-        locations: [...item.locations],
+        locations: [...item.locations] as DirectiveLocation[],
         args,
         isRepeatable: item.isRepeatable,
       });

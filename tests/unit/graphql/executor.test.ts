@@ -89,6 +89,46 @@ async function expectParity(
   return compiled;
 }
 
+const isGraphQL17Plus = (gql.versionInfo?.major ?? 16) >= 17;
+
+async function runCompiledOnly(
+  schema: InstanceType<typeof GraphQLSchema>,
+  source: string,
+  options: {
+    variableValues?: Record<string, unknown>;
+    rootValue?: unknown;
+    contextValue?: unknown;
+    operationName?: string;
+  } = {}
+): Promise<ExecutionResult> {
+  const document = parse(source);
+  const validationErrors = validate(schema, document);
+  expect(validationErrors).toEqual([]);
+
+  const operation = getSelectedOperation(document, options.operationName);
+  const plan = compileOperationPlan(gql, schema, document, operation);
+  expect(plan).not.toBeNull();
+
+  return executeCompiledPlan(plan!, {
+    rootValue: options.rootValue,
+    contextValue: options.contextValue,
+    variableValues: options.variableValues,
+  });
+}
+
+async function expectV17Parity(
+  schema: InstanceType<typeof GraphQLSchema>,
+  source: string,
+  options: {
+    variableValues?: Record<string, unknown>;
+    rootValue?: unknown;
+    contextValue?: unknown;
+    operationName?: string;
+  } = {}
+): Promise<ExecutionResult> {
+  return isGraphQL17Plus ? expectParity(schema, source, options) : runCompiledOnly(schema, source, options);
+}
+
 describe('AOT-safe precompiled GraphQL executor', () => {
   it('contains zero new Function() or eval() calls in executor source', () => {
     const source = readFileSync(resolve(import.meta.dir, '../../../src/graphql/executor.ts'), 'utf8');
@@ -411,16 +451,26 @@ describe('AOT-safe precompiled GraphQL executor', () => {
           infoCheck: {
             type: GraphQLString,
             args: { v: { type: GraphQLString } },
-            resolve: (_p, args, _c, info) =>
-              JSON.stringify({
+            resolve: (_p, args, _c, info) => {
+              const rawVars = info.variableValues as unknown as Record<string, unknown>;
+              const varMap =
+                rawVars &&
+                typeof rawVars === 'object' &&
+                'coerced' in rawVars &&
+                rawVars.coerced &&
+                typeof rawVars.coerced === 'object'
+                  ? (rawVars.coerced as Record<string, unknown>)
+                  : rawVars;
+              return JSON.stringify({
                 args,
                 fieldName: info.fieldName,
                 parentType: info.parentType.name,
                 path: info.path,
                 opName: info.operation.name?.value ?? null,
-                varKeys: Object.keys(info.variableValues.coerced),
+                varKeys: Object.keys(varMap),
                 hasRoot: info.rootValue !== undefined,
-              }),
+              });
+            },
           },
           nodes: {
             type: new GraphQLList(NodeInterface),
@@ -754,9 +804,21 @@ describe('AOT-safe precompiled GraphQL executor', () => {
     });
 
     it('matches graphql-js on arrays, string rejection, sync/async iterables, and nested NonNull lists', async () => {
-      for (const mode of ['arr', 'string', 'set', 'gen', 'asyncGen', 'asyncGenThrow', 'mixedAsync']) {
+      for (const mode of ['arr', 'string', 'set', 'gen', 'mixedAsync']) {
         await expectParity(schema, `query ($m: String) { listField(mode: $m) }`, { variableValues: { m: mode } });
       }
+      const asyncGenRes = await expectV17Parity(schema, `query ($m: String) { listField(mode: $m) }`, {
+        variableValues: { m: 'asyncGen' },
+      });
+      expect(asyncGenRes.errors).toBeUndefined();
+      expect(asyncGenRes.data).toEqual(Object.assign(Object.create(null), { listField: ['ag1', 'ag2'] }));
+
+      const asyncThrowRes = await expectV17Parity(schema, `query ($m: String) { listField(mode: $m) }`, {
+        variableValues: { m: 'asyncGenThrow' },
+      });
+      expect(asyncThrowRes.data).toEqual(Object.assign(Object.create(null), { listField: null }));
+      expect(asyncThrowRes.errors?.[0]?.message).toBe('async iter boom');
+
       await expectParity(schema, `{ nestedMatrix }`);
       await expectParity(schema, `{ nestedMatrix(failAt: "sync") }`);
       await expectParity(schema, `{ nestedMatrix(failAt: "async") }`);
@@ -779,7 +841,11 @@ describe('AOT-safe precompiled GraphQL executor', () => {
         await expectParity(schema, `{ user(id: "bubble-root") { id requiredProfile { requiredBio } } }`);
         await expectParity(schema, `{ requiredUser(fail: true) { id } }`);
         await expectParity(schema, `{ requiredUser(fail: false) { id requiredProfile { requiredBio } } }`);
-        await expectParity(schema, `{ promiseArrayWithNullAndReject }`);
+        const trailingRejectRes = await expectV17Parity(schema, `{ promiseArrayWithNullAndReject }`);
+        expect(trailingRejectRes.data).toEqual(
+          Object.assign(Object.create(null), { promiseArrayWithNullAndReject: null })
+        );
+        expect(trailingRejectRes.errors?.length).toBe(1);
         await Bun.sleep(10);
         expect(unhandled).toEqual([]);
       } finally {
@@ -1063,13 +1129,14 @@ describe('AOT-safe precompiled GraphQL executor', () => {
       });
 
       // Case 1: { sub { slowNullableFail syncNonNullFail } slowSibling }
-      const r1 = await expectParity(isolationSchema, '{ sub { slowNullableFail syncNonNullFail } slowSibling }');
+      const r1 = await expectV17Parity(isolationSchema, '{ sub { slowNullableFail syncNonNullFail } slowSibling }');
+      expect(r1.data).toEqual(Object.assign(Object.create(null), { sub: null, slowSibling: 'ok' }));
       expect(r1.errors?.map((e) => e.message)).toEqual(['sub-sync-nonnull']);
       await Bun.sleep(35);
       expect(r1.errors?.length).toBe(1);
 
       // Case 2: { slowNullableFail fastNonNullFail }
-      const r2 = await expectParity(isolationSchema, '{ slowNullableFail fastNonNullFail }');
+      const r2 = await expectV17Parity(isolationSchema, '{ slowNullableFail fastNonNullFail }');
       expect(r2.data).toBeNull();
       expect(r2.errors?.map((e) => e.message)).toEqual(['root-fast-nonnull']);
       await Bun.sleep(35);
@@ -1110,8 +1177,11 @@ describe('AOT-safe precompiled GraphQL executor', () => {
             badUnion: { type: NullProtoUnion, resolve: () => Object.create(null) },
             frozenVars: {
               type: GraphQLBoolean,
-              resolve: (_p, _a, _c, info) =>
-                Object.isFrozen(info.variableValues) && Object.isFrozen(info.variableValues.coerced),
+              resolve: (_p, _a, _c, info) => {
+                const vars = info.variableValues as unknown as Record<string, unknown>;
+                const coerced = vars && typeof vars === 'object' && 'coerced' in vars ? vars.coerced : undefined;
+                return Object.isFrozen(vars) && (coerced === undefined || Object.isFrozen(coerced));
+              },
             },
           },
         }),
@@ -1132,7 +1202,8 @@ describe('AOT-safe precompiled GraphQL executor', () => {
         expect(err.message).not.toContain('No default value');
         byPath.set(String(err.path?.[0] ?? ''), err.message);
       }
-      expect(byPath.get('badScalar')).toContain('NullReturning.coerceOutputValue([Object: null prototype])');
+      const expectedScalarMethod = isGraphQL17Plus ? 'coerceOutputValue' : 'serialize';
+      expect(byPath.get('badScalar')).toContain(`NullReturning.${expectedScalarMethod}([Object: null prototype])`);
       expect(byPath.get('badSyncObj')).toContain(
         'Expected value of type "SyncStrictObj" but got: [Object: null prototype].'
       );

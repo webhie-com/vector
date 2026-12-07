@@ -59,7 +59,7 @@ const EXPECTED_VECTOR_CONTEXT_KEYS = [
 
 const repoRoot = join(import.meta.dir, '../../..');
 const graphqlImport = JSON.stringify(join(repoRoot, 'src', 'graphql', 'index.ts'));
-const graphqlPeerImport = JSON.stringify(join(repoRoot, 'node_modules', 'graphql', 'index.mjs'));
+const graphqlPeerImport = JSON.stringify(require.resolve('graphql'));
 
 function buildTestSchema() {
   return new GraphQLSchema({

@@ -65,7 +65,7 @@ const DEFAULT_MAX_CACHE_QUERY_BYTES = 32_768;
 const DEFAULT_MAX_VALIDATION_ERRORS = 100;
 
 const Q_VALUE_REGEX = /^(?:0(?:\.\d{0,3})?|1(?:\.0{0,3})?)$/;
-const TOKEN_LIMIT_ERROR_REGEX = /^Syntax Error: Document contains more than \d+ tokens\./;
+const TOKEN_LIMIT_ERROR_REGEX = /^Syntax Error: Document contains more tha[nt] \d+ tokens\./;
 const SUGGESTION_TEXT_REGEX = / Did you mean [^?]+\?/g;
 const EMPTY_GRAPHQL_ERRORS: readonly GraphQLError[] = Object.freeze([]);
 const UTF8_DECODER = new TextDecoder('utf-8', { fatal: true });
@@ -1097,14 +1097,12 @@ export function createGraphQLHandler<TExtra = Record<string, never>, TTypes exte
         : EMPTY_GRAPHQL_ERRORS;
 
       if (validationErrors.length === 0) {
-        const rawValidationErrors = validate(
-          schema,
-          document,
-          pipeline.rules,
+        const validateOptions = (
           hideSuggestions
             ? { maxErrors: DEFAULT_MAX_VALIDATION_ERRORS, hideSuggestions: true }
             : { maxErrors: DEFAULT_MAX_VALIDATION_ERRORS }
-        );
+        ) as Parameters<GraphQLPeerModule['validate']>[3];
+        const rawValidationErrors = validate(schema, document, pipeline.rules, validateOptions);
         validationErrors = hideSuggestions
           ? stripSuggestionsFromErrors(rawValidationErrors, GraphQLError)
           : rawValidationErrors;
