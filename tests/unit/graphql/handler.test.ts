@@ -95,7 +95,7 @@ function buildTestSchema() {
 describe('createGraphQLHandler', () => {
   it('passes 61/61 graphql-http serverAudits with 0 warnings and 0 errors', async () => {
     const schema = buildTestSchema();
-    const handler = createGraphQLHandler({ schema });
+    const handler = createGraphQLHandler({ schema, introspection: true });
 
     const fetchFn = (input: unknown, init?: RequestInit): Promise<Response> => {
       const req = input instanceof Request ? input : new Request(String(input), init);
