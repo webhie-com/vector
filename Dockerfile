@@ -44,8 +44,9 @@ RUN addgroup -g 1001 -S nodejs && \
     adduser -S nodejs -u 1001
 
 # Vector has zero runtime dependencies; the example routes import only `zod`
-# (a zero-dep schema library), so ship only `zod` instead of devDependencies.
+# and the optional `graphql` peer (both zero-dep), so ship only those two.
 COPY --from=deps /source/node_modules/zod ./node_modules/zod
+COPY --from=deps /source/node_modules/graphql ./node_modules/graphql
 COPY --from=build /source/dist ./dist
 COPY examples ./examples
 COPY src ./src
