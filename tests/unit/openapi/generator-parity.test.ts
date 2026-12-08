@@ -68,10 +68,9 @@ describe('OpenAPI generator', () => {
       expect(templatePath).toBeDefined();
       const placeholders = [...templatePath!.matchAll(/\{(\w+)\}/g)].map((m) => m[1]!);
       const namedGroups = [...buildRouteRegex(path).source.matchAll(/\(\?<(\w+)>/g)].map((m) => m[1]!);
-      const wildcardCount = (path.match(/(^|\/)\*/g) || []).length;
 
-      expect(placeholders.filter((name) => !/^wildcard\d*$/.test(name))).toEqual(namedGroups);
-      expect(placeholders.filter((name) => /^wildcard\d*$/.test(name))).toHaveLength(wildcardCount);
+      // VEC-88: `*` captures are named `wildcard`, `wildcard2`, ... exactly like the template placeholders.
+      expect(placeholders).toEqual(namedGroups);
     }
   });
 });

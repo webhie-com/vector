@@ -367,7 +367,8 @@ export function createRequestHandler<TTypes extends VectorTypes = DefaultVectorT
       : null;
   const hasCache = validCacheTtl !== null;
   const isRawResponse = options.rawResponse === true;
-  const hasParams = routePath.includes(':');
+  // `*` wildcards capture into `ctx.params.wildcard`, `wildcard2`, ... like `:name` params.
+  const hasParams = routePath.includes(':') || routePath.includes('*');
   const routeMatcher = hasParams ? buildRouteRegex(routePath) : null;
   const hasExplicitResponseContentType =
     typeof options.responseContentType === 'string' && options.responseContentType.trim().length > 0;

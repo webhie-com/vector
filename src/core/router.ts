@@ -20,6 +20,7 @@ import {
 } from '../types';
 import { resolveDevelopmentMode } from '../utils/environment';
 import { logger } from '../utils/logger';
+import { findReservedWildcardParam } from '../utils/path';
 import { parseUrl } from '../utils/url-parse';
 import type { VectorContextCacheRuntime } from './context';
 import { applyCors, type CorsRuntimeState } from './cors-runtime';
@@ -54,11 +55,13 @@ export class VectorRouter<TTypes extends VectorTypes = DefaultVectorTypes> {
   private checkpointGateway: CheckpointGatewayLike | null = null;
   private cacheIdentityResolver: ((authUser: GetAuthType<TTypes>) => string | null | undefined) | null = null;
   private cacheIdentityWarningRoutes = new Set<string>();
+  private cacheKeyWarningRoutes = new Set<string>();
   private routesChangedListener: (() => void) | null = null;
   private routeCacheDeps: RouteCacheDeps<TTypes> = {
     getCheckpointGateway: () => this.checkpointGateway,
     getCacheIdentityResolver: () => this.cacheIdentityResolver,
     identityWarningRoutes: this.cacheIdentityWarningRoutes,
+    keyWarningRoutes: this.cacheKeyWarningRoutes,
   };
   private readonly contextCacheRuntime: VectorContextCacheRuntime;
   private requestHandlerDeps: RequestHandlerDeps<TTypes>;
@@ -189,6 +192,13 @@ export class VectorRouter<TTypes extends VectorTypes = DefaultVectorTypes> {
     const resolvedOptions = this.applyRouteBooleanDefaults(options);
     const method = resolvedOptions.method.toUpperCase();
     const path = resolvedOptions.path;
+    const reservedParam = findReservedWildcardParam(path);
+    if (reservedParam !== null) {
+      throw new Error(
+        `Route ${method} ${path} mixes "*" with the param ":${reservedParam}"; ` +
+          'the names wildcard, wildcard2, ... are reserved for "*" captures, so rename the param'
+      );
+    }
     warnIfCacheIgnored(method, path, resolvedOptions.cache);
     const wrappedHandler = createRequestHandler(resolvedOptions, handler, this.requestHandlerDeps);
     this.routeHandlers.set(resolvedOptions, handler);

@@ -1,5 +1,7 @@
-import { describe, expect, it } from 'bun:test';
-import { type DefaultAuthUser } from '../../../src/types';
+import { describe, expect, it, spyOn } from 'bun:test';
+import type { RequestRoutingInfo } from '../../../src/core/request-input';
+import { buildRouteCacheKey, type RouteCacheDeps } from '../../../src/core/route-cache';
+import { type DefaultAuthUser, type VectorContext } from '../../../src/types';
 import { makeRouter } from '../../helpers/router';
 
 describe('Router — caching integration', () => {
@@ -352,5 +354,140 @@ describe('Router — caching integration', () => {
     expect(seenKeys[0]).toContain('checkpoint=1.0.0');
     expect(seenKeys[1]).toContain('checkpoint=1.0.0');
     expect(seenKeys[0]).not.toBe(seenKeys[1]);
+  });
+});
+
+/** Fresh `RouteCacheDeps` with no checkpoint gateway and an optional `cacheIdentity` resolver. */
+function cacheDeps(resolver: ((authUser: unknown) => string | null | undefined) | null = null): RouteCacheDeps {
+  return {
+    getCheckpointGateway: () => null,
+    getCacheIdentityResolver: () => resolver,
+    identityWarningRoutes: new Set(),
+    keyWarningRoutes: new Set(),
+  };
+}
+
+/** A context carrying only what key building reads. */
+const keyContext = (authUser?: unknown) => ({ params: {}, authUser }) as unknown as VectorContext;
+
+describe('Route cache keys: the optional routing argument (VEC-88)', () => {
+  it("native route handlers ignore Bun's second argument, even one shaped like routing info", async () => {
+    const { router } = makeRouter();
+    let runs = 0;
+    router.route({ method: 'GET', path: '/items', expose: true, cache: 60 }, (ctx) => {
+      runs += 1;
+      return { url: ctx.request.url };
+    });
+    const native = router.getNativeRoutes({ corsEnabled: false });
+    const handler = (native['/items'] as Record<string, (request: Request, server: unknown) => Promise<Response>>).GET!;
+    // Bun calls native handlers as `(request, server)`; a stale routing-shaped value must not leak into the key.
+    const misleading = { pathname: '/items', search: '' };
+
+    const first = await handler(new Request('http://localhost/items?a=1'), misleading);
+    const second = await handler(new Request('http://localhost/items?a=2'), misleading);
+
+    expect(await first.json()).toEqual({ url: 'http://localhost/items?a=1' });
+    expect(await second.json()).toEqual({ url: 'http://localhost/items?a=2' });
+    expect(runs).toBe(2);
+  });
+
+  it('buildRouteCacheKey trusts routing info only when its pathname is a string', () => {
+    const deps = cacheDeps();
+    const keyFor = (url: string, routing?: unknown) =>
+      buildRouteCacheKey(
+        { method: 'GET', path: '/items', cache: 60 },
+        keyContext(),
+        new Request(url),
+        deps,
+        routing as RequestRoutingInfo | undefined
+      );
+    const serverLike = { port: 3000, url: new URL('http://localhost:3000/') };
+
+    expect(keyFor('http://localhost/items?a=1', serverLike)).toBe(keyFor('http://localhost/items?a=1'));
+    expect(keyFor('http://localhost/items?a=1', serverLike)).not.toBe(keyFor('http://localhost/items?a=2', serverLike));
+    expect(keyFor('http://localhost/ignored', { pathname: '/items', search: '?a=1' })).toBe(
+      keyFor('http://localhost/items?a=1')
+    );
+  });
+});
+
+describe('buildRouteCacheKey: function keys (VEC-88)', () => {
+  const keyFor = (
+    key: () => unknown,
+    options: { authUser?: unknown; auth?: boolean; shared?: boolean } = {},
+    deps: RouteCacheDeps = cacheDeps()
+  ) =>
+    buildRouteCacheKey(
+      {
+        method: 'GET',
+        path: '/k',
+        auth: options.auth,
+        cache: { ttl: 60, key: key as () => string, shared: options.shared },
+      },
+      keyContext(options.authUser),
+      new Request('http://localhost/k'),
+      deps
+    );
+
+  it('bypasses (null) for results that are not a non-empty string or a finite number, warning once per route', () => {
+    const warn = spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      for (const [value, described] of [
+        [undefined, 'undefined'],
+        [null, 'null'],
+        ['', 'an empty string'],
+        [{ q: 'shoes' }, 'object'],
+        [Promise.resolve('k'), 'a Promise (cache.key is not awaited)'],
+        [Number.NaN, 'NaN'],
+        [Number.POSITIVE_INFINITY, 'Infinity'],
+        [true, 'boolean'],
+      ] as const) {
+        warn.mockClear();
+        const deps = cacheDeps();
+
+        expect(keyFor(() => value, {}, deps)).toBeNull();
+        expect(keyFor(() => value, {}, deps)).toBeNull();
+        expect(warn.mock.calls).toEqual([
+          [
+            `[vector] cache bypassed for GET /k: cache.key returned ${described}; ` +
+              'return a non-empty string or a finite number',
+          ],
+        ]);
+      }
+    } finally {
+      warn.mockRestore();
+    }
+  });
+
+  it('keys a valid result with method, route path, the result and the identity; shared omits the identity', () => {
+    const alice = { id: 'alice' };
+
+    expect(keyFor(() => 'k', { authUser: alice, auth: true })).toBe(JSON.stringify(['GET', '/k', 'k', 'alice']));
+    expect(keyFor(() => 'k', { authUser: { id: 'bob' }, auth: true })).toBe(JSON.stringify(['GET', '/k', 'k', 'bob']));
+    expect(keyFor(() => 0)).toBe(JSON.stringify(['GET', '/k', 0, 'anonymous']));
+    expect(keyFor(() => 'k', { authUser: alice, auth: true, shared: true })).toBe(JSON.stringify(['GET', '/k', 'k']));
+  });
+
+  it('uses cacheIdentity for the identity, and bypasses an auth route when it returns null or undefined', () => {
+    const warn = spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const tenant = cacheDeps((authUser) => (authUser as { tenant: string }).tenant);
+      expect(keyFor(() => 'k', { authUser: { id: 'alice', tenant: 'acme' }, auth: true }, tenant)).toBe(
+        JSON.stringify(['GET', '/k', 'k', 'acme'])
+      );
+
+      for (const none of [null, undefined]) {
+        expect(
+          keyFor(
+            () => 'k',
+            { authUser: { id: 'alice' }, auth: true },
+            cacheDeps(() => none)
+          )
+        ).toBeNull();
+      }
+      expect(warn).toHaveBeenCalledTimes(2); // once per fresh router (deps)
+    } finally {
+      warn.mockRestore();
+    }
   });
 });

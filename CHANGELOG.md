@@ -102,3 +102,16 @@ Note: routes that relied on malformed JSON yielding `ctx.content = null`, unknow
 Note: cache hit rates will change after this fix (keys gained parts), and POST/PUT/PATCH/DELETE caching stops unless `cache.key` is a function.
 
 - Auth handler results are now checked for truthiness (VEC-91): any falsy result (`false`, `0`, `-0`, `0n`, `''`, `NaN`, `null`, `undefined`) gets the same `401` that `null` got, and the route handler does not run. Previously only `null`/`undefined` were rejected, so `auth: (ctx) => ctx.request.headers.get('x-key') === SECRET` answered requests without the key with `200` and `ctx.authUser === false`. Truthy results, `true` included, are still accepted as `ctx.authUser`. GraphQL field-level `auth: true` applies the same rule, so a falsy `ctx.authUser` assigned by a `before` middleware gets `UNAUTHENTICATED`.
+
+_Security fix: route cache keys (VEC-88)._
+
+- Routes that Bun's native router serves (plain segments and whole-segment `:params`) now key default `cache` entries on the request pathname and query. Previously every URL of such a route shared one entry, so `/u/2` was served `/u/1`'s response and `?a=2` was served `?a=1`'s.
+- Function `cache.key`s now include the user identity, like default and string keys (omitted only with `shared: true`), so on `auth` routes one user is no longer served another user's cached response. An `auth` route without a derivable identity bypasses the cache, as default keys already did.
+- A `cache.key` function must return a non-empty string or a finite number. Any other result (`undefined`, an object, a Promise, ...) now skips the cache for that request and logs a warning once per route, instead of collapsing every request on the route into one entry.
+- `*` wildcards now fill `ctx.params.wildcard` (`wildcard2`, ... for further `*`s, the names OpenAPI already used), so string `cache.key`s on wildcard routes no longer share one entry across paths (`/files/b` was served `/files/a`'s response).
+- `ctx.params` on a `*` route is no longer empty. A strict `schema.input` params object on a wildcard route (one that rejects unknown keys) may need a `wildcard` field.
+- The names `wildcard`, `wildcard2`, ... are now reserved on `*` routes: registering a route that mixes `*` with a `:wildcard` or `:wildcardN` param (e.g. `/x/:wildcard/*`) throws at startup and asks you to rename the param.
+- `CacheOptions.key` functions are now typed `(ctx) => string | number`, matching what the runtime accepts.
+- Experimental checkpoints: a static child route served by Bun's native router no longer receives the Bun server object as its `ctx.params`; it gets `{}`, like the live router.
+
+Note: entries stored by a persistent custom `cache` handler (e.g. Redis) before this fix are not read again for function keys, default keys on native routes, or string keys on `*` routes, because those keys changed. Expect one cache miss per entry after upgrading.

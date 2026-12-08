@@ -150,6 +150,16 @@ interface AppTypes extends VectorTypes {
   expectTypeOf(opts.metadata).toEqualTypeOf<{ feature: string } | undefined>();
 }
 
+// cache.key functions may return a string or a finite number (VEC-88), nothing else
+{
+  route({ method: 'GET', path: '/pages/:n', cache: { ttl: 60, key: (ctx) => Number(ctx.params.n) } }, () => ({}));
+  route({ method: 'GET', path: '/pages/:n', cache: { ttl: 60, key: (ctx) => ctx.params.n ?? '' } }, () => ({}));
+  // @ts-expect-error — a cache.key function must not return an object
+  route({ method: 'GET', path: '/pages/:n', cache: { ttl: 60, key: () => ({ page: 1 }) } }, () => ({}));
+  // @ts-expect-error — cache.key is not awaited, so it must not return a Promise
+  route({ method: 'GET', path: '/pages/:n', cache: { ttl: 60, key: async () => 'k' } }, () => ({}));
+}
+
 // @ts-expect-error — `method` is required in options
 route({ path: '/users' }, () => ({}));
 

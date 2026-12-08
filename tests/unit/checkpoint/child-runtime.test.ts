@@ -559,6 +559,31 @@ describe('checkpoint child JS fallback routing parity (VEC-82)', () => {
     expect(await notFoundRes.json()).toEqual({ error: true, message: 'Not Found', statusCode: 404 });
   });
 
+  it("calls native handlers with the request only, so Bun's server argument never becomes ctx.params (VEC-88)", async () => {
+    const table: Record<string, Record<string, any>> = {};
+    registerCheckpointModule(table, {
+      staticRoute: {
+        entry: { method: 'GET', path: '/static' },
+        options: { method: 'GET', path: '/static' },
+        handler: async (ctx: any) => ({
+          params: ctx.params,
+          plain: Object.getPrototypeOf(ctx.params) === Object.prototype,
+        }),
+      },
+    });
+
+    const { nativeRoutes } = createCheckpointRouter(table, null);
+    // Bun.serve calls a native route as `(request, server)` and sets `request.params = {}` on static routes.
+    const request = Object.assign(new Request('http://localhost/static'), { params: {} });
+    const callAsBun = nativeRoutes['/static']!.GET as unknown as (
+      request: Request,
+      server: unknown
+    ) => Promise<Response>;
+    const response = await callAsBun(request, { port: 3000, hostname: 'localhost' });
+
+    expect(await response.json()).toEqual({ params: {}, plain: true });
+  });
+
   it('enforces checkpoint secret on JS fallback routes', async () => {
     const table: Record<string, Record<string, any>> = {};
     registerCheckpointModule(table, {

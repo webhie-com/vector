@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'bun:test';
-import { buildRouteRegex, normalizePath, toFileUrl } from '../../../src/utils/path';
+import { buildRouteRegex, findReservedWildcardParam, normalizePath, toFileUrl } from '../../../src/utils/path';
 
 describe('buildRouteRegex', () => {
   const matches = (path: string, url: string) => url.match(buildRouteRegex(path)) !== null;
@@ -142,6 +142,29 @@ describe('buildRouteRegex', () => {
     it('param route does not match deeper static path', () => {
       expect(matches('/users/:id', '/users/profile/settings')).toBe(false);
     });
+  });
+});
+
+describe('findReservedWildcardParam (VEC-88)', () => {
+  it.each([
+    ['/x/:wildcard/*', 'wildcard'],
+    ['/y/*/:wildcard', 'wildcard'],
+    ['/z/*/:wildcard2', 'wildcard2'],
+    ['/assets/*.js/:wildcard+', 'wildcard'],
+    ['/f/*/:id.:wildcard', 'wildcard'],
+  ])('%s reserves :%s', (path, name) => {
+    expect(findReservedWildcardParam(path)).toBe(name);
+  });
+
+  it.each([
+    '/plain/:wildcard',
+    '/a/:wildcards/*',
+    '/a/:wildcard_x/*',
+    '/a/:wildcard2b/*',
+    '/a*/:wildcard',
+    '/files/*',
+  ])('%s reserves nothing', (path) => {
+    expect(findReservedWildcardParam(path)).toBeNull();
   });
 });
 

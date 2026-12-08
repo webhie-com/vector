@@ -107,7 +107,7 @@ not spies: Bun gives a request it matched through `Bun.serve({ routes })` its `p
 `Request` that `fetch` received. `servedBy(ctx.request)` reads that signal. To check it in a test,
 echo it from the handler in a header and assert it per request, as
 `tests/integration/audit/vec-88-cache-keys.test.ts` does. The wildcard variant puts the value in
-the `*` segment, and `ctx.params.id` is not set there.
+the `*` segment, so it arrives as `ctx.params.wildcard`, and `ctx.params.id` is not set there.
 
 ## `users`
 
@@ -196,6 +196,6 @@ too, so that drift fails visibly instead of counting as the expected failure. Th
 fixes the bug changes `test.failing` to `test`. Bun then reports a `test.failing` that starts
 passing as a failure, so a fix can't land without that change.
 
-Current repros: `tests/integration/audit/vec-88-cache-keys.test.ts` (CORE-1, CACHE-1, GAP-2).
-`tests/integration/audit/vec-91-falsy-auth.test.ts` (CORE-2) was one until VEC-91 fixed it; its
-tests are plain `test`s now.
+No repros are open right now. The VEC-88 repros (`tests/integration/audit/vec-88-cache-keys.test.ts`:
+CORE-1, CACHE-1, GAP-2) and the VEC-91 repro (`tests/integration/audit/vec-91-falsy-auth.test.ts`:
+CORE-2) are fixed, and their tests are plain `test`s now.

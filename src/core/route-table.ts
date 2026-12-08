@@ -342,7 +342,9 @@ export class RouteTable {
         if (method === 'OPTIONS' && options.corsEnabled) {
           continue;
         }
-        methods[method] = handler;
+        // Bun calls native handlers as `(request, server)`; never let the server reach the
+        // pipeline's optional `routing` argument.
+        methods[method] = (request: Request) => handler(request);
       }
 
       if (hasJsOnlyHandler || Object.keys(methods).length === 0) {
