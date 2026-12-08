@@ -158,6 +158,27 @@ describe('normalizeConvertedSchema: $defs lifting and $ref rewriting', () => {
     });
   });
 
+  // @behaviour OAS-068
+  it('replaces another local $ref by the subschema it points at, the keywords next to the $ref taking precedence', () => {
+    for (const target of ['draft-2020-12', 'draft-07', 'openapi-3.0']) {
+      const { result, warnings } = normalize(
+        {
+          type: 'object',
+          properties: {
+            name: { type: 'string', description: 'A name', minLength: 1 },
+            nickname: { $ref: '#/properties/name', description: 'A nickname', maxLength: 8 },
+          },
+        },
+        { target }
+      );
+      expect({ target, nickname: (result.properties as Record<string, unknown>).nickname }).toEqual({
+        target,
+        nickname: { type: 'string', description: 'A nickname', minLength: 1, maxLength: 8 },
+      });
+      expect(warnings).toEqual([]);
+    }
+  });
+
   it('decodes ~1/~0 escapes in local ref segments', () => {
     const { result } = normalize({
       properties: { a: { $ref: '#/$defs/escaped~1ref' } },
@@ -275,6 +296,53 @@ describe('downlevelTo30', () => {
         'dependentRequired',
       ])
     );
+  });
+
+  // @behaviour OAS-062
+  it('keeps every OpenAPI 3.0.3 Schema Object field as it is, and reports none', () => {
+    // Each field of the OpenAPI 3.0.3 Schema Object, with a value valid there.
+    const fields: Record<string, unknown> = {
+      $ref: '#/components/schemas/Pet',
+      title: 'Pet',
+      description: 'A pet',
+      type: 'string',
+      format: 'email',
+      default: 'a',
+      enum: ['a', 'b'],
+      example: 'a',
+      multipleOf: 2,
+      maximum: 10,
+      exclusiveMaximum: true,
+      minimum: 1,
+      exclusiveMinimum: false,
+      maxLength: 20,
+      minLength: 1,
+      pattern: '^[A-Z]',
+      maxItems: 3,
+      minItems: 1,
+      uniqueItems: true,
+      maxProperties: 5,
+      minProperties: 1,
+      required: ['name'],
+      properties: { name: { type: 'string' } },
+      additionalProperties: { type: 'string' },
+      items: { type: 'string' },
+      allOf: [{ type: 'string' }],
+      oneOf: [{ type: 'string' }, { type: 'integer' }],
+      anyOf: [{ type: 'string' }, { type: 'integer' }],
+      not: { type: 'boolean' },
+      nullable: true,
+      discriminator: { propertyName: 'kind' },
+      readOnly: true,
+      writeOnly: false,
+      deprecated: true,
+      xml: { name: 'pet' },
+      externalDocs: { url: 'https://example.com/pets' },
+    };
+    for (const [field, value] of Object.entries(fields)) {
+      const { schema, dropped } = level({ [field]: structuredClone(value) });
+      expect({ field, schema, dropped: [...dropped] }).toEqual({ field, schema: { [field]: value }, dropped: [] });
+    }
   });
 
   it('recurses into properties, items and combinators', () => {

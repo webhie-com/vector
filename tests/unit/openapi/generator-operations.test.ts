@@ -156,6 +156,49 @@ describe('OpenAPI generator', () => {
     );
   });
 
+  // @behaviour OAS-064
+  it('trims a declared operationId, treats a blank one as unset, and suffixes a generated id that repeats a declared one', () => {
+    const get = (path: string, operationId?: string): RegisteredRouteDefinition => ({
+      method: 'GET',
+      path,
+      options: { method: 'GET', path, expose: true, schema: { operationId } },
+    });
+    const alone = generateOpenAPIDocument([get('/users')], { target: 'openapi-3.0' });
+    const usersId = (alone.document.paths as Record<string, any>)['/users'].get.operationId as string;
+
+    const result = generateOpenAPIDocument(
+      [get('/people', '  listPeople\t'), get('/pets', usersId), get('/users', '   ')],
+      {
+        target: 'openapi-3.0',
+      }
+    );
+    const paths = result.document.paths as Record<string, any>;
+    expect(paths['/people'].get.operationId).toBe('listPeople');
+    expect(paths['/pets'].get.operationId).toBe(usersId);
+    expect(paths['/users'].get.operationId).toBe(`${usersId}_2`);
+  });
+
+  // @behaviour OAS-064
+  it('throws naming both routes and how each id was issued when a declared operationId repeats a generated one', () => {
+    const users: RegisteredRouteDefinition = {
+      method: 'GET',
+      path: '/users',
+      options: { method: 'GET', path: '/users', expose: true },
+    };
+    const usersId = (generateOpenAPIDocument([users], { target: 'openapi-3.0' }).document.paths as Record<string, any>)[
+      '/users'
+    ].get.operationId as string;
+    const admins: RegisteredRouteDefinition = {
+      method: 'GET',
+      path: '/admins',
+      options: { method: 'GET', path: '/admins', expose: true, schema: { operationId: ` ${usersId} ` } },
+    };
+
+    expect(() => generateOpenAPIDocument([users, admins], { target: 'openapi-3.0' })).toThrow(
+      `Duplicate schema.operationId "${usersId}": GET /users (generated) and GET /admins (declared)`
+    );
+  });
+
   it('describes default responses as "Default response" and range keys via range branches', () => {
     const outputSchema = schemaWithJson(
       { type: 'object' },
