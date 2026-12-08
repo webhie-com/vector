@@ -48,18 +48,71 @@ export function readRequestObjectField(
   return value as Record<string, unknown>;
 }
 
-/** Decodes named regex groups like Bun's native router does, so a param has the same value however it was routed. */
-export function decodeFallbackParams(groups: Record<string, string | undefined>): Record<string, string> {
-  // Decode like Bun's native router does, so a param has the same value however it was routed.
-  const params: Record<string, string> = {};
-  for (const [key, value] of Object.entries(groups)) {
-    if (value === undefined) {
+const HEX_PAIR = /^[0-9A-Fa-f]{2}$/;
+
+/** The byte a `%XX` escape at `value[at]` encodes, or `-1` when there is no valid escape there. */
+function escapedByteAt(value: string, at: number): number {
+  const hex = value.slice(at + 1, at + 3);
+  return value[at] === '%' && HEX_PAIR.test(hex) ? Number.parseInt(hex, 16) : -1;
+}
+
+/** How many bytes a UTF-8 sequence starting with `lead` has; `0` for a byte that cannot start one. */
+function utf8SequenceLength(lead: number): number {
+  if (lead < 0x80) return 1;
+  if (lead >= 0xc0 && lead < 0xe0) return 2;
+  if (lead >= 0xe0 && lead < 0xf0) return 3;
+  if (lead >= 0xf0 && lead < 0xf8) return 4;
+  return 0;
+}
+
+/**
+ * Percent-decodes a param the way Bun's native router does (VEC-104), so a param has the same value
+ * however it was routed. Malformed input becomes U+FFFD instead of throwing: a `%` without two hex
+ * digits after it (with the two characters after it, when there are two), and each invalid UTF-8
+ * sequence (a byte that cannot start one, a truncated one, or an overlong, surrogate or out-of-range one).
+ */
+export function decodeParam(value: string): string {
+  try {
+    return decodeURIComponent(value);
+  } catch {
+    // Malformed: decode piece by piece below.
+  }
+  let decoded = '';
+  let i = 0;
+  while (i < value.length) {
+    if (value[i] !== '%') {
+      decoded += value[i];
+      i += 1;
       continue;
     }
+    const lead = escapedByteAt(value, i);
+    if (lead === -1) {
+      decoded += '\uFFFD';
+      i += i + 2 < value.length ? 3 : 1;
+      continue;
+    }
+    // Take the escaped continuation bytes the lead byte asks for, then decode the sequence as a whole.
+    const length = utf8SequenceLength(lead);
+    let end = i + 3;
+    for (let count = 1; count < length && (escapedByteAt(value, end) & 0xc0) === 0x80; count += 1) {
+      end += 3;
+    }
     try {
-      params[key] = decodeURIComponent(value);
+      decoded += length > 0 && end - i === length * 3 ? decodeURIComponent(value.slice(i, end)) : '\uFFFD';
     } catch {
-      params[key] = value;
+      decoded += '\uFFFD';
+    }
+    i = end;
+  }
+  return decoded;
+}
+
+/** Decodes named regex groups like Bun's native router does, so a param has the same value however it was routed. */
+export function decodeFallbackParams(groups: Record<string, string | undefined>): Record<string, string> {
+  const params: Record<string, string> = {};
+  for (const [key, value] of Object.entries(groups)) {
+    if (value !== undefined) {
+      params[key] = decodeParam(value);
     }
   }
   return params;
