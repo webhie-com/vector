@@ -59,7 +59,7 @@ CI runs the unit and integration gates on every PR.
 
 ### Property tests
 
-The fast-check suites in `tests/property/` run with a fixed seed (set in `tests/setup.ts`), so every PR and local run checks the same inputs. The nightly workflow `property-nightly.yml` runs them with `FC_SEED=random` and `FC_NUM_RUNS=1000`. A failing property prints its seed; reproduce it with `FC_SEED=<seed> FC_NUM_RUNS=<runs> bun test ./tests/property`. New suites read `FC_NUM_RUNS` for their run count (default 100) and never set a seed themselves.
+The fast-check suites in `tests/property/` run with a fixed seed (set in `tests/setup.ts`), so every PR and local run checks the same inputs. The nightly workflow `property-nightly.yml` runs them, and every unit or integration test file that uses fast-check, with `FC_SEED=random` and `FC_NUM_RUNS=1000`. A failing property prints its seed; reproduce it with `FC_SEED=<seed> FC_NUM_RUNS=<runs> bun test ./tests/property`. New suites read `FC_NUM_RUNS` for their run count (default 100) and never set a seed themselves.
 
 ### Updating the baseline
 

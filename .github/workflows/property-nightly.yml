@@ -2,7 +2,7 @@ name: Property tests (nightly)
 
 # PR CI runs the fast-check property suites with the fixed seed set in tests/setup.ts.
 # This job runs them nightly with a random seed and more runs, to find inputs the fixed
-# seed never generates. A failure prints its seed: reproduce it locally with
+# seed never generates: tests/property plus every unit or integration file that uses fast-check. A failure prints its seed: reproduce it locally with
 # `FC_SEED=<seed> FC_NUM_RUNS=<runs> bun test ./tests/property`.
 
 on:
@@ -47,4 +47,6 @@ jobs:
         env:
           FC_SEED: random
           FC_NUM_RUNS: '1000'
-        run: bun test --timeout 120000 ./tests/property
+        run: |
+          mapfile -t others < <(grep -rlE "from 'fast-check'" tests/unit tests/integration | sort | sed 's|^|./|')
+          bun test --timeout 120000 ./tests/property "${others[@]}"
