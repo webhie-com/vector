@@ -4,7 +4,9 @@ import { describe, expect, test } from 'bun:test';
 import { existsSync } from 'node:fs';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { startCli } from '../harness/cli';
+import { startCli } from '../harness';
+
+const REPO_ROOT = join(import.meta.dir, '..', '..');
 
 const helloRoute = `import { route } from 'vector-framework';
 export const hello = route({ method: 'GET', path: '/hello', expose: true }, () => ({ hello: 'cli' }));
@@ -12,7 +14,7 @@ export const hello = route({ method: 'GET', path: '/hello', expose: true }, () =
 
 describe('startCli', () => {
   test('start: resolves once the CLI announces readiness, on an ephemeral port in a temp project', async () => {
-    const app = await startCli('start', { files: { 'routes/hello.ts': helloRoute } });
+    await using app = await startCli('start', { files: { 'routes/hello.ts': helloRoute } });
 
     expect(app.url).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/);
     expect(new URL(app.url).port).not.toBe('0');
@@ -35,18 +37,40 @@ describe('startCli', () => {
     expect(Date.now() - started).toBeLessThan(30_000);
   }, 60_000);
 
-  test('dev: waitForOutput sees the next readiness line after a reload, and url follows it', async () => {
+  test('dev: nextReady() resolves with the URL the reloaded server listens on', async () => {
     await using app = await startCli('dev', {
       files: { 'routes/version.ts': 'export default async () => Response.json({ version: 1 });\n' },
     });
     expect(await (await fetch(`${app.url}/version`)).json()).toEqual({ version: 1 });
 
+    const reloaded = app.nextReady();
     await writeFile(
       join(app.dir, 'routes', 'version.ts'),
       'export default async () => Response.json({ version: 2 });\n'
     );
-    await app.waitForOutput(/(Listening on[\s\S]*){2}/);
+    const url = await reloaded;
 
-    expect(await (await fetch(`${app.url}/version`)).json()).toEqual({ version: 2 });
+    expect(app.url).toBe(url);
+    expect(await (await fetch(`${url}/version`)).json()).toEqual({ version: 2 });
   }, 60_000);
+
+  test('a test that times out still has its vector dev processes stopped by the safety net', async () => {
+    const proc = Bun.spawn([process.execPath, 'test', './tests/fixtures/harness/cli-timeout.fixture.ts'], {
+      cwd: REPO_ROOT,
+      stdout: 'pipe',
+      stderr: 'pipe',
+    });
+    const [stdout, stderr, code] = await Promise.all([
+      new Response(proc.stdout).text(),
+      new Response(proc.stderr).text(),
+      proc.exited,
+    ]);
+    const output = stdout + stderr;
+
+    expect(output).toContain('(fail) a CLI started for a test that times out > times out while vector dev is running');
+    expect(output).toContain('timed out after 200ms');
+    expect(output).toContain(' 1 pass');
+    expect(output).toContain(' 1 fail');
+    expect(code).toBe(1);
+  }, 120_000);
 });

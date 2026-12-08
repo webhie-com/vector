@@ -1,4 +1,4 @@
-import { describe, expect, test } from 'bun:test';
+import { describe, expect, spyOn, test } from 'bun:test';
 import { existsSync, readdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { route } from '../../src/index';
@@ -96,6 +96,19 @@ describe('startApp', () => {
     expect(console.warn).toBe(consoleWarn);
   });
 
+  test('captures console output even when a test has replaced a console method', async () => {
+    const spy = spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      await using app = await startApp({ routes: [hello] });
+      console.warn('captured despite the spy');
+
+      expect(app.logs).toContainEqual({ level: 'warn', text: 'captured despite the spy' });
+      expect(spy).not.toHaveBeenCalled();
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
   test('100 sequential start/stop cycles leave no leaked handles', async () => {
     const cycle = async () => {
       const app = await startApp({ routes: [hello] });
@@ -161,6 +174,30 @@ describe('parallel apps', () => {
     // Each child asserted that every app answered with its own marker; check they all reported back.
     expect(results.map((result) => result.urls.length)).toEqual([10, 10, 10, 10]);
   }, 60_000);
+});
+
+describe('safety net', () => {
+  test('a test that times out still has its app stopped and the console and log level released', async () => {
+    const proc = Bun.spawn([process.execPath, 'test', './tests/fixtures/harness/app-timeout.fixture.ts'], {
+      cwd: REPO_ROOT,
+      stdout: 'pipe',
+      stderr: 'pipe',
+    });
+    const [stdout, stderr, code] = await Promise.all([
+      new Response(proc.stdout).text(),
+      new Response(proc.stderr).text(),
+      proc.exited,
+    ]);
+    const output = stdout + stderr;
+
+    expect(output).toContain('(fail) times out while its app is running');
+    expect(output).toContain('timed out after 500ms');
+    // The second test's console.warn reached the terminal: capture was released.
+    expect(output).toContain('harness-console-passes-through');
+    expect(output).toContain(' 1 pass');
+    expect(output).toContain(' 1 fail');
+    expect(code).toBe(1);
+  }, 30_000);
 });
 
 describe('users', () => {

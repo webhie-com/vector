@@ -6,6 +6,7 @@ import type { StartedVectorApp, StartVectorOptions } from '../../src/index';
 // app into the next (see README.md). The HTTP runtime behind both entries is the same.
 import { startVector } from '../../src/static';
 import { makeTempDir } from '../helpers/tmp';
+import { track } from './live';
 
 export interface StartAppOptions {
   /** Static routes (`route()`, `routeGroup()`, modules), exactly as `startVector({ routes })` takes them. */
@@ -44,42 +45,56 @@ const CONSOLE_LEVELS = {
 type ConsoleMethod = keyof typeof CONSOLE_LEVELS;
 
 // Console capture is process-wide: while any app runs, console output goes to every running app's
-// `logs` instead of the terminal, and Vector logs at debug level.
+// `logs` instead of the terminal, and Vector logs at debug level. The console methods are wrapped
+// once and pass straight through while nothing captures, so nothing ever needs restoring, not even
+// when a timed-out test never stops its app. A wrapper replaced by something else (say, a spy's
+// stand-in) is wrapped again on the next capture.
 const capturing = new Set<LogEntry[]>();
-let restoreConsole: (() => void) | undefined;
+const wrappers = new WeakSet<object>();
+const CAPTURE_LEVEL = 'debug';
+let levelBeforeCapture: string | undefined;
 
-function captureConsole(logs: LogEntry[]): () => void {
-  capturing.add(logs);
-  if (!restoreConsole) {
-    const originals = new Map<ConsoleMethod, (...args: unknown[]) => void>();
-    for (const [method, level] of Object.entries(CONSOLE_LEVELS) as [ConsoleMethod, LogEntry['level']][]) {
-      originals.set(method, console[method]);
-      console[method] = (...args: unknown[]) => {
-        const entry = { level, text: format(...args) };
-        for (const sink of capturing) {
-          sink.push(entry);
-        }
-      };
+function wrapConsole(): void {
+  for (const [method, level] of Object.entries(CONSOLE_LEVELS) as [ConsoleMethod, LogEntry['level']][]) {
+    if (wrappers.has(console[method])) {
+      continue;
     }
-    const previousLevel = process.env.VECTOR_LOG_LEVEL;
-    process.env.VECTOR_LOG_LEVEL = 'debug';
-    restoreConsole = () => {
-      for (const [method, original] of originals) {
-        console[method] = original;
+    const passThrough = console[method];
+    const wrapper = (...args: unknown[]) => {
+      if (capturing.size === 0) {
+        passThrough.apply(console, args);
+        return;
       }
-      if (previousLevel === undefined) {
-        delete process.env.VECTOR_LOG_LEVEL;
-      } else {
-        process.env.VECTOR_LOG_LEVEL = previousLevel;
+      const entry = { level, text: format(...args) };
+      for (const logs of capturing) {
+        logs.push(entry);
       }
     };
+    wrappers.add(wrapper);
+    console[method] = wrapper;
   }
+}
+
+function captureConsole(logs: LogEntry[]): () => void {
+  wrapConsole();
+  if (capturing.size === 0) {
+    levelBeforeCapture = process.env.VECTOR_LOG_LEVEL;
+    process.env.VECTOR_LOG_LEVEL = CAPTURE_LEVEL;
+  }
+  capturing.add(logs);
 
   return () => {
-    capturing.delete(logs);
-    if (capturing.size === 0) {
-      restoreConsole?.();
-      restoreConsole = undefined;
+    if (!capturing.delete(logs) || capturing.size > 0) {
+      return;
+    }
+    // Restore the level only if it is still the one set here (a test may have changed it since).
+    if (process.env.VECTOR_LOG_LEVEL !== CAPTURE_LEVEL) {
+      return;
+    }
+    if (levelBeforeCapture === undefined) {
+      delete process.env.VECTOR_LOG_LEVEL;
+    } else {
+      process.env.VECTOR_LOG_LEVEL = levelBeforeCapture;
     }
   };
 }
@@ -87,11 +102,11 @@ function captureConsole(logs: LogEntry[]): () => void {
 /**
  * Start a fresh Vector app through the public `startVector()` on `127.0.0.1` and an ephemeral
  * port, with its own temp dir. Prefer `await using app = await startApp(...)` so it stops even
- * when the test fails.
+ * when the test fails; if the test times out instead, the preload's safety net stops it.
  */
 export async function startApp({ routes, config }: StartAppOptions = {}): Promise<TestApp> {
   const logs: LogEntry[] = [];
-  const dir = await makeTempDir('vec-app-');
+  const dir = await makeTempDir('vec-harness-app-');
   const stopCapture = captureConsole(logs);
   const release = async () => {
     stopCapture();
@@ -121,6 +136,7 @@ export async function startApp({ routes, config }: StartAppOptions = {}): Promis
     })();
     return stopping;
   };
+  track(stop);
 
   return {
     url,

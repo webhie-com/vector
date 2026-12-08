@@ -1,11 +1,5 @@
 export { type LogEntry, type StartAppOptions, startApp, type TestApp } from './app';
 export { type CliApp, type StartCliOptions, startCli } from './cli';
-export {
-  acceptNeverReply,
-  closeMidResponse,
-  type FaultServer,
-  PARTIAL_HTTP_RESPONSE,
-  refuseConnections,
-} from './faults';
+export { acceptNeverReply, closeMidResponse, type FaultServer, refuseConnections } from './faults';
 export { type RouterKind, type RouterVariant, routerMatrix, servedBy } from './router-matrix';
 export { authenticate, type TestUser, user, users } from './users';

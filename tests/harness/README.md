@@ -51,12 +51,16 @@ test('GET /hello', async () => {
 - **`stop()` always finishes.** It force-closes open connections first, so an unread streaming
   response cannot hang shutdown. Then it runs `app.shutdown()` (and your `shutdown` hook) and
   removes `dir`. It is idempotent. `await using` calls it even when the test throws; without
-  `await using`, call `await app.stop()` in a `finally` block.
+  `await using`, call `await app.stop()` in a `finally` block. If the test times out, neither
+  runs, and the [safety net](#safety-net) stops the app instead.
 - **`fetch(path, init)`** sends `url + path` with `path` as written (percent-encoding and trailing
   slashes are kept). `fetch` still normalizes `..` segments; use a raw socket for those.
 - **`logs`** holds the console output captured while the app ran (`{ level, text }`), with Vector
-  logging at debug level. Nothing reaches the terminal meanwhile. Capture covers the whole
-  process, so apps running at the same time see each other's lines.
+  logging at debug level (`VECTOR_LOG_LEVEL=debug`). Nothing reaches the terminal meanwhile.
+  Capture covers the whole process, so apps running at the same time see each other's lines. The
+  harness wraps the console methods once, and the wrappers pass output straight through while no
+  app runs, so there is nothing to restore. A console spy that is active while an app runs sees
+  nothing; assert on `logs` instead.
 - **`dir`** is a fresh temp directory that belongs to this app, for files the test or its handlers
   use at request time. `stop()` removes it.
 
@@ -91,11 +95,15 @@ test.each(routerMatrix('/items'))('$name: serves its own id', async (variant) =>
 | `js :param+` | `/items/:id+` | `GET /items/42` | JS |
 | `js wildcard` | `/items/*` | `GET /items/42` | JS |
 
-`router-matrix.test.ts` proves the Router column for every variant. The proof uses what a handler
+`router-matrix.test.ts` proves the Router column for every variant, for a route registered on its
+own. Other routes can change it: add `/items/*` next to `/items/:id` and requests for `/items/42`
+go to the JS router too. When a test registers more than one route, check the router per request
+with `servedBy` (below) instead of trusting the label. The proof uses what a handler
 can observe, not spies: Bun gives a request it matched through `Bun.serve({ routes })` its
 `params` and `cookies` fields, while a request that falls through to the JS router arrives as the
-plain `Request` that `fetch` received. `servedBy(ctx.request)` reads that signal, and you can use it
-in your own tests. The wildcard variant puts the value in the `*` segment, and `ctx.params.id` is
+plain `Request` that `fetch` received. `servedBy(ctx.request)` reads that signal. To check it in
+a test, echo it from the handler in a header and assert it per request, as
+`tests/integration/audit/vec-88-cache-keys.test.ts` does. The wildcard variant puts the value in the `*` segment, and `ctx.params.id` is
 not set there.
 
 ## `users`
@@ -113,7 +121,7 @@ await app.fetch('/me');                                   // 401: authenticate t
 ## Network fault doubles
 
 Each double binds `127.0.0.1` on an ephemeral port and exposes `address` (`127.0.0.1:<port>`),
-`port`, `connections` (connections accepted so far) and `stop()`. They also work with `await using`.
+`connections` (connections accepted so far) and `stop()`. They also work with `await using`.
 
 ```ts
 import { createRedisCache } from '../../src/cache/redis'; // vector-framework/cache/redis
@@ -136,6 +144,11 @@ const upstream = `http://${cut.address}/`;
 `Listening on <url>` line. If the CLI exits first, it rejects with the CLI's output. Project files
 can `import { route } from 'vector-framework'`, which resolves to this repo's built package.
 
+Each CLI runs in its own process group. `stop()` sends `SIGTERM` and then kills whatever is left
+of the group, including a `vector dev` child, so nothing outlives the test. If the test runner
+itself gets `SIGINT`, `SIGTERM` or `SIGHUP`, every live CLI group is killed before it exits. A
+`SIGKILL` to the runner can't be intercepted.
+
 ```ts
 import { startCli } from '../harness';
 
@@ -144,18 +157,35 @@ await using app = await startCli('dev', {
 });
 await fetch(`${app.url}/hello`);
 
+const reloaded = app.nextReady(); // the next readiness line after this call
 await writeFile(join(app.dir, 'routes', 'hello.ts'), "export default async () => Response.json({ v: 2 });\n");
-await app.waitForOutput(/(Listening on[\s\S]*){2}/); // the reload's readiness line
-await fetch(`${app.url}/hello`); // `url` follows the latest line: dev rebinds port 0 on every reload
+const url = await reloaded; // dev rebinds port 0 on every reload; `app.url` follows the latest line
+await fetch(`${url}/hello`);
 
-const exitCode = await app.stop(); // SIGTERM (SIGKILL after 10 s); 143 after a graceful exit
+await app.waitForOutput(/some log line/); // any other output, stdout and stderr, colours stripped
+const exitCode = await app.stop(); // SIGTERM, then SIGKILL to the group; 143 after a graceful exit
 ```
+
+## Safety net
+
+Bun abandons a test that times out: its `await using` and `finally` blocks never run. The
+`bun test` preload (`tests/setup.ts`) therefore runs a hook after every test that stops whatever the
+test started and left running, whether apps, CLI processes or fault doubles. That releases console
+capture and `VECTOR_LOG_LEVEL` too. The preload finds the hook on `globalThis`, so it never imports
+the harness. The fixtures in `tests/fixtures/harness/*-timeout.fixture.ts` prove this for apps and
+for `vector dev`.
+
+Only things started during a test (including its `beforeEach`) are covered. Something started in
+`beforeAll` belongs to the file, so stop it in `afterAll`. The hook assumes a file's tests run one
+at a time, which is the default, so don't use the harness inside `test.concurrent`.
 
 ## Known bugs as `test.failing`
 
 A confirmed bug that is not fixed yet gets a `test.failing` repro that names its ticket and fails
 on `main` for the stated reason. Pair it with a passing control that differs only in the condition
-the bug depends on. `test.failing` passes on any error, so the control is what shows the failure
+the bug depends on. Make the repro also show that the feature still works where the bug doesn't
+reach. For example, the cache repros check that a repeated request is a cache hit (the handler does
+not run again), so switching caching off can't make them pass. `test.failing` passes on any error, so the control is what shows the failure
 comes from the bug and not from broken setup. The ticket that fixes the bug changes
 `test.failing` to `test`. Bun then reports a `test.failing` that starts passing as a failure, so a
 fix can't land without that change.

@@ -1,10 +1,10 @@
 import type { Socket, TCPSocketListener } from 'bun';
+import { track } from './live';
 
 /** A misbehaving peer on `127.0.0.1`, for pointing Redis clients or upstream URLs at. */
 export interface FaultServer extends AsyncDisposable {
   /** `127.0.0.1:<port>`; build `http://${address}` or `redis://${address}` from it. */
   readonly address: string;
-  readonly port: number;
   /** TCP connections accepted so far. */
   readonly connections: number;
   /** Close the listener and every accepted connection. Idempotent. */
@@ -12,7 +12,7 @@ export interface FaultServer extends AsyncDisposable {
 }
 
 /** Response headers promising 1 KiB of body, followed by far less of it. */
-export const PARTIAL_HTTP_RESPONSE =
+const PARTIAL_HTTP_RESPONSE =
   'HTTP/1.1 200 OK\r\nContent-Type: text/plain\r\nContent-Length: 1024\r\n\r\nonly part of the body';
 
 function listen(onData: (socket: Socket) => void): FaultServer {
@@ -30,9 +30,9 @@ function listen(onData: (socket: Socket) => void): FaultServer {
   const stop = async () => {
     listener.stop(true);
   };
+  track(stop);
   return {
     address: `127.0.0.1:${listener.port}`,
-    port: listener.port,
     get connections() {
       return connections;
     },
@@ -65,7 +65,6 @@ export function refuseConnections(): FaultServer {
   const stop = async () => {};
   return {
     address: `127.0.0.1:${port}`,
-    port,
     connections: 0,
     stop,
     [Symbol.asyncDispose]: stop,
