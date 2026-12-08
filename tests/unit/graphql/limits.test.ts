@@ -937,7 +937,7 @@ describe('VEC-51 GraphQL security limits, introspection, suggestion hiding, and 
     }
   });
 
-  it('defends against cyclic diamond CPU hangs, cache-poisoning bypasses, 5000-fragment chains, token error spoofing, and invalid rule configs', async () => {
+  it('defends against cyclic diamond CPU hangs, cache-poisoning bypasses, 20,000-fragment chains, token error spoofing, and invalid rule configs', async () => {
     const schema = buildLimitsTestSchema();
     const limits = resolveGraphQLLimits();
 
@@ -1046,12 +1046,14 @@ describe('VEC-51 GraphQL security limits, introspection, suggestion hiding, and 
     expect(poisonedSelErrs.length).toBe(1);
     expect(poisonedSelErrs[0]?.extensions?.code).toBe('SELECTION_LIMIT_EXCEEDED');
 
-    // 6. 5000-fragment linear chain: iterative Tarjan never overflows JS call stack
-    const chainLines = ['query { ...C4999 }', 'fragment C0 on Query { hello }'];
-    for (let i = 1; i < 5000; i += 1) {
+    // 6. 20,000-fragment linear chain: iterative Tarjan never overflows the JS call stack, and the
+    // walk stays linear. Linear takes about 6 ms here; a walk that is quadratic in the number of
+    // fragments (e.g. a fragment lookup that scans instead of `Map.get`) takes over a second.
+    const chainLines = ['query { ...C19999 }', 'fragment C0 on Query { hello }'];
+    for (let i = 1; i < 20_000; i += 1) {
       chainLines.push(`fragment C${i} on Query { ...C${i - 1} }`);
     }
-    const chainDoc = parse(chainLines.join('\n'), { maxTokens: 100_000 });
+    const chainDoc = parse(chainLines.join('\n'), { maxTokens: 200_000 });
     const tChain = performance.now();
     expect(analyzeDocumentLimits(chainDoc, limits)).toEqual([]);
     expectElapsedBelow(performance.now() - tChain, 250);
@@ -1090,9 +1092,10 @@ describe('VEC-51 GraphQL security limits, introspection, suggestion hiding, and 
   });
 
   // VEC-51's budget (a 4 KB document in under 50 µs) is a regression guard in `bun run
-  // bench:graphql`, measured on a quiet machine. This test keeps a ceiling 20x above that budget,
-  // which still catches a change that makes the analysis grossly slower (VEC-131).
-  timingTest('analyzes a 4 KB valid GraphQL document in well under a millisecond on average', () => {
+  // bench:graphql`, measured on a quiet machine. Here the analysis is timed against graphql-js
+  // parsing the same document, which a loaded machine slows just as much: the analysis is about
+  // 8x faster than the parse (5 µs vs 40 µs), so a walk 8x slower than today fails (VEC-131).
+  timingTest('analyzes a 4 KB valid GraphQL document faster than graphql-js parses it', () => {
     // Build a realistic >4 KB valid document with nested selections and fragment spreads
     const blocks: string[] = [];
     for (let i = 0; i < 80; i += 1) {
@@ -1115,27 +1118,34 @@ describe('VEC-51 GraphQL security limits, introspection, suggestion hiding, and 
     const doc = parse(query);
     const resolved = resolveGraphQLLimits();
 
-    // Verify correctness once, then warm up JIT (FTL tier-up) before timing.
+    // Verify correctness once, then warm up JIT (FTL tier-up) of both before timing.
     expect(analyzeDocumentLimits(doc, resolved)).toEqual([]);
     for (let i = 0; i < 1000; i += 1) {
       analyzeDocumentLimits(doc, resolved);
+      parse(query);
     }
 
-    // Measure 5 independent batches of 400 calls and take the minimum batch
-    // average so a single OS preemption / GC pause on shared CI runners does
-    // not mask true steady-state CPU cost (any real algorithmic regression
-    // slows every batch equally).
-    const batchCount = 5;
-    const iterationsPerBatch = 400;
-    let minAvgMs = Number.POSITIVE_INFINITY;
+    // Alternate batches of each and keep each one's fastest batch average, so a single OS
+    // preemption or GC pause on a shared CI runner decides nothing (any real algorithmic
+    // regression slows every batch equally).
+    const batchCount = 7;
+    const iterationsPerBatch = 200;
+    let analyzeMs = Number.POSITIVE_INFINITY;
+    let parseMs = Number.POSITIVE_INFINITY;
     for (let batch = 0; batch < batchCount; batch += 1) {
-      const start = performance.now();
+      let start = performance.now();
       for (let i = 0; i < iterationsPerBatch; i += 1) {
         analyzeDocumentLimits(doc, resolved);
       }
-      minAvgMs = Math.min(minAvgMs, (performance.now() - start) / iterationsPerBatch);
+      analyzeMs = Math.min(analyzeMs, (performance.now() - start) / iterationsPerBatch);
+      start = performance.now();
+      for (let i = 0; i < iterationsPerBatch; i += 1) {
+        parse(query);
+      }
+      parseMs = Math.min(parseMs, (performance.now() - start) / iterationsPerBatch);
     }
 
-    expectElapsedBelow(minAvgMs, 1);
+    expectElapsedBelow(analyzeMs, 1);
+    expect(analyzeMs).toBeLessThan(parseMs);
   });
 });
