@@ -1,0 +1,59 @@
+# Risk tiers and per-layer coverage targets, enforced by scripts/coverage-gate.ts
+# (VEC-113). Targets come from the VEC-109 epic. Changing this file (adding or
+# removing a critical module, or switching a tier's mode) is a reviewed change.
+#
+# Tiers: a src/** file belongs to the first tier whose globs match, in the order
+# critical, experimental, build. Every other src/** file is `runtime`.
+
+# Critical modules (VEC-109): 100% unit lines/functions (reasoned exclusions
+# only), >= 95% integration lines, and gated on mutation score.
+critical:
+  - src/auth/**
+  - src/core/route-cache.ts
+  - src/core/cors-runtime.ts
+  - src/core/config-loader.ts
+  - src/utils/request-input.ts
+  - src/utils/cors.ts
+  - src/cache/**
+  - src/graphql/{handler,rules,errors,loaders}.ts
+  - src/openapi/serve.ts
+  - src/checkpoint/{forwarder,resolver,gateway}.ts
+
+# Experimental (checkpoints): the checkpoint feature outside the critical
+# forwarder/resolver/gateway, including its core glue and version validator.
+experimental:
+  - src/checkpoint/**
+  - src/core/checkpoint-bridge.ts
+  - src/utils/checkpoint-version.ts
+
+# Build / CLI / dev tooling.
+build:
+  - src/cli/**
+  - src/dev/**
+  - src/utils/bun-compiler.ts
+
+# Gate per layer and tier. Targets are percentages; a tier gates only the
+# metrics it has a target for.
+#   ratchet  fail on any per-file or tier decrease from tests/coverage-baseline.json
+#   target   fail when the tier is below its target. Flip a tier from ratchet to
+#            target when its layer ticket is Done.
+#   off      report only (no target for this tier at this layer)
+# A tier left out of a layer is `off`.
+layers:
+  unit:
+    critical: { mode: ratchet, lines: 100, functions: 100 }
+    runtime: { mode: ratchet, lines: 95, functions: 95 }
+    build: { mode: ratchet, lines: 90, functions: 90 }
+    experimental: { mode: ratchet, lines: 90, functions: 90 }
+  integration:
+    critical: { mode: ratchet, lines: 95 }
+    runtime: { mode: ratchet, lines: 85 }
+    build: { mode: off }
+    experimental: { mode: ratchet, lines: 80 }
+  # E2E is gated by the behaviour inventory (CLI, binaries, tarball, signals),
+  # not by line coverage; the gate only reports it.
+  e2e:
+    critical: { mode: off }
+    runtime: { mode: off }
+    build: { mode: off }
+    experimental: { mode: off }

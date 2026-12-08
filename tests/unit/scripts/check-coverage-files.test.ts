@@ -29,17 +29,17 @@ describe('checkCoverageFiles', () => {
     const root = mkdtempSync(join(tmpdir(), 'vector-check-coverage-'));
     try {
       mkdirSync(join(root, 'src', 'types'), { recursive: true });
-      mkdirSync(join(root, 'coverage'), { recursive: true });
+      mkdirSync(join(root, 'coverage', 'unit'), { recursive: true });
 
       writeFileSync(join(root, 'src', 'types', 'index.ts'), 'export enum Mode { A = "a" }\n', 'utf8');
       writeFileSync(join(root, 'src', 'types', 'shapes.ts'), 'export interface Shape { ok: boolean }\n', 'utf8');
-      writeFileSync(join(root, 'coverage', 'lcov.info'), '', 'utf8');
+      writeFileSync(join(root, 'coverage', 'unit', 'lcov.info'), '', 'utf8');
 
       const missingResult = checkCoverageFiles({ root });
       expect(missingResult.error).toBeUndefined();
       expect(missingResult.missing).toEqual(['src/types/index.ts']);
 
-      writeFileSync(join(root, 'coverage', 'lcov.info'), 'SF:src/types/index.ts\nend_of_record\n', 'utf8');
+      writeFileSync(join(root, 'coverage', 'unit', 'lcov.info'), 'SF:src/types/index.ts\nend_of_record\n', 'utf8');
       const coveredResult = checkCoverageFiles({ root });
       expect(coveredResult.error).toBeUndefined();
       expect(coveredResult.missing).toEqual([]);

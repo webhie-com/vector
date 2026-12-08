@@ -2,8 +2,8 @@ import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, relative, resolve, sep } from 'node:path';
 
 // Blocking (VEC-41): lists `src/**/*.ts` files (excluding pure type modules) that never
-// appear as an `SF:` record in coverage/lcov.info, and fails with exit 1 when any
-// runtime source file is missing from the report.
+// appear as an `SF:` record in the unit layer's coverage/unit/lcov.info (VEC-113), and
+// fails with exit 1 when any runtime source file is missing from the report.
 function walk(dir: string): string[] {
   const files: string[] = [];
   for (const entry of readdirSync(dir)) {
@@ -59,12 +59,12 @@ export interface CheckCoverageFilesResult {
 export function checkCoverageFiles(options: CheckCoverageFilesOptions = {}): CheckCoverageFilesResult {
   const root = resolve(options.root ?? process.cwd());
   const srcDir = resolve(root, options.srcDir ?? 'src');
-  const lcovFile = resolve(root, options.lcovFile ?? join('coverage', 'lcov.info'));
+  const lcovFile = resolve(root, options.lcovFile ?? join('coverage', 'unit', 'lcov.info'));
 
   if (!existsSync(lcovFile)) {
     return {
       missing: [],
-      error: `Missing "${lcovFile}". Run \`bun run test:coverage\` first.`,
+      error: `Missing "${lcovFile}". Run \`bun run test:coverage:unit\` first.`,
     };
   }
 
@@ -99,11 +99,11 @@ if (import.meta.main) {
   }
 
   if (result.missing.length === 0) {
-    console.log('[check-coverage-files] All runtime src files appear in coverage/lcov.info.');
+    console.log('[check-coverage-files] All runtime src files appear in coverage/unit/lcov.info.');
     process.exit(0);
   }
 
-  console.error(`[check-coverage-files] ${result.missing.length} src file(s) missing from coverage/lcov.info:`);
+  console.error(`[check-coverage-files] ${result.missing.length} src file(s) missing from coverage/unit/lcov.info:`);
   for (const file of result.missing) {
     console.error(`  - ${file}`);
   }

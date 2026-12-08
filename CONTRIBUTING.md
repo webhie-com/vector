@@ -21,10 +21,12 @@ Thank you for your interest in contributing to `vector-framework`!
 | `bun run dev` | Start the dev server with route auto-discovery and reload. |
 | `bun run build` | Build the publishable `dist/` bundle (`build:lib` pipeline: clean, compile, bundle, assets, shims, dts, CLI, dist check). |
 | `bun run test` | Run the unit test suite (`bun test ./tests/*.test.ts`). |
-| `bun run test:coverage` | Run tests with coverage. Must meet the `coverageThreshold` floors configured in [`bunfig.toml`](bunfig.toml) (currently `lines = 0.60`, `functions = 0.35`). |
+| `bun run test:coverage` | Run the unit and integration layers with coverage (`test:coverage:unit` + `test:coverage:integration`). |
+| `bun run test:coverage:<layer>` | Run one layer (`unit` = `tests/unit` + `tests/property`, `integration`, `e2e`) with coverage, writing lcov to `coverage/<layer>/lcov.info`. `e2e` needs `bun run build` first. |
+| `bun run coverage:gate <layer>` | Enforce the risk-based coverage gate for a layer's lcov (see [Coverage gate](#coverage-gate)). Add `--update-baseline` to rewrite that layer's ratchet baseline. |
 | `bun run test:e2e` | Run the end-to-end suite (sequential, `--max-concurrency 1`). |
 | `bun run test:all` | `test` + `build` + `test:e2e`. |
-| `bun run lint` | Lint the repository with oxlint using [`.oxlintrc.json`](.oxlintrc.json) (`--max-warnings 166`; the budget covers the remaining `no-explicit-any` warnings burned down in VEC-44). |
+| `bun run lint` | Lint the repository with oxlint using [`.oxlintrc.json`](.oxlintrc.json). `--max-warnings` equals the current warning count (21) and only ever goes down, towards 0. |
 | `bun run lint:fix` | Lint and auto-fix with oxlint. |
 | `bun run format` | Format all files with Biome (`biome format --write .`). |
 | `bun run format:fix` | Run Biome checks and apply auto-fixes (`biome check --write .`). |
@@ -41,6 +43,19 @@ Thank you for your interest in contributing to `vector-framework`!
 | `bun run bench:checkpoint` | Checkpoint raw-fetch benchmark. |
 | `bun run bench:io-schema` | I/O schema concurrency benchmark. |
 | `bun run bench:all` | Run `bench:load`, `bench:soak`, and `bench` in sequence. |
+
+## Coverage gate
+
+`scripts/coverage-gate.ts <layer>` replaces Bun's `coverageThreshold`, which Bun applies per file (oven-sh/bun#49598). It reads `coverage/<layer>/lcov.info` (lines and functions; Bun reports no branches) and three reviewed files:
+
+- [`tests/critical-modules.yaml`](tests/critical-modules.yaml) sorts `src/**` into risk tiers (`critical`, `runtime`, `build`, `experimental`). It also sets each layer's per-tier targets (from the VEC-109 epic) and each tier's mode:
+  - `ratchet` fails on any per-file or per-tier decrease from the baseline.
+  - `target` fails when the tier is below its target. A tier moves from `ratchet` to `target` when its layer ticket is Done.
+  - `off` only reports the numbers.
+- [`tests/coverage-baseline.json`](tests/coverage-baseline.json) holds the ratchet floor. When coverage rises, or when a change legitimately lowers it, run `bun run test:coverage:<layer> && bun run coverage:gate <layer> --update-baseline` and commit the diff for review. Run it without `REDIS_URL` set, the same as CI: the live Redis tests run in their own CI job.
+- [`tests/coverage-exclusions.yaml`](tests/coverage-exclusions.yaml) lists reasoned exclusions. Each entry needs a `file`, either `lines` or a `function`, and a `reason`; a reviewer approves each one. An exclusion fails the gate when it goes stale, meaning the code is now covered or the line or function no longer exists.
+
+CI runs the unit and integration gates on every PR.
 
 ## Commit conventions
 
@@ -76,7 +91,7 @@ Branches follow `<type>/<short-description>` in kebab-case, using the same Conve
   - `bun run lint`
   - `bun run format:check`
   - `bun run typecheck`
-  - `bun run test:coverage` — coverage must stay at or above the `coverageThreshold` configured in `bunfig.toml`
+  - `bun run test:coverage`, then `bun run coverage:gate unit` and `bun run coverage:gate integration` (see [Coverage gate](#coverage-gate))
 - **Docs with behavior changes:** update `README.md` and the relevant `docs/*.md` guide in the same PR whenever user-visible behavior changes (new config options, changed defaults, new error codes, etc.).
 
 ### Adding a CHANGELOG entry

@@ -2,7 +2,7 @@ import { describe, expect, it } from 'bun:test';
 
 /**
  * VEC-41 module registration (coverage gate, criterion 1): every non type-only
- * file under `src/` must appear in `coverage/lcov.info`. These modules are
+ * file under `src/` must appear in `coverage/unit/lcov.info`. These modules are
  * entry points, so they are LOADED here — a side-effect-free import, not a
  * behavioral test suite.
  */
