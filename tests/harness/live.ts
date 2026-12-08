@@ -7,7 +7,7 @@
 // `beforeAll` belongs to the file, which stops it in `afterAll`. This assumes the tests of a file run
 // one at a time, as they do unless a test opts into `test.concurrent`.
 
-interface HarnessHooks {
+export interface HarnessHooks {
   testStarted(): void;
   testFinished(): Promise<void>;
 }

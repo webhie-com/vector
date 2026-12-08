@@ -14,8 +14,8 @@ const STOP_GRACE_MS = 10_000;
 const READY_LINES = /Listening on (http:\/\/\S+)\r?\n/g;
 
 interface Waiter {
-  match(output: string): RegExpMatchArray | string | null;
-  resolve(result: RegExpMatchArray | string): void;
+  match(output: string): string | null;
+  resolve(url: string): void;
   reject(error: Error): void;
   timer: ReturnType<typeof setTimeout>;
 }
@@ -23,8 +23,6 @@ interface Waiter {
 export interface StartCliOptions {
   /** Files written into the temp project before the CLI starts, keyed by relative path. */
   files?: Record<string, string>;
-  /** How long to wait for the readiness line before giving up (default 45 s). */
-  timeoutMs?: number;
 }
 
 export interface CliApp extends AsyncDisposable {
@@ -35,15 +33,12 @@ export interface CliApp extends AsyncDisposable {
   readonly url: string;
   /** The temp project directory (the CLI's cwd); removed by `stop()`. */
   readonly dir: string;
-  /** Everything the CLI printed so far (stdout and stderr, colours stripped). */
-  output(): string;
-  /** Resolve once the output matches `pattern`; reject if the CLI exits or `timeoutMs` passes first. */
-  waitForOutput(pattern: RegExp, timeoutMs?: number): Promise<RegExpMatchArray>;
   /**
    * Resolve with the URL of the next readiness line printed after this call, e.g. once `vector dev`
-   * has reloaded. Call it before triggering the reload.
+   * has reloaded. Call it before triggering the reload. Rejects if the CLI exits first or prints no
+   * new readiness line within 45 s.
    */
-  nextReady(timeoutMs?: number): Promise<string>;
+  nextReady(): Promise<string>;
   /**
    * Send `SIGTERM`, kill whatever is left of the CLI's process group (after 10 s at the latest),
    * remove `dir`, and resolve the exit code. Idempotent.
@@ -99,10 +94,7 @@ const readyUrls = (output: string) => [...output.matchAll(READY_LINES)].map((mat
  * ephemeral port, resolving once it prints its `Listening on <url>` readiness line. Project files can
  * `import ... from 'vector-framework'`: the project links it to this repo's package (its `dist/`).
  */
-export async function startCli(
-  command: 'dev' | 'start',
-  { files = {}, timeoutMs = DEFAULT_TIMEOUT_MS }: StartCliOptions = {}
-): Promise<CliApp> {
+export async function startCli(command: 'dev' | 'start', { files = {} }: StartCliOptions = {}): Promise<CliApp> {
   if (!existsSync(CLI_PATH)) {
     throw new Error(`startCli: ${CLI_PATH} is missing; run \`bun run build\` first`);
   }
@@ -134,7 +126,7 @@ export async function startCli(
   let exited = false;
   const output = () => stripVTControlCharacters(raw);
   const waiters = new Set<Waiter>();
-  const settle = (waiter: Waiter, result: RegExpMatchArray | string | Error) => {
+  const settle = (waiter: Waiter, result: string | Error) => {
     clearTimeout(waiter.timer);
     waiters.delete(waiter);
     if (result instanceof Error) {
@@ -160,44 +152,35 @@ export async function startCli(
   const onExit = (code: unknown) => {
     exited = true;
     for (const waiter of waiters) {
-      settle(waiter, new Error(`startCli: vector ${command} exited (${code}) before the awaited output:\n${output()}`));
+      settle(
+        waiter,
+        new Error(`startCli: vector ${command} exited (${code}) before a new readiness line:\n${output()}`)
+      );
     }
   };
   // Waiters fail once the CLI has exited and everything it printed has been read.
   Promise.all([proc.exited, drained]).then(([code]) => onExit(code), onExit);
 
-  const wait = <T extends RegExpMatchArray | string>(
-    match: (text: string) => T | null,
-    what: string,
-    waitMs: number
-  ): Promise<T> =>
-    new Promise<T>((resolve, reject) => {
-      const result = match(output());
-      if (result) {
-        resolve(result);
-        return;
-      }
+  const nextReady = () =>
+    new Promise<string>((resolve, reject) => {
+      const seen = readyUrls(output()).length;
       if (exited) {
-        reject(new Error(`startCli: vector ${command} already exited without printing ${what}:\n${output()}`));
+        reject(new Error(`startCli: vector ${command} already exited:\n${output()}`));
         return;
       }
       const waiter: Waiter = {
-        match,
-        resolve: resolve as Waiter['resolve'],
+        match: (text) => readyUrls(text)[seen] ?? null,
+        resolve,
         reject,
         timer: setTimeout(() => {
-          settle(waiter, new Error(`startCli: no ${what} within ${waitMs}ms. Output:\n${output()}`));
-        }, waitMs),
+          settle(
+            waiter,
+            new Error(`startCli: no new readiness line within ${DEFAULT_TIMEOUT_MS}ms. Output:\n${output()}`)
+          );
+        }, DEFAULT_TIMEOUT_MS),
       };
       waiters.add(waiter);
     });
-
-  const waitForOutput = (pattern: RegExp, waitMs = timeoutMs) =>
-    wait((text) => text.match(pattern), `output matching ${pattern}`, waitMs);
-  const nextReady = (waitMs = timeoutMs) => {
-    const seen = readyUrls(output()).length;
-    return wait((text) => readyUrls(text)[seen] ?? null, 'new readiness line', waitMs);
-  };
 
   let stopping: Promise<number> | undefined;
   const stop = () => {
@@ -235,8 +218,6 @@ export async function startCli(
       return readyUrls(output()).at(-1) ?? '';
     },
     dir,
-    output,
-    waitForOutput,
     nextReady,
     stop,
     [Symbol.asyncDispose]: async () => {

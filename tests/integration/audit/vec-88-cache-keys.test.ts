@@ -36,6 +36,20 @@ describe('CORE-1: default cache key on natively-routed routes (VEC-88)', () => {
     // Only Bun's native router loses the pathname/query; the JS-router variants are the control.
     const run = variant.router === 'native' ? test.failing : test;
 
+    if (variant.router === 'native') {
+      // The repro below relies on this; checked here so router drift fails instead of passing as the
+      // expected failure.
+      test(`control: ${variant.name}: a cache: 60 route is served by Bun's native router`, async () => {
+        await using app = await startApp({
+          routes: [route({ method: 'GET', path: variant.route, expose: true, cache: 60 }, echoUrl)],
+        });
+
+        const response = await app.fetch(variant.path('1'), { method: variant.method });
+        expect(response.status).toBe(200);
+        expect(response.headers.get('x-served-by')).toBe('native');
+      });
+    }
+
     run(`${variant.name}: each URL of a cache: 60 route gets its own handler output`, async () => {
       const echo = counted(echoUrl);
       await using app = await startApp({

@@ -59,8 +59,11 @@ test('GET /hello', async () => {
   logging at debug level (`VECTOR_LOG_LEVEL=debug`). Nothing reaches the terminal meanwhile.
   Capture covers the whole process, so apps running at the same time see each other's lines. The
   harness wraps the console methods once, and the wrappers pass output straight through while no
-  app runs, so there is nothing to restore. A console spy that is active while an app runs sees
-  nothing; assert on `logs` instead.
+  app runs, so there is nothing to restore. A console spy installed before `startApp` sees nothing
+  while the app runs, because the harness wraps it. A spy installed after `startApp` sits in front
+  of the wrapper: by default it calls through, so `logs` still get the lines, but a mock
+  implementation that doesn't call through hides them from `logs`. Assert on `logs` rather than on
+  console spies.
 - **`dir`** is a fresh temp directory that belongs to this app, for files the test or its handlers
   use at request time. `stop()` removes it.
 
@@ -98,13 +101,13 @@ test.each(routerMatrix('/items'))('$name: serves its own id', async (variant) =>
 `router-matrix.test.ts` proves the Router column for every variant, for a route registered on its
 own. Other routes can change it: add `/items/*` next to `/items/:id` and requests for `/items/42`
 go to the JS router too. When a test registers more than one route, check the router per request
-with `servedBy` (below) instead of trusting the label. The proof uses what a handler
-can observe, not spies: Bun gives a request it matched through `Bun.serve({ routes })` its
-`params` and `cookies` fields, while a request that falls through to the JS router arrives as the
-plain `Request` that `fetch` received. `servedBy(ctx.request)` reads that signal. To check it in
-a test, echo it from the handler in a header and assert it per request, as
-`tests/integration/audit/vec-88-cache-keys.test.ts` does. The wildcard variant puts the value in the `*` segment, and `ctx.params.id` is
-not set there.
+with `servedBy` (below) instead of trusting the label. The proof uses what a handler can observe,
+not spies: Bun gives a request it matched through `Bun.serve({ routes })` its `params` and
+`cookies` fields, while a request that falls through to the JS router arrives as the plain
+`Request` that `fetch` received. `servedBy(ctx.request)` reads that signal. To check it in a test,
+echo it from the handler in a header and assert it per request, as
+`tests/integration/audit/vec-88-cache-keys.test.ts` does. The wildcard variant puts the value in
+the `*` segment, and `ctx.params.id` is not set there.
 
 ## `users`
 
@@ -141,8 +144,10 @@ const upstream = `http://${cut.address}/`;
 `startCli` runs the built CLI (`dist/cli.js`, the package's `vector` bin), so it only works after
 `bun run build`. Use it from `tests/e2e/`. It writes `files` into a fresh temp project, starts
 `vector <command> --host 127.0.0.1 --port 0` there, and resolves when the CLI prints its
-`Listening on <url>` line. If the CLI exits first, it rejects with the CLI's output. Project files
-can `import { route } from 'vector-framework'`, which resolves to this repo's built package.
+`Listening on <url>` line. If the CLI exits first, or prints no such line within 45 s, it rejects
+with the CLI's output. `nextReady()` waits the same way for the next such line, e.g. after a
+`vector dev` reload. Project files can `import { route } from 'vector-framework'`, which resolves
+to this repo's built package.
 
 Each CLI runs in its own process group. `stop()` sends `SIGTERM` and then kills whatever is left
 of the group, including a `vector dev` child, so nothing outlives the test. If the test runner
@@ -162,7 +167,6 @@ await writeFile(join(app.dir, 'routes', 'hello.ts'), "export default async () =>
 const url = await reloaded; // dev rebinds port 0 on every reload; `app.url` follows the latest line
 await fetch(`${url}/hello`);
 
-await app.waitForOutput(/some log line/); // any other output, stdout and stderr, colours stripped
 const exitCode = await app.stop(); // SIGTERM, then SIGKILL to the group; 143 after a graceful exit
 ```
 
@@ -185,10 +189,12 @@ A confirmed bug that is not fixed yet gets a `test.failing` repro that names its
 on `main` for the stated reason. Pair it with a passing control that differs only in the condition
 the bug depends on. Make the repro also show that the feature still works where the bug doesn't
 reach. For example, the cache repros check that a repeated request is a cache hit (the handler does
-not run again), so switching caching off can't make them pass. `test.failing` passes on any error, so the control is what shows the failure
-comes from the bug and not from broken setup. The ticket that fixes the bug changes
-`test.failing` to `test`. Bun then reports a `test.failing` that starts passing as a failure, so a
-fix can't land without that change.
+not run again), so switching caching off can't make them pass. `test.failing` passes on any error,
+so the control is what shows the failure comes from the bug and not from broken setup. A
+precondition the repro depends on, such as which router serves the route, belongs in a plain test
+too, so that drift fails visibly instead of counting as the expected failure. The ticket that
+fixes the bug changes `test.failing` to `test`. Bun then reports a `test.failing` that starts
+passing as a failure, so a fix can't land without that change.
 
 Current repros: `tests/integration/audit/vec-88-cache-keys.test.ts` (CORE-1, CACHE-1, GAP-2) and
 `tests/integration/audit/vec-91-falsy-auth.test.ts` (CORE-2).

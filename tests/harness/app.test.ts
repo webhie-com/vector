@@ -151,7 +151,7 @@ describe('parallel apps', () => {
   });
 
   test('apps in concurrent processes (parallel test files) never collide', async () => {
-    const script = join(REPO_ROOT, 'tests', 'fixtures', 'harness', 'start-stop-cycles.ts');
+    const script = join(REPO_ROOT, 'tests', 'fixtures', 'harness', 'start-stop-cycles.fixture.ts');
     const procs = Array.from({ length: 4 }, () =>
       Bun.spawn([process.execPath, script], { cwd: REPO_ROOT, stdout: 'pipe', stderr: 'pipe' })
     );
@@ -190,8 +190,8 @@ describe('safety net', () => {
     ]);
     const output = stdout + stderr;
 
-    expect(output).toContain('(fail) times out while its app is running');
-    expect(output).toContain('timed out after 500ms');
+    expect(output).toContain('(fail) an app started for a test that times out > times out while its app is running');
+    expect(output).toContain('timed out after 200ms');
     // The second test's console.warn reached the terminal: capture was released.
     expect(output).toContain('harness-console-passes-through');
     expect(output).toContain(' 1 pass');
