@@ -6,6 +6,7 @@ import type {
   OperationDefinitionNode,
   ValidationRule,
 } from 'graphql';
+import { isVectorError } from '../errors';
 import type { DefaultVectorTypes, VectorContext, VectorTypes } from '../types';
 import { buildGraphQLResolverContext, resolveSchemaLoaderDefs } from './context';
 import { resolveDevFlag, resolveMaskErrors } from './env';
@@ -69,6 +70,8 @@ const DEFAULT_DOCUMENT_CACHE_SIZE = 1000;
 const DEFAULT_ERROR_CACHE_SIZE = 128;
 const DEFAULT_MAX_CACHE_QUERY_BYTES = 32_768;
 const DEFAULT_MAX_VALIDATION_ERRORS = 100;
+/** nginx's "client closed request": the status `CLIENT_CLOSED` gets under `application/graphql-response+json`. */
+const CLIENT_CLOSED_STATUS = 499;
 
 const Q_VALUE_REGEX = /^(?:0(?:\.\d{0,3})?|1(?:\.0{0,3})?)$/;
 const TOKEN_LIMIT_ERROR_REGEX = /^Syntax Error: Document contains more tha[nt] \d+ tokens\./;
@@ -577,6 +580,16 @@ function createJsonResponse(
   });
 }
 
+/**
+ * The HTTP status for an error the `context` factory threw (VEC-104): a thrown `APIError` (a `Response`)
+ * or `VectorError` with a 4xx/5xx status keeps it, so `APIError.unauthorized()` answers `401`; anything
+ * else is `500`.
+ */
+function contextErrorStatus(error: unknown): number {
+  const status = error instanceof Response ? error.status : isVectorError(error) ? error.statusCode : undefined;
+  return typeof status === 'number' && Number.isInteger(status) && status >= 400 && status <= 599 ? status : 500;
+}
+
 function createSimpleErrorResponse(
   status: number,
   message: string,
@@ -909,11 +922,14 @@ export function createGraphQLHandler<TExtra = Record<string, never>, TTypes exte
     includeVary: boolean
   ): Response | Promise<Response> => {
     if (isAbortedExecutionError(error, gql)) {
-      const timeoutError = new GraphQLError('GraphQL execution timed out', {
-        extensions: { code: 'TIMEOUT' },
-      });
-      const status = mediaType === MEDIA_TYPE_GRAPHQL_RESPONSE ? 504 : 200;
-      return respondWithGraphQLErrors([timeoutError], ctx, mediaType, isHead, includeVary, status);
+      // A client that disconnected aborted `request.signal`: that is not a timeout (VEC-104).
+      const clientClosed = ctx.request.signal?.aborted === true;
+      const abortError = clientClosed
+        ? new GraphQLError('Client closed the request', { extensions: { code: 'CLIENT_CLOSED' } })
+        : new GraphQLError('GraphQL execution timed out', { extensions: { code: 'TIMEOUT' } });
+      const errorStatus = clientClosed ? CLIENT_CLOSED_STATUS : 504;
+      const status = mediaType === MEDIA_TYPE_GRAPHQL_RESPONSE ? errorStatus : 200;
+      return respondWithGraphQLErrors([abortError], ctx, mediaType, isHead, includeVary, status);
     }
     console.error('[vector-framework/graphql] Unexpected execution error:', error);
     return createSimpleErrorResponse(
@@ -940,7 +956,13 @@ export function createGraphQLHandler<TExtra = Record<string, never>, TTypes exte
         graphql: gql,
       });
       const formatted = formatError ? formatError(mapped, ctx as VectorContext<TTypes>) : mapped;
-      return createJsonResponse(safeJsonStringify({ errors: [formatted] }), 500, contentType, isHead, includeVary);
+      return createJsonResponse(
+        safeJsonStringify({ errors: [formatted] }),
+        contextErrorStatus(error),
+        contentType,
+        isHead,
+        includeVary
+      );
     } catch (formatErr) {
       console.error('[vector-framework/graphql] Unexpected error while formatting context error:', formatErr);
       return createSimpleErrorResponse(500, 'Internal server error', contentType, isHead, includeVary);

@@ -258,7 +258,7 @@ describe('DefaultGraphQLResolverContext and buildGraphQLResolverContext', () => 
     expect(await fallbackRes.json()).toEqual({ data: { a: 'opt:8' } });
   });
 
-  it('maps sync throws and async rejections from context() through toGraphQLError with HTTP 500', async () => {
+  it('maps sync throws and async rejections from context() through toGraphQLError (HTTP 500 unless the error has a status)', async () => {
     const schema = new GraphQLSchema({
       query: new GraphQLObjectType({
         name: 'Query',
@@ -332,7 +332,8 @@ describe('DefaultGraphQLResolverContext and buildGraphQLResolverContext', () => 
         errors: [{ message: 'async secret', extensions: { code: 'INTERNAL_SERVER_ERROR' } }],
       });
 
-      // 3. APIError & VectorError thrown in context() preserve mapped code/message + formatError runs last
+      // 3. APIError & VectorError thrown in context() preserve mapped code/message and their HTTP status
+      //    (VEC-104) + formatError runs last
       const apiErrHandler = createGraphQLHandler({
         schema,
         maskErrors: true,
@@ -345,7 +346,7 @@ describe('DefaultGraphQLResolverContext and buildGraphQLResolverContext', () => 
         }),
       });
       const r5 = await apiErrHandler({ request: post() });
-      expect(r5.status).toBe(500);
+      expect(r5.status).toBe(401);
       expect(await r5.json()).toEqual({
         errors: [
           {
@@ -363,7 +364,7 @@ describe('DefaultGraphQLResolverContext and buildGraphQLResolverContext', () => 
         },
       });
       const r6 = await vecErrHandler({ request: post() });
-      expect(r6.status).toBe(500);
+      expect(r6.status).toBe(401);
       expect(await r6.json()).toEqual({
         errors: [{ message: 'Session revoked', extensions: { code: 'AUTH_ERROR' } }],
       });
