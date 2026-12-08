@@ -792,14 +792,18 @@ export function createGraphQLHandler<TExtra = Record<string, never>, TTypes exte
   const maskedLiteralMessages = new WeakMap<GraphQLError, string>();
 
   const sanitizeProtocolError = (error: GraphQLError, hideSuggestions: boolean, mask: boolean): GraphQLError => {
+    const location = { nodes: error.nodes, source: error.source, positions: error.positions, path: error.path };
     const masked = mask
       ? (maskedLiteralMessages.get(error) ?? maskedInputCoercionMessage(error, undefined, gql))
       : undefined;
-    return new GraphQLError(masked ?? (hideSuggestions ? stripSuggestionText(error.message) : error.message), {
-      nodes: error.nodes,
-      source: error.source,
-      positions: error.positions,
-      path: error.path,
+    if (masked !== undefined) {
+      // The foreign text is in the message, and graphql-js copies the throw's `extensions` too: log
+      // the original, send neither.
+      console.error('GraphQL input coercion error:', error);
+      return new GraphQLError(masked, location);
+    }
+    return new GraphQLError(hideSuggestions ? stripSuggestionText(error.message) : error.message, {
+      ...location,
       extensions: stripStackFromExtensions(error.extensions),
     });
   };

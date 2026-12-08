@@ -476,6 +476,45 @@ describe('toGraphQLError', () => {
       }
       expect(errorSpy).toHaveBeenCalledTimes(serializers.length);
 
+      // graphql-js result-type checks embed the value too: an `isTypeOf` that rejects it, and a
+      // `resolveType` that returns no type name for it.
+      const Strict = new GraphQLObjectType({
+        name: 'Strict',
+        isTypeOf: () => false,
+        fields: { name: { type: GraphQLString } },
+      });
+      const Shape = new gql.GraphQLUnionType({
+        name: 'Shape',
+        types: [Strict],
+        resolveType: () => 7 as unknown as string,
+      });
+      const resultSchema = new GraphQLSchema({
+        query: new GraphQLObjectType({
+          name: 'Query',
+          fields: {
+            strict: { type: Strict, resolve: () => ({ passwordHash: 'scrypt$secret' }) },
+            shape: { type: Shape, resolve: () => ({ passwordHash: 'scrypt$secret' }) },
+          },
+        }),
+      });
+      const result = await gql.execute({
+        schema: resultSchema,
+        document: parse('{ strict { name } shape { ... on Strict { name } } }'),
+      });
+      const resultErrors = 'errors' in result ? (result.errors ?? []) : [];
+      expect(resultErrors.map((error) => error.message)).toEqual([
+        expect.stringContaining('scrypt$secret'),
+        expect.stringContaining('scrypt$secret'),
+      ]);
+      for (const error of resultErrors) {
+        const masked = await toGraphQLError(error, { maskErrors: true });
+        expect({ message: masked.message, path: masked.path, extensions: masked.extensions }).toEqual({
+          message: 'Internal server error',
+          path: error.path,
+          extensions: { code: 'INTERNAL_SERVER_ERROR' },
+        });
+      }
+
       // A GraphQLError thrown on purpose by a resolver keeps its message.
       const deliberate = gql.locatedError(new GraphQLError('Not allowed'), [], ['field']);
       expect((await toGraphQLError(deliberate, { maskErrors: true })).message).toBe('Not allowed');
@@ -922,8 +961,13 @@ describe('createGraphQLHandler error mapping integration', () => {
         expect(enumVarBody.errors[0]?.message).toContain('Variable "$c"');
         expect(enumVarBody.errors[0]?.message).toContain('GREEN');
 
-        // None of the pre-execution / validation protocol errors should log `GraphQL resolver error:`
-        expect(errorSpy).not.toHaveBeenCalled();
+        // Of the pre-execution / validation protocol errors, only the two masked ones (3, 4) log their original
+        expect(errorSpy.mock.calls.map(([label]) => label)).toEqual([
+          'GraphQL input coercion error:',
+          'GraphQL input coercion error:',
+        ]);
+        expect(String(errorSpy.mock.calls[0]?.[1])).toContain('Invalid URL');
+        errorSpy.mockClear();
 
         // 8. NonNull root field throwing during execution produces `{ data: null, errors }` -> STILL masked (HTTP 200)
         const nonNullRes = await postGql({ query: '{ nonNullBoom }' });
@@ -970,6 +1014,44 @@ describe('createGraphQLHandler error mapping integration', () => {
       expect(mappedLocatedUndef.message).toBe('Unexpected error.');
       expect(mappedLocatedUndef.extensions).toEqual({ code: 'INTERNAL_SERVER_ERROR' });
       expect(errorSpy).toHaveBeenCalledTimes(1);
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
+
+  // @behaviour GQL-ERR-010 GQL-SEC-007
+  it('decides input coercion masking per request, also for a cached validation error', async () => {
+    const Refusing = new GraphQLScalarType({
+      name: 'Refusing',
+      serialize: (v) => v,
+      parseValue: () => throwValue(new Error('ECONNREFUSED 10.0.0.5:5432')),
+      parseLiteral: () => throwValue(new Error('ECONNREFUSED 10.0.0.5:5432')),
+    });
+    const schema = new GraphQLSchema({
+      query: new GraphQLObjectType({
+        name: 'Query',
+        fields: { echo: { type: GraphQLString, args: { when: { type: Refusing } }, resolve: () => 'ok' } },
+      }),
+    });
+    // `introspection: true` gives every request the same validation pipeline, and so the same error cache.
+    const handler = createGraphQLHandler({ schema, introspection: true });
+    const send = async (development: boolean) => {
+      const request = new Request('http://localhost/graphql', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ query: '{ echo(when: "x") }' }),
+      });
+      const res = await handler({ request, [VECTOR_DEVELOPMENT_SYMBOL]: development } as never);
+      return ((await res.json()) as { errors: Array<{ message: string }> }).errors.map((error) => error.message);
+    };
+
+    const errorSpy = spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      // The first request fills the cache; whichever mode it ran in, later requests follow their own.
+      expect(await send(true)).toEqual([expect.stringContaining('ECONNREFUSED')]);
+      expect(await send(false)).toEqual(['Argument "when" has invalid value.']);
+      expect(await send(true)).toEqual([expect.stringContaining('ECONNREFUSED')]);
+      expect(await send(false)).toEqual(['Argument "when" has invalid value.']);
     } finally {
       errorSpy.mockRestore();
     }

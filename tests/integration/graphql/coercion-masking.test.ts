@@ -1,14 +1,16 @@
 // Regression tests for VEC-99 (audit GQLX-2), driven through a real server started by Vector.
 // Before the fix, graphql-js coercion errors bypassed error masking in production:
-// - a resolver value that a built-in scalar or enum could not serialize was echoed in the error
+// - a resolver value that a built-in scalar or enum could not serialize, that an `isTypeOf` rejected,
+//   or that a `resolveType` returned no type name for was echoed in the error
 //   (`String cannot represent value: { passwordHash: "..." }`);
 // - the text of a non-GraphQLError thrown by a custom scalar's parseValue/parseLiteral was embedded
 //   in variable and argument errors (`...; ECONNREFUSED 10.0.0.5:5432`).
-// Documented contract (docs/graphql.md, `maskErrors` and "Error Mapping"): with masking on, an
-// output-coercion error becomes `Internal server error` (`INTERNAL_SERVER_ERROR`, `path` kept), and a
-// variable or argument rejected by a non-GraphQLError throw reads `Variable "$name" got invalid value.`
-// or `Argument "name" has invalid value.`. GraphQLErrors thrown on purpose keep their message, and
-// development keeps the detailed messages. The CI graphql@16 job runs this file too.
+// Documented contract (docs/graphql.md, `maskErrors` and "Error Mapping"): with masking on, such an
+// output error becomes `Internal server error` (`INTERNAL_SERVER_ERROR`, `path` kept), and a variable
+// or argument rejected by a non-GraphQLError throw reads `Variable "$name" got invalid value.` or
+// `Argument "name" has invalid value.` without the throw's text or `extensions`. Both originals are
+// logged. GraphQLErrors thrown on purpose keep their message, and development keeps the detailed
+// messages. The CI graphql@16 job runs this file too.
 import { describe, expect, test } from 'bun:test';
 import * as fc from 'fast-check';
 import {
@@ -25,9 +27,11 @@ import {
   GraphQLScalarType,
   GraphQLSchema,
   GraphQLString,
+  GraphQLUnionType,
   Kind,
 } from 'graphql';
 import { graphql } from '../../../src/graphql/index';
+import { APIError } from '../../../src/index';
 import { startApp } from '../../harness';
 
 // Default ~100 runs in PR CI; nightly sets FC_NUM_RUNS (e.g. 2000).
@@ -85,6 +89,29 @@ const EchoInput = new GraphQLInputObjectType({
 /** What `Query.anything` returns for the next request (set by the output property). */
 let anything: unknown;
 
+/** Rejects every value whose `kind` is not `strict`. */
+const Strict = new GraphQLObjectType({
+  name: 'Strict',
+  isTypeOf: (value) => typeof value === 'object' && value !== null && 'kind' in value && value.kind === 'strict',
+  fields: { name: { type: GraphQLString } },
+});
+
+const Circle = new GraphQLObjectType({ name: 'Circle', fields: { radius: { type: GraphQLFloat } } });
+const Square = new GraphQLObjectType({ name: 'Square', fields: { side: { type: GraphQLFloat } } });
+
+/** Its `resolveType` returns the value's numeric `code`, which is no type name. */
+const Shape = new GraphQLUnionType({
+  name: 'Shape',
+  types: [Circle, Square],
+  resolveType: (value: { code: unknown }) => value.code as string,
+});
+
+/**
+ * A record its field's type rejects. `toString` makes the compiled executor, which prints values with
+ * `String()`, show the secret in development too; graphql-js shows `passwordHash`.
+ */
+const rejected = (fields: Record<string, unknown>) => ({ ...fields, passwordHash: SECRET, toString: () => SECRET });
+
 const Item = new GraphQLObjectType({
   name: 'Item',
   fields: {
@@ -108,6 +135,10 @@ const schema = new GraphQLSchema({
       strs: { type: new GraphQLList(GraphQLString), resolve: () => ['ok', { passwordHash: SECRET }] },
       item: { type: Item, resolve: () => ({ label: { passwordHash: SECRET } }) },
       anything: { type: GraphQLString, resolve: () => anything },
+      // Result-type checks that embed the value.
+      strict: { type: Strict, resolve: () => rejected({ kind: 'Z' }) },
+      strictString: { type: Strict, resolve: () => SECRET },
+      shape: { type: Shape, resolve: () => rejected({ code: 7 }) },
       // A custom scalar's own serialize: deliberate GraphQLError vs foreign throw.
       dateGraphQLError: {
         type: new GraphQLScalarType({
@@ -141,6 +172,7 @@ const schema = new GraphQLSchema({
         resolve: (_root, args) => String(args.color),
       },
       echoInt: { type: GraphQLInt, args: { n: { type: GraphQLInt } }, resolve: (_root, args) => args.n },
+      many: { type: GraphQLString, args: { a: { type: DateScalar }, b: { type: DateScalar } }, resolve: () => 'ok' },
     },
   }),
 });
@@ -214,6 +246,27 @@ const OUTPUT_CASES: readonly OutputCase[] = [
     shown: SECRET,
   },
   { label: 'aliased field', query: '{ renamed: int }', path: ['renamed'], data: { renamed: null }, shown: SECRET },
+  {
+    label: 'isTypeOf rejects an object',
+    query: '{ strict { name } }',
+    path: ['strict'],
+    data: { strict: null },
+    shown: SECRET,
+  },
+  {
+    label: 'isTypeOf rejects a string',
+    query: '{ strictString { name } }',
+    path: ['strictString'],
+    data: { strictString: null },
+    shown: SECRET,
+  },
+  {
+    label: 'resolveType returns no type name',
+    query: '{ shape { ... on Circle { radius } } }',
+    path: ['shape'],
+    data: { shape: null },
+    shown: SECRET,
+  },
 ];
 
 interface InputCase {
@@ -276,6 +329,17 @@ const INPUT_CASES: readonly InputCase[] = [
     generic: 'Argument "input" has invalid value.',
   },
   {
+    label: 'second of two variables',
+    query: () => 'query ($a: Date, $b: Date) { many(a: $a, b: $b) }',
+    variables: (bad) => ({ a: '2024-01-01', b: bad }),
+    generic: 'Variable "$b" got invalid value.',
+  },
+  {
+    label: 'second of two argument literals',
+    query: (bad) => `{ many(a: "2024-01-01", b: "${bad}") }`,
+    generic: 'Argument "b" has invalid value.',
+  },
+  {
     label: 'argument literal on a nested field',
     query: (bad) => `{ item { stamp(when: "${bad}") } }`,
     generic: 'Argument "when" has invalid value.',
@@ -286,7 +350,7 @@ const INPUT_CASES: readonly InputCase[] = [
 const sendInput = (app: Parameters<typeof send>[0], input: InputCase, bad: string) =>
   send(app, input.query(bad), input.variables?.(bad));
 
-describe('VEC-99: output coercion errors (a resolver value its type cannot represent)', () => {
+describe('VEC-99: output errors (a resolver value its field type rejects)', () => {
   // @behaviour GQL-ERR-009 GQL-SEC-003
   test.each(ENGINES)('$engine, production: the GQLX-2 repro leaks neither the key nor the value', async ({
     compiledExecution,
@@ -310,7 +374,9 @@ describe('VEC-99: output coercion errors (a resolver value its type cannot repre
   });
 
   // @behaviour GQL-ERR-009 GQL-SEC-003
-  test.each(MATRIX)('$engine, $mode: every built-in scalar and enum, in lists, nested and aliased', async ({
+  test.each(
+    MATRIX
+  )('$engine, $mode: every built-in scalar and enum, isTypeOf and resolveType, in lists, nested and aliased', async ({
     compiledExecution,
     mode,
   }) => {
@@ -328,7 +394,7 @@ describe('VEC-99: output coercion errors (a resolver value its type cannot repre
           message: MASKED_OUTPUT,
           code: 'INTERNAL_SERVER_ERROR',
         });
-        expect({ label, leaked: text.includes(shown) || text.includes('passwordHash') }).toEqual({
+        expect({ label, leaked: [shown, SECRET, 'passwordHash'].some((secret) => text.includes(secret)) }).toEqual({
           label,
           leaked: false,
         });
@@ -407,28 +473,62 @@ describe('VEC-99: input coercion errors (variables and arguments)', () => {
     await using app = await coercionApp(mode, { compiledExecution });
 
     for (const input of INPUT_CASES) {
-      const { status, text, body } = await sendInput(app, input, 'refused');
-      // A request error either way: no data, and the same status in both modes.
-      expect({ label: input.label, status, data: body.data }).toEqual({
-        label: input.label,
-        status: 400,
-        data: undefined,
-      });
-      if (mode === 'production') {
-        expect({ label: input.label, messages: messages(body) }).toEqual({
-          label: input.label,
-          messages: [input.generic],
-        });
-        expect({ label: input.label, leaked: text.includes('ECONNREFUSED') || text.includes('10.0.0.5') }).toEqual({
-          label: input.label,
-          leaked: false,
-        });
-      } else {
-        expect({ label: input.label, messages: messages(body) }).toEqual({
-          label: input.label,
-          messages: [expect.stringContaining(FOREIGN)],
-        });
+      // The second identical request is answered from the cached validation result for a literal.
+      for (const attempt of ['first', 'repeated']) {
+        const label = `${input.label} (${attempt})`;
+        const logged = app.logs.length;
+        const { status, text, body } = await sendInput(app, input, 'refused');
+        // A request error either way: no data, and the same status in both modes.
+        expect({ label, status, data: body.data }).toEqual({ label, status: 400, data: undefined });
+        if (mode === 'production') {
+          expect({ label, messages: messages(body) }).toEqual({ label, messages: [input.generic] });
+          expect({ label, leaked: text.includes('ECONNREFUSED') || text.includes('10.0.0.5') }).toEqual({
+            label,
+            leaked: false,
+          });
+          // The original stays visible to operators.
+          const logs = app.logs.slice(logged);
+          expect({
+            label,
+            logged: logs.some(({ level, text }) => level === 'error' && text.includes(FOREIGN)),
+          }).toEqual({
+            label,
+            logged: true,
+          });
+        } else {
+          expect({ label, messages: messages(body) }).toEqual({ label, messages: [expect.stringContaining(FOREIGN)] });
+        }
       }
+    }
+  });
+
+  // graphql-js copies a thrown error's `extensions` onto the coercion error.
+  // @behaviour GQL-ERR-010
+  test.each(ENGINES)('$engine, production: the extensions a foreign throw carries are not sent', async ({
+    compiledExecution,
+  }) => {
+    const dsn = 'postgres://app:hunter2@10.0.0.5/main';
+    const throws = {
+      'an Error with extensions': () => Object.assign(new Error(FOREIGN), { extensions: { dsn } }),
+      'an object with extensions': () => ({ message: FOREIGN, extensions: { dsn } }),
+    };
+    try {
+      await using app = await coercionApp('production', { compiledExecution });
+
+      for (const [kind, thrown] of Object.entries(throws)) {
+        foreignThrow = thrown;
+        for (const input of INPUT_CASES) {
+          const label = `${input.label}, ${kind}`;
+          const { text, body } = await sendInput(app, input, 'refused');
+          expect({ label, errors: body.errors?.map(({ message, extensions }) => ({ message, extensions })) }).toEqual({
+            label,
+            errors: [{ message: input.generic, extensions: undefined }],
+          });
+          expect({ label, leaked: text.includes('postgres://') }).toEqual({ label, leaked: false });
+        }
+      }
+    } finally {
+      foreignThrow = () => new Error(FOREIGN);
     }
   });
 
@@ -497,18 +597,17 @@ describe('VEC-99: input coercion errors (variables and arguments)', () => {
   });
 
   /** Every kind of value a scalar can throw, carrying arbitrary text. */
-  const foreignThrows = fc.tuple(
-    fc.constantFrom('Error', 'TypeError', 'string', 'object'),
-    fc.string({ minLength: 1 })
-  );
-  const toThrown = ([kind, text]: [string, string]): unknown =>
-    kind === 'Error'
-      ? new Error(text)
-      : kind === 'TypeError'
-        ? new TypeError(text)
-        : kind === 'string'
-          ? text
-          : { message: text };
+  const THROW_KINDS: Record<string, (text: string) => unknown> = {
+    Error: (text) => new Error(text),
+    TypeError: (text) => new TypeError(text),
+    string: (text) => text,
+    object: (text) => ({ message: text }),
+    'Error with extensions': (text) => Object.assign(new Error(text), { extensions: { detail: text } }),
+    'object with extensions': (text) => ({ message: text, extensions: { detail: text } }),
+    'APIError response': (text) => APIError.badRequest(text),
+  };
+  const foreignThrows = fc.tuple(fc.constantFrom(...Object.keys(THROW_KINDS)), fc.string({ minLength: 1 }));
+  const toThrown = ([kind, text]: [string, string]): unknown => THROW_KINDS[kind]?.(text);
 
   // @behaviour GQL-ERR-010
   test.each(ENGINES)('$engine: production replaces any foreign throw with the generic message (property)', async ({
@@ -522,11 +621,13 @@ describe('VEC-99: input coercion errors (variables and arguments)', () => {
         fc.asyncProperty(fc.constantFrom(...INPUT_CASES), foreignThrows, async (input, thrown) => {
           foreignThrow = () => toThrown(thrown);
           run += 1;
-          // A fresh literal per run, so a cached validation result never answers for this throw.
-          const { body } = await sendInput(app, input, `refused-${run}`);
-          expect(body.errors?.map(({ message, path, extensions }) => ({ message, path, extensions }))).toEqual([
-            { message: input.generic, path: undefined, extensions: undefined },
-          ]);
+          // A fresh literal per run, so the first request validates it; the second hits the error cache.
+          for (let attempt = 0; attempt < 2; attempt += 1) {
+            const { body } = await sendInput(app, input, `refused-${run}`);
+            expect(body.errors?.map(({ message, path, extensions }) => ({ message, path, extensions }))).toEqual([
+              { message: input.generic, path: undefined, extensions: undefined },
+            ]);
+          }
         }),
         { numRuns }
       );
