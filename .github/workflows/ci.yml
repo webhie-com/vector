@@ -261,10 +261,15 @@ jobs:
         run: bun test ./tests/integration/graphql ./tests/integration/checkpoint/graphql.test.ts
 
   e2e:
-    name: E2E Tests
-    runs-on: ubuntu-latest
+    name: E2E Tests (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     needs: [lint, test]
+    # The CLI, binaries and signal handling behave per platform (process groups, temp-dir symlinks).
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
 
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
