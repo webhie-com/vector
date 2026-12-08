@@ -140,7 +140,7 @@ exclusions:
       a tagged callable schema is covered by tests/unit/graphql/scalar-tagging.test.ts.
     layers: [unit]
   - file: src/graphql/executor.ts
-    lines: [669, 672, 705]
+    lines: [782, 785, 818]
     reason: >-
       The `serialize` fallbacks for scalars and enums (`: 'serialize'`, `scalar.serialize(value)`,
       `enumType.serialize(value)`) run only on graphql-js 16, whose types have no
