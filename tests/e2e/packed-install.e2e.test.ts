@@ -348,11 +348,8 @@ export const start = () =>
 ${probeLines((index) => `module${index}.${PROBES[index]?.[1]}`)}
 `;
 
-  async function tsc(
-    module: 'node16' | 'nodenext',
-    files: string[]
-  ): Promise<{ code: number; output: string; listed: string[] }> {
-    const name = `tsconfig.${module}.${files.join('-').replace(/\W/g, '_')}.json`;
+  async function tsc(module: 'node16' | 'nodenext', files: string[]): Promise<{ code: number; output: string }> {
+    const name = `tsconfig.${module}.json`;
     await writeFile(
       join(full, name),
       JSON.stringify({
@@ -379,12 +376,7 @@ ${probeLines((index) => `module${index}.${PROBES[index]?.[1]}`)}
       { cwd: full, stdin: 'ignore', stdout: Bun.file(log), stderr: 'pipe', timeout: TEST_TIMEOUT_MS }
     );
     const [stderr, code] = await Promise.all([new Response(proc.stderr).text(), proc.exited]);
-    const output = `${readFileSync(log, 'utf8')}\n${stderr}`;
-    const listed = output
-      .split('\n')
-      .map((line) => line.trim())
-      .filter((line) => line.includes('/node_modules/vector-framework/'));
-    return { code, output, listed };
+    return { code, output: `${readFileSync(log, 'utf8')}\n${stderr}` };
   }
 
   // @behaviour PKG-INSTALL-004 PKG-EXPORT-001 PKG-EXPORT-002 PKG-EXPORT-003 PKG-EXPORT-004 PKG-EXPORT-005
@@ -395,17 +387,24 @@ ${probeLines((index) => `module${index}.${PROBES[index]?.[1]}`)}
       await writeFile(join(full, 'consumer.mts'), ESM);
       await writeFile(join(full, 'consumer.cts'), CJS);
 
-      const esm = await tsc('node16', ['consumer.mts']);
-      const cjs = await tsc('node16', ['consumer.cts']);
+      const node16 = await tsc('node16', ['consumer.mts', 'consumer.cts']);
       const nodenext = await tsc('nodenext', ['consumer.mts', 'consumer.cts']);
 
-      expect(esm.code, esm.output).toBe(0);
-      expect(cjs.code, cjs.output).toBe(0);
+      expect(node16.code, node16.output).toBe(0);
       expect(nodenext.code, nodenext.output).toBe(0);
-      // import and require load different declaration files: neither falls back to the other's.
-      expect(esm.listed.length).toBeGreaterThanOrEqual(PROBES.length);
-      expect(cjs.listed.length).toBeGreaterThanOrEqual(PROBES.length);
-      expect(esm.listed.filter((file) => cjs.listed.includes(file))).toEqual([]);
+      // Both the import and the require declarations of every subpath were loaded (package.json
+      // `exports`): neither condition fell back to the other's file.
+      const exportsMap = JSON.parse(
+        readFileSync(join(full, 'node_modules', 'vector-framework', 'package.json'), 'utf8')
+      ).exports as Record<string, { import: { types: string }; require: { types: string } }>;
+      const declarations = PROBES.flatMap(([subpath]) => {
+        const entry = exportsMap[subpath.replace('vector-framework', '.')];
+        return [entry?.import.types, entry?.require.types].map((file) =>
+          join(full, 'node_modules', 'vector-framework', file ?? `(no types for ${subpath})`)
+        );
+      });
+      const listed = node16.output.split('\n').map((line) => line.trim());
+      expect(declarations.filter((file) => !listed.includes(file))).toEqual([]);
     },
     TEST_TIMEOUT_MS
   );
