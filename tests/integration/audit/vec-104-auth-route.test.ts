@@ -139,4 +139,30 @@ describe('VEC-104: the auth handler receives { kind, method, path } of the match
       { kind: AuthKind.ApiKey, method: 'GET', path: '/graphql' },
     ]);
   });
+
+  // @behaviour AUTH-009
+  test('the route info is frozen, so a handler cannot change what the next request is told', async () => {
+    const seen: { info: AuthRouteInfo; frozen: boolean }[] = [];
+    await using app = await startApp({
+      routes: [route({ method: 'GET', path: '/keyed', expose: true, auth: AuthKind.ApiKey }, () => ({ ok: true }))],
+      config: {
+        auth: (_ctx, info) => {
+          if (info) {
+            seen.push({ info: { ...info }, frozen: Object.isFrozen(info) });
+            try {
+              Object.assign(info, { kind: AuthKind.HttpBearer, path: '/changed' });
+            } catch {
+              // Frozen: the assignment throws in strict mode.
+            }
+          }
+          return { id: 'alice' };
+        },
+      },
+    });
+
+    expect((await app.fetch('/keyed')).status).toBe(200);
+    expect((await app.fetch('/keyed')).status).toBe(200);
+    const expected = { info: { kind: AuthKind.ApiKey, method: 'GET', path: '/keyed' }, frozen: true };
+    expect(seen).toEqual([expected, expected]);
+  });
 });

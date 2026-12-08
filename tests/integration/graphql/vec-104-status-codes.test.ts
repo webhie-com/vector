@@ -141,6 +141,35 @@ describe('VEC-104: a status-carrying error thrown from the context factory keeps
     expect(res.status).toBe(500);
     expect(JSON.stringify(await res.json())).not.toContain('hunter2');
   });
+
+  // @behaviour GQL-ERR-011 GQL-ERR-007
+  test.each(MEDIA_TYPES)('a 5xx error keeps its status but its message stays masked (%s)', async (accept) => {
+    await using app = await appThrowingFromContext(() => null, 'async');
+    for (const { label, make, status } of [
+      { label: 'APIError.internalServerError()', make: () => APIError.internalServerError('secret'), status: 500 },
+      { label: 'APIError.custom(503)', make: () => APIError.custom(503, 'secret'), status: 503 },
+      { label: 'ServerError', make: () => new ServerError('secret'), status: 500 },
+    ]) {
+      app.throwing(make);
+      const res = await app.fetch('/graphql', post(accept));
+      const text = await res.text();
+      expect({ label, status: res.status, leaks: text.includes('secret') }).toEqual({ label, status, leaks: false });
+    }
+  });
+
+  // @behaviour GQL-ERR-011
+  test.each([
+    { label: 'a plain object with statusCode 401', make: () => ({ statusCode: 401, message: 'nope' }) },
+    {
+      label: 'an Error with a statusCode property',
+      make: () => Object.assign(new Error('nope'), { statusCode: 401 }),
+    },
+  ])('control: $label is not a status-carrying error, so it stays 500', async ({ make }) => {
+    await using app = await appThrowingFromContext(make, 'async');
+
+    const res = await app.fetch('/graphql', post(GRAPHQL_RESPONSE_JSON));
+    expect(res.status).toBe(500);
+  });
 });
 
 /** A promise with its resolver, so a test can step through a request. */

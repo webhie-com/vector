@@ -10,14 +10,13 @@ import { z } from 'zod';
 import { ConfigurationError } from '../../../src/errors';
 import { createGraphQLHandler, createSchema, type FederationVersion, gqlId, object, query } from '../../../src/graphql';
 
+/** Every version a schema can pin. */
 const VERSIONS: readonly FederationVersion[] = ['2.0', '2.3', '2.7'];
 
-/** Each `[major, minor]` compares as a number, so `'2.10'` would still sort after `'2.7'`. */
-const atLeast = (version: string, min: string) => {
-  const [major, minor] = version.split('.').map(Number) as [number, number];
-  const [minMajor, minMinor] = min.split('.').map(Number) as [number, number];
-  return major > minMajor || (major === minMajor && minor >= minMinor);
-};
+/** Below the version a feature needs, at it (2.1 cannot be pinned) and above it. */
+const NEEDS_2_1 = { '2.0': 'throws', '2.3': 'builds', '2.7': 'builds' } as const;
+const NEEDS_2_3 = { '2.0': 'throws', '2.3': 'builds', '2.7': 'builds' } as const;
+const NEEDS_2_7 = { '2.0': 'throws', '2.3': 'throws', '2.7': 'builds' } as const;
 
 const ProductSchema = z.object({ id: gqlId(z.string()), price: z.number() });
 
@@ -25,6 +24,8 @@ const ProductSchema = z.object({ id: gqlId(z.string()), price: z.number() });
 interface Feature {
   readonly label: string;
   readonly needs: string;
+  /** What `createSchema()` does under each pinned version. */
+  readonly outcome: Readonly<Record<FederationVersion, 'throws' | 'builds'>>;
   /** `@name` or `@name(arg:)`, as the error names it. */
   readonly names: string;
   readonly build: (version: FederationVersion) => ReturnType<typeof createSchema>;
@@ -45,6 +46,7 @@ const FEATURES: readonly Feature[] = [
   {
     label: 'schemaDirectives @composeDirective',
     needs: '2.1',
+    outcome: NEEDS_2_1,
     names: '@composeDirective',
     build: (version) =>
       createSchema({
@@ -58,6 +60,7 @@ const FEATURES: readonly Feature[] = [
   {
     label: 'object directives @interfaceObject',
     needs: '2.3',
+    outcome: NEEDS_2_3,
     names: '@interfaceObject',
     build: (version) =>
       createSchema({ federation: { version }, objects: [product(undefined, [{ name: 'interfaceObject' }])] }),
@@ -66,6 +69,7 @@ const FEATURES: readonly Feature[] = [
   {
     label: 'field override: { from, label }',
     needs: '2.7',
+    outcome: NEEDS_2_7,
     names: '@override(label:)',
     build: (version) =>
       createSchema({
@@ -77,6 +81,7 @@ const FEATURES: readonly Feature[] = [
   {
     label: 'field directives @override with a label',
     needs: '2.7',
+    outcome: NEEDS_2_7,
     names: '@override(label:)',
     build: (version) =>
       createSchema({
@@ -90,6 +95,7 @@ const FEATURES: readonly Feature[] = [
   {
     label: 'query field directives @override with a label',
     needs: '2.7',
+    outcome: NEEDS_2_7,
     names: '@override(label:)',
     build: (version) =>
       createSchema({
@@ -118,12 +124,14 @@ async function subgraphSdl(schema: ReturnType<typeof createSchema>): Promise<str
   return body.data._service.sdl;
 }
 
-const cases = FEATURES.flatMap((feature) => VERSIONS.map((version) => ({ ...feature, version })));
+const cases = FEATURES.flatMap((feature) =>
+  VERSIONS.map((version) => ({ ...feature, version, expected: feature.outcome[version] }))
+);
 
 describe('VEC-104: a pinned Federation version rejects directives and arguments it does not have', () => {
   // @behaviour GQL-FED-015 GQL-FED-002
   test.each(
-    cases.filter(({ version, needs }) => !atLeast(version, needs))
+    cases.filter(({ expected }) => expected === 'throws')
   )('$label under version $version throws (needs $needs)', ({ build, version, needs, names }) => {
     let thrown: unknown;
     try {
@@ -140,7 +148,7 @@ describe('VEC-104: a pinned Federation version rejects directives and arguments 
 
   // @behaviour GQL-FED-015 GQL-FED-002 GQL-FED-006 GQL-FED-007
   test.each(
-    cases.filter(({ version, needs }) => atLeast(version, needs))
+    cases.filter(({ expected }) => expected === 'builds')
   )('control: $label under version $version builds and links v$version', async ({ build, version, sdl }) => {
     const printed = await subgraphSdl(build(version));
     expect(printed).toContain(`https://specs.apollo.dev/federation/v${version}`);

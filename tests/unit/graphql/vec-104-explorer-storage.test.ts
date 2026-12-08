@@ -44,13 +44,6 @@ function bootExplorer(path: string, stored: [string, string][]): { read: string[
 
 describe('VEC-104: Explorer storage is scoped to its endpoint', () => {
   // @behaviour GQL-EXPL-017
-  test('original repro: /graphql and /admin/graphql never share a history, credentials or flags key', () => {
-    for (const name of NAMES) {
-      expect(explorerStorageKey(name, '/graphql')).not.toBe(explorerStorageKey(name, '/admin/graphql'));
-    }
-  });
-
-  // @behaviour GQL-EXPL-017
   test('property: distinct endpoints get distinct keys, the same endpoint the same key, never a legacy key', () => {
     fc.assert(
       fc.property(fc.constantFrom(...NAMES), endpoint, endpoint, (name, a, b) => {
@@ -73,7 +66,7 @@ describe('VEC-104: Explorer storage is scoped to its endpoint', () => {
   });
 
   // @behaviour GQL-EXPL-017
-  test('the Explorer at /admin/graphql reads only its own keys and drops the old origin-wide ones', async () => {
+  test('original repro: the Explorer at /admin/graphql reads only its own keys, leaves those of /graphql and drops the old origin-wide ones', async () => {
     const stored: [string, string][] = [];
     for (const name of NAMES) {
       const value = name.endsWith('history') ? '[]' : 'true';

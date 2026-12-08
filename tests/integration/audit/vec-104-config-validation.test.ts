@@ -5,9 +5,9 @@
 // Documented contract (docs/configuration.md, "Config Loading Failures"): each of these fails startup
 // with a `ConfigurationError` before the port is bound; `maxRequestBodySize: 0` or `Infinity` keeps
 // meaning Bun's own default, and `idleTimeout` takes whole seconds from 0 to 255.
-import { describe, expect, test } from 'bun:test';
+import { describe, expect, mock, test } from 'bun:test';
 import * as fc from 'fast-check';
-import { route } from '../../../src/index';
+import { route, startVector } from '../../../src/index';
 import { startApp } from '../../harness';
 
 // Default ~100 runs in PR CI; nightly sets FC_NUM_RUNS (e.g. 2000).
@@ -140,6 +140,30 @@ describe('VEC-104: routeExcludePatterns must be an array of strings', () => {
     for (const value of [[], ['*.spec.ts', '**/__tests__/**']]) {
       await using app = await start({ routeExcludePatterns: value });
       expect((await app.fetch('/echo', { method: 'POST', body: 'ok' })).status).toBe(200);
+    }
+  });
+});
+
+describe('VEC-104: a rejected server option changes nothing', () => {
+  // @behaviour CFG-SERVER-007 CFG-SERVER-008 CFG-SERVER-009
+  test.each([
+    ['maxRequestBodySize', -1],
+    ['idleTimeout', -1],
+    ['routeExcludePatterns', '*.test.ts'],
+  ] as const)('%s %p: no startup hook runs and the running app keeps serving', async (name, value) => {
+    const ok = route({ method: 'GET', path: '/ok', expose: true }, () => ({ ok: true }));
+    const config = { port: 0, hostname: '127.0.0.1' };
+    const running = await startVector({ routes: [ok], config });
+    try {
+      const startup = mock(() => {});
+      await expect(
+        startVector({ routes: [ok], config: { ...config, [name]: value, startup } as never })
+      ).rejects.toEqual(configError(name));
+      expect(startup).not.toHaveBeenCalled();
+      expect((await fetch(`http://127.0.0.1:${running.server.port}/ok`)).status).toBe(200);
+    } finally {
+      running.server.stop(true);
+      await running.shutdown();
     }
   });
 });
