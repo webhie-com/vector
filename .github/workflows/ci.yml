@@ -157,8 +157,8 @@ jobs:
         run: bun run scripts/check-coverage-files.ts
 
       # VEC-113: risk-tier gates. Each tier's mode (ratchet: no per-file or tier
-      # decrease from tests/coverage-baseline.json; target: at or above the
-      # VEC-109 target) lives in tests/critical-modules.yaml.
+      # decrease from tests/coverage-baseline.json; target: tier at or above its
+      # VEC-109 target, still no per-file decrease) lives in tests/critical-modules.yaml.
       - name: Unit coverage gate
         if: matrix.os == 'ubuntu-latest'
         run: bun run coverage:gate unit

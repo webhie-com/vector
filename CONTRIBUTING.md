@@ -22,7 +22,7 @@ Thank you for your interest in contributing to `vector-framework`!
 | `bun run build` | Build the publishable `dist/` bundle (`build:lib` pipeline: clean, compile, bundle, assets, shims, dts, CLI, dist check). |
 | `bun run test` | Run the unit test suite (`bun test ./tests/*.test.ts`). |
 | `bun run test:coverage` | Run the unit and integration layers with coverage (`test:coverage:unit` + `test:coverage:integration`). |
-| `bun run test:coverage:<layer>` | Run one layer (`unit` = `tests/unit` + `tests/property`, `integration`, `e2e`) with coverage, writing lcov to `coverage/<layer>/lcov.info`. `e2e` needs `bun run build` first. |
+| `bun run test:coverage:<layer>` | Run one layer (`unit` = `tests/unit` + `tests/property`; `integration` = `tests/integration` + the harness's own real-server tests in `tests/harness`; `e2e`) with coverage, writing lcov to `coverage/<layer>/lcov.info`. `e2e` needs `bun run build` first. |
 | `bun run coverage:gate <layer>` | Enforce the risk-based coverage gate for a layer's lcov (see [Coverage gate](#coverage-gate)). `--runs=N` re-runs the layer's tests N times and gates every run; `--update-baseline --runs=10` rewrites that layer's baseline from the lowest value of 10 runs. |
 | `bun run test:e2e` | Run the end-to-end suite (sequential, `--max-concurrency 1`). |
 | `bun run test:all` | `test` + `build` + `test:e2e`. |
@@ -46,7 +46,7 @@ Thank you for your interest in contributing to `vector-framework`!
 
 ## Coverage gate
 
-`scripts/coverage-gate.ts <layer>` replaces Bun's `coverageThreshold`, which Bun applies per file (oven-sh/bun#49598). It reads `coverage/<layer>/lcov.info` (lines and functions; Bun reports no branches) and three reviewed files:
+`scripts/coverage-gate.ts <layer>` replaces Bun's `coverageThreshold`, which Bun applies per file (oven-sh/bun#49598). It measures `src/**` only: test code such as `tests/harness/` is never counted, because `bunfig.toml` ignores `tests/**`. It reads `coverage/<layer>/lcov.info` (lines and functions; Bun reports no branches) and three reviewed files:
 
 - [`tests/critical-modules.yaml`](tests/critical-modules.yaml) sorts `src/**` into risk tiers (`critical`, `runtime`, `build`, `experimental`). It also sets each layer's per-tier targets (from the VEC-109 epic) and each tier's mode:
   - `ratchet` fails on any per-file or per-tier decrease from the baseline.
