@@ -170,13 +170,14 @@ describe('CheckpointProcessManager child-process regressions', () => {
       // The response and the child's log line travel on different pipes (socket vs stdout), so the
       // last few lines can still be in flight when the last response arrives. Keep capturing until
       // every line has been forwarded; a line the parent dropped never arrives and fails below.
-      await waitFor(() => prefixed >= 1000, { timeoutMs: 10_000 }).catch(() => {});
+      // The lines arrive within a millisecond, so 3 s is plenty and stays inside the test timeout.
+      await waitFor(() => prefixed >= 1000, { timeoutMs: 3000 }).catch(() => {});
     } finally {
       (process.stdout as any).write = originalWrite;
     }
 
     expect(prefixed).toBe(1000);
-  });
+  }, 20_000);
 
   it('detects kill -9 crash: isRunning false within 100 ms and next spawn respawns', async () => {
     const manifest = await createProtocol2Checkpoint(
