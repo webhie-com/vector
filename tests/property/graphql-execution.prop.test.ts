@@ -467,7 +467,18 @@ describe('compiled execution matches graphql-js execute()', () => {
           }
         }
       ),
-      { numRuns }
+      {
+        numRuns,
+        // The abstract-type failure cases run on every seed, however few runs it is given (examples
+        // count toward numRuns, so they are one query).
+        examples: [
+          [
+            '{ mixed { __typename ... on Item { id } ... on Other { id label } ... on Ghost { id } } nodes { __typename id ... on Other { label } ... on Ghost { label } } }',
+            false,
+            undefined,
+          ],
+        ],
+      }
     );
   });
 
