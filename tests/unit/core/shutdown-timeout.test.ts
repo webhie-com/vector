@@ -51,6 +51,9 @@ describe('shutdownTimeoutMs config', () => {
       [0, 'got 0'],
       [-5, 'got -5'],
       [Number.NaN, 'got NaN'],
+      [Number.MIN_VALUE, 'got 5e-324'],
+      [0.5, 'got 0.5'],
+      [1500.5, 'got 1500.5'],
       [2_147_483_648, 'got 2147483648'],
       ['5000', 'got "5000"'],
       [null, 'got null'],
@@ -70,7 +73,7 @@ describe('shutdownTimeoutMs config', () => {
 
       await expect(attempt).rejects.toThrow(RangeError);
       await expect(attempt).rejects.toThrow(
-        `shutdownTimeoutMs must be a number greater than 0 and at most 2147483647 (milliseconds); ${shown}`
+        `shutdownTimeoutMs must be an integer from 1 to 2147483647 (milliseconds); ${shown}`
       );
       expect(startupRan).toBe(false);
       expect(runtime.getServer()).toBeNull();

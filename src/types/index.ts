@@ -491,7 +491,7 @@ export interface VectorConfigSchema<TTypes extends VectorTypes = DefaultVectorTy
    * Milliseconds a graceful shutdown may take (default `10000`). Requests in flight and open streams
    * get half of it, then the connections still open are closed and `shutdown` runs. `vector start`,
    * `vector dev` and built binaries exit `1` when a signal-initiated shutdown has not finished in
-   * time. Must be a number greater than `0` and at most `2147483647`, or startup fails.
+   * time. Must be an integer from `1` to `2147483647`, or startup fails.
    */
   shutdownTimeoutMs?: number;
 

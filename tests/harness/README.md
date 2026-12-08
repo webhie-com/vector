@@ -228,7 +228,8 @@ expect(await app.exited).toBe(130);
 
 `buildBinary({ files, args })` runs the built CLI's `vector build --outfile <project>/server` in a
 temp project set up as for `startCli`, and rejects with the build output if the build fails. The
-binary listens where the project's `vector.config.ts` says, so give it `port: 0` and
+build runs in its own process group, like a CLI, so one still running when the test runner exits
+(after a timed-out `beforeAll`, say) is killed along with its `bun build` child. The binary listens where the project's `vector.config.ts` says, so give it `port: 0` and
 `hostname: '127.0.0.1'`. `startBinary(path, { env })` runs it in a fresh, empty directory and
 resolves on its `Listening on <url>` line, returning the same handle as `startCli`. A build takes
 seconds, so build once in `beforeAll`, remove it in `afterAll` (`remove()`), and vary behaviour per

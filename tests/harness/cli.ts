@@ -352,17 +352,21 @@ export async function buildBinary({ files = {}, args = [] }: BuildBinaryOptions 
   const remove = () => rm(dir, { recursive: true, force: true });
   track(remove);
 
+  killGroupsWhenRunnerExits();
   const proc = Bun.spawn([process.execPath, CLI_PATH, 'build', '--outfile', path, ...args], {
     cwd: dir,
+    detached: true,
     stdin: 'ignore',
     stdout: 'pipe',
     stderr: 'pipe',
   });
+  // A build that hangs past a timed-out hook is killed, with its `bun build` child, when the runner exits.
+  liveGroups.add(proc.pid);
   const [stdout, stderr, code] = await Promise.all([
     new Response(proc.stdout).text(),
     new Response(proc.stderr).text(),
     proc.exited,
-  ]);
+  ]).finally(() => liveGroups.delete(proc.pid));
   const output = stripVTControlCharacters(stdout + stderr);
   if (code !== 0 || !existsSync(path)) {
     await remove();

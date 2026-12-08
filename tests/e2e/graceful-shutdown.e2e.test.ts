@@ -10,6 +10,9 @@
 // Vector serves no WebSockets, so open connections are covered as idle keep-alive connections,
 // requests in flight and open SSE streams.
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { mkdtempSync, realpathSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { type BuiltBinary, buildBinary, type CliApp, startBinary, startCli } from '../harness';
 
 const TEST_TIMEOUT_MS = 90_000;
@@ -19,18 +22,25 @@ type Signal = keyof typeof SIGNAL_EXIT;
 /**
  * The project's config. `SHUTDOWN_TIMEOUT_MS` sets `shutdownTimeoutMs` (unset: the default), and
  * `SHUTDOWN_HOOK` picks how the `shutdown` hook behaves: `quick` (default), `slow` (500 ms),
- * `hang` (never resolves) or `throw`. The binary reads the same variables when it starts, so one
- * build covers every case. `start`/`dev` override `port` and `hostname` with their flags.
+ * `hang` (never resolves) or `throw`. With `STARTUP_GATE` set to a path, the `startup` hook waits
+ * until that file exists. The binary reads the same variables when it starts, so one build covers
+ * every case. `start`/`dev` override `port` and `hostname` with their flags.
  */
 const CONFIG = `const timeout = process.env.SHUTDOWN_TIMEOUT_MS;
 const hook = process.env.SHUTDOWN_HOOK ?? 'quick';
+const gate = process.env.STARTUP_GATE;
 
 export default {
   port: 0,
   hostname: '127.0.0.1',
   shutdownTimeoutMs: timeout === undefined ? undefined : Number(timeout),
-  startup: () => {
+  startup: async () => {
     console.log('[test] startup hook ran');
+    if (gate !== undefined) {
+      console.log('[test] startup hook waiting');
+      while (!(await Bun.file(gate).exists())) await Bun.sleep(10);
+      console.log('[test] startup hook finished');
+    }
   },
   shutdown: async () => {
     console.log('[test] shutdown hook started');
@@ -132,7 +142,75 @@ async function openStream(url: string): Promise<{ ended: Promise<void> }> {
   return { ended };
 }
 
+const STARTUP_WAITING = '[test] startup hook waiting';
+const STARTUP_FINISHED = '[test] startup hook finished';
+
+/** A file for the `startup` hook to wait for (`STARTUP_GATE`); `open()` lets startup finish. */
+function startupGate(): { env: Record<string, string>; open: () => Promise<void> } & Disposable {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'vec-startup-gate-')));
+  const path = join(dir, 'open');
+  return {
+    env: { STARTUP_GATE: path },
+    open: async () => {
+      await Bun.write(path, '');
+    },
+    [Symbol.dispose]: () => rmSync(dir, { recursive: true, force: true }),
+  };
+}
+
+/** Starts the entrypoint under test with `env` added, without waiting for it to listen. */
+type Launch = (env: Record<string, string>) => Promise<CliApp>;
+
+/**
+ * SIGTERM while the `startup` hook runs, before the server listens: the process waits for startup
+ * to finish, then shuts down as usual. The signal is sent before the gate opens, so a process with
+ * no handler for it yet would be killed before its startup could finish.
+ */
+async function signalDuringStartup(launch: Launch): Promise<void> {
+  using gate = startupGate();
+  await using app = await launch(gate.env);
+  await app.waitFor(STARTUP_WAITING);
+
+  process.kill(app.pid, 'SIGTERM');
+  await gate.open();
+
+  expect(await exitWithin(app, 20_000)).toBe(SIGNAL_EXIT.SIGTERM);
+  expect(app.output).toContain(STARTUP_FINISHED);
+  expect(app.output).toContain(HOOK_FINISHED);
+}
+
+/** SIGTERM while the `startup` hook never finishes: exit 1 at the configured shutdownTimeoutMs. */
+async function signalDuringHangingStartup(launch: Launch): Promise<void> {
+  const timeoutMs = 1500;
+  using gate = startupGate(); // never opened
+  await using app = await launch({ ...gate.env, ...shutdownEnv({ timeoutMs }) });
+  await app.waitFor(STARTUP_WAITING);
+
+  const { code, elapsedMs } = await signalAndExit(app, 'SIGTERM', { within: timeoutMs + 10_000 });
+
+  expect(code).toBe(1);
+  expect(app.output).toContain(forcedExit(timeoutMs));
+  expect(elapsedMs).toBeGreaterThanOrEqual(timeoutMs);
+  expect(app.output).not.toContain(HOOK_STARTED);
+}
+
 describe('vector start: graceful shutdown', () => {
+  const launchStart: Launch = (env) => startCli('start', { files: FILES, env, waitForReady: false });
+
+  // @behaviour LIFE-011
+  test(
+    'SIGTERM during the startup hook waits for startup, then runs the shutdown hook and exits 143',
+    () => signalDuringStartup(launchStart),
+    TEST_TIMEOUT_MS
+  );
+
+  // @behaviour LIFE-011
+  test(
+    'SIGTERM while the startup hook hangs exits 1 at the configured shutdownTimeoutMs',
+    () => signalDuringHangingStartup(launchStart),
+    TEST_TIMEOUT_MS
+  );
+
   // @behaviour LIFE-008 LIFE-009 LIFE-005 CLI-026
   test(
     'with an open SSE stream, SIGTERM closes it once half of shutdownTimeoutMs has passed, runs the shutdown hook and exits 143 within the timeout',
@@ -282,7 +360,7 @@ describe('vector start: graceful shutdown', () => {
   );
 
   // @behaviour LIFE-010
-  test.each(['0', '-1', 'NaN', 'Infinity', '2147483648'])(
+  test.each(['0', '-1', '1.5', 'NaN', 'Infinity', '2147483648'])(
     'shutdownTimeoutMs: %s fails startup with exit 1 before the startup hook runs',
     async (value) => {
       const outcome = await startCli('start', { files: FILES, env: { SHUTDOWN_TIMEOUT_MS: value } }).then(
@@ -392,6 +470,22 @@ describe('binary built by vector build: graceful shutdown', () => {
   afterAll(async () => {
     await binary?.remove();
   });
+
+  const launchBinary: Launch = (env) => startBinary(binary.path, { env, waitForReady: false });
+
+  // @behaviour LIFE-011 BUILD-012
+  test(
+    'SIGTERM during the startup hook waits for startup, then runs the shutdown hook and exits 143',
+    () => signalDuringStartup(launchBinary),
+    TEST_TIMEOUT_MS
+  );
+
+  // @behaviour LIFE-011 BUILD-012
+  test(
+    'SIGTERM while the startup hook hangs exits 1 at the configured shutdownTimeoutMs',
+    () => signalDuringHangingStartup(launchBinary),
+    TEST_TIMEOUT_MS
+  );
 
   // @behaviour BUILD-013
   test(

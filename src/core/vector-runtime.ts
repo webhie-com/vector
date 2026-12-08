@@ -25,22 +25,25 @@ import { registerStaticRoutes } from './static-routes';
 /** The longest delay `setTimeout` honours; Bun fires longer ones after 1 ms. */
 const MAX_SHUTDOWN_TIMEOUT_MS = 2_147_483_647;
 
+/** Whether `value` is a valid `shutdownTimeoutMs`: a whole number of milliseconds from 1 to 2147483647. */
+export function isShutdownTimeoutMs(value: unknown): value is number {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 1 && value <= MAX_SHUTDOWN_TIMEOUT_MS;
+}
+
 function assertShutdownTimeout(value: unknown): void {
-  if (value === undefined) {
+  if (value === undefined || isShutdownTimeoutMs(value)) {
     return;
   }
-  if (typeof value !== 'number' || !(value > 0) || value > MAX_SHUTDOWN_TIMEOUT_MS) {
-    // Objects (a null-prototype one cannot even be converted to a string) are named by type only.
-    const shown =
-      typeof value === 'string'
-        ? JSON.stringify(value)
-        : value === null || (typeof value !== 'object' && typeof value !== 'function')
-          ? String(value)
-          : `a value of type ${typeof value}`;
-    throw new RangeError(
-      `shutdownTimeoutMs must be a number greater than 0 and at most ${MAX_SHUTDOWN_TIMEOUT_MS} (milliseconds); got ${shown}`
-    );
-  }
+  // Objects (a null-prototype one cannot even be converted to a string) are named by type only.
+  const shown =
+    typeof value === 'string'
+      ? JSON.stringify(value)
+      : value === null || (typeof value !== 'object' && typeof value !== 'function')
+        ? String(value)
+        : `a value of type ${typeof value}`;
+  throw new RangeError(
+    `shutdownTimeoutMs must be an integer from 1 to ${MAX_SHUTDOWN_TIMEOUT_MS} (milliseconds); got ${shown}`
+  );
 }
 
 /**

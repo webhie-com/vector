@@ -1,5 +1,6 @@
 import { existsSync, readFileSync, watch } from 'node:fs';
 import { join, resolve } from 'node:path';
+import { isShutdownTimeoutMs } from '../core/vector-runtime';
 import { startVector as defaultStartVector } from '../start-vector';
 import type { StartedVectorApp, VectorConfig } from '../types';
 import type { BunCompilerCapabilities } from '../utils/bun-compiler';
@@ -223,6 +224,8 @@ export async function main(argv: string[], deps: CliDeps = {}): Promise<number> 
     }
 
     let app: StartedVectorApp | null = null;
+    // Bounds a shutdown that a signal starts before `app` exists, once the config has loaded.
+    let configuredShutdownTimeoutMs: number | undefined;
     let shutdownRequested = false;
     let appShutdownPromise: Promise<void> | null = null;
 
@@ -246,7 +249,7 @@ export async function main(argv: string[], deps: CliDeps = {}): Promise<number> 
       // works too). The repeat is that duplicate; a real second signal makes the supervisor kill us.
       repeatSignalForcesExit: !(isDev && process.env[CHILD_ENV_FLAG] === '1'),
       getTarget: () => ({
-        timeoutMs: app?.config.shutdownTimeoutMs,
+        timeoutMs: app?.config.shutdownTimeoutMs ?? configuredShutdownTimeoutMs,
         shutdown: async () => {
           shutdownRequested = true;
           if (app) {
@@ -279,6 +282,11 @@ export async function main(argv: string[], deps: CliDeps = {}): Promise<number> 
           config.autoDiscover = true; // Always auto-discover routes
 
           config.cors = resolveCors(config.cors, isDev, values.cors);
+
+          // An invalid value fails startup; until then the default bounds a shutdown.
+          if (isShutdownTimeoutMs(config.shutdownTimeoutMs)) {
+            configuredShutdownTimeoutMs = config.shutdownTimeoutMs;
+          }
 
           return config;
         },

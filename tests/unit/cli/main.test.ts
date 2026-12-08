@@ -427,6 +427,66 @@ describe('cli main(): dispatch and argument resolution (injected deps)', () => {
     expect(signalListeners.get('SIGTERM')).toHaveLength(0);
   });
 
+  it.each([
+    ['a valid shutdownTimeoutMs bounds it', { shutdownTimeoutMs: 1500 }, 1500],
+    ['an invalid one (which startup rejects) leaves the default', { shutdownTimeoutMs: 0.5 }, 10_000],
+    ['without one, the default', {}, 10_000],
+  ])('a signal after the config loads but before startVector() resolves: %s', async (_name, loadedConfig, expectedMs) => {
+    withEnv(CHILD_ENV_FLAG, '1');
+    const signalListeners = new Map<string, () => void>();
+    const exitCodes: number[] = [];
+    const delays: number[] = [];
+    let resolveStart!: (app: StartedVectorApp) => void;
+    let configLoaded!: () => void;
+    const loaded = new Promise<void>((resolve) => {
+      configLoaded = resolve;
+    });
+    // The shutdown deadline is a plain timer: record its delay instead of letting it run.
+    const setTimeoutSpy = spyOn(globalThis, 'setTimeout').mockImplementation(((_handler: () => void, ms?: number) => {
+      delays.push(ms ?? 0);
+      return 0;
+    }) as unknown as typeof setTimeout);
+
+    try {
+      const mainPromise = main(['start'], {
+        log: () => {},
+        exit: (code) => {
+          exitCodes.push(code);
+        },
+        onSignal: (event, listener) => {
+          signalListeners.set(event, listener);
+        },
+        offSignal: () => {},
+        startVector: (async (options: StartVectorOptions = {}) => {
+          await options.mutateConfig?.(
+            { port: 3000, hostname: '127.0.0.1', routesDir: './routes', ...loadedConfig },
+            { configSource: 'default' }
+          );
+          configLoaded();
+          return new Promise<StartedVectorApp>((resolve) => {
+            resolveStart = resolve;
+          });
+        }) as CliDeps['startVector'],
+      });
+
+      await loaded;
+      delays.length = 0;
+      signalListeners.get('SIGTERM')!();
+      expect(delays).toEqual([expectedMs]);
+
+      resolveStart({
+        server: { port: 3000, hostname: '127.0.0.1' },
+        config: { port: 3000, hostname: '127.0.0.1', ...loadedConfig },
+        stop: () => {},
+        shutdown: async () => {},
+      } as unknown as StartedVectorApp);
+      expect(await mainPromise).toBe(0);
+      expect(exitCodes).toEqual([143]);
+    } finally {
+      setTimeoutSpy.mockRestore();
+    }
+  });
+
   it('captures synchronous throws from app.shutdown() inside shutdownAppOnce', async () => {
     withEnv(CHILD_ENV_FLAG, '1');
     const signalListeners = new Map<string, Array<() => void>>();

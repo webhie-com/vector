@@ -551,7 +551,7 @@ behaviours:
     area: lifecycle
     statement: "`shutdownTimeoutMs` (default `10000`) bounds a graceful shutdown: requests in flight and open streams get half of it, then the connections still open are closed and the config `shutdown` hook runs. `await app.shutdown()` drains the same way."
     source:
-      - "docs/configuration.md:133"
+      - "docs/configuration.md:132"
       - "docs/configuration.md:191"
       - "README.md:112"
       - "CHANGELOG.md:104"
@@ -559,12 +559,20 @@ behaviours:
     status: active
   - id: LIFE-010
     area: lifecycle
-    statement: "A `shutdownTimeoutMs` that is not a number greater than `0` and at most `2147483647` (`0`, negatives, `NaN`, `Infinity`, strings and other types included) fails startup with an error naming the option, before the `startup` hook runs; `vector start` exits `1`. Leaving it out uses the default."
+    statement: "A `shutdownTimeoutMs` that is not an integer from `1` to `2147483647` (`0`, fractions, negatives, `NaN`, `Infinity`, strings and other types included) fails startup with an error naming the option, before the `startup` hook runs; `vector start` exits `1`. Leaving it out uses the default."
     source:
-      - "docs/configuration.md:133"
+      - "docs/configuration.md:132"
       - "docs/configuration.md:191"
       - "CHANGELOG.md:104"
     layers: [integration, e2e]
+    status: active
+  - id: LIFE-011
+    area: lifecycle
+    statement: "A `SIGINT` or `SIGTERM` that reaches `vector start` or a built binary while the app is starting (during the `startup` hook) waits for startup to finish and then shuts down as usual: the `shutdown` hook runs and the process exits `128 + N`, or `1` once the configured `shutdownTimeoutMs` has passed."
+    source:
+      - "docs/configuration.md:191"
+      - "CHANGELOG.md:106"
+    layers: [e2e]
     status: active
 
   # --- programmatic-api ---

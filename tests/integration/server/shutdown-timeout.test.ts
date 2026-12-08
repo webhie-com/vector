@@ -32,10 +32,10 @@ async function tryStart(value: unknown): Promise<{ started: boolean; error?: str
 
 describe('shutdownTimeoutMs validation', () => {
   // @behaviour LIFE-010
-  test('property: a number greater than 0 and at most 2147483647 is accepted', async () => {
+  test('property: an integer from 1 to 2147483647 is accepted', async () => {
     const valid = fc.oneof(
-      fc.constantFrom(Number.MIN_VALUE, 1, 0.5, 10_000, MAX_TIMEOUT_MS),
-      fc.double({ min: Number.MIN_VALUE, max: MAX_TIMEOUT_MS, noNaN: true })
+      fc.constantFrom(1, 2, 10_000, MAX_TIMEOUT_MS - 1, MAX_TIMEOUT_MS),
+      fc.integer({ min: 1, max: MAX_TIMEOUT_MS })
     );
 
     await fc.assert(
@@ -55,6 +55,11 @@ describe('shutdownTimeoutMs validation', () => {
       // Past what a timer can wait for, Infinity included
       fc.constantFrom(MAX_TIMEOUT_MS + 1, Number.POSITIVE_INFINITY),
       fc.double({ min: MAX_TIMEOUT_MS, minExcluded: true }),
+      // Fractions inside the range, the smallest positive number included
+      fc.constantFrom(Number.MIN_VALUE, 0.5, 1.5, 999.999, MAX_TIMEOUT_MS - 0.5),
+      fc
+        .double({ min: Number.MIN_VALUE, max: MAX_TIMEOUT_MS, noNaN: true })
+        .filter((value) => !Number.isInteger(value)),
       // Not a number at all (`undefined` means "use the default" and is not part of this class)
       fc.constantFrom('5000', '', null, true, false, 5000n, [5000], { ms: 5000 }, Object.create(null), () => 5000),
       fc.anything({ withBigInt: true }).filter((value) => value !== undefined && typeof value !== 'number')
@@ -64,7 +69,7 @@ describe('shutdownTimeoutMs validation', () => {
       fc.asyncProperty(invalid, async (value) => {
         const outcome = await tryStart(value);
         expect(outcome.started).toBe(false);
-        expect(outcome.error).toContain('shutdownTimeoutMs must be a number greater than 0 and at most 2147483647');
+        expect(outcome.error).toContain('shutdownTimeoutMs must be an integer from 1 to 2147483647 (milliseconds)');
         expect(outcome.startupRan).toBe(false);
       }),
       { numRuns }

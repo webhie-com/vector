@@ -127,10 +127,10 @@ interface VectorConfigSchema {
         };
       };
 
-  // Startup lifecycle
-  startup?: () => Promise<void> | void;
+  startup?: () => Promise<void> | void; // Lifecycle (see Runtime Note)
   shutdown?: () => Promise<void> | void;
-  shutdownTimeoutMs?: number; // default: 10000; > 0 and <= 2147483647 (see Runtime Note)
+  shutdownTimeoutMs?: number; // default: 10000; an integer from 1 to 2147483647
+
   // Experimental features (may change or break in any release; outside SECURITY.md)
   experimental?: {
     checkpoints?: boolean; // default: false; required for `checkpoint` / `checkpointGateway`
@@ -188,7 +188,7 @@ interface VectorConfigSchema {
 - `startup` runs before route discovery (if enabled) and before the server begins listening.
 - Lifecycle order is: load config -> set auth/cache handlers -> run `startup` -> discover routes (if enabled) -> listen.
 - In `dev` with file watching, `startup` runs again on each restart triggered by code changes.
-- `shutdown` runs when the process receives `SIGINT` or `SIGTERM`, after the server stops accepting new requests and the requests in flight finish, and before exit. `shutdownTimeoutMs` (default `10000`) bounds the whole shutdown: once half of it has passed, connections still open (such as an SSE stream) are closed so that `shutdown` can run, and if the shutdown has not finished when it runs out, `vector start`, `vector dev` and built binaries exit `1` with a forced-exit message. A shutdown that finishes in time exits `128 + N` (`130` for `SIGINT`, `143` for `SIGTERM`), a `shutdown` hook that throws exits `1`, and a second signal exits `128 + N` at once. `await app.shutdown()` drains the same way. Any value other than a number greater than `0` and at most `2147483647` (`0` included) fails startup with `shutdownTimeoutMs must be a number greater than 0 and at most 2147483647 (milliseconds); got <value>`, before `startup` runs.
+- `shutdown` runs when the process receives `SIGINT` or `SIGTERM`, after the server stops accepting new requests and the requests in flight finish, and before exit. `shutdownTimeoutMs` (default `10000`) bounds the whole shutdown: once half of it has passed, connections still open (such as an SSE stream) are closed so that `shutdown` can run, and if the shutdown has not finished when it runs out, `vector start`, `vector dev` and built binaries exit `1` with a forced-exit message. A shutdown that finishes in time exits `128 + N` (`130` for `SIGINT`, `143` for `SIGTERM`), a `shutdown` hook that throws exits `1`, and a second signal exits `128 + N` at once. `await app.shutdown()` drains the same way. Any value other than an integer from `1` to `2147483647` (`0` and fractions included) fails startup with `shutdownTimeoutMs must be an integer from 1 to 2147483647 (milliseconds); got <value>`, before `startup` runs. A signal that arrives while the app is starting (during `startup`, for example) waits for startup to finish and then shuts down the same way; under `vector start` and `vector dev`, the default bounds it until the config has loaded.
 
 ### Config Loading Failures
 
