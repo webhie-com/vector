@@ -1,8 +1,9 @@
-// Property suite: path, query and param encodings, over arbitrary Unicode text and malformed escapes.
+// Property suite: path, query and param encodings, over arbitrary Unicode text.
 // The spec states the HTTP outcome at the integration layer (ROUTE-PARAM decoding, CTX-QUERY parsing,
 // CTX-COOKIE raw values); this suite drives the router and the request parsers directly:
 // - a percent-encoded path param reaches ctx.params fully decoded, separators included, and a
-//   greedy param joins its decoded segments with `/`; a malformed escape never throws;
+//   greedy param joins its decoded segments with `/` (malformed escapes, MATCH-015, are checked on
+//   both routers by tests/integration/audit/vec-104-param-decoding.test.ts);
 // - any multimap of query pairs, encoded by URLSearchParams in any form, parses back to the same
 //   values per name in order, as own properties of a plain object;
 // - cookie values are never decoded: they come back exactly as sent (trimmed).
@@ -61,17 +62,6 @@ describe('path params (property)', () => {
       fc.asyncProperty(fc.array(segmentValue, { minLength: 1, maxLength: 4 }), async (segments) => {
         const path = `/greedy/${segments.map(encodeURIComponent).join('/')}`;
         expect(await paramsFor(router, path)).toEqual({ path: segments.join('/') });
-      }),
-      params
-    );
-  });
-
-  it('a value with a malformed percent escape is served, keeping the raw text instead of throwing', async () => {
-    const malformed = fc.constantFrom('%', '%2', '%zz', '%E0%A4%A', '%C0%AF', '%%41');
-    await fc.assert(
-      fc.asyncProperty(fc.constantFrom('', 'a', 'é', '%2F'), malformed, async (prefix, bad) => {
-        const raw = `${prefix === '%2F' ? prefix : encodeURIComponent(prefix)}${bad}`;
-        expect(await paramsFor(router, `/one/${raw}`)).toEqual({ id: raw });
       }),
       params
     );
