@@ -446,12 +446,12 @@ function convertInputSchema(
     const fallback = buildFallbackJSONSchema(inputSchema);
     return isEmptyObjectSchema(fallback)
       ? null
-      : normalizeConvertedSchema(fallback, { registry, hint, target, warnings });
+      : normalizeConvertedSchema(fallback, { registry, hint, target, warnings, routePath });
   }
 
   try {
     const converted = inputSchema['~standard'].jsonSchema.input({ target });
-    return normalizeConvertedSchema(converted, { registry, hint, target, warnings });
+    return normalizeConvertedSchema(converted, { registry, hint, target, warnings, routePath });
   } catch (error) {
     const alternate = tryAlternateTargetConversion(
       inputSchema,
@@ -475,7 +475,7 @@ function convertInputSchema(
     const fallback = buildFallbackJSONSchema(inputSchema);
     return isEmptyObjectSchema(fallback)
       ? null
-      : normalizeConvertedSchema(fallback, { registry, hint, target, warnings });
+      : normalizeConvertedSchema(fallback, { registry, hint, target, warnings, routePath });
   }
 }
 
@@ -492,12 +492,12 @@ function convertOutputSchema(
     const fallback = buildFallbackJSONSchema(outputSchema);
     return isEmptyObjectSchema(fallback)
       ? null
-      : normalizeConvertedSchema(fallback, { registry, hint, target, warnings });
+      : normalizeConvertedSchema(fallback, { registry, hint, target, warnings, routePath });
   }
 
   try {
     const converted = outputSchema['~standard'].jsonSchema.output({ target });
-    return normalizeConvertedSchema(converted, { registry, hint, target, warnings });
+    return normalizeConvertedSchema(converted, { registry, hint, target, warnings, routePath });
   } catch (error) {
     const alternate = tryAlternateTargetConversion(
       outputSchema,
@@ -518,7 +518,13 @@ function convertOutputSchema(
         error instanceof Error ? error.message : String(error)
       }. Falling back to a permissive JSON Schema.`
     );
-    return normalizeConvertedSchema(buildFallbackJSONSchema(outputSchema), { registry, hint, target, warnings });
+    return normalizeConvertedSchema(buildFallbackJSONSchema(outputSchema), {
+      registry,
+      hint,
+      target,
+      warnings,
+      routePath,
+    });
   }
 }
 
@@ -552,7 +558,7 @@ function tryAlternateTargetConversion(
           ? `[OpenAPI] ${routePath} converter does not support openapi-3.0 target; using ${fallbackTarget} conversion output.`
           : `[OpenAPI] ${routePath} (${statusCode}) converter does not support openapi-3.0 target; using ${fallbackTarget} conversion output.`
       );
-      return normalizeConvertedSchema(converted, { registry, hint, target, warnings });
+      return normalizeConvertedSchema(converted, { registry, hint, target, warnings, routePath });
     } catch {
       // Try next fallback target.
     }

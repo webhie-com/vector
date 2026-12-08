@@ -90,149 +90,75 @@ describe('OpenAPI server endpoints', () => {
     );
   });
 
-  it('suppresses openapi conversion warnings when not in debug logging mode', async () => {
-    expect.hasAssertions();
-    const previousNodeEnv = process.env.NODE_ENV;
-    const previousLogLevel = process.env.LOG_LEVEL;
-    process.env.NODE_ENV = 'development';
-    delete process.env.LOG_LEVEL;
+  function routeWithUnconvertibleOutput(path: string) {
+    const router = makeRouter().router;
+    const throwingOutputSchema = {
+      '~standard': {
+        version: 1 as const,
+        vendor: 'test',
+        validate: async (value: unknown) => ({ value }),
+        jsonSchema: {
+          input: () => ({ type: 'object' }),
+          output: () => {
+            throw new Error('not supported');
+          },
+        },
+      },
+    };
+    router.route(
+      { method: 'GET', path, expose: true, schema: { output: { 200: throwingOutputSchema as any } } },
+      async () => ({ ok: true })
+    );
+    return router;
+  }
 
+  async function warnCallsWhileServing(
+    development: boolean,
+    path: string,
+    env: Record<string, string | undefined>
+  ): Promise<string[]> {
+    const names = Object.keys(env);
+    const previous = Object.fromEntries(names.map((name) => [name, process.env[name]]));
+    const setEnv = (values: Record<string, string | undefined>) => {
+      for (const [name, value] of Object.entries(values)) {
+        if (value === undefined) {
+          delete process.env[name];
+        } else {
+          process.env[name] = value;
+        }
+      }
+    };
     const originalWarn = console.warn;
     const warnCalls: string[] = [];
     console.warn = (...args: any[]) => {
       warnCalls.push(args.map((arg) => String(arg)).join(' '));
     };
-
+    setEnv(env);
     try {
-      const router = makeRouter().router;
-      const throwingOutputSchema = {
-        '~standard': {
-          version: 1 as const,
-          vendor: 'test',
-          validate: async (value: unknown) => ({ value }),
-          jsonSchema: {
-            input: () => ({ type: 'object' }),
-            output: () => {
-              throw new Error('not supported');
-            },
-          },
-        },
-      };
-
-      router.route(
-        {
-          method: 'GET',
-          path: '/warn',
-          expose: true,
-          schema: {
-            output: {
-              200: throwingOutputSchema as any,
-            },
-          },
-        },
-        async () => ({ ok: true })
-      );
-
-      const server = new VectorServer(router, {
-        development: true,
-        openapi: {
-          enabled: true,
-          path: '/openapi.json',
-        },
+      const server = new VectorServer(routeWithUnconvertibleOutput(path), {
+        development,
+        openapi: { enabled: true, path: '/openapi.json' },
       });
-
       const response = (server as any).tryHandleOpenAPIRequest(new Request('http://localhost/openapi.json'));
       expect(response).toBeInstanceOf(Response);
-      expect(warnCalls.length).toBe(0);
+      return warnCalls;
     } finally {
       console.warn = originalWarn;
-      if (previousNodeEnv === undefined) {
-        delete process.env.NODE_ENV;
-      } else {
-        process.env.NODE_ENV = previousNodeEnv;
-      }
-      if (previousLogLevel === undefined) {
-        delete process.env.LOG_LEVEL;
-      } else {
-        process.env.LOG_LEVEL = previousLogLevel;
-      }
+      setEnv(previous);
     }
+  }
+
+  it('logs openapi conversion warnings in development at the default log level, without LOG_LEVEL', async () => {
+    const warnCalls = await warnCallsWhileServing(true, '/warn', { VECTOR_LOG_LEVEL: undefined, LOG_LEVEL: undefined });
+    expect(warnCalls.filter((msg) => msg.includes('Failed output schema conversion for /warn (200)'))).toHaveLength(1);
   });
 
-  it('logs openapi conversion warnings in development when LOG_LEVEL=DEBUG', async () => {
-    expect.hasAssertions();
-    const previousNodeEnv = process.env.NODE_ENV;
-    const previousLogLevel = process.env.LOG_LEVEL;
-    const previousVectorLogLevel = process.env.VECTOR_LOG_LEVEL;
-    process.env.NODE_ENV = 'development';
-    process.env.LOG_LEVEL = 'DEBUG';
-    process.env.VECTOR_LOG_LEVEL = 'debug';
-
-    const originalWarn = console.warn;
-    const warnCalls: string[] = [];
-    console.warn = (...args: any[]) => {
-      warnCalls.push(args.map((arg) => String(arg)).join(' '));
-    };
-
-    try {
-      const router = makeRouter().router;
-      const throwingOutputSchema = {
-        '~standard': {
-          version: 1 as const,
-          vendor: 'test',
-          validate: async (value: unknown) => ({ value }),
-          jsonSchema: {
-            input: () => ({ type: 'object' }),
-            output: () => {
-              throw new Error('not supported');
-            },
-          },
-        },
-      };
-
-      router.route(
-        {
-          method: 'GET',
-          path: '/warn-debug',
-          expose: true,
-          schema: {
-            output: {
-              200: throwingOutputSchema as any,
-            },
-          },
-        },
-        async () => ({ ok: true })
-      );
-
-      const server = new VectorServer(router, {
-        development: true,
-        openapi: {
-          enabled: true,
-          path: '/openapi.json',
-        },
-      });
-
-      const response = (server as any).tryHandleOpenAPIRequest(new Request('http://localhost/openapi.json'));
-      expect(response).toBeInstanceOf(Response);
-      expect(warnCalls.some((msg) => msg.includes('Failed output schema conversion for /warn-debug (200)'))).toBe(true);
-    } finally {
-      console.warn = originalWarn;
-      if (previousNodeEnv === undefined) {
-        delete process.env.NODE_ENV;
-      } else {
-        process.env.NODE_ENV = previousNodeEnv;
-      }
-      if (previousLogLevel === undefined) {
-        delete process.env.LOG_LEVEL;
-      } else {
-        process.env.LOG_LEVEL = previousLogLevel;
-      }
-      if (previousVectorLogLevel === undefined) {
-        delete process.env.VECTOR_LOG_LEVEL;
-      } else {
-        process.env.VECTOR_LOG_LEVEL = previousVectorLogLevel;
-      }
-    }
+  it('does not log openapi conversion warnings outside development, even at debug level', async () => {
+    const warnCalls = await warnCallsWhileServing(false, '/warn-prod', {
+      VECTOR_LOG_LEVEL: 'debug',
+      LOG_LEVEL: 'debug',
+    });
+    expect(warnCalls.some((msg) => msg.includes('/warn-prod'))).toBe(false);
   });
 
   it('is disabled by default when development is undefined and NODE_ENV unset', () => {

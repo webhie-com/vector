@@ -170,7 +170,7 @@ describe('normalizeConvertedSchema: $defs lifting and $ref rewriting', () => {
 
 describe('downlevelTo30', () => {
   function level(schema: Record<string, unknown>) {
-    const dropped = { current: false };
+    const dropped = new Set<string>();
     return { schema: downlevelTo30(schema, dropped) as Record<string, unknown>, dropped };
   }
 
@@ -241,7 +241,7 @@ describe('downlevelTo30', () => {
     });
   });
 
-  it('drops 3.1-only keywords and reports the drop flag once', () => {
+  it('drops every keyword outside the 3.0 allow-list and reports each one', () => {
     const input: Record<string, unknown> = {
       type: 'object',
       $comment: 'note',
@@ -251,24 +251,30 @@ describe('downlevelTo30', () => {
       unevaluatedProperties: false,
       propertyNames: { type: 'string' },
       contains: { type: 'string' },
-      properties: { nested: { contains: { type: 'number' } } },
+      'x-kept': { contains: true },
+      properties: { nested: { type: 'string', contentEncoding: 'base64', dependentRequired: { a: ['b'] } } },
     };
 
     const { schema, dropped } = level(input);
 
-    for (const keyword of [
-      '$comment',
-      'if',
-      'then',
-      'else',
-      'dependentSchemas',
-      'unevaluatedProperties',
-      'propertyNames',
-      'contains',
-    ]) {
-      expect(keyword in schema).toBe(false);
-    }
-    expect(dropped.current).toBe(true);
+    expect(schema).toEqual({
+      type: 'object',
+      'x-kept': { contains: true },
+      properties: { nested: { type: 'string' } },
+    });
+    expect(dropped).toEqual(
+      new Set([
+        '$comment',
+        'if',
+        'else',
+        'dependentSchemas',
+        'unevaluatedProperties',
+        'propertyNames',
+        'contains',
+        'contentEncoding',
+        'dependentRequired',
+      ])
+    );
   });
 
   it('recurses into properties, items and combinators', () => {
@@ -309,23 +315,39 @@ describe('normalizeConvertedSchema: openapi-3.0 down-level integration', () => {
     expect(warnings).toEqual([]);
   });
 
-  it('pushes a single warning per schema when 3.1-only keywords are dropped', () => {
+  it('pushes one warning per dropped keyword and route, however often it occurs', () => {
+    const warnings: string[] = [];
+    const schema = {
+      type: 'object',
+      $comment: 'x',
+      properties: { name: { type: 'string', $comment: 'y' } },
+      $defs: { Upload: { type: 'string', contentEncoding: 'base64' } },
+    };
+    normalize(schema, { target: 'openapi-3.0', hint: 'post_thing_input', routePath: '/thing', warnings });
+    normalize(schema, { target: 'openapi-3.0', hint: 'post_thing_200', routePath: '/thing', warnings });
+    normalize(schema, { target: 'openapi-3.0', hint: 'post_other_200', routePath: '/other', warnings });
+
+    expect(warnings).toEqual([
+      '[OpenAPI] /thing: dropped JSON Schema keyword "$comment" (not supported by OpenAPI 3.0).',
+      '[OpenAPI] /thing: dropped JSON Schema keyword "contentEncoding" (not supported by OpenAPI 3.0).',
+      '[OpenAPI] /other: dropped JSON Schema keyword "$comment" (not supported by OpenAPI 3.0).',
+      '[OpenAPI] /other: dropped JSON Schema keyword "contentEncoding" (not supported by OpenAPI 3.0).',
+    ]);
+  });
+
+  it('names the schema hint when no route is given', () => {
     const { warnings } = normalize(
-      {
-        type: 'object',
-        $comment: 'x',
-        properties: { name: { type: 'string' } },
-      },
+      { type: 'object', $comment: 'x' },
       { target: 'openapi-3.0', hint: 'post_thing_input' }
     );
 
-    expect(warnings.length).toBe(1);
-    expect(warnings[0]).toContain('post_thing_input');
-    expect(warnings[0]).toContain('dropped JSON Schema keywords unsupported by OpenAPI 3.0');
+    expect(warnings).toEqual([
+      '[OpenAPI] post_thing_input: dropped JSON Schema keyword "$comment" (not supported by OpenAPI 3.0).',
+    ]);
   });
 
   it('does not transform map container keys or literal JSON value keywords during downlevelTo30', async () => {
-    const dropped = { current: false };
+    const dropped = new Set<string>();
     const schema = downlevelTo30(
       {
         type: 'object',
@@ -358,7 +380,7 @@ describe('normalizeConvertedSchema: openapi-3.0 down-level integration', () => {
       dropped
     ) as Record<string, any>;
 
-    expect(dropped.current).toBe(false);
+    expect(dropped).toEqual(new Set());
     expect(schema.properties.const).toEqual({ type: 'string' });
     expect(schema.properties.if).toEqual({ type: 'boolean' });
     expect(schema.properties.then).toEqual({ type: 'string' });
@@ -384,8 +406,9 @@ describe('normalizeConvertedSchema: openapi-3.0 down-level integration', () => {
     });
     expect(schema.enum).toEqual([{ const: 'enum-val', if: true }]);
 
-    // Also verify examples -> example preserves literal object values untouched, and patternProperties/$defs/definitions act as map containers.
-    const mapDropped = { current: false };
+    // Also verify examples -> example preserves literal object values untouched. Nested schema maps
+    // that OpenAPI 3.0 lacks (patternProperties, $defs, definitions) are dropped whole and reported.
+    const mapDropped = new Set<string>();
     const withMaps = downlevelTo30(
       {
         type: 'object',
@@ -397,13 +420,8 @@ describe('normalizeConvertedSchema: openapi-3.0 down-level integration', () => {
       mapDropped
     ) as Record<string, any>;
 
-    expect(mapDropped.current).toBe(false);
-    expect(withMaps.example).toEqual({ const: 'sample', if: true });
-    expect(withMaps.examples).toBeUndefined();
-    expect(withMaps.patternProperties.const).toEqual({ enum: ['v'] });
-    expect(withMaps.patternProperties.if).toEqual({ type: 'string', nullable: true });
-    expect(withMaps.$defs.const).toEqual({ type: 'string' });
-    expect(withMaps.definitions.examples).toEqual({ enum: [42] });
+    expect(mapDropped).toEqual(new Set(['patternProperties', '$defs', 'definitions']));
+    expect(withMaps).toEqual({ type: 'object', example: { const: 'sample', if: true } });
 
     // Validate resulting schema inside a real OAS 3.0.3 document.
     await assertValidOpenAPIDocument({
@@ -425,7 +443,7 @@ describe('normalizeConvertedSchema: openapi-3.0 down-level integration', () => {
   });
 
   it('downlevels lifted nullable anyOf/oneOf branches so const, type[], prefixItems, and dropped keywords never leak', async () => {
-    const dropped = { current: false };
+    const dropped = new Set<string>();
     const constNullable = downlevelTo30({ anyOf: [{ const: 'active' }, { type: 'null' }] }, dropped);
     expect(constNullable).toEqual({ enum: ['active'], nullable: true });
 
@@ -457,7 +475,7 @@ describe('normalizeConvertedSchema: openapi-3.0 down-level integration', () => {
       example: ['a'],
       nullable: true,
     });
-    expect(dropped.current).toBe(true);
+    expect(dropped).toEqual(new Set(['$comment']));
 
     // End-to-end ArkType nullable literal validates cleanly as OpenAPI 3.0.3.
     const arkSchema = arktype({ status: '"active" | null' });

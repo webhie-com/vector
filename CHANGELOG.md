@@ -69,6 +69,11 @@ _Release workflow (VEC-103)._
 
 - Prereleases no longer publish to the npm `latest` dist-tag. `release.yml` publishes `1.4.0-rc.1` with `--tag rc` (the first prerelease identifier, or `next` when npm would read that identifier as a version range, such as `0` in `1.4.0-0`) and marks its GitHub Release as a prerelease, so `npm install vector-framework` keeps resolving to the last stable version. Stable versions still publish to `latest`. The workflow now fails in its first step when dispatched from any ref other than `main`.
 
+_Behavior change: OpenAPI 3.0 schemas and generation warnings (VEC-100)._
+
+- `openapi-3.0` documents (the default target) now validate as OpenAPI 3.0.3. Schemas keep only the fields of the 3.0.3 Schema Object (an allow-list, plus `x-` extensions) instead of losing a fixed list of eight keywords, so keywords 3.0 does not have, such as `contentEncoding`/`contentMediaType` from zod `z.base64url()` and `z.file()`, `dependentRequired`, `patternProperties`, `$anchor`, `unevaluatedItems` or nested `$defs`, are removed at any depth. Each removed keyword gets one warning per route (`[OpenAPI] /files: dropped JSON Schema keyword "contentEncoding" (not supported by OpenAPI 3.0).`), replacing the one warning per schema that listed a fixed set of keywords. `draft-2020-12` and `draft-07` output is unchanged.
+- Generation warnings (dropped keywords, converter fallbacks, placeholder OAuth2/OpenID Connect URLs, dropped path parameters, unexpected `auth` values) are logged at `warn` in development with no extra setup, through Vector's logger so `VECTOR_LOG_LEVEL` applies, and warnings that first appear after routes change are logged too. Previously they were logged only with the undocumented `LOG_LEVEL=debug`, and only for the first build; `LOG_LEVEL` is no longer read. Each distinct warning is logged once per server, and nothing is logged outside development.
+
 ### Security
 
 _BREAKING (security)._
