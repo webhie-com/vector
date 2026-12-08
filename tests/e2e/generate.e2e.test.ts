@@ -6,12 +6,9 @@ import { describe, expect, test } from 'bun:test';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { type CliApp, startBinary, type VectorProject, vectorProject } from '../harness';
+import { MY_VECTOR, route, status, vector } from './support/artifacts';
 
 const TEST_TIMEOUT_MS = 90_000;
-
-const route = (path: string, from = path) => `import { route } from 'vector-framework';
-export const handler = route({ method: 'GET', path: '${path}', expose: true }, () => ({ from: '${from}' }));
-`;
 
 /** A config that marks every response with `x-config: <name>` and may set `routesDir`. */
 const config = (name: string, routesDir?: string) => `export default {
@@ -27,23 +24,11 @@ const config = (name: string, routesDir?: string) => `export default {
 };
 `;
 
-async function generate(project: VectorProject, args: string[]): Promise<string> {
-  const result = await project.vector(['generate', ...args]);
-  if (result.code !== 0) {
-    throw new Error(`vector generate ${args.join(' ')} exited ${result.code}:\n${result.output}`);
-  }
-  return result.output;
-}
+const generate = (project: VectorProject, args: string[]) => vector(project, ['generate', ...args]);
 
 /** Start a generated entrypoint in the project, as `bun <entry>` does. */
 function startEntry(project: VectorProject, entry: string): Promise<CliApp> {
   return startBinary(process.execPath, { args: [entry], cwd: project.dir });
-}
-
-async function status(url: string, path: string): Promise<number> {
-  const res = await fetch(`${url}${path}`);
-  await res.body?.cancel();
-  return res.status;
 }
 
 describe('vector generate', () => {
@@ -206,15 +191,7 @@ describe('vector generate --entry: what the entrypoint serves', () => {
       await using project = await vectorProject({
         files: {
           ...files,
-          // A package that wraps the static runtime and says when it is loaded.
-          'node_modules/my-vector/package.json': JSON.stringify({
-            name: 'my-vector',
-            type: 'module',
-            main: 'index.ts',
-          }),
-          'node_modules/my-vector/index.ts': `console.log('[test] my-vector loaded');
-export * from 'vector-framework/static';
-`,
+          ...MY_VECTOR,
         },
       });
       await generate(project, ['--entry', '--vector-import', 'my-vector']);

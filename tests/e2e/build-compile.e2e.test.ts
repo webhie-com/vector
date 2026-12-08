@@ -6,63 +6,34 @@
 //
 // The CI Bun is stable (no AOT compiler): AOT-only behaviour is checked where Bun supports it
 // (`skipIf(!AOT)`), and the stable-Bun fallbacks the help documents are checked otherwise.
-import { describe, expect, test } from 'bun:test';
+import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { existsSync, readFileSync } from 'node:fs';
-import { rename, rm } from 'node:fs/promises';
 import { join } from 'node:path';
 import { type CliApp, startBinary, type VectorProject, vectorProject } from '../harness';
-import { makeTempDir } from '../helpers/tmp';
+import { AOT, CODEGEN_PROBE, detach, EXE, json, MY_VECTOR, route, status, vector } from './support/artifacts';
 
 const TEST_TIMEOUT_MS = 120_000;
 const COMMANDS = ['build', 'compile'] as const;
-/** Whether this Bun has the AOT compiler (`bun build --compile --aot`). */
-const AOT = Bun.spawnSync([process.execPath, 'build', '--help']).stdout.toString().includes('--aot');
-const EXE = process.platform === 'win32' ? '.exe' : '';
 
-const route = (path: string) => `import { route } from 'vector-framework';
-export const handler = route({ method: 'GET', path: '${path}', expose: true }, () => ({ path: '${path}' }));
-`;
 const SIMPLE = {
   'vector.config.ts': `export default { port: 0, hostname: '127.0.0.1' };\n`,
   'routes/hello.ts': route('/hello'),
 };
-/** A wrapper around the static runtime that says when it is loaded, for `--vector-import`. */
-const MY_VECTOR = {
-  'node_modules/my-vector/package.json': JSON.stringify({ name: 'my-vector', type: 'module', main: 'index.ts' }),
-  'node_modules/my-vector/index.ts': `console.log('[test] my-vector loaded');\nexport * from 'vector-framework/static';\n`,
+/** A custom entrypoint that starts the generated routes itself and says so. */
+const CUSTOM_ENTRY = `import { startVector } from 'vector-framework/static';
+import config from '../vector.config';
+import { routes } from '../.vector/routes.generated';
+
+const app = await startVector({ config, routes });
+console.log('[test] custom entry');
+console.log(\`Listening on http://\${app.config.hostname}:\${app.config.port}\`);
+const stop = async () => {
+  await app.shutdown();
+  process.exit(0);
 };
-
-async function vector(project: VectorProject, args: string[]): Promise<string> {
-  const result = await project.vector(args);
-  if (result.code !== 0) {
-    throw new Error(`vector ${args.join(' ')} exited ${result.code}:\n${result.output}`);
-  }
-  return result.output;
-}
-
-async function json(url: string, path: string, init?: RequestInit): Promise<unknown> {
-  const res = await fetch(`${url}${path}`, init);
-  expect(res.status).toBe(200);
-  return res.json();
-}
-
-async function status(url: string, path: string): Promise<number> {
-  const res = await fetch(`${url}${path}`);
-  await res.body?.cancel();
-  return res.status;
-}
-
-/**
- * Move `artifact` into a fresh directory of its own, then remove the project, so what runs depends on
- * nothing the project had on disk (config, routes, node_modules). Resolves with the moved path.
- */
-async function detach(project: VectorProject, artifact: string): Promise<{ path: string } & AsyncDisposable> {
-  const dir = await makeTempDir('vec-artifact-');
-  const path = join(dir, `artifact${artifact.endsWith('.js') ? '.js' : EXE}`);
-  await rename(join(project.dir, artifact), path);
-  await project.remove();
-  return { path, [Symbol.asyncDispose]: () => rm(dir, { recursive: true, force: true }) };
-}
+process.on('SIGINT', () => void stop());
+process.on('SIGTERM', () => void stop());
+`;
 
 describe('the artifact serves the project on its own', () => {
   // Function-valued config, route defaults, exclusions, legacy tuples and OpenAPI, all of which the
@@ -98,6 +69,10 @@ let count = 0;
 export const list = route({ method: 'GET', path: '/beta', auth: false, cache: 60 }, () => ({ count: ++count }));
 `,
     'src/controllers/ping.ts': `export default (ctx: any) => ({ pong: true, user: ctx.authUser?.id });\n`,
+    // A route in a subdirectory of the routes directory.
+    'src/controllers/admin/stats.ts': `import { route } from 'vector-framework';
+export const stats = route({ method: 'GET', path: '/admin/stats', auth: false }, () => ({ nested: true }));
+`,
     'src/controllers/legacy.ts': `export const legacy = ['GET', /^\\/legacy$/, [() => new Response('legacy-binary')], '/legacy'];\n`,
     'src/controllers/excluded.skip.ts': `import { route } from 'vector-framework';
 export const x = route({ method: 'GET', path: '/skipped', auth: false }, () => 'no');
@@ -126,22 +101,24 @@ export const x = route({ method: 'GET', path: '/spec', auth: false }, () => 'no'
     // the same export name in two files, and the config cache answering the second request
     expect(await json(url, '/beta')).toEqual({ count: 1 });
     expect(await json(url, '/beta')).toEqual({ count: 1 });
-    // a legacy tuple route
+    // a legacy tuple route, and one in a subdirectory
     const legacy = await fetch(`${url}/legacy`);
     expect(await legacy.text()).toBe('legacy-binary');
+    expect(await json(url, '/admin/stats')).toEqual({ nested: true });
     // a CORS preflight
     const preflight = await fetch(`${url}/alpha`, {
       method: 'OPTIONS',
       headers: { origin: 'https://compiled.example', 'access-control-request-method': 'GET' },
     });
     expect(preflight.status).toBe(204);
+    expect(preflight.headers.get('access-control-allow-origin')).toBe('https://compiled.example');
     // excluded files (config pattern and default patterns) were never registered
     expect(await status(url, '/skipped')).toBe(404);
     expect(await status(url, '/spec')).toBe(404);
     // OpenAPI generated inside the artifact
     const spec = (await json(url, '/openapi.json')) as { info: { title: string }; paths: Record<string, unknown> };
     expect(spec.info.title).toBe('Compiled Binary API');
-    expect(Object.keys(spec.paths).sort()).toEqual(['/alpha', '/beta', '/legacy', '/ping']);
+    expect(Object.keys(spec.paths).sort()).toEqual(['/admin/stats', '/alpha', '/beta', '/legacy', '/ping']);
   }
 
   // @behaviour BUILD-001 COMPILE-001
@@ -172,6 +149,21 @@ export const x = route({ method: 'GET', path: '/spec', auth: false }, () => 'no'
 
       await using artifact = await detach(project, 'out/server.js');
       await using app = await startBinary(process.execPath, { args: [artifact.path] });
+      await servesTheProject(app.url);
+    },
+    TEST_TIMEOUT_MS
+  );
+
+  // @behaviour COMPILE-004
+  test(
+    'vector compile <entry> builds the whole project from a custom entrypoint, which serves it from an empty directory',
+    async () => {
+      const project = await vectorProject({ files: { ...APP, 'src/api.ts': CUSTOM_ENTRY } });
+      await vector(project, ['compile', './src/api.ts', '-o', 'out/app']);
+
+      await using artifact = await detach(project, `out/app${EXE}`);
+      await using app = await startBinary(artifact.path);
+      expect(app.output).toContain('[test] custom entry');
       await servesTheProject(app.url);
     },
     TEST_TIMEOUT_MS
@@ -215,24 +207,7 @@ describe('output paths', () => {
 });
 
 describe('the entrypoint', () => {
-  // A custom entrypoint that starts the generated routes itself and says so.
-  const CUSTOM = {
-    ...SIMPLE,
-    'src/api.ts': `import { startVector } from 'vector-framework/static';
-import config from '../vector.config';
-import { routes } from '../.vector/routes.generated';
-
-const app = await startVector({ config, routes });
-console.log('[test] custom entry');
-console.log(\`Listening on http://\${app.config.hostname}:\${app.config.port}\`);
-const stop = async () => {
-  await app.shutdown();
-  process.exit(0);
-};
-process.on('SIGINT', () => void stop());
-process.on('SIGTERM', () => void stop());
-`,
-  };
+  const CUSTOM = { ...SIMPLE, 'src/api.ts': CUSTOM_ENTRY };
 
   for (const command of COMMANDS) {
     // @behaviour BUILD-005 COMPILE-004
@@ -320,18 +295,7 @@ export default async () => Response.json({ flag: typeof BUILD_FLAG === 'undefine
     );
   }
 
-  // `new Function` succeeds unless code generation from strings is disallowed.
-  const CODEGEN_PROBE = {
-    ...SIMPLE,
-    'routes/codegen.ts': `export default async () => {
-  try {
-    return Response.json({ evaluated: new Function('return 40 + 2')() });
-  } catch (error) {
-    return Response.json({ refused: (error as Error).name });
-  }
-};
-`,
-  };
+  const CODEGEN = { ...SIMPLE, ...CODEGEN_PROBE };
   const HARDENING = ['--aot', '--trim', '--disallow-code-generation-from-strings'];
 
   // On stable Bun these flags have no effect on `bun build`, so all that shows is that the build
@@ -340,7 +304,7 @@ export default async () => Response.json({ flag: typeof BUILD_FLAG === 'undefine
   test(
     'vector build accepts --aot, --trim and --disallow-code-generation-from-strings and builds a working binary',
     async () => {
-      await using project = await vectorProject({ files: CODEGEN_PROBE });
+      await using project = await vectorProject({ files: CODEGEN });
       await vector(project, ['build', ...HARDENING, '-o', 'out/app']);
 
       await using app = await startBinary(join(project.dir, 'out', 'app'));
@@ -353,7 +317,7 @@ export default async () => Response.json({ flag: typeof BUILD_FLAG === 'undefine
   test.skipIf(!AOT)(
     'vector build --disallow-code-generation-from-strings reaches bun build: the binary refuses new Function',
     async () => {
-      await using project = await vectorProject({ files: CODEGEN_PROBE });
+      await using project = await vectorProject({ files: CODEGEN });
       await vector(project, ['build', ...HARDENING, '-o', 'out/app']);
 
       await using app = await startBinary(join(project.dir, 'out', 'app'));
@@ -458,37 +422,35 @@ describe('NODE_ENV in a compiled server', () => {
     'routes/env.ts': `export default async () => Response.json({ nodeEnv: process.env.NODE_ENV ?? null });\n`,
   };
 
-  async function compiled(): Promise<{ path: string; project: VectorProject }> {
-    const project = await vectorProject({ files: FILES });
+  // One binary for both tests, which only run it.
+  let project: VectorProject | undefined;
+  let binary: string;
+  beforeAll(async () => {
+    project = await vectorProject({ files: FILES });
     await vector(project, ['compile', '-o', 'out/app']);
-    return { path: join(project.dir, 'out', 'app'), project };
-  }
+    binary = join(project.dir, `out/app${EXE}`);
+  }, TEST_TIMEOUT_MS);
+  afterAll(() => project?.remove());
 
-  async function startWithNodeEnv(path: string, nodeEnv: string | undefined): Promise<CliApp> {
-    // Spawned processes inherit the runner's environment; replace NODE_ENV in it either way.
-    const env: Record<string, string> = { NODE_ENV: nodeEnv ?? '' };
-    return startBinary(path, { env });
+  /** Spawned processes inherit the runner's environment, so NODE_ENV is always set, if only to ''. */
+  function startWithNodeEnv(nodeEnv: string): Promise<CliApp> {
+    return startBinary(binary, { env: { NODE_ENV: nodeEnv } });
   }
 
   // An empty NODE_ENV is neither "development" nor "production": the fail-safe treats it as production.
   // @behaviour COMPILE-012
-  test(
-    'the binary decides development mode from NODE_ENV when it runs, not when it was compiled',
-    async () => {
-      const { path, project } = await compiled();
-      await using _project = project;
-
-      for (const [nodeEnv, development] of [
-        ['development', true],
-        ['production', false],
-        [undefined, false],
-      ] as const) {
-        await using app = await startWithNodeEnv(path, nodeEnv);
-        const boom = await fetch(`${app.url}/boom`);
-        expect(boom.status).toBe(500);
-        expect((await boom.text()).includes('secret failure detail')).toBe(development);
-        expect(await status(app.url, '/openapi.json')).toBe(development ? 200 : 404);
-      }
+  test.each([
+    ['development', true],
+    ['production', false],
+    ['', false],
+  ])(
+    'the binary decides development mode from NODE_ENV when it runs, not when it was compiled (NODE_ENV=%j)',
+    async (nodeEnv, development) => {
+      await using app = await startWithNodeEnv(nodeEnv);
+      const boom = await fetch(`${app.url}/boom`);
+      expect(boom.status).toBe(500);
+      expect((await boom.text()).includes('secret failure detail')).toBe(development);
+      expect(await status(app.url, '/openapi.json')).toBe(development ? 200 : 404);
     },
     TEST_TIMEOUT_MS
   );
@@ -501,10 +463,7 @@ describe('NODE_ENV in a compiled server', () => {
   test.failing(
     'route code in the binary reads the NODE_ENV it runs with',
     async () => {
-      const { path, project } = await compiled();
-      await using _project = project;
-
-      await using app = await startWithNodeEnv(path, 'production');
+      await using app = await startWithNodeEnv('production');
       expect(await json(app.url, '/env')).toEqual({ nodeEnv: 'production' });
     },
     TEST_TIMEOUT_MS
