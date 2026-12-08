@@ -190,7 +190,7 @@ Every generated route explicitly sets `rawRequest: true`, `rawResponse: true`, a
 | `explorer` | `boolean \| 'development' \| GraphQLExplorerOptions` | `'development'` | Configures Vector's zero-CDN Query Explorer (`{ enabled?, title?, path?, auth?, headers? }`). `false` omits all Explorer routes. |
 | `introspection` | `boolean \| 'development'` | `'development'` | Enables `__schema` / `__type` and `"Did you mean"` suggestions in development; disabled outside development unless set to `true`. |
 | `maskErrors` | `boolean \| 'development'` | `'development'` | Masks unexpected 5xx and foreign resolver errors to `"Unexpected error."` outside development, along with graphql-js errors that would show a resolver value or foreign error text (see [Error Mapping](#error-mapping-and-production-security-checklist)). Always strips stack traces. |
-| `limits` | `GraphQLLimits` | See table below | Pre-validation AST/token limits, request body byte cap, and optional execution timeout. |
+| `limits` | `GraphQLLimits` | See table below | Pre-validation AST/token limits, query cost limit, request body byte cap, and optional execution timeout. |
 | `documentCache` | `number` | `1000` | LRU cache size for parsed & validated GraphQL documents (and their compiled execution plans). |
 | `errorCache` | `number` | `128` | LRU cache size for parse/validation errors on repeated invalid documents. |
 | `documentCacheMaxQueryBytes` | `number` | `32_768` (32 KiB) | Queries larger than this byte length bypass `documentCache` and `errorCache` to prevent cache-memory bloat. |
@@ -213,9 +213,53 @@ Every generated route explicitly sets `rawRequest: true`, `rawResponse: true`, a
 | `directives` | `number \| false` | `50` | `DIRECTIVE_LIMIT_EXCEEDED`; maximum directives allowed on a single field. |
 | `selections` | `number \| false` | `1000` | `SELECTION_LIMIT_EXCEEDED`; caps total expanded field selections across fragment spreads. |
 | `bodyBytes` | `number` | `1_000_000` (1 MB) | Must be a positive finite number (cannot be set to `false`); caps POST body bytes and GET URL query bytes (`413`). |
-| `executionMs` | `number \| false` | `false` (off) | Aborts slow executions with `extensions.code = 'TIMEOUT'` (`504` for `application/graphql-response+json`, `200` for `application/json`). |
+| `executionMs` | `number \| false` | `false` (off) | Aborts slow executions with `extensions.code = 'TIMEOUT'` (`504` for `application/graphql-response+json`, `200` for `application/json`). The timer can only fire while execution waits on a promise, so it cannot interrupt synchronous resolver work or bound the CPU and memory that work uses; `maxCost` limits that before execution. |
+| `maxCost` | `number \| false` | `10000` | `COST_LIMIT_EXCEEDED`; rejects an operation whose estimated cost (see [Query Cost](#query-cost)) is above the limit, after validation and before any resolver or `context` factory runs. |
+| `defaultListSize` | `number` | `10` | List size assumed for a list field when the request gives it no `first`, `last` or `limit` argument (see [Query Cost](#query-cost)). Must be a finite number of at least `1`. |
 
-Passing `false` or `0` disables any optional limit (`depth`, `tokens`, `aliases`, `directives`, `selections`, `executionMs`).
+Passing `false` or `0` disables any optional limit (`depth`, `tokens`, `aliases`, `directives`, `selections`, `maxCost`, `executionMs`).
+
+### Query Cost
+
+Depth, alias and selection limits count the selections in a query, not the size of its response: `{ a { a { a { a { a { a { a { a { id } } } } } } } } }`, where `a` returns a list, passes all of them and can return 100 million objects. After validation, Vector estimates the cost of the selected operation and rejects it when the cost is above `limits.maxCost` (default `10000`), with `extensions.code = 'COST_LIMIT_EXCEEDED'` and the status of a validation error (`400` for `application/graphql-response+json`, `200` for `application/json`). No resolver and no `context` factory runs for a rejected request.
+
+- **Cost:** each field costs `1`, multiplied by the list sizes of all the list fields it is nested in. With the default list size, `{ users { name posts { title } } }` costs `1` (`users`) + `10` (`name`) + `10` (`posts`) + `100` (`title`) = `121`. Each item of a list counts at least `1`, so a list of scalars, or a list whose items select only `__typename`, still costs its size: `{ tags }` costs `1` + `10` = `11`. A list of lists (`[[T]]`) also multiplies by the field's `listSize`, otherwise `defaultListSize`, for each inner list. Only fields whose type is a list multiply: for a connection type whose list sits below the field that takes `first` (Relay `edges`), set `listSize` on the list field.
+- **List size:** the largest `first`, `last` or `limit` argument of the field that is a number of at least `0` (rounded up), whether it is a literal, a variable or a default value; otherwise the field's `listSize`, otherwise `limits.defaultListSize` (default `10`). A negative or missing value falls back the same way. No other argument is read: a list sized by `take`, `count`, `pageSize` or a list of IDs, or Federation's `_entities(representations:)`, is costed at its `listSize` or `defaultListSize` whatever the request asks for, so its resolver should clamp the number of items it returns (`_entities` accepts at most `federation.maxRepresentations`).
+- **Upper bound:** fragments count where they are spread, so a field or fragment selected twice counts twice, and fragments on different members of a union or interface are added together. `@include` and `@skip` are ignored: a field counts whether or not it is included. Each named fragment is costed once per request, so the check stays linear in the size of the document even for fragments spread many times.
+- **Introspection:** `__typename` and the `__schema` / `__type` subtrees cost nothing, as they do not count toward `depth`, so introspection queries from development tools keep working; a list whose items select only `__typename` still counts `1` per item. Keep `introspection` off in production (the default).
+- **Per-field overrides:** `cost` replaces a field's own cost of `1` (its children still count), and `listSize` replaces `defaultListSize` for that field. Set them on `query()`, `mutation()` and `object()` field definitions, or as `extensions: { cost, listSize }` on a `graphql-js` field config. A field selected on an interface uses the largest `cost` and `listSize` among the interface's field and the same field on each implementation. Both must be non-negative finite numbers; any other value throws a `ConfigurationError` when the endpoint is created. A field's `listSize` of `0` makes that list, and everything selected under it, free when the request gives no `first`, `last` or `limit`: a deliberate choice for a list known to be empty or bounded elsewhere (`defaultListSize`, by contrast, must be at least `1`).
+- **Caching:** the cost of a cached document is computed once per operation, and again on each request only when a `first`, `last` or `limit` argument comes from a variable.
+
+```ts
+import { createSchema, graphql, listOf, object, query } from 'vector-framework/graphql';
+import { z } from 'zod';
+
+const Item = object({
+  name: 'Item',
+  schema: z.object({ id: z.string() }),
+  fields: {
+    // Each Item has at most 5 related items.
+    related: { schema: { output: z.array(z.object({ id: z.string() })) }, listSize: 5, handler: () => [] },
+  },
+});
+
+const schema = createSchema({
+  objects: [Item],
+  query: {
+    // `items(limit: 50)` multiplies by 50; without `limit`, by `defaultListSize`.
+    items: query({
+      schema: { input: z.object({ limit: z.number().int().min(0).max(100).optional() }), output: listOf(Item) },
+      handler: ({ args }) => Array.from({ length: args.limit ?? 10 }, (_, i) => ({ id: String(i) })),
+    }),
+    // An expensive field that is not a list.
+    report: query({ schema: { output: z.string() }, cost: 50, handler: () => 'ok' }),
+  },
+});
+
+export const costLimitedApi = graphql({ schema, limits: { maxCost: 5000, defaultListSize: 20 } });
+```
+
+The limit is on by default. Every list counts per item, lists of scalars such as `roles` or `tags` included, so legitimate queries of an existing endpoint can cost more than `10000`. Set `listSize` on the fields whose lists are known to be short, raise `maxCost`, or set `maxCost: false` to turn the limit off.
 
 ### Why Route-Level Cache Is Rejected
 
@@ -706,7 +750,7 @@ Resolver errors are normalized automatically by `toGraphQLError()` before option
 
 - **Keep `introspection` and `explorer` at `'development'` (default):** unset `NODE_ENV` is treated as production-safe (`development = false`), and `NODE_ENV` is never constant-folded into compiled bundles.
 - **`"Did you mean ...?"` suggestion suppression:** automatically enabled whenever introspection is disabled (across both `graphql@16` and `graphql@17`), preventing field/type enumeration through typo errors.
-- **Pre-validation `O(V + E)` Tarjan SCC query limits:** Vector runs an iterative, zero-recursion Tarjan strongly connected component analysis on fragment spread graphs **before** `graphql-js` validation, enforcing `depth`, `aliases`, `directives`, and `selections` (plus `tokens` during parse, `bodyBytes`, and optional `executionMs`) to stop exponential fragment-bomb DoS attacks.
+- **Pre-validation `O(V + E)` Tarjan SCC query limits:** Vector runs an iterative, zero-recursion Tarjan strongly connected component analysis on fragment spread graphs **before** `graphql-js` validation, enforcing `depth`, `aliases`, `directives`, and `selections` (plus `tokens` during parse, `bodyBytes`, and optional `executionMs`) to stop exponential fragment-bomb DoS attacks. These count the selections in the query, not the size of the response: a short query of nested list fields within all of them can still return millions of objects, which is what `maxCost` (on by default, see [Query Cost](#query-cost)) rejects before execution. `executionMs` is no substitute, because it cannot interrupt synchronous resolver work.
 - **Cookie-based auth CSRF defense (`allowGet: false`):** if your app authenticates GraphQL requests via browser cookies, set `allowGet: false` so browsers cannot issue cross-site `GET /graphql?query=...` requests without a CORS preflight.
 - **CORS preflight and `Content-Type`:** GraphQL `POST` requests require `Content-Type: application/json` (non-JSON POST bodies are rejected with `415 Unsupported Media Type`), which forces browsers to send a CORS preflight before cross-origin requests. Configure an explicit `cors.origin` allowlist in `vector.config.ts` (combining `origin: '*'` with `credentials: true` is rejected at startup).
 - **Rate limiting in `before` middleware:** enforce IP, API-key, or user-based rate limits in Vector's `before` middleware so abusive traffic is rejected before GraphQL parsing and execution.
@@ -821,5 +865,5 @@ The following capabilities are planned for future releases and are **not shipped
 - SSE and WebSocket GraphQL subscriptions (subscription operations over HTTP currently return `400`).
 - Automatic Persisted Queries (APQ).
 - Full-response GraphQL caching.
-- Static query cost analysis (`@cost`).
+- `@cost` / `@listSize` schema directives for query cost (per-field `cost` and `listSize` are set on field definitions today; see [Query Cost](#query-cost)).
 - Incremental delivery (`@defer` and `@stream`).

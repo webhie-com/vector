@@ -11,6 +11,10 @@ export interface GraphQLLimits {
   selections?: number | false;
   bodyBytes?: number;
   executionMs?: number | false;
+  /** Highest estimated operation cost accepted (default `10000`); `false` or `0` turns the cost limit off. */
+  maxCost?: number | false;
+  /** List size assumed for a list field without a `first`, `last` or `limit` argument (default `10`, at least `1`). */
+  defaultListSize?: number;
 }
 
 export type GraphQLHandlerContext<TTypes extends VectorTypes = DefaultVectorTypes> =

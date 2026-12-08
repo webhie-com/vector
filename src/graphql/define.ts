@@ -134,6 +134,10 @@ export interface OperationFieldConfig<
   readonly description?: string;
   readonly deprecation?: string | boolean;
   readonly directives?: readonly DirectiveApplication[];
+  /** Query cost of this field itself instead of `1` (see `limits.maxCost`); its children still count. */
+  readonly cost?: number;
+  /** List size assumed when the request gives no `first`, `last` or `limit` (instead of `limits.defaultListSize`). */
+  readonly listSize?: number;
   readonly handler: (params: {
     args: InferInputType<TInput>;
     ctx: TContext;
@@ -165,6 +169,10 @@ export interface QueryDef<TContext = DefaultGraphQLSchemaContext, TArgs = unknow
   readonly description?: string;
   readonly deprecation?: string | boolean;
   readonly directives?: readonly DirectiveApplication[];
+  /** Query cost of this field itself instead of `1` (see `limits.maxCost`); its children still count. */
+  readonly cost?: number;
+  /** List size assumed when the request gives no `first`, `last` or `limit` (instead of `limits.defaultListSize`). */
+  readonly listSize?: number;
   handler(params: { args: TArgs; ctx: TContext }): TResult | Promise<TResult>;
 }
 
@@ -181,6 +189,10 @@ export interface MutationDef<TContext = DefaultGraphQLSchemaContext, TArgs = unk
   readonly description?: string;
   readonly deprecation?: string | boolean;
   readonly directives?: readonly DirectiveApplication[];
+  /** Query cost of this field itself instead of `1` (see `limits.maxCost`); its children still count. */
+  readonly cost?: number;
+  /** List size assumed when the request gives no `first`, `last` or `limit` (instead of `limits.defaultListSize`). */
+  readonly listSize?: number;
   handler(params: { args: TArgs; ctx: TContext }): TResult | Promise<TResult>;
 }
 
@@ -200,6 +212,10 @@ export interface ObjectFieldDef<
   readonly description?: string;
   readonly deprecation?: string | boolean;
   readonly directives?: readonly DirectiveApplication[];
+  /** Query cost of this field itself instead of `1` (see `limits.maxCost`); its children still count. */
+  readonly cost?: number;
+  /** List size assumed when the request gives no `first`, `last` or `limit` (instead of `limits.defaultListSize`). */
+  readonly listSize?: number;
   handler?(params: { parent: TParent; args: TArgs; ctx: TContext }): unknown;
 }
 
