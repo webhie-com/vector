@@ -135,3 +135,23 @@ exclusions:
       a primitive (string, number, boolean, bigint or symbol). String() of a primitive never
       throws (String(symbol) is allowed), so the catch cannot run.
     layers: [unit]
+  - file: src/graphql/rules.ts
+    lines: ["480-481"]
+    reason: >-
+      computeCyclicSccAdditiveMetric returns early when no member of the strongly connected
+      component has a positive base. Otherwise every member reaches a positive-base member
+      (that is what strongly connected means), so the reverse BFS queues every member and no
+      member is left for this last start-order pass.
+    layers: [unit]
+  - file: src/graphql/rules.ts
+    lines: [196, 203, 294, 332, 373, 377, 407, 412, 427, 431, "504-506", 533, 602, 679, "710-711", 742, 774,
+            778, "820-822", 829, 866, 885, 911, 932, 943, 980, 994, 1059, 1076, 1086, 1122, 1137, 1157]
+    reason: >-
+      Guards that exist for noUncheckedIndexedAccess (`if (x === undefined) continue`,
+      `if (!e) continue`, an empty-stack `pop()` check). Each one reads a dense array the
+      analyzer has just built, at an index bounded by that array's length or by a node id
+      that the same pass created (a stack it only pops while non-empty, scan results with one
+      entry per definition, SCCs that are never empty). So the value is never undefined. The
+      real paths are covered by tests/unit/graphql/limits.test.ts and
+      tests/property/graphql-limits.prop.test.ts.
+    layers: [unit]
