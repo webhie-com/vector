@@ -76,6 +76,7 @@ beforeAll(() => {
 afterAll(() => quiet.mockRestore());
 
 describe.each(executors)('execution contract (compiledExecution: %p)', (compiledExecution) => {
+  // @behaviour GQL-HANDLER-002
   test("resolvers get the request's abort signal and the async helpers through info", async () => {
     const seen: { aborted?: boolean; reason?: unknown } = {};
     const schema = new GraphQLSchema({
@@ -133,6 +134,7 @@ describe.each(executors)('execution contract (compiledExecution: %p)', (compiled
     expect((seen.reason as Error).message).toBe('GraphQL execution timed out');
   });
 
+  // @behaviour GQL-HANDLER-002 GQL-LIMIT-024
   test('a list field may resolve to an async iterable, which is closed when an item fails or the request ends', async () => {
     let closed: string[] = [];
     const slowClosed = deferred();
@@ -222,6 +224,7 @@ describe.each(executors)('execution contract (compiledExecution: %p)', (compiled
     expect(closed).toEqual(['slow']);
   });
 
+  // @behaviour GQL-HANDLER-002 GQL-LIMIT-024
   test('serial mutations stop starting once the request is aborted', async () => {
     const started: string[] = [];
     const controller = { current: new AbortController() };
@@ -283,6 +286,7 @@ describe.each(executors)('execution contract (compiledExecution: %p)', (compiled
     }
   });
 
+  // @behaviour GQL-HANDLER-002
   test('a list field that resolves to an object without an iterator fails like graphql-js', async () => {
     const schema = new GraphQLSchema({
       query: new GraphQLObjectType({
@@ -304,6 +308,7 @@ describe.each(executors)('execution contract (compiledExecution: %p)', (compiled
     });
   });
 
+  // @behaviour GQL-HANDLER-002
   test('an isTypeOf that throws after another returned a promise fails the field without a stray rejection', async () => {
     const Node = new GraphQLInterfaceType({ name: 'Node', fields: { id: { type: GraphQLString } } });
     // Its check is still pending when Broken throws, and fails afterwards.

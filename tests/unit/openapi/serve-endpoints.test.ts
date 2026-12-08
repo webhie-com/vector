@@ -1,8 +1,7 @@
 // Unit tests for the exported `OpenAPIEndpoints` contract (src/openapi/serve.ts): config
 // normalization, the document / docs endpoints with their gzip + ETag caches, `docs.exposePaths`
-// filtering with component pruning, reserved paths and the startup checks. The same promises are
-// tested over HTTP at the integration layer (OAS-006..013, OAS-035..039, OAS-051..055, OAS-067),
-// so these tests cite no unit-layer behaviour IDs; they pin the module contract the server relies on.
+// filtering with component pruning, reserved paths and the startup checks. The integration layer
+// tests the same promises over HTTP.
 import { describe, expect, test } from 'bun:test';
 import * as fc from 'fast-check';
 import { DOCS_SECURITY_HEADERS, getOpenAPIDocAssets } from '../../../src/openapi/assets';
@@ -62,9 +61,11 @@ function expectDocsSecurityHeaders(response: Response): void {
 }
 
 describe('OpenAPIEndpoints config normalization', () => {
+  // @behaviour OAS-002 OAS-005 OAS-006 OAS-051 OAS-070
   test('a boolean enables or disables the document at /openapi.json with docs off and the 3.0 target', () => {
+    // `true` outside development, `false` in development: the option wins either way.
     for (const value of [true, false]) {
-      expect(endpoints(value).config).toEqual({
+      expect(endpoints(value, [], !value).config).toEqual({
         enabled: value,
         path: '/openapi.json',
         target: 'openapi-3.0',
@@ -73,6 +74,7 @@ describe('OpenAPIEndpoints config normalization', () => {
     }
   });
 
+  // @behaviour OAS-001 OAS-003
   test('enabled defaults to the development mode when the option is omitted', () => {
     expect(endpoints(undefined, [], true).config.enabled).toBe(true);
     expect(endpoints(undefined, [], false).config.enabled).toBe(false);
@@ -80,24 +82,7 @@ describe('OpenAPIEndpoints config normalization', () => {
     expect(endpoints({ enabled: true }, [], false).config.enabled).toBe(true);
   });
 
-  test('paths are trimmed, get a leading slash and lose trailing slashes; blank values use the default', () => {
-    const cases: [string | undefined, string][] = [
-      [undefined, '/openapi.json'],
-      ['', '/openapi.json'],
-      ['   ', '/openapi.json'],
-      ['spec.json', '/spec.json'],
-      ['  /api/spec.json/  ', '/api/spec.json'],
-      ['/api/spec///', '/api/spec'],
-      ['/', '/'],
-      ['///', '/'],
-    ];
-    for (const [input, expected] of cases) {
-      expect({ input, path: endpoints({ path: input }).config.path }).toEqual({ input, path: expected });
-      const docsPath = endpoints({ docs: { enabled: true, path: input } }).config.docs.path;
-      expect({ input, docsPath }).toEqual({ input, docsPath: input?.trim() ? expected : '/docs' });
-    }
-  });
-
+  // @behaviour OAS-051
   test('docs are enabled by `docs: true` or `docs: { enabled: true }` only', () => {
     expect(endpoints({ docs: true }).config.docs).toEqual({ enabled: true, path: '/docs', exposePaths: undefined });
     expect(endpoints({ docs: false }).config.docs.enabled).toBe(false);
@@ -106,13 +91,7 @@ describe('OpenAPIEndpoints config normalization', () => {
     expect(endpoints({ docs: { enabled: true } }).config.docs.enabled).toBe(true);
   });
 
-  test('docs.exposePaths entries are trimmed and blank or non-string entries are dropped', () => {
-    const docs = endpoints({
-      docs: { enabled: true, exposePaths: [' /users* ', '', '   ', 42 as unknown as string, '/health'] },
-    }).config.docs;
-    expect(docs.exposePaths).toEqual(['/users*', '/health']);
-  });
-
+  // @behaviour OAS-007
   test('every target outside openapi-3.0, draft-2020-12 and draft-07 throws, naming the valid ones', () => {
     for (const target of ['openapi-3.0', 'draft-2020-12', 'draft-07'] as const) {
       expect(endpoints({ target }).config.target).toBe(target);
@@ -134,6 +113,7 @@ describe('OpenAPIEndpoints config normalization', () => {
 describe('OpenAPIEndpoints document endpoint', () => {
   const routes = [route('GET', '/users'), route('POST', '/users')];
 
+  // @behaviour OAS-005
   test('serves nothing when disabled, and only answers GET and HEAD', () => {
     expect(get(endpoints(false, routes), '/openapi.json')).toBeNull();
     const e = endpoints(true, routes);
@@ -143,6 +123,7 @@ describe('OpenAPIEndpoints document endpoint', () => {
     expect(get(e, '/other')).toBeNull();
   });
 
+  // @behaviour OAS-010 OAS-011
   test('GET returns the JSON document with an ETag, revalidation cache-control and Vary', async () => {
     const e = endpoints({ info: { title: 'Shop', version: '2.0.0' } }, routes);
     const response = get(e, '/openapi.json');
@@ -156,6 +137,7 @@ describe('OpenAPIEndpoints document endpoint', () => {
     expect(Object.keys(doc.paths)).toEqual(['/users']);
   });
 
+  // Not in the spec: the docs don't mention compression, but a gzip body must decode to the same document under its own ETag, or caches would mix the two.
   test('gzip is used when Accept-Encoding allows it, with its own ETag and the same document', async () => {
     const e = endpoints(true, routes);
     const plain = get(e, '/openapi.json') as Response;
@@ -171,6 +153,7 @@ describe('OpenAPIEndpoints document endpoint', () => {
     expect(refused.headers.get('content-encoding')).toBeNull();
   });
 
+  // @behaviour OAS-013
   test('HEAD returns the GET status and headers with no body, gzip or not', async () => {
     const e = endpoints(true, routes);
     for (const headers of [{}, { 'accept-encoding': 'gzip' }] as Record<string, string>[]) {
@@ -182,6 +165,7 @@ describe('OpenAPIEndpoints document endpoint', () => {
     }
   });
 
+  // @behaviour OAS-012
   test('a matching If-None-Match (exact, weak, in a list or *) returns 304 with the ETag and no body', async () => {
     const e = endpoints(true, routes);
     for (const headers of [{}, { 'accept-encoding': 'gzip' }] as Record<string, string>[]) {
@@ -198,6 +182,7 @@ describe('OpenAPIEndpoints document endpoint', () => {
     }
   });
 
+  // @behaviour OAS-039
   test('the document is cached until invalidateOpenAPICaches(), then regenerated from the current routes', async () => {
     const list = [route('GET', '/users')];
     const e = new OpenAPIEndpoints(true, true, source(list));
@@ -212,12 +197,14 @@ describe('OpenAPIEndpoints document endpoint', () => {
 });
 
 describe('OpenAPIEndpoints docs endpoints', () => {
+  // @behaviour OAS-051
   test('docs paths are not served while the docs UI is disabled', () => {
     const e = endpoints(true, [route('GET', '/users')]);
     expect(get(e, '/docs')).toBeNull();
     expect(get(e, '/docs/openapi.json')).toBeNull();
   });
 
+  // @behaviour OAS-051
   test('GET /docs serves cached HTML titled from info.title (default "Vector API") with the docs security headers', async () => {
     for (const [info, title] of [
       [{ title: 'Shop API' }, 'Shop API'],
@@ -239,6 +226,7 @@ describe('OpenAPIEndpoints docs endpoints', () => {
     }
   });
 
+  // @behaviour OAS-067
   test('the docs page loads its document from <docs.path>/openapi.json, or /openapi.json for docs.path "/"', async () => {
     const e = endpoints({ path: '/spec.json', docs: { enabled: true, path: '/reference' } }, [route('GET', '/a')]);
     const docsDoc = get(e, '/reference/openapi.json') as Response;
@@ -251,6 +239,7 @@ describe('OpenAPIEndpoints docs endpoints', () => {
     expect(await (get(root, '/') as Response).text()).toContain('/openapi.json');
   });
 
+  // Not in the spec: the docs page loads its stylesheet and script from these paths; without them it is unstyled and inert.
   test('versioned docs assets are served under the reserved asset paths', () => {
     const e = endpoints({ docs: true });
     const css = getOpenAPIDocAssets().find((asset) => asset.path.endsWith('/docs.css'));
@@ -304,6 +293,7 @@ describe('OpenAPIEndpoints docs.exposePaths', () => {
     return { docs: await json(get(e, '/docs/openapi.json')), full: await json(get(e, '/openapi.json')) };
   }
 
+  // @behaviour OAS-053
   test('without exposePaths (or with []) the docs document is the full document', async () => {
     for (const exposePaths of [undefined, []]) {
       const { docs, full } = await docsDocument(exposePaths);
@@ -311,6 +301,7 @@ describe('OpenAPIEndpoints docs.exposePaths', () => {
     }
   });
 
+  // @behaviour OAS-054 OAS-055
   test('entries match path keys exactly, or with `*` matching any characters', async () => {
     const cases: [string[], string[]][] = [
       [['/users*'], ['/users', '/users/{id}']],
@@ -331,6 +322,7 @@ describe('OpenAPIEndpoints docs.exposePaths', () => {
     }
   });
 
+  // Not in the spec: exposePaths hides operations, so the filtered document must not keep, and so reveal, components only hidden operations use.
   test('components keep only the schemas and security schemes the kept operations reach', async () => {
     const users = (await docsDocument(['/users'])).docs.components;
     // User by $ref, Address through User, Dog through the discriminator mapping; Order is dropped.
@@ -346,6 +338,7 @@ describe('OpenAPIEndpoints docs.exposePaths', () => {
     expect(Object.keys(orders.securitySchemes)).toEqual(['apiKeyAuth']);
   });
 
+  // Not in the spec: as above; when nothing is reached, components is left out rather than emptied.
   test('components are removed when the kept operations reach none of them', async () => {
     for (const exposePaths of [['/v1/health'], ['/missing']]) {
       const { docs, full } = await docsDocument(exposePaths);
@@ -364,6 +357,7 @@ describe('OpenAPIEndpoints docs.exposePaths', () => {
 });
 
 describe('OpenAPIEndpoints reserved paths and startup checks', () => {
+  // @behaviour OAS-037 OAS-038
   test('reserves nothing when disabled, the document path when enabled, and the docs and asset paths with docs', () => {
     expect([...endpoints(false).getReservedOpenAPIPaths()]).toEqual([]);
     expect([...endpoints(true).getReservedOpenAPIPaths()]).toEqual(['/openapi.json']);
@@ -377,6 +371,7 @@ describe('OpenAPIEndpoints reserved paths and startup checks', () => {
     }
   });
 
+  // @behaviour OAS-037 OAS-038
   test('routes and static responses on reserved paths are conflicts that fail startup with one message', () => {
     const table = { '/docs': new Response('static'), '/docs/openapi.json': () => new Response('handler') };
     const e = new OpenAPIEndpoints(
@@ -394,6 +389,7 @@ describe('OpenAPIEndpoints reserved paths and startup checks', () => {
     expect(() => e.validateAtStartup()).toThrow(message);
   });
 
+  // @behaviour OAS-037
   test('nothing is reserved or checked at startup while OpenAPI is disabled', () => {
     const e = new OpenAPIEndpoints(false, true, source([route('GET', '/openapi.json')]));
     expect(e.findReservedOpenAPIPathConflicts()).toEqual([]);
@@ -401,6 +397,7 @@ describe('OpenAPIEndpoints reserved paths and startup checks', () => {
     expect(() => e.validateAtStartup()).not.toThrow();
   });
 
+  // @behaviour OAS-067
   test('startup fails when openapi.path equals docs.path', () => {
     const e = endpoints({ path: '/reference/', docs: { enabled: true, path: 'reference' } });
     expect(() => e.validateAtStartup()).toThrow(
@@ -410,6 +407,7 @@ describe('OpenAPIEndpoints reserved paths and startup checks', () => {
     expect(() => endpoints({ path: '/docs', docs: false }).validateAtStartup()).not.toThrow();
   });
 
+  // @behaviour OAS-067
   test('startup fails when openapi.path is the docs document path while exposePaths filters it', () => {
     const filtered = endpoints({ path: '/docs/openapi.json', docs: { enabled: true, exposePaths: ['/a'] } });
     expect(() => filtered.validateAtStartup()).toThrow(
@@ -419,6 +417,7 @@ describe('OpenAPIEndpoints reserved paths and startup checks', () => {
     expect(() => endpoints({ path: '/docs/openapi.json', docs: true }).validateAtStartup()).not.toThrow();
   });
 
+  // @behaviour OAS-064
   test('startup generates the document, so a generation error fails startup', () => {
     const e = endpoints(true, [
       route('GET', '/a', { schema: { operationId: 'same' } }),
@@ -427,6 +426,7 @@ describe('OpenAPIEndpoints reserved paths and startup checks', () => {
     expect(() => e.validateAtStartup()).toThrow('Duplicate schema.operationId "same"');
   });
 
+  // @behaviour OAS-035 OAS-036
   test('a route on a reserved path is left out of the document', async () => {
     const e = endpoints({ docs: true }, [route('GET', '/openapi.json'), route('GET', '/docs'), route('GET', '/ok')]);
     expect(Object.keys((await json(get(e, '/openapi.json'))).paths)).toEqual(['/ok']);

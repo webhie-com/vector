@@ -2318,7 +2318,7 @@ behaviours:
     source:
       - "docs/configuration.md:67"
       - "docs/openapi.md:36"
-    layers: [integration]
+    layers: [unit, integration]
     status: active
   - id: OAS-002
     area: openapi
@@ -2326,7 +2326,7 @@ behaviours:
     source:
       - "docs/configuration.md:69"
       - "docs/configuration.md:213"
-    layers: [integration]
+    layers: [unit, integration]
     status: active
   - id: OAS-003
     area: openapi
@@ -2334,7 +2334,7 @@ behaviours:
     source:
       - "docs/configuration.md:69"
       - "docs/configuration.md:213"
-    layers: [integration]
+    layers: [unit, integration]
     status: active
   - id: OAS-004
     area: openapi
@@ -2351,7 +2351,7 @@ behaviours:
     source:
       - "docs/configuration.md:369"
       - "docs/openapi.md:15"
-    layers: [integration]
+    layers: [unit, integration]
     status: active
   - id: OAS-006
     area: openapi
@@ -2360,7 +2360,7 @@ behaviours:
       - "docs/openapi.md:37"
       - "docs/configuration.md:372"
       - "docs/openapi.md:17"
-    layers: [integration]
+    layers: [unit, integration]
     status: active
   - id: OAS-007
     area: openapi
@@ -2368,7 +2368,7 @@ behaviours:
     source:
       - "docs/openapi.md:38"
       - "CHANGELOG.md:30"
-    layers: [integration]
+    layers: [unit, integration]
     status: active
   - id: OAS-008
     area: openapi
@@ -2393,19 +2393,19 @@ behaviours:
     source:
       - "docs/openapi.md:41"
       - "docs/configuration.md:384"
-    layers: [integration]
+    layers: [unit, integration]
     status: active
   - id: OAS-011
     area: openapi
     statement: "`GET /openapi.json` responses carry an `etag` and `cache-control: public, max-age=0, must-revalidate`."
     source: "docs/openapi.md:150"
-    layers: [integration]
+    layers: [unit, integration]
     status: active
   - id: OAS-012
     area: openapi
     statement: "`GET /openapi.json` with a matching `If-None-Match` returns `304`."
     source: "docs/openapi.md:150"
-    layers: [integration]
+    layers: [unit, integration]
     status: active
   - id: OAS-013
     area: openapi
@@ -2413,7 +2413,7 @@ behaviours:
     source:
       - "docs/openapi.md:150"
       - "docs/openapi.md:152"
-    layers: [integration]
+    layers: [unit, integration]
     status: active
   - id: OAS-014
     area: openapi
@@ -2485,7 +2485,7 @@ behaviours:
     source:
       - "docs/openapi.md:205"
       - "CHANGELOG.md:63"
-    layers: [integration]
+    layers: [unit, integration]
     status: active
   - id: OAS-024
     area: openapi
@@ -2515,7 +2515,7 @@ behaviours:
     source:
       - "docs/openapi.md:207"
       - "CHANGELOG.md:10"
-    layers: [integration]
+    layers: [unit, integration]
     status: active
   - id: OAS-028
     area: openapi
@@ -2523,7 +2523,7 @@ behaviours:
     source:
       - "docs/openapi.md:208"
       - "CHANGELOG.md:63"
-    layers: [integration]
+    layers: [unit, integration]
     status: active
   - id: OAS-029
     area: openapi
@@ -2531,7 +2531,7 @@ behaviours:
     source:
       - "docs/openapi.md:208"
       - "docs/openapi.md:216"
-    layers: [integration]
+    layers: [unit, integration]
     status: active
   - id: OAS-030
     area: openapi
@@ -2574,19 +2574,19 @@ behaviours:
       - "README.md:129"
       - "docs/schema-validation.md:21"
       - "docs/schema-validation.md:8"
-    layers: [integration]
+    layers: [unit, integration]
     status: active
   - id: OAS-035
     area: openapi
     statement: "A route whose path equals the OpenAPI JSON path is excluded from the generated document."
     source: "docs/openapi.md:199"
-    layers: [integration]
+    layers: [unit, integration]
     status: active
   - id: OAS-036
     area: openapi
     statement: "The docs UI path is excluded from the document only when the docs UI is enabled."
     source: "docs/openapi.md:200"
-    layers: [integration]
+    layers: [unit, integration]
     status: active
   - id: OAS-037
     area: openapi
@@ -2595,7 +2595,7 @@ behaviours:
       - "docs/openapi.md:201"
       - "docs/openapi.md:202"
       - "docs/migration.md:24"
-    layers: [integration]
+    layers: [unit, integration]
     status: active
   - id: OAS-038
     area: openapi
@@ -2603,20 +2603,20 @@ behaviours:
     source:
       - "docs/openapi.md:201"
       - "docs/migration.md:25"
-    layers: [integration]
+    layers: [unit, integration]
     status: active
   - id: OAS-039
     area: openapi
     statement: "Routes added after start invalidate the cached document, JSON and docs HTML so they appear in `/openapi.json` and `/docs`; a late route on a reserved path logs an error and the built-in endpoint keeps precedence."
     source: "docs/openapi.md:203"
-    layers: [integration]
+    layers: [unit, integration]
     status: active
     question: "There is no documented public API for adding routes after start; how should this be exercised?"
   - id: OAS-040
     area: openapi
     statement: "`auth: AuthKind.X` emits operation security using exactly that scheme."
     source: "docs/openapi.md:75"
-    layers: [integration]
+    layers: [unit, integration]
     status: active
   - id: OAS-041
     area: openapi
@@ -2726,7 +2726,7 @@ behaviours:
     source:
       - "docs/openapi.md:151"
       - "docs/migration.md:25"
-    layers: [integration]
+    layers: [unit, integration]
     status: active
   - id: OAS-068
     area: openapi
@@ -2738,6 +2738,12 @@ behaviours:
     area: openapi
     statement: "The docs UI's Response Schemas section uses the first media type of a response that has a schema, preferring JSON (`application/json`, `*+json`), so `application/problem+json` or `text/csv` responses show their schema."
     source: "docs/openapi.md:195"
+    layers: [unit]
+    status: active
+  - id: OAS-070
+    area: openapi
+    statement: "`openapi.target` defaults to `openapi-3.0`."
+    source: "docs/openapi.md:215"
     layers: [unit]
     status: active
   - id: OAS-050
@@ -2752,7 +2758,7 @@ behaviours:
     source:
       - "docs/openapi.md:39"
       - "docs/openapi.md:151"
-    layers: [integration]
+    layers: [unit, integration]
     status: active
   - id: OAS-052
     area: openapi
@@ -2768,7 +2774,7 @@ behaviours:
     source:
       - "docs/openapi.md:118"
       - "docs/openapi.md:119"
-    layers: [integration]
+    layers: [unit, integration]
     status: active
   - id: OAS-054
     area: openapi
@@ -2777,7 +2783,7 @@ behaviours:
       - "docs/openapi.md:120"
       - "docs/openapi.md:125"
       - "docs/openapi.md:126"
-    layers: [integration]
+    layers: [unit, integration]
     status: active
     question: "Is `exposePaths` filtering applied server-side (in the served docs payload) or only client-side in the UI? That decides integration vs UI-unit testing."
   - id: OAS-055
@@ -2786,7 +2792,7 @@ behaviours:
     source:
       - "docs/openapi.md:121"
       - "docs/openapi.md:58"
-    layers: [integration]
+    layers: [unit, integration]
     status: active
   - id: OAS-056
     area: openapi
@@ -3928,7 +3934,7 @@ behaviours:
     area: graphql
     statement: "`Accept` negotiation chooses `application/graphql-response+json` or `application/json` for the response, and an unacceptable `Accept` gets `406`."
     source: "docs/graphql.md:859"
-    layers: [integration]
+    layers: [unit, integration]
     status: active
   - id: GQL-HTTP-006
     area: graphql
@@ -3994,7 +4000,7 @@ behaviours:
       - "docs/graphql.md:215"
       - "docs/graphql.md:278"
       - "docs/routing.md:209"
-    layers: [integration]
+    layers: [unit, integration]
     status: active
   - id: GQL-LIMIT-007
     area: graphql
@@ -4141,7 +4147,7 @@ behaviours:
     source:
       - "docs/graphql.md:752"
       - "docs/graphql.md:191"
-    layers: [integration]
+    layers: [unit, integration]
     status: active
   - id: GQL-SEC-003
     area: graphql
@@ -4312,7 +4318,7 @@ behaviours:
     source:
       - "docs/graphql.md:118"
       - "docs/graphql.md:123"
-    layers: [integration]
+    layers: [unit, integration]
     status: active
   - id: GQL-SCHEMA-009
     area: graphql

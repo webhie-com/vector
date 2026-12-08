@@ -112,6 +112,7 @@ describe('Accept negotiation (negotiateAcceptMediaType)', () => {
     'application/json;charset=latin1'
   );
 
+  // @behaviour GQL-HTTP-005
   it('ignores blank, malformed and unknown-parameter ranges wherever they appear', () => {
     fc.assert(
       fc.property(
@@ -127,6 +128,7 @@ describe('Accept negotiation (negotiateAcceptMediaType)', () => {
     );
   });
 
+  // @behaviour GQL-HTTP-005
   it('treats empty parameters and extra whitespace as absent', () => {
     fc.assert(
       fc.property(fc.array(validRange, { minLength: 1, maxLength: 4 }), (valid) => {
@@ -140,6 +142,7 @@ describe('Accept negotiation (negotiateAcceptMediaType)', () => {
     );
   });
 
+  // @behaviour GQL-HTTP-005
   it('answers 406 when every range is ignored', async () => {
     const handler = createGraphQLHandler({ schema: buildSchema() });
     const response = await handler({
@@ -184,6 +187,7 @@ describe('POST bodies', () => {
     );
   });
 
+  // @behaviour GQL-LIMIT-006
   it('answers 413 for an oversized streamed body even when cancelling the stream fails', async () => {
     const handler = createGraphQLHandler({ schema: buildSchema(), limits: { bodyBytes: 64 } });
     let cancelled = 0;
@@ -236,6 +240,7 @@ describe('POST bodies', () => {
 });
 
 describe('suggestions when introspection is off', () => {
+  // @behaviour GQL-SEC-002
   it('strips "Did you mean" from suggesting errors and keeps the other validation errors unchanged', async () => {
     const handler = createGraphQLHandler({ schema: buildSchema(), introspection: false });
     const response = await handler({ request: post({ query: '{ helo hello(zzz: 1) }' }) });
@@ -246,6 +251,7 @@ describe('suggestions when introspection is off', () => {
     expect(messages.join(' ')).not.toContain('Did you mean');
   });
 
+  // @behaviour GQL-SEC-002
   it('also strips suggestions from custom validation rules, leaving their other errors as they are', async () => {
     const suggestingRule = (context: ValidationContext) => ({
       Field(node: FieldNode) {
@@ -330,6 +336,7 @@ describe('client disconnects (CLIENT_CLOSED)', () => {
   });
 });
 
+// Not in the spec: the docs don't say what a throwing hook or result does; these pin a 500 that keeps the thrown text out of the response.
 describe('failures in user hooks and serialization answer 500 without leaking', () => {
   async function expect500(response: Response, logged: ReturnType<typeof spyOn>) {
     expect(response.status).toBe(500);

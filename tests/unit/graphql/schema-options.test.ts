@@ -172,6 +172,7 @@ describe('schema options', () => {
 });
 
 describe('argument (input-position) type mapping', () => {
+  // @behaviour GQL-SCHEMA-008 GQL-SCALAR-006 GQL-SCHEMA-011
   test('Zod argument schemas map to GraphQL input types', async () => {
     const Address = z.object({ city: z.string(), zip: z.string().optional() }).meta({ title: 'Address' });
     const schema = createSchema({
@@ -222,6 +223,7 @@ describe('argument (input-position) type mapping', () => {
     });
   });
 
+  // @behaviour GQL-SCHEMA-008
   test('raw JSON Schema nullability forms and $defs references map to the same input types', () => {
     const schema = createSchema({
       query: {
@@ -264,6 +266,7 @@ describe('argument (input-position) type mapping', () => {
     expect(sdl).toContain('input PointInput {\n  x: Float!\n}');
   });
 
+  // @behaviour GQL-SCHEMA-011
   test.each([
     [
       'a tuple',

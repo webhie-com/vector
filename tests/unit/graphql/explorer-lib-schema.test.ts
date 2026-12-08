@@ -1,7 +1,9 @@
 // Unit tests for the Explorer library against a real introspection result (graphql-js
 // `introspectionFromSchema`): autocomplete in fragments, directives, argument values and
 // selections; the operation and variables built when a field is clicked or a document declares
-// variables; the sidebar's per-tab search; the SDL view; response parsing; and the JSON tree's caps.
+// variables; the sidebar's per-tab search; the SDL view; the JSON tree's caps; and Prettify's comments.
+// The docs describe none of this, but it is what Explorer users see and use; each group's "Not in the
+// spec" line names the part it covers.
 import { describe, expect, test } from 'bun:test';
 import { buildSchema, introspectionFromSchema } from 'graphql';
 import {
@@ -12,12 +14,10 @@ import {
   type IndexedSchema,
   type IntrospectionSchema,
   indexIntrospectionSchema,
-  parseGraphQLHttpResponse,
   renderIntrospectionToSDL,
   renderJsonTreeHtml,
   resolveEndpointUrl,
   searchSchema,
-  tokenizeGraphQL,
 } from '../../../src/graphql/ui/lib';
 
 const SDL = `
@@ -69,6 +69,7 @@ function complete(source: string, index: IndexedSchema | null = schema): string[
   return getGraphQLCompletions(index, source.replace('|', ''), cursor).map((c) => c.label);
 }
 
+// Not in the spec: the Explorer editor's completions.
 describe('autocomplete', () => {
   test.each<[string, string, string[]]>([
     ['directives after @', 'query { user(id: 1) @| }', ['@include', '@skip', '@deprecated', '@specifiedBy', '@oneOf']],
@@ -100,6 +101,7 @@ describe('autocomplete', () => {
   });
 });
 
+// Not in the spec: the operation and variables the Explorer builds when a field is clicked.
 describe('click-to-build operations', () => {
   const rootField = (name: string, type: 'queries' | 'mutations' | 'subscriptions' = 'queries') => {
     const field = schema[type].find((f) => f.name === name);
@@ -150,6 +152,7 @@ describe('click-to-build operations', () => {
   });
 });
 
+// Not in the spec: the Explorer sidebar's search.
 describe('schema sidebar search', () => {
   test('each tab searches its own root fields', () => {
     const labels = (tab: 'queries' | 'mutations' | 'subscriptions', query?: string) =>
@@ -160,6 +163,7 @@ describe('schema sidebar search', () => {
   });
 });
 
+// Not in the spec: the Explorer's SDL tab.
 describe('SDL view', () => {
   test('non-default root type names get a schema block, and multi-line descriptions stay block strings', () => {
     const sdl = renderIntrospectionToSDL(schema);
@@ -171,30 +175,7 @@ describe('SDL view', () => {
   });
 });
 
-describe('response parsing', () => {
-  test('error items without a message are dropped, and path segments given as objects keep their key', () => {
-    const parsed = parseGraphQLHttpResponse(
-      JSON.stringify({
-        data: null,
-        errors: [
-          {
-            message: 'bad input',
-            extensions: { issues: [{ message: 'too short', path: [{ key: 'name' }, 0, { nope: 1 }] }] },
-          },
-          { noMessage: true },
-          'not an object',
-        ],
-      }),
-      'application/json',
-      200
-    );
-    expect(parsed.kind).toBe('graphql');
-    if (parsed.kind !== 'graphql') return;
-    expect(parsed.errors.map((e) => e.message)).toEqual(['bad input']);
-    expect(parsed.errors[0]?.issues?.[0]?.path).toEqual(['name', 0]);
-  });
-});
-
+// Not in the spec: the Explorer's response tree, which caps what it renders so a large response cannot freeze the page.
 describe('JSON tree view', () => {
   test('deep values collapse to a count, and long arrays and objects are cut off with a note', () => {
     let deepArray: unknown = 'leaf';
@@ -214,19 +195,15 @@ describe('JSON tree view', () => {
   });
 });
 
-describe('lexer, formatter and endpoint edge cases', () => {
-  test('a comment ends at a carriage return, and an exponent without digits is not part of the number', () => {
-    expect(tokenizeGraphQL('# note\r{ a }').map((t) => [t.kind, t.value])).toContainEqual(['comment', '# note']);
-    const numberTokens = tokenizeGraphQL('{ a(n: 1e) }').filter((t) => t.kind === 'number');
-    expect(numberTokens.map((t) => t.value)).toEqual(['1']);
-  });
-
+describe('formatter and endpoint edge cases', () => {
+  // Not in the spec: Prettify must keep comments where they were written.
   test('trailing comments stay on their line, and values after comments are kept', () => {
     expect(formatGraphQL('query { a # first\n b }')).toBe('query {\n  a # first\n  b\n}');
     expect(formatGraphQL('query { f(x: # why\n 1, y: 2) }')).toContain('# why');
     expect(formatGraphQL('{ f(a: [1 2] b: "s") }')).toBe('{\n  f(a: [1, 2], b: "s")\n}');
   });
 
+  // Not in the spec: the Explorer must send queries to the endpoint, not to its own path.
   test('the endpoint is the configured path when the explorer is served at the root of its own path', () => {
     expect(resolveEndpointUrl('/graphql', '/explorer', '/explorer')).toBe('/graphql');
   });

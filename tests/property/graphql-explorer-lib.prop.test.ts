@@ -119,6 +119,7 @@ function respace(source: string, seed: number): string {
 }
 
 describe('formatGraphQL over random documents', () => {
+  // Not in the spec: the Explorer's Prettify must not change what a document means.
   test('the formatted document parses to the same AST and formatting it again changes nothing', () => {
     fc.assert(
       fc.property(fc.array(definition, { minLength: 1, maxLength: 3 }), fc.nat(), (definitions, seed) => {
@@ -143,6 +144,7 @@ describe('formatGraphQL and block strings', () => {
   // New bug (found by this suite, to be ticketed): the formatter collapses consecutive blank lines
   // everywhere, including inside block strings, so "Prettify" silently changes a block-string argument's
   // value.
+  // Not in the spec: as above (a known bug).
   test.failing('keeps repeated blank lines inside a block string', () => {
     const source = '{ a(text: """line\n\n\nline""") }';
     expect(shape(formatGraphQL(source))).toEqual(shape(source));
@@ -150,6 +152,7 @@ describe('formatGraphQL and block strings', () => {
 });
 
 describe('renderIntrospectionToSDL', () => {
+  // Not in the spec: the Explorer's SDL tab must describe the schema the server has.
   test('prints SDL that builds the same schema as the one introspected', () => {
     const sdl = `
       """A colour"""

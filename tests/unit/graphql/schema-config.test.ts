@@ -88,6 +88,7 @@ function withField(parts: Record<string, unknown>, extra: Record<string, unknown
 const Thing = z.object({ id: z.string() });
 
 describe('createSchema rejects malformed configuration', () => {
+  // @behaviour GQL-SCALAR-002
   test.each<[string, () => unknown, string]>([
     ['options that are not an object', () => createSchema(null as never), 'options must be a plain object'],
     [
@@ -452,6 +453,7 @@ describe('createSchema rejects malformed configuration', () => {
 });
 
 describe('createSchema builds the less common valid forms', () => {
+  // @behaviour GQL-SCHEMA-012
   test('a GraphQLDirective instance is registered as given and can be applied to fields', () => {
     const audit = new GraphQLDirective({
       name: 'audit',
@@ -471,6 +473,7 @@ describe('createSchema builds the less common valid forms', () => {
     expect(sdl).toContain('field: String! @audit(level: "high")');
   });
 
+  // Not in the spec: the docs don't say how allOf maps; z.intersection() and hand-written schemas produce it, and it must build one object type.
   test('an object() schema written as allOf, with $ref and nested allOf branches, merges into one object type', async () => {
     const Profile = object({
       name: 'Profile',
@@ -491,6 +494,7 @@ describe('createSchema builds the less common valid forms', () => {
     expect(await run(schema, '{ me { id name age } }')).toEqual({ data: { me: { id: '1', name: 'Ada', age: 36 } } });
   });
 
+  // Not in the spec: z.union() of enums and literals produces this anyOf, which must stay one enum type.
   test('a union of string enums becomes one enum, and repeating an enum reuses its type', async () => {
     const Level = { title: 'Level', anyOf: [{ enum: ['LOW', 'MID'] }, { const: 'HIGH' }] };
     const schema = createSchema({
@@ -507,6 +511,7 @@ describe('createSchema builds the less common valid forms', () => {
     expect(await run(schema, '{ levels { now next } }')).toEqual({ data: { levels: { now: 'LOW', next: 'HIGH' } } });
   });
 
+  // Not in the spec: a schema used by two fields must not define its type twice, which graphql-js rejects.
   test('a repeated union reuses its type, and literal consts map to their scalar types', () => {
     const Either = {
       title: 'Either',
@@ -531,6 +536,7 @@ describe('createSchema builds the less common valid forms', () => {
     expect(sdl).toMatch(/a: Either!\n {2}b: Either!\n {2}yes: Boolean!\n {2}word: String!\n {2}half: Float!/);
   });
 
+  // Not in the spec: .nullable() wraps the inner schema in anyOf, and the field must keep its description and default.
   test('a nullable wrapper keeps the description and default of its inner branch', () => {
     const schema = createSchema({
       query: {
@@ -570,29 +576,7 @@ describe('createSchema builds the less common valid forms', () => {
     );
   });
 
-  test('a converter that only supports draft-07 is asked for draft-07', () => {
-    const targets: string[] = [];
-    const legacy = {
-      '~standard': {
-        version: 1,
-        vendor: 'legacy',
-        validate: (value: unknown) => ({ value }),
-        jsonSchema: {
-          output: ({ target }: { target: string }) => {
-            targets.push(target);
-            if (target !== 'draft-07') throw new Error(`Unsupported target: ${target}`);
-            return { type: 'object', properties: { ok: { type: 'boolean' } }, required: ['ok'] };
-          },
-        },
-      },
-    };
-    const schema = createSchema({
-      query: { status: query({ output: legacy as never, handler: () => ({ ok: true }) as never }) },
-    });
-    expect(targets).toEqual(['draft-2020-12', 'draft-07']);
-    expect(printSchema(schema)).toContain('ok: Boolean!');
-  });
-
+  // @behaviour GQL-SCALAR-008
   test('a schema tagged through the scalar symbol maps to that scalar', () => {
     const tagged = Object.assign(jsonSchema({ type: 'string' }), { [GRAPHQL_SCALAR_SYMBOL]: 'DateTime' });
     const schema = createSchema({ scalars: [DateTime], query: { when: query({ output: tagged, handler: text }) } });

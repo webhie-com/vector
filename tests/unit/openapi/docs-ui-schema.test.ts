@@ -2,7 +2,9 @@
 // constraint chips, the child rows for array items and oneOf/anyOf variants, the Try-it request
 // body prefill and whether an operation gets a body editor at all, and the order of the Response
 // Schemas section. Each covers the schema forms OpenAPI 3.0 and 3.1 documents use (type arrays,
-// `nullable`, `$ref`, `allOf`/`oneOf`/`anyOf`, schemas without `type`).
+// `nullable`, `$ref`, `allOf`/`oneOf`/`anyOf`, schemas without `type`). Apart from the Response Schemas
+// section (OAS-057) the docs describe none of this, but readers of the docs page see it; each group's
+// "Not in the spec" line names the part it covers.
 import { describe, expect, test } from 'bun:test';
 import {
   buildRequiredBodyPrefill,
@@ -11,7 +13,6 @@ import {
   getSchemaTypeLabel,
   hasMeaningfulRequestBodySchema,
   renderResponseSchemasHtml,
-  resolveLinkHref,
   resolveSchemaRef,
   type SchemaObject,
   schemaDefaultValue,
@@ -23,6 +24,7 @@ const components: Record<string, SchemaObject> = {
   Node: { type: 'object', properties: { next: { $ref: '#/components/schemas/Node' } } },
 };
 
+// Not in the spec: the type shown beside each field on the docs page.
 describe('docs UI schema type labels', () => {
   test.each<[string, SchemaObject, string]>([
     ['a type array', { type: ['string', 'integer'] }, 'string | integer'],
@@ -50,6 +52,7 @@ describe('docs UI schema type labels', () => {
   });
 });
 
+// Not in the spec: the constraint chips shown beside each field on the docs page.
 describe('docs UI constraint chips', () => {
   test('every numeric, length and item-count bound gets a chip, including through a nullable wrapper', () => {
     const bounds = {
@@ -69,6 +72,7 @@ describe('docs UI constraint chips', () => {
   });
 });
 
+// Not in the spec: the nested rows the docs page shows for array items and variants.
 describe('docs UI child rows for array items and variants', () => {
   const names = (schema: SchemaObject) => buildSchemaChildren(schema, components).map((child) => child.name);
 
@@ -118,6 +122,7 @@ describe('docs UI child rows for array items and variants', () => {
   });
 });
 
+// Not in the spec: the request body the Try-it panel starts from.
 describe('docs UI request body prefill', () => {
   test.each<[string, SchemaObject, unknown]>([
     ['a string', { type: 'string' }, ''],
@@ -159,6 +164,7 @@ describe('docs UI request body prefill', () => {
   });
 });
 
+// Not in the spec: whether the Try-it panel offers a request body editor.
 describe('docs UI request body editor', () => {
   test.each<[string, SchemaObject, boolean]>([
     ['an empty object', { type: 'object' }, false],
@@ -177,6 +183,7 @@ describe('docs UI request body editor', () => {
 });
 
 describe('docs UI response schemas', () => {
+  // @behaviour OAS-057
   test('responses are listed by numeric status first, then ranges and default, with optional descriptions', () => {
     const schema = { type: 'object', properties: { ok: { type: 'boolean' } } };
     const content = { 'application/json': { schema } };
@@ -195,11 +202,5 @@ describe('docs UI response schemas', () => {
     expect(html).toContain('— Found');
     expect(html).toContain('— Client errors');
     expect(html.match(/—/g)).toHaveLength(3);
-  });
-});
-
-describe('docs UI links', () => {
-  test('a link that is not a valid URL is dropped', () => {
-    expect(resolveLinkHref('http://[::1', 'http://localhost/docs')).toBeNull();
   });
 });

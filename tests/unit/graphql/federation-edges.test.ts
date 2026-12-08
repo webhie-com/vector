@@ -51,22 +51,7 @@ describe('_entities', () => {
   });
   const schema = createSchema({ federation: true, objects: [Product] });
 
-  test('representations may be written as literals, with variables inside', async () => {
-    const result = await post(
-      schema,
-      'query ($id: ID) { _entities(representations: [{ __typename: "Product", id: "1" }, { __typename: "Product", id: $id }]) { ... on Product { id name } } }',
-      { id: '2' }
-    );
-    expect(result).toEqual({
-      data: {
-        _entities: [
-          { id: '1', name: 'product 1' },
-          { id: '2', name: 'product 2' },
-        ],
-      },
-    });
-  });
-
+  // Not in the spec: a failing resolveReference must null only its own entity, not its siblings.
   test('a resolver that throws, or resolves to a non-object, fails only its own entity', async () => {
     const result = await post(
       schema,

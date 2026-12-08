@@ -455,6 +455,7 @@ describe('discriminator mappings in converter output', () => {
     ['definitions', 'draft-2020-12'],
     ['definitions', 'openapi-3.0'],
   ] as const) {
+    // Not in the spec: the docs don't describe lifting `$defs` into components, but a mapping left pointing at them dangles.
     test.failing(`mapping values follow the schemas they name into components (${defsKey}, ${target})`, () => {
       const pets = schemaWithJson({
         oneOf: [{ $ref: `#/${defsKey}/Cat` }, { $ref: `#/${defsKey}/Dog` }],

@@ -27,6 +27,7 @@ async function generate(
 }
 
 describe.each(['openapi-3.0', 'draft-2020-12'] as const)('OpenAPI route shapes (%s)', (target) => {
+  // @behaviour OAS-040
   test('HTTP Basic and Digest auth become http security schemes', async () => {
     const { document, paths } = await generate(
       [route('GET', '/basic', { auth: AuthKind.HttpBasic }), route('GET', '/digest', { auth: AuthKind.HttpDigest })],
@@ -40,6 +41,7 @@ describe.each(['openapi-3.0', 'draft-2020-12'] as const)('OpenAPI route shapes (
     expect(paths['/digest']?.get.security).toEqual([{ digestAuth: [] }]);
   });
 
+  // @behaviour OAS-023
   test('statuses without a standard description are described by their class', async () => {
     const statuses = ['199', '299', '399', '499', '599'];
     const { paths } = await generate(
@@ -60,11 +62,13 @@ describe.each(['openapi-3.0', 'draft-2020-12'] as const)('OpenAPI route shapes (
     });
   });
 
+  // Not in the spec: OpenAPI requires every operation to list a response.
   test('an empty output map still documents a 200 response', async () => {
     const { paths } = await generate([route('GET', '/nothing', { schema: { output: {} } })], target);
     expect(paths['/nothing']?.get.responses).toEqual({ '200': { description: 'OK' } });
   });
 
+  // @behaviour OAS-027
   test('a greedy path parameter declared without a description gets one', async () => {
     const { paths } = await generate(
       [route('GET', '/files/:path+', { schema: { input: z.object({ params: z.object({ path: z.string() }) }) } })],
@@ -81,6 +85,7 @@ describe.each(['openapi-3.0', 'draft-2020-12'] as const)('OpenAPI route shapes (
     ]);
   });
 
+  // @behaviour OAS-028 OAS-029
   test('an input root that is not an object schema is the request body, except for methods without a body', async () => {
     const { paths, warnings } = await generate(
       [
@@ -110,6 +115,7 @@ describe('best-effort introspection when a schema has no usable JSON Schema conv
   const responseSchema = (paths: Record<string, Record<string, any>>, path: string) =>
     paths[path]?.get.responses['200'].content['application/json'].schema;
 
+  // @behaviour OAS-034
   test('Zod Mini schemas are introspected like Zod schemas', async () => {
     const schema = zm.object({
       when: zm.date(),
@@ -140,6 +146,7 @@ describe('best-effort introspection when a schema has no usable JSON Schema conv
     });
   });
 
+  // @behaviour OAS-034
   test('Valibot schemas are introspected, including enums, picklists, literals and lazy schemas', async () => {
     const Tree: v.GenericSchema = v.object({ name: v.string(), child: v.optional(v.lazy(() => Tree)) });
     const schema = v.object({
