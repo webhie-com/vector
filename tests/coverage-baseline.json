@@ -3,7 +3,7 @@
     "tiers": {
       "critical": { "lines": 62.55 },
       "runtime": { "lines": 55.61 },
-      "experimental": { "lines": 76.27 }
+      "experimental": { "lines": 76.23 }
     },
     "files": {
       "src/auth/protected.ts": { "lines": 88 },
@@ -157,7 +157,7 @@
       "src/core/static-routes.ts": { "lines": 97.03, "functions": 100 },
       "src/core/vector-runtime.ts": { "lines": 91.36, "functions": 76.19 },
       "src/core/vector.ts": { "lines": 92.11, "functions": 100 },
-      "src/dev/route-generator.ts": { "lines": 96.72, "functions": 100 },
+      "src/dev/route-generator.ts": { "lines": 96.73, "functions": 100 },
       "src/dev/route-scanner.ts": { "lines": 91.45, "functions": 100 },
       "src/errors/index.ts": { "lines": 100, "functions": 100 },
       "src/graphql/context.ts": { "lines": 100, "functions": 100 },
