@@ -6,6 +6,7 @@
 // - `memoryCache.maxEntries`/`maxBytes` (docs/configuration.md): a finite bound is never exceeded,
 //   a non-finite one falls back to the default;
 // - `createRedisCache` timeouts (REDIS-019): a number in (0, 2^31 - 1] or a RangeError naming the option;
+// - `shutdownTimeoutMs` (LIFE-010): an integer from 1 to 2^31 - 1, or startup fails before the startup hook;
 // - cookie `maxAge` (COOKIE-003): a finite value becomes `Max-Age=<integer>`, a non-finite one is omitted.
 import { describe, expect, it, jest, test } from 'bun:test';
 import * as fc from 'fast-check';
@@ -13,6 +14,7 @@ import { CacheManager } from '../../src/cache/manager';
 import { createRedisCache } from '../../src/cache/redis';
 import { normalizeVectorConfig } from '../../src/core/config-normalizer';
 import { normalizeCorsOptions } from '../../src/core/cors-runtime';
+import { VectorRuntime } from '../../src/core/vector-runtime';
 import { createResponse } from '../../src/http';
 import { cors } from '../../src/utils/cors';
 import { makeRouter } from '../helpers/router';
@@ -139,6 +141,47 @@ describe('memory cache bounds (property)', () => {
         for (let i = 0; i < 20; i++) await cache.set(`k${i}`, `value-${String(i).padStart(4, '0')}`, 60);
         const bounded = Number.isFinite(maxBytes) && maxBytes > 0;
         expect(cache.size).toBe(bounded ? Math.min(20, Math.floor(Math.max(1, Math.floor(maxBytes)) / 10)) : 20);
+      }),
+      params
+    );
+  });
+});
+
+describe('shutdownTimeoutMs (property)', () => {
+  it('starts with an integer from 1 to 2147483647 and otherwise rejects with a RangeError naming it, before startup', async () => {
+    const value = fc.oneof(
+      anyNumber,
+      fc.constantFrom<unknown>(1, 2_147_483_647, 2_147_483_648, '5000', null, true, 10n),
+      fc.integer({ min: 1, max: 2_147_483_647 })
+    );
+    await fc.assert(
+      fc.asyncProperty(value, async (shutdownTimeoutMs) => {
+        const valid =
+          typeof shutdownTimeoutMs === 'number' &&
+          Number.isInteger(shutdownTimeoutMs) &&
+          shutdownTimeoutMs >= 1 &&
+          shutdownTimeoutMs <= 2_147_483_647;
+        let startupRan = false;
+        const runtime = new VectorRuntime();
+        const attempt = runtime.startServer({
+          port: 0,
+          hostname: '127.0.0.1',
+          autoDiscover: false,
+          shutdownTimeoutMs: shutdownTimeoutMs as number,
+          startup: () => {
+            startupRan = true;
+          },
+        });
+        if (valid) {
+          await attempt;
+          expect(startupRan).toBe(true);
+          await runtime.shutdown();
+        } else {
+          await expect(attempt).rejects.toThrow(RangeError);
+          await expect(attempt).rejects.toThrow('shutdownTimeoutMs must be an integer from 1 to 2147483647');
+          expect(startupRan).toBe(false);
+          expect(runtime.getServer()).toBeNull();
+        }
       }),
       params
     );
