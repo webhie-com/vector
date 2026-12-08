@@ -21,14 +21,10 @@ async function startCachedApp(options: RedisCacheOptions) {
   const counter = { runs: 0 };
   const app = await startApp({
     routes: [
-      // An explicit key per id: the default key of a natively routed route is a known bug (VEC-88).
-      route(
-        { method: 'GET', path: '/items/:id', expose: true, cache: { ttl: 60, key: (ctx) => `item:${ctx.params.id}` } },
-        (ctx) => {
-          counter.runs += 1;
-          return createResponse(200, { id: ctx.params.id });
-        }
-      ),
+      route({ method: 'GET', path: '/items/:id', expose: true, cache: 60 }, (ctx) => {
+        counter.runs += 1;
+        return createResponse(200, { id: ctx.params.id });
+      }),
     ],
     config: { cache },
   });
