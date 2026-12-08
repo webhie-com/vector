@@ -18,7 +18,7 @@ import { authenticate, routerMatrix, startApp, users } from '../harness'; // adj
 | `startCli(command, { files, args, ephemeral, env, waitForReady })` | The built `vector` CLI serving a temp project (e2e only) |
 | `vectorProject({ files, link })` | A temp project to run `vector generate`, `build`, `--help` and the like to completion in (e2e only) |
 | `buildBinary({ files, args })`, `startBinary(path, { args, cwd, env })` | A binary built by `vector build`, run like `startCli` (e2e only) |
-| `tempDir(prefix)` | A temp directory removed after the test, even one that times out (e2e only) |
+| `tempDir(prefix)` | A temp directory removed after the test, even one that times out (any layer) |
 
 The harness's own tests are in this directory (`bun run test` runs them) and in
 `tests/e2e/harness-cli.e2e.test.ts`.
@@ -275,9 +275,26 @@ await using app = await startBinary(process.execPath, {
 });
 ```
 
+## `tempDir`
+
 `tempDir(prefix)` makes a temp directory (`path` is its real path) for files a test keeps outside a
-project, such as a routes directory several CLIs share. Remove it with `await using`; the safety
-net removes it after a test that times out.
+project, such as a routes directory several CLIs share, or the routes and config files a unit test
+writes. Remove it with `await using`; the safety net removes it after a test that times out. It
+lives in `tests/helpers/tmp.ts` (re-exported here), so unit tests can import it without loading the
+rest of the harness:
+
+```ts
+import { tempDir } from '../../helpers/tmp';
+
+test('generates the manifest', async () => {
+  await using tmp = await tempDir('vec-route-gen-');
+  await writeFile(join(tmp.path, 'vector.config.ts'), 'export default {};\n');
+});
+```
+
+Name the prefix `vec-<something>-`. CI counts the `vec-*` entries in the temp directory before and
+after the test steps and fails when a run leaves new ones behind. A directory shared by a whole
+file comes from `withTempDir(prefix)` (same module), which removes it in `afterAll`.
 
 ## Safety net
 

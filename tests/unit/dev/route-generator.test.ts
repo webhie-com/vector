@@ -11,11 +11,12 @@ import { route, routeGroup } from '../../../src/http';
 import { startVector } from '../../../src/start-vector';
 import { startVector as startStaticVector } from '../../../src/static';
 import { toFileUrl } from '../../../src/utils/path';
-import { makeTempDir } from '../../helpers/tmp';
+import { tempDir } from '../../helpers/tmp';
 
 describe('RouteGenerator', () => {
   it('scans routes purely via fs without importing user modules and emits deterministic namespace imports', async () => {
-    const root = await makeTempDir('vec-route-gen-');
+    await using tmp = await tempDir('vec-route-gen-');
+    const root = tmp.path;
     const routesDir = join(root, 'src', 'controllers');
     await mkdir(join(routesDir, 'nested'), { recursive: true });
     await mkdir(join(routesDir, '__tests__'), { recursive: true });
@@ -70,7 +71,8 @@ describe('RouteGenerator', () => {
   });
 
   it('handles duplicate export names across files when the generated manifest is imported', async () => {
-    const root = await makeTempDir('vec-route-gen-import-');
+    await using tmp = await tempDir('vec-route-gen-import-');
+    const root = tmp.path;
     const routesDir = join(root, 'routes');
     await mkdir(routesDir, { recursive: true });
 
@@ -94,7 +96,8 @@ describe('RouteGenerator', () => {
   });
 
   it('generates optional compiled entrypoint importing vector.config.ts and routes.generated.ts', async () => {
-    const root = await makeTempDir('vec-route-gen-entry-');
+    await using tmp = await tempDir('vec-route-gen-entry-');
+    const root = tmp.path;
     await mkdir(join(root, 'routes'), { recursive: true });
     await writeFile(join(root, 'vector.config.ts'), `export default { port: 4000 };\n`);
     await writeFile(join(root, 'routes', 'ping.ts'), `export default () => ({ pong: true });\n`);
@@ -114,7 +117,8 @@ describe('RouteGenerator', () => {
     expect(entrySource).toContain('export function startCompiledVector(');
 
     // Without config file on disk, falls back to an inline empty object without broken import.
-    const rootNoCfg = await makeTempDir('vec-route-gen-nocfg-');
+    await using tmpNoCfg = await tempDir('vec-route-gen-nocfg-');
+    const rootNoCfg = tmpNoCfg.path;
     const withoutConfig = await generateStaticRouteManifest({
       cwd: rootNoCfg,
       routesDir: './missing-routes',
@@ -128,7 +132,8 @@ describe('RouteGenerator', () => {
   });
 
   it('guards against symlink cycles and broken symlinks', async () => {
-    const root = await makeTempDir('vec-route-gen-sym-');
+    await using tmp = await tempDir('vec-route-gen-sym-');
+    const root = tmp.path;
     const routesDir = join(root, 'routes');
     await mkdir(routesDir, { recursive: true });
     await writeFile(join(routesDir, 'ok.ts'), `export default () => 'ok';\n`);
@@ -147,7 +152,8 @@ describe('RouteGenerator', () => {
   });
 
   it('never self-imports generated files when output paths live inside routesDir and preserves extensions on .ts/.js stem collisions', async () => {
-    const root = await makeTempDir('vec-route-gen-self-');
+    await using tmp = await tempDir('vec-route-gen-self-');
+    const root = tmp.path;
     const routesDir = join(root, 'routes');
     await mkdir(routesDir, { recursive: true });
     await writeFile(join(routesDir, 'dup.ts'), `export const fromTs = 1;\n`);
@@ -172,7 +178,8 @@ describe('RouteGenerator', () => {
   });
 
   it('emits entry.generated.ts that passes tsc --strict --noUnusedLocals for custom VectorTypes, widened configs, named-export configs, and no-config projects', async () => {
-    const root = await makeTempDir('vec-route-gen-tsc-');
+    await using tmp = await tempDir('vec-route-gen-tsc-');
+    const root = tmp.path;
     const repoRoot = join(import.meta.dir, '../../..');
     const staticEntry = join(repoRoot, 'src', 'static.ts');
     const typesEntry = join(repoRoot, 'src', 'types', 'index.ts');
@@ -266,7 +273,8 @@ describe('RouteGenerator', () => {
   }, 30_000);
 
   it('generates valid TypeScript for a file exporting both a routeGroup and a plain route and serves both via startVector', async () => {
-    const root = await makeTempDir('vec-route-gen-group-');
+    await using tmp = await tempDir('vec-route-gen-group-');
+    const root = tmp.path;
     const routesDir = join(root, 'routes');
     await mkdir(routesDir, { recursive: true });
 

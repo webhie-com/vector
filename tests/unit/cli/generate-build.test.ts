@@ -11,7 +11,7 @@ import {
   readStaticConfigMetadata,
   shouldIncludeCheckpointGateway,
 } from '../../../src/cli/static-config-extract';
-import { makeTempDir } from '../../helpers/tmp';
+import { makeTempDir, tempDir } from '../../helpers/tmp';
 
 describe('static-config-extract', () => {
   it('extracts static routesDir and routeExcludePatterns without executing config code', () => {
@@ -493,7 +493,8 @@ describe('static-config-extract', () => {
   });
 
   it('reads JSON configs and missing files cleanly', async () => {
-    const dir = await makeTempDir('vec-static-extract-');
+    await using tmp = await tempDir('vec-static-extract-');
+    const dir = tmp.path;
     const jsonPath = join(dir, 'vector.config.json');
     await writeFile(jsonPath, JSON.stringify({ routesDir: './api', routeExcludePatterns: ['*.draft.ts'] }));
 
@@ -534,7 +535,8 @@ describe('static-config-extract', () => {
 
 describe('vector generate CLI', () => {
   it('reads routesDir and routeExcludePatterns statically without requiring runtime env vars', async () => {
-    const root = await makeTempDir('vec-cli-gen-');
+    await using tmp = await tempDir('vec-cli-gen-');
+    const root = tmp.path;
     await mkdir(join(root, 'src', 'controllers'), { recursive: true });
     await writeFile(
       join(root, 'vector.config.ts'),
@@ -579,7 +581,8 @@ describe('vector generate CLI', () => {
   });
 
   it('wires createCheckpointGateway in generated entrypoints via vector generate --entry when checkpoints are configured', async () => {
-    const root = await makeTempDir('vec-cli-gen-ckpt-');
+    await using tmp = await tempDir('vec-cli-gen-ckpt-');
+    const root = tmp.path;
     await mkdir(join(root, 'routes'), { recursive: true });
     await writeFile(
       join(root, 'vector.config.ts'),
@@ -603,7 +606,8 @@ describe('vector generate CLI', () => {
   });
 
   it('supports --help, --entry <path>, --routes override, and rejects invalid flags with exit 2', async () => {
-    const root = await makeTempDir('vec-cli-gen-opts-');
+    await using tmp = await tempDir('vec-cli-gen-opts-');
+    const root = tmp.path;
     await mkdir(join(root, 'custom-routes'), { recursive: true });
     await writeFile(join(root, 'custom-routes', 'ping.ts'), `export default () => 'pong';\n`);
 
@@ -624,7 +628,8 @@ describe('vector generate CLI', () => {
   });
 
   it('falls back to dynamic config loading only when routesDir or routeExcludePatterns is a dynamic expression', async () => {
-    const root = await makeTempDir('vec-cli-gen-dyn-');
+    await using tmp = await tempDir('vec-cli-gen-dyn-');
+    const root = tmp.path;
     await mkdir(join(root, 'dyn-routes'), { recursive: true });
     await writeFile(join(root, 'dyn-routes', 'a.ts'), `export default () => 'a';\n`);
     await writeFile(join(root, 'dyn-routes', 'b.skip.ts'), `export default () => 'b';\n`);
@@ -724,7 +729,8 @@ describe('vector generate CLI', () => {
 
 describe('vector build CLI', () => {
   it('generates manifest + entrypoint and invokes bun build --compile with forwarded flags', async () => {
-    const root = await makeTempDir('vec-cli-build-');
+    await using tmp = await tempDir('vec-cli-build-');
+    const root = tmp.path;
     await mkdir(join(root, 'routes'), { recursive: true });
     await writeFile(join(root, 'vector.config.ts'), `export default { port: 3000 };\n`);
     await writeFile(join(root, 'routes', 'hello.ts'), `export default () => 'hi';\n`);
@@ -777,7 +783,8 @@ describe('vector build CLI', () => {
   });
 
   it('supports custom user entrypoint (e.g. ./src/api.ts) without overwriting entry.generated.ts', async () => {
-    const root = await makeTempDir('vec-cli-build-custom-');
+    await using tmp = await tempDir('vec-cli-build-custom-');
+    const root = tmp.path;
     await mkdir(join(root, 'src'), { recursive: true });
     await mkdir(join(root, 'routes'), { recursive: true });
     await writeFile(join(root, 'src', 'api.ts'), `console.log('custom');\n`);
@@ -809,7 +816,8 @@ describe('vector build CLI', () => {
   });
 
   it('returns clear exit codes for --help, missing option value, and missing custom entry', async () => {
-    const root = await makeTempDir('vec-cli-build-err-');
+    await using tmp = await tempDir('vec-cli-build-err-');
+    const root = tmp.path;
     const logs: string[] = [];
 
     expect(await runBuildCli(['--help'], { cwd: root, log: (m) => logs.push(m) })).toBe(0);
@@ -824,7 +832,8 @@ describe('vector build CLI', () => {
   });
 
   it('handles forwarded boolean/value flags before positional entry, --compile=false, --outdir, empty values, and missing explicit --config', async () => {
-    const root = await makeTempDir('vec-cli-build-flags-');
+    await using tmp = await tempDir('vec-cli-build-flags-');
+    const root = tmp.path;
     await mkdir(join(root, 'src'), { recursive: true });
     await mkdir(join(root, 'routes'), { recursive: true });
     await writeFile(join(root, 'src', 'api.ts'), `console.log('api');\n`);

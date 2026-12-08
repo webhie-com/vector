@@ -137,6 +137,12 @@ jobs:
       - name: Install dependencies
         run: bun install --frozen-lockfile
 
+      # VEC-131: tests must remove the `vec-*` temp directories they create. Record
+      # the ones already in the OS temp dir ($TMPDIR, else /tmp: what os.tmpdir()
+      # and so the tests use), then fail below if the test steps left new ones.
+      - name: Snapshot vec-* temp dirs
+        run: bun run scripts/check-temp-dirs.ts snapshot "$RUNNER_TEMP/temp-dirs-before.json"
+
       # VEC-113: each layer writes its own lcov to coverage/<layer>.
       - name: Run unit tests with coverage
         if: matrix.os == 'ubuntu-latest'
@@ -149,6 +155,9 @@ jobs:
       - name: Run test suite
         if: matrix.os != 'ubuntu-latest'
         run: bun run test
+
+      - name: Check no vec-* temp dirs leaked
+        run: bun run scripts/check-temp-dirs.ts check "$RUNNER_TEMP/temp-dirs-before.json"
 
       - name: Check every src file is covered
         # VEC-41: blocking gate — every non type-only `src/**/*.ts` must appear
@@ -293,8 +302,15 @@ jobs:
       - name: Build
         run: bun run build:lib
 
+      # VEC-131: as in the test job, the e2e run must not leave `vec-*` temp dirs.
+      - name: Snapshot vec-* temp dirs
+        run: bun run scripts/check-temp-dirs.ts snapshot "$RUNNER_TEMP/temp-dirs-before.json"
+
       - name: Run E2E tests
         run: bun run test:e2e
+
+      - name: Check no vec-* temp dirs leaked
+        run: bun run scripts/check-temp-dirs.ts check "$RUNNER_TEMP/temp-dirs-before.json"
 
   docker:
     name: Docker Build & Test

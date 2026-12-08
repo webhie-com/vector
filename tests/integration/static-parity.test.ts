@@ -7,7 +7,7 @@ import { startVector } from '../../src/start-vector';
 import { startVector as startStaticVector } from '../../src/static';
 import type { LegacyRouteEntry, StartedVectorApp, VectorConfigSchema } from '../../src/types';
 import { toFileUrl } from '../../src/utils/path';
-import { makeTempDir } from '../helpers/tmp';
+import { tempDir } from '../helpers/tmp';
 
 interface ProbeSnapshot {
   unauthProtectedStatus: number;
@@ -115,7 +115,8 @@ afterEach(() => {
 
 describe('dynamic autoDiscover vs static config + static routes parity', () => {
   it('matches 1:1 across defaults.route, duplicate exports, default function exports, exclusions, middleware, CORS, cache, and OpenAPI', async () => {
-    const root = await makeTempDir('vec-parity-');
+    await using tmp = await tempDir('vec-parity-');
+    const root = tmp.path;
     const routesDir = join(root, 'routes');
     await mkdir(join(routesDir, '__tests__'), { recursive: true });
 

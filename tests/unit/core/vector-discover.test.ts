@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { CheckpointGateway } from '../../../src/checkpoint/gateway';
 import type { VectorServer } from '../../../src/core/server';
 import { Vector } from '../../../src/core/vector';
-import { makeTempDir } from '../../helpers/tmp';
+import { type TempDir, tempDir } from '../../helpers/tmp';
 
 /**
  * VEC-41: `Vector.discoverRoutes` (temp routes dir), `shutdown` idempotence
@@ -16,15 +16,16 @@ function freshVector(): Vector {
   return Vector.getInstance();
 }
 
-async function makeRoutesDir(): Promise<string> {
-  const dir = await makeTempDir('vec-discover-');
+async function makeRoutesDir(): Promise<TempDir> {
+  const tmp = await tempDir('vec-discover-');
+  const dir = tmp.path;
   await writeFile(join(dir, 'health.ts'), `export default async () => Response.json({ status: 'ok' });\n`);
   await mkdir(join(dir, 'api'), { recursive: true });
   await writeFile(
     join(dir, 'api', 'users.ts'),
     `export const listUsers = { entry: { method: 'GET', path: '/api/users' }, options: { method: 'GET', path: '/api/users' }, handler: async () => Response.json([]) };\n`
   );
-  return dir;
+  return tmp;
 }
 
 async function discover(vector: Vector, config: Record<string, unknown>): Promise<void> {
@@ -39,7 +40,8 @@ afterEach(() => {
 describe('Vector.discoverRoutes (temp routes dir)', () => {
   it('registers default and named route-definition exports', async () => {
     const vector = freshVector();
-    const routesDir = await makeRoutesDir();
+    await using routes = await makeRoutesDir();
+    const routesDir = routes.path;
 
     await discover(vector, { routesDir, development: false });
 
@@ -60,7 +62,8 @@ describe('Vector.discoverRoutes (temp routes dir)', () => {
   });
 
   it('strict route loading (default outside development) fails startup listing the broken file', async () => {
-    const dir = await makeTempDir('vec-discover-broken-');
+    await using tmp = await tempDir('vec-discover-broken-');
+    const dir = tmp.path;
     await writeFile(join(dir, 'broken.ts'), 'export default () => { ??? };\n');
 
     const vector = freshVector();
@@ -70,7 +73,8 @@ describe('Vector.discoverRoutes (temp routes dir)', () => {
   });
 
   it('non-strict mode (development) logs failures and keeps the routes that loaded', async () => {
-    const dir = await makeTempDir('vec-discover-nonstrict-');
+    await using tmp = await tempDir('vec-discover-nonstrict-');
+    const dir = tmp.path;
     await writeFile(join(dir, 'broken.ts'), 'export default () => { ??? };\n');
     await writeFile(join(dir, 'ok.ts'), 'export default async () => new Response("ok");\n');
 
@@ -86,7 +90,8 @@ describe('Vector.discoverRoutes (temp routes dir)', () => {
   });
 
   it('registers each routeGroup member exactly once (never N× per GeneratedRoute) and supports default routeGroup exports', async () => {
-    const dir = await makeTempDir('vec-discover-group-');
+    await using tmp = await tempDir('vec-discover-group-');
+    const dir = tmp.path;
     const httpImport = JSON.stringify(join(import.meta.dir, '../../../src/http.ts'));
 
     await writeFile(
@@ -179,7 +184,8 @@ describe('Vector.enableCheckpointGateway wiring', () => {
 
   it('sets a CheckpointGateway on the running server (empty storage → no active spawn)', async () => {
     const vector = freshVector();
-    const storageDir = await makeTempDir('vec-gateway-');
+    await using tmp = await tempDir('vec-gateway-');
+    const storageDir = tmp.path;
     let attached: unknown = null;
     (vector as any).server = {
       setCheckpointGateway: (gateway: unknown) => {
@@ -194,7 +200,8 @@ describe('Vector.enableCheckpointGateway wiring', () => {
 
   it('an active pointer to a missing version logs the spawn failure without throwing', async () => {
     const vector = freshVector();
-    const storageDir = await makeTempDir('vec-gateway-active-');
+    await using tmp = await tempDir('vec-gateway-active-');
+    const storageDir = tmp.path;
     await writeFile(join(storageDir, 'active.json'), JSON.stringify({ version: '9.9.9' }));
     let attached: unknown = null;
     (vector as any).server = {

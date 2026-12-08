@@ -1,3 +1,4 @@
+export { type TempDir, tempDir } from '../helpers/tmp';
 export { type LogEntry, type StartAppOptions, startApp, type TestApp } from './app';
 export {
   type BuildBinaryOptions,
@@ -9,8 +10,6 @@ export {
   type StartCliOptions,
   startBinary,
   startCli,
-  type TempDir,
-  tempDir,
   type VectorProject,
   type VectorProjectOptions,
   vectorProject,

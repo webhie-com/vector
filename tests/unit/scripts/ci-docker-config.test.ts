@@ -59,10 +59,22 @@ describe('CI, Dependabot, Docker, and tsconfig hygiene (VEC-83)', () => {
     expect(pipefailMatches.length).toBeGreaterThanOrEqual(2);
   });
 
-  test('ci.yml fixes engines-floor non-blocking semantics, avoids duplicate test runs, and runs vector:test container', () => {
+  test('ci.yml fixes engines-floor non-blocking semantics, guards temp-dir leaks, avoids duplicate test runs, and runs vector:test container', () => {
     const content = readRepoFile('.github/workflows/ci.yml');
     expect(content).not.toContain('bun run test || exit 0');
     expect(content).toContain('continue-on-error: true');
+    // VEC-131: the test and e2e jobs snapshot vec-* temp dirs before their test steps and check after.
+    for (const [job, testStep] of [
+      ['  test:', 'bun run test:coverage:unit'],
+      ['  e2e:', 'bun run test:e2e'],
+    ] as const) {
+      const section = content.slice(content.indexOf(job));
+      const snapshot = section.indexOf('scripts/check-temp-dirs.ts snapshot');
+      const check = section.indexOf('scripts/check-temp-dirs.ts check');
+      expect(snapshot).toBeGreaterThan(-1);
+      expect(snapshot).toBeLessThan(section.indexOf(testStep));
+      expect(check).toBeGreaterThan(section.indexOf(testStep));
+    }
     expect(content).not.toContain('bun run test:unit');
     expect(content).not.toContain('bun run test:integration');
     expect(content).toContain("if: matrix.os == 'ubuntu-latest'");

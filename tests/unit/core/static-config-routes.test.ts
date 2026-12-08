@@ -24,7 +24,7 @@ import { startVector } from '../../../src/start-vector';
 import { startVector as startStaticVector } from '../../../src/static';
 import { AuthKind, type LegacyRouteEntry, ROUTE_GROUP_KIND, type VectorConfigSchema } from '../../../src/types';
 import { setLogSink } from '../../../src/utils/logger';
-import { makeTempDir } from '../../helpers/tmp';
+import { tempDir } from '../../helpers/tmp';
 
 afterEach(() => {
   Vector.resetInstance();
@@ -544,7 +544,8 @@ describe('startVector static config + static routes', () => {
   });
 
   it('honors mutateConfig setting autoDiscover: true when static routes are declared inside the disk config file', async () => {
-    const dir = await makeTempDir('vec-disk-static-mutate-');
+    await using tmp = await tempDir('vec-disk-static-mutate-');
+    const dir = tmp.path;
     const cfgPath = join(dir, 'vector.config.mjs');
     await writeFile(
       cfgPath,
