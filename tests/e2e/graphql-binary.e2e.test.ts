@@ -154,7 +154,9 @@ describe('the Explorer and production binaries', () => {
     async () => {
       const project = await graphqlProject();
       await vector(project, ['compile', '-o', 'out/app']);
-      // Run detached: with the project (and its node_modules) gone, the Explorer files are not beside it.
+      // Run detached, as for GQL-BIN-001. Detaching is not what keeps the Explorer away: the binary
+      // resolves its files relative to its embedded code, not the project. They stay away because a
+      // production compile bundles none of them, which the byte search below checks.
       await using artifact = await detach(project, `out/app${EXE}`);
       // The Explorer UI files the package ships, which the server reads from disk when it serves the Explorer.
       const pkg = join(REPO_ROOT, 'dist', 'graphql');
