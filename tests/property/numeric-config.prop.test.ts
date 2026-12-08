@@ -30,6 +30,7 @@ const SPECIAL = [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY,
 const anyNumber = fc.oneof(fc.constantFrom(...SPECIAL), fc.double(), fc.integer({ min: -100_000, max: 100_000 }));
 
 describe('port (property)', () => {
+  // @behaviour CFG-SERVER-001
   it('accepts exactly the integers 0..65535 given as numbers, and rejects every other number', () => {
     fc.assert(
       fc.property(fc.oneof(anyNumber, fc.constantFrom(65_535, 65_536, 80, 8080.5)), (port) => {
@@ -44,6 +45,7 @@ describe('port (property)', () => {
     );
   });
 
+  // @behaviour CFG-SERVER-002
   it('accepts a decimal-digit string (surrounding whitespace allowed) in range, and rejects every other string', () => {
     const digits = fc.integer({ min: 0, max: 99_999 }).map(String);
     const port = fc.oneof(
@@ -67,6 +69,7 @@ describe('port (property)', () => {
 });
 
 describe('route cache TTL (property)', () => {
+  // @behaviour CACHE-001 CACHE-002 CACHE-004
   it('caches only for a finite TTL > 0, and runs the handler again once the TTL has elapsed', async () => {
     const ttl = fc.oneof(anyNumber, fc.double({ min: 0.001, max: 86_400, noNaN: true }));
     await fc.assert(
@@ -102,6 +105,7 @@ describe('route cache TTL (property)', () => {
     );
   });
 
+  // @behaviour CACHE-001
   it('CacheManager.get/set store nothing for a TTL that is not a finite number > 0', async () => {
     await fc.assert(
       fc.asyncProperty(anyNumber, async (seconds) => {
@@ -128,6 +132,7 @@ describe('memory cache bounds (property)', () => {
     for (let i = 0; i < count; i++) await cache.set(`k${i}`, `value-${String(i).padStart(4, '0')}`, 60);
   };
 
+  // @behaviour MEMCACHE-001
   it('keeps at most maxEntries entries (finite, >= 1), evicting the oldest', async () => {
     const maxEntries = fc.oneof(fc.integer({ min: 1, max: 40 }), fc.double({ min: 1, max: 40, noNaN: true }));
     await fc.assert(
@@ -142,6 +147,7 @@ describe('memory cache bounds (property)', () => {
     );
   });
 
+  // @behaviour MEMCACHE-003
   it('keeps at most maxBytes body bytes (finite, > 0), evicting the oldest', async () => {
     const maxBytes = fc.oneof(
       fc.integer({ min: 1, max: 250 }),
@@ -160,6 +166,7 @@ describe('memory cache bounds (property)', () => {
   });
 
   // MEMCACHE-003 evicts once the total "exceeds" maxBytes: reaching it exactly evicts nothing.
+  // @behaviour MEMCACHE-003
   it('keeps entries whose bytes add up to exactly maxBytes, a single entry of maxBytes included', async () => {
     const sizes = fc.array(fc.integer({ min: 1, max: 64 }), { minLength: 1, maxLength: 6 });
     // ASCII and two-byte characters, so the byte count differs from the string length.
@@ -184,6 +191,7 @@ describe('memory cache bounds (property)', () => {
 
   // The docs give these values no meaning (MEMCACHE-001/003 describe a positive bound); whatever the
   // runtime makes of them, caching must keep working and stay bounded by the 1000-entry default.
+  // @behaviour MEMCACHE-001 MEMCACHE-003
   it('a maxEntries below 1, a maxBytes of 0 or less, NaN or infinite still caches the newest entry, within the default bound', async () => {
     const nonFinite = fc.constantFrom(Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY);
     const odd = fc.oneof(
@@ -305,6 +313,7 @@ describe('cookie maxAge (property)', () => {
       cookies: [{ name: 'sid', value: 'v', maxAge }],
     }).headers.get('set-cookie') ?? '';
 
+  // @behaviour COOKIE-003
   it('a finite maxAge becomes Max-Age=<integer seconds>; NaN and ±Infinity add no Max-Age', () => {
     fc.assert(
       fc.property(fc.oneof(fc.constantFrom(...SPECIAL), fc.double({ min: -1e15, max: 1e15 })), (maxAge) => {
@@ -325,6 +334,7 @@ describe('cookie maxAge (property)', () => {
   // attribute and the cookie silently becomes a session cookie.
   // A fix may clamp the value or reject it with a TypeError (as invalid names and values are); either
   // flips this test.
+  // @behaviour COOKIE-003
   test.failing('a huge finite maxAge is sent as integer delta-seconds, or rejected', () => {
     fc.assert(
       fc.property(fc.double({ min: 1e21, max: Number.MAX_VALUE, noNaN: true }), (maxAge) => {
@@ -348,6 +358,7 @@ describe('cors maxAge (property)', () => {
   // Fetch standard defines the header as delta-seconds (a non-negative integer); browsers ignore any
   // other value and fall back to their 5-second default, so the configured preflight caching is lost.
   // A fix may drop, round or reject the value at config time; each flips this test.
+  // @behaviour CORS-015
   test.failing('Access-Control-Max-Age is always a non-negative integer or absent, or the config is rejected', () => {
     fc.assert(
       fc.property(anyNumber, (maxAge) => {

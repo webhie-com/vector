@@ -25,6 +25,7 @@ const anyCaseOf = (...tokens: string[]) => fc.constantFrom(...tokens).chain(anyC
 const space = fc.constantFrom('', ' ', '  ');
 
 describe('cache-store rules ignore token case (property)', () => {
+  // @behaviour CACHE-040 CACHE-041
   it('Vary naming only Accept-Encoding is stored; any other field name or * is not', () => {
     const field = fc.oneof(
       anyCaseOf('accept-encoding').map((name) => ({ name, storable: true })),
@@ -43,6 +44,7 @@ describe('cache-store rules ignore token case (property)', () => {
     );
   });
 
+  // @behaviour CACHE-012
   it('Cache-Control with no-store or private, in any case, is never stored; other directives are', () => {
     const directive = fc.oneof(
       anyCaseOf('no-store', 'private').map((name) => ({ name, storable: false })),
@@ -59,6 +61,7 @@ describe('cache-store rules ignore token case (property)', () => {
 });
 
 describe('cache envelope encoding ignores token case (property)', () => {
+  // @behaviour CACHE-019
   it('a non-identity Content-Encoding is stored as base64; identity text stays utf8', async () => {
     await fc.assert(
       fc.asyncProperty(anyCaseOf('gzip', 'br', 'deflate', 'identity'), async (encoding) => {
@@ -71,6 +74,7 @@ describe('cache envelope encoding ignores token case (property)', () => {
     );
   });
 
+  // @behaviour CACHE-019
   it('a UTF-8 charset in any case (and quoted) stays utf8; another charset is base64', async () => {
     const charset = fc.oneof(
       anyCaseOf('utf-8', 'utf8').map((name) => ({ name, utf8: true })),
@@ -99,6 +103,7 @@ describe('body parsing ignores media type case (property)', () => {
   const post = (contentType: string, body: string) =>
     new Request('http://localhost/', { method: 'POST', headers: { 'content-type': contentType }, body });
 
+  // @behaviour BODY-001 BODY-002 BODY-003 BODY-006 BODY-008
   it('JSON, +json, urlencoded and text media types parse the same in any case, with any-case parameters', async () => {
     const kind = fc.oneof(
       anyCaseOf('application/json', 'application/vnd.api+json').map((type) => ({
@@ -129,6 +134,7 @@ describe('body parsing ignores media type case (property)', () => {
 });
 
 describe('CORS Vary merging and cookie attributes ignore case (property)', () => {
+  // @behaviour CORS-005
   it('mergeVary adds Origin once, whatever case an existing Origin entry uses', () => {
     const entry = fc.oneof(anyCaseOf('origin'), fc.constantFrom('Accept-Encoding', 'Cookie', 'Accept'));
     fc.assert(
@@ -146,6 +152,7 @@ describe('CORS Vary merging and cookie attributes ignore case (property)', () =>
     );
   });
 
+  // @behaviour COOKIE-003
   it('cookie sameSite and priority accept any case and are sent in their canonical form', () => {
     fc.assert(
       fc.property(anyCaseOf('strict', 'lax', 'none'), anyCaseOf('low', 'medium', 'high'), (sameSite, priority) => {

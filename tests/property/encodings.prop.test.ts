@@ -48,6 +48,7 @@ async function paramsFor(router: ReturnType<typeof paramsRouter>, path: string):
 describe('path params (property)', () => {
   const router = paramsRouter();
 
+  // @behaviour MATCH-009
   it('an encodeURIComponent-encoded value reaches ctx.params fully decoded, separators included', async () => {
     await fc.assert(
       fc.asyncProperty(segmentValue, async (value) => {
@@ -57,6 +58,7 @@ describe('path params (property)', () => {
     );
   });
 
+  // @behaviour MATCH-009
   it('a greedy param joins its decoded segments with "/"', async () => {
     await fc.assert(
       fc.asyncProperty(fc.array(segmentValue, { minLength: 1, maxLength: 4 }), async (segments) => {
@@ -78,6 +80,7 @@ describe('query strings (property)', () => {
     return Object.fromEntries([...grouped].map(([name, values]) => [name, values.length === 1 ? values[0]! : values]));
   }
 
+  // @behaviour CTX-003 CTX-004 CTX-005
   it('any multimap encoded by URLSearchParams parses back to the same values per name, in order', () => {
     fc.assert(
       fc.property(pairs, (list) => {
@@ -92,6 +95,7 @@ describe('query strings (property)', () => {
     );
   });
 
+  // @behaviour CTX-003
   it('a request URL yields the same ctx.query whether spaces are sent as "+" or "%20"', () => {
     fc.assert(
       fc.property(pairs, (list) => {
@@ -114,6 +118,7 @@ describe('cookies (property)', () => {
     .array(fc.constantFrom('%', '2', '0', 'C', '+', '=', 'a', 'é', '"', ' ', '\\', ','), { maxLength: 12 })
     .map((chars) => chars.join(''));
 
+  // @behaviour CTX-006 CTX-007
   it('values come back exactly as sent (trimmed, never percent- or plus-decoded); a repeated name keeps the last', () => {
     fc.assert(
       fc.property(fc.array(fc.tuple(name, value), { minLength: 1, maxLength: 6 }), (list) => {

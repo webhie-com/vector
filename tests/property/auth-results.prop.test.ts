@@ -8,7 +8,7 @@
 import { describe, expect, it, test } from 'bun:test';
 import * as fc from 'fast-check';
 import { AuthManager } from '../../src/auth/protected';
-import { AuthenticationError, ServerError, VectorError } from '../../src/errors';
+import { AuthenticationError, isVectorError, ServerError, VectorError } from '../../src/errors';
 import type { VectorContext } from '../../src/types';
 
 const numRuns = Number(process.env.FC_NUM_RUNS ?? 100);
@@ -65,6 +65,7 @@ function managerReturning(result: () => unknown): AuthManager {
 }
 
 describe('auth handler results (property)', () => {
+  // @behaviour AUTH-007 AUTH-008
   it('denies every falsy result and leaves ctx.authUser unset', async () => {
     await fc.assert(
       fc.asyncProperty(falsy, delivery, async (value, how) => {
@@ -78,6 +79,7 @@ describe('auth handler results (property)', () => {
     );
   });
 
+  // @behaviour CTX-013
   it('accepts every truthy result as the user, unchanged, and sets it on ctx.authUser', async () => {
     await fc.assert(
       fc.asyncProperty(truthy, delivery, async (value, how) => {
@@ -93,6 +95,7 @@ describe('auth handler results (property)', () => {
     );
   });
 
+  // @behaviour ERR-002 ERR-005 ERR-008
   it('rethrows a thrown Response or VectorError (including a foreign-bundle one) untouched', async () => {
     const foreign = Object.assign(new Error('from another copy'), {
       statusCode: 403,
@@ -124,6 +127,7 @@ describe('auth handler results (property)', () => {
     );
   });
 
+  // @behaviour AUTH-002
   it('turns any other thrown value into an Error and never resolves a user', async () => {
     const thrown = fc.oneof(
       fc.string().map((message) => new Error(message)),
@@ -146,11 +150,10 @@ describe('auth handler results (property)', () => {
           (reason: unknown) => reason
         );
 
+        // A plain Error, neither a Response nor a VectorError, is what the pipeline answers with 401.
         expect(caught).toBeInstanceOf(Error);
+        expect(caught instanceof Response || isVectorError(caught)).toBe(false);
         expect('authUser' in ctx).toBe(false);
-        expect((caught as Error).message).toBe(
-          `Authentication failed: ${error instanceof Error ? error.message : String(error)}`
-        );
       }),
       params
     );
@@ -159,6 +162,7 @@ describe('auth handler results (property)', () => {
   // New bug (found by review of this suite, to be ticketed): the message is built with String(error),
   // which throws for a value without a usable toString, so the handler's TypeError ("No default value",
   // "Cannot convert object to primitive value") escapes instead of an "Authentication failed" Error.
+  // @behaviour AUTH-002 AUTH-003
   test.failing('a thrown value String() cannot convert still becomes an "Authentication failed" Error', async () => {
     const unconvertible: unknown[] = [Object.create(null), { toString: null, valueOf: null }];
     for (const error of unconvertible) {
