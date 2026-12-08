@@ -19,7 +19,7 @@ When you run `vector checkpoint publish`, Vector compiles your route modules int
 - **Canary or cohort verification:** compare a frozen handler build against live code behind the same auth, middleware, and config.
 - **Reproducible handler snapshots:** pin an exact bundled build (verified by SHA-256 before spawn) without maintaining duplicate route folders in your repository.
 
-> **Platform and runtime requirements:** Checkpoints require POSIX Unix domain sockets (Windows is explicitly unsupported) and the full `vector-framework` runtime (`vector start`, `vector dev`, or `startVector()` from `vector-framework`). The compiled static runtime (`vector-framework/static`) does not include the checkpoint gateway.
+> **Platform and runtime requirements:** Checkpoints require POSIX Unix domain sockets (Windows is explicitly unsupported). The full `vector-framework` runtime (`vector start`, `vector dev`, or `startVector()` from `vector-framework`) includes the checkpoint gateway. The compiled static runtime (`vector-framework/static`) does not bundle it by default, but accepts one passed explicitly through `checkpointGateway`: `createCheckpointGateway` from `vector-framework/checkpoint`, either as an instance or as a factory alongside a `checkpoint` block. The experimental opt-in applies on both runtimes.
 
 ## Quick Start
 
@@ -396,6 +396,6 @@ Each child spawn receives a random 256-bit hex secret in `VECTOR_CHECKPOINT_SECR
 | `Unable to resolve a checkpoint socket path within 103 bytes` | Long `storageDir` and temp root paths exceed `AF_UNIX` limit. | Set `VECTOR_CHECKPOINT_SOCKET_DIR` to a short owned directory (e.g. `/tmp/v`). |
 | `Checkpoints are not supported on Windows yet` | Running on `win32`. | Run checkpoints on Linux or macOS, or disable `checkpoint` on Windows. |
 | `Cannot spawn AOT checkpoint "<ver>": built for ...` | An AOT checkpoint (`compileMode: "aot"`) was built on a different OS/architecture (or lacks `platform`/`arch` metadata). | Rebuild the checkpoint on the target host platform/arch, or publish with `compileMode: "js"`. |
-| `Checkpoint gateway is not available in 'vector-framework/static'` | Imported `startVector` from `vector-framework/static`. | Import `startVector` from `vector-framework` (or use `vector start`). |
+| `Checkpoint gateway is not available in 'vector-framework/static'` | An enabled `checkpoint` block was passed to `startVector` from `vector-framework/static` without a `checkpointGateway`. | Pass `checkpointGateway: createCheckpointGateway` from `vector-framework/checkpoint`, or import `startVector` from `vector-framework` (or use `vector start`). |
 
 For contributor details on child IPC, socket lifecycle, and module boundaries, see [Checkpoints Architecture](./checkpoints-architecture.md).
