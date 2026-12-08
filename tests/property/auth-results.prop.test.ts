@@ -5,7 +5,7 @@
 // - every truthy result, whatever its type, is the user, identical to what the handler returned;
 // - a throw is rethrown untouched when it is a Response or a VectorError, and otherwise becomes an
 //   Error, never a resolved user.
-import { describe, expect, it } from 'bun:test';
+import { describe, expect, it, test } from 'bun:test';
 import * as fc from 'fast-check';
 import { AuthManager } from '../../src/auth/protected';
 import { AuthenticationError, ServerError, VectorError } from '../../src/errors';
@@ -17,6 +17,15 @@ const params = { numRuns };
 const FALSY = [false, 0, -0, 0n, '', Number.NaN, null, undefined] as const;
 
 const falsy = fc.constantFrom(...FALSY);
+
+function isStringable(value: unknown): boolean {
+  try {
+    String(value);
+    return true;
+  } catch {
+    return false;
+  }
+}
 
 /** Any truthy value: objects of every shape (null prototypes, arrays, maps, typed arrays) and primitives. */
 const truthy = fc.oneof(
@@ -120,7 +129,9 @@ describe('auth handler results (property)', () => {
       fc.string().map((message) => new Error(message)),
       fc.string().map((message) => new TypeError(message)),
       fc.oneof(fc.string(), fc.integer(), fc.double(), fc.boolean(), fc.constant(null), fc.constant(undefined)),
-      fc.anything({ withNullPrototype: true, withMap: true })
+      // Values String() cannot convert (null-prototype objects, a non-callable toString) are the
+      // known bug below.
+      fc.anything({ withMap: true, withSet: true, withDate: true }).filter(isStringable)
     );
     await fc.assert(
       fc.asyncProperty(thrown, fc.boolean(), async (error, rejectAsync) => {
@@ -137,14 +148,25 @@ describe('auth handler results (property)', () => {
 
         expect(caught).toBeInstanceOf(Error);
         expect('authUser' in ctx).toBe(false);
-        if (error instanceof Error) {
-          expect((caught as Error).message).toBe(`Authentication failed: ${error.message}`);
-        } else if (typeof error !== 'object' || error === null) {
-          expect((caught as Error).message).toBe(`Authentication failed: ${String(error)}`);
-        }
+        expect((caught as Error).message).toBe(
+          `Authentication failed: ${error instanceof Error ? error.message : String(error)}`
+        );
       }),
       params
     );
+  });
+
+  // New bug (found by review of this suite, to be ticketed): the message is built with String(error),
+  // which throws for a value without a usable toString, so the handler's TypeError ("No default value",
+  // "Cannot convert object to primitive value") escapes instead of an "Authentication failed" Error.
+  test.failing('a thrown value String() cannot convert still becomes an "Authentication failed" Error', async () => {
+    const unconvertible: unknown[] = [Object.create(null), { toString: null, valueOf: null }];
+    for (const error of unconvertible) {
+      const caught = await managerReturning(() => Promise.reject(error))
+        .authenticate(context())
+        .catch((reason: unknown) => reason);
+      expect((caught as Error).message).toStartWith('Authentication failed: ');
+    }
   });
 
   it('rejects a context without a request before calling the handler', async () => {
