@@ -64,7 +64,7 @@ export class CheckpointResolver {
     this.manager = manager;
     this.processManager = processManager;
     this.versionHeader = normalizeHeaderName(options.versionHeader ?? DEFAULT_VERSION_HEADER);
-    this.cacheKeyOverride = options.cacheKeyOverride === true;
+    this.cacheKeyOverride = options.cacheKeyOverride !== false;
     this.allowFallbackVersionHeader = options.versionHeader === undefined;
   }
 

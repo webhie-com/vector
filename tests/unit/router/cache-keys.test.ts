@@ -411,6 +411,47 @@ describe('Route cache keys: the optional routing argument (VEC-88)', () => {
   });
 });
 
+describe('buildRouteCacheKey: identity (VEC-89)', () => {
+  const keyFor = (authUser: unknown, auth: boolean, deps: RouteCacheDeps) =>
+    buildRouteCacheKey(
+      { method: 'GET', path: '/me', auth, cache: 60 },
+      keyContext(authUser),
+      new Request('http://localhost/me'),
+      deps
+    );
+
+  it('uses anonymous only when authUser is null or undefined on a route without auth', () => {
+    const deps = cacheDeps();
+    expect(keyFor(undefined, false, deps)).toBe(JSON.stringify(['GET', '/me', '/me', '', 'anonymous']));
+    expect(keyFor(null, false, deps)).toBe(JSON.stringify(['GET', '/me', '/me', '', 'anonymous']));
+    expect(keyFor({ id: 7 }, false, deps)).toBe(JSON.stringify(['GET', '/me', '/me', '', '7']));
+  });
+
+  it('bypasses (null) for a set authUser without an identity on any route, warning once per route', () => {
+    const warn = spyOn(console, 'warn').mockImplementation(() => {});
+    try {
+      const deps = cacheDeps();
+      for (const authUser of [{ name: 'alice' }, { id: null }, 'alice', true, false, 0, '']) {
+        expect(keyFor(authUser, false, deps)).toBeNull();
+        expect(keyFor(authUser, true, deps)).toBeNull();
+      }
+      expect(
+        keyFor(
+          { id: 'alice' },
+          false,
+          cacheDeps(() => null)
+        )
+      ).toBeNull(); // cacheIdentity found none
+      expect(warn).toHaveBeenCalledTimes(2); // one route, once for each fresh router (deps)
+      expect(String(warn.mock.calls[0]![0])).toStartWith(
+        '[vector] cache bypassed for GET /me: ctx.authUser has no identity (id, sub, or userId)'
+      );
+    } finally {
+      warn.mockRestore();
+    }
+  });
+});
+
 describe('buildRouteCacheKey: function keys (VEC-88)', () => {
   const keyFor = (
     key: () => unknown,

@@ -224,7 +224,7 @@ A response is stored **only** when all of these hold:
 
 - Status is `2xx` (no `3xx`/`4xx`/`5xx`, including gateway `503`s and `422` validation failures — body parsing and `schema.input` validation run before the cache lookup and their failures are returned directly, never cached).
 - The response carries no `Set-Cookie` header (so session cookies are never served to another client; such routes run the handler on every request).
-- `cache-control` contains neither `no-store` nor `private`.
+- `cache-control` contains neither `no-store` nor `private`, and `Vary` is absent or names only `Accept-Encoding` (case-insensitive). Cache keys never include request headers, so a response with `Vary: *` or a `Vary` naming any other header (`Accept-Language`, `Cookie`, `Authorization`, ...) is returned to its caller but not stored, and the next request runs the handler again. A `Vary` added after the cache is not checked: CORS adds `Vary: Origin` after it, and to cache per language you can key the route on the header with a function `key` and set `Vary: Accept-Language` in `after` middleware.
 
 Thrown errors (`APIError`, `Error`) reject the factory, so nothing is stored and concurrent waiters all see the rejection. Handlers that return `500`s re-run on every request.
 
@@ -246,13 +246,13 @@ Keys are built as `JSON.stringify([...parts])`, so parts are encoded unambiguous
 - String `key` (`cache: { ttl, key: 'k' }`) is a namespace: `method`, registered `routePath`, your `key`, sorted resolved params, and user identity (the query string is excluded). Two routes using the same `key: 'k'` never collide, `/users/:id` with `key: 'user'` gets one entry per `id`, and `/files/*` gets one entry per `ctx.params.wildcard`.
 - Function `key` (`cache: { ttl, key: (ctx) => JSON.stringify(ctx.content) }`): `method`, registered `routePath`, the returned value, and user identity, so it cannot collide across routes or users. Function keys are the only way to cache non-GET methods, and `ctx.content` is already parsed when the key is built. The function must synchronously return a non-empty string or a finite number; any other result (e.g. `undefined`, an object or a Promise) skips the cache for that request (nothing is read or stored) and logs a `[vector] cache bypassed for <METHOD> <path>` warning once per route.
 - Validation failures are never cached: body parsing and `schema.input` validation run before the cache lookup.
-- With `checkpoint.cacheKeyOverride: true`, `checkpoint=<version>` is appended to the parts of explicit string keys for version-tagged requests (never replacing the key).
+- With checkpoints enabled, `checkpoint=<version>` is appended to the parts of explicit string keys for version-tagged requests (never replacing the key), so a version-tagged request never fills the entry that requests without the header read. Setting `checkpoint.cacheKeyOverride: false` turns this off; see [`cacheKeyOverride` Semantics](./checkpoints.md#cachekeyoverride-semantics).
 
 ### Identity and `shared`
 
 - Identity defaults to `authUser.id ?? authUser.sub ?? authUser.userId`, stringified. Customize it with the `cacheIdentity(authUser)` config option (returning `null`/`undefined` means "no identity").
-- Unauthenticated routes use `anonymous`.
-- On `auth` routes with no derivable identity (and `shared` not `true`), the cache is bypassed per request and a warning is logged once per route.
+- A request without `ctx.authUser` (`null` or `undefined`, as on a route without `auth` where no middleware sets it) uses `anonymous`, so all such requests share one entry.
+- A request whose `ctx.authUser` is anything other than `null`/`undefined` but yields no identity (and `shared` not `true`) bypasses the cache on any route, and a `[vector] cache bypassed for <METHOD> <path>` warning is logged once per route. That covers `auth` routes and routes where `before` middleware sets `authUser` (e.g. optional auth): return an `id`, `sub` or `userId`, or configure `cacheIdentity`. Such a request is never served another user's entry or the anonymous one.
 - Every key kind (default, string and function) includes the identity, so users with different identities never share an entry; `cache: { ttl: 60, shared: true }` omits identity from the key so all users share one entry (explicit opt-in).
 
 ## Error Handling

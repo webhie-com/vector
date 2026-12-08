@@ -15,6 +15,14 @@ describe('CheckpointResolver cache key override', () => {
     expect(resolver.getCacheKeyOverrideValue(request)).toBeNull();
   });
 
+  it('is enabled by default: returns the header-based override token without the option', () => {
+    const request = new Request('http://localhost/health', {
+      headers: { 'x-vector-checkpoint-version': '1.2.3' },
+    });
+
+    expect(makeResolver().getCacheKeyOverrideValue(request)).toBe('x-vector-checkpoint-version:1.2.3');
+  });
+
   it('returns default header-based override token when enabled', () => {
     const resolver = makeResolver({ cacheKeyOverride: true });
     const request = new Request('http://localhost/health', {

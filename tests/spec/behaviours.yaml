@@ -1856,11 +1856,12 @@ behaviours:
     status: active
   - id: CACHE-033
     area: cache
-    statement: "Routes without auth share one `anonymous` identity."
-    source: "docs/routing.md:254"
+    statement: "Requests without an `authUser` (`null` or `undefined`), such as those to a route without auth, share one `anonymous` identity."
+    source:
+      - "docs/routing.md:254"
+      - "CHANGELOG.md:135"
     layers: [integration]
     status: active
-    question: "VEC-89 decides that `anonymous` applies only when `authUser` is null/undefined; a non-null `authUser` without a derivable identity will then bypass the cache on any route."
   - id: CACHE-034
     area: cache
     statement: "On an `auth` route with no derivable identity (and `shared` not `true`), every request runs the handler and a warning is logged once per route."
@@ -1895,6 +1896,30 @@ behaviours:
     source:
       - "docs/routing.md:247"
       - "docs/routing.md:256"
+    layers: [integration]
+    status: active
+  - id: CACHE-039
+    area: cache
+    statement: "A request whose `authUser` is anything other than `null`/`undefined` but yields no identity (no `id`, `sub` or `userId`, or `cacheIdentity` returning `null`/`undefined`) bypasses the cache on any route, including routes without auth, and a `[vector] cache bypassed for <METHOD> <path>` warning naming `id`/`sub`/`userId` and `cacheIdentity` is logged once per route."
+    source:
+      - "docs/routing.md:255"
+      - "CHANGELOG.md:135"
+    layers: [integration]
+    status: active
+  - id: CACHE-040
+    area: cache
+    statement: "A response whose `Vary` contains `*` or names any header other than `Accept-Encoding` (case-insensitive, e.g. `Cookie`, `Authorization`, `Accept-Language`) is returned to the caller but not stored: the next identical request runs the handler again."
+    source:
+      - "docs/routing.md:227"
+      - "CHANGELOG.md:136"
+    layers: [integration]
+    status: active
+  - id: CACHE-041
+    area: cache
+    statement: "A response whose `Vary` names only `Accept-Encoding` is still cached, and so is one whose `Vary` is added after the cache (the `Vary: Origin` from CORS, or `Vary` set in `after` middleware)."
+    source:
+      - "docs/routing.md:227"
+      - "CHANGELOG.md:136"
     layers: [integration]
     status: active
   - id: MEMCACHE-001
@@ -4652,17 +4677,19 @@ behaviours:
     status: experimental
   - id: CKPT-CACHE-002
     area: checkpoints
-    statement: "With `cacheKeyOverride: false` (default), explicit string cache keys are shared across checkpoint versions."
+    statement: "With `cacheKeyOverride: false` set explicitly, explicit string cache keys are shared across checkpoint versions and with requests without the version header."
     source: "docs/checkpoints.md:116"
     layers: [integration]
     status: experimental
   - id: CKPT-CACHE-003
     area: checkpoints
-    statement: "With `cacheKeyOverride: true`, explicit string keys get `checkpoint=<version>` appended to their parts (never replacing the key), so versions and routes sharing a key do not collide."
+    statement: "With `cacheKeyOverride` unset (default `true`) or `true`, explicit string keys get `checkpoint=<version>` appended to their parts (never replacing the key), so versions and routes sharing a key do not collide, and a version-tagged request never fills the entry read by requests without the version header."
     source:
       - "docs/checkpoints.md:117"
+      - "docs/checkpoints.md:82"
       - "docs/routing.md:249"
       - "CHANGELOG.md:108"
+      - "CHANGELOG.md:137"
     layers: [integration]
     status: experimental
   - id: CKPT-CACHE-004

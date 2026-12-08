@@ -245,6 +245,31 @@ describe('isCacheableResponse', () => {
     expect(isCacheableResponse(new Response('x', { headers: { 'cache-control': 'private' } }))).toBe(false);
     expect(isCacheableResponse(new Response('x', { headers: { 'cache-control': 'PRIVATE, max-age=60' } }))).toBe(false);
   });
+
+  it('rejects a Vary naming * or any header other than Accept-Encoding (case-insensitive)', () => {
+    for (const vary of [
+      '*',
+      'Cookie',
+      'Authorization',
+      'Accept-Language',
+      'accept-encoding, Origin',
+      'Accept-Encoding,*',
+    ]) {
+      expect(isCacheableResponse(new Response('x', { headers: { vary } }))).toBe(false);
+    }
+  });
+
+  it('accepts a Vary naming only Accept-Encoding, in any case or spacing', () => {
+    for (const vary of [
+      'Accept-Encoding',
+      'accept-encoding',
+      ' ACCEPT-ENCODING ',
+      'Accept-Encoding,\taccept-encoding',
+      'Accept-Encoding,',
+    ]) {
+      expect(isCacheableResponse(new Response('x', { headers: { vary } }))).toBe(true);
+    }
+  });
 });
 
 describe('helpers', () => {
