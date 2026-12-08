@@ -103,11 +103,18 @@ describe('createResponse', () => {
     expect(body.success).toBe(true);
   });
 
-  it('should handle different content types', () => {
+  // @behaviour RESP-011
+  it('should handle different content types', async () => {
     const response = createResponse(200, 'Hello World', 'text/plain');
 
     expect(response.status).toBe(200);
     expect(response.headers.get('content-type')).toBe('text/plain');
+    expect(await response.text()).toBe('Hello World');
+
+    const html = createResponse(201, '<p>made</p>', 'text/html; charset=utf-8');
+    expect(html.status).toBe(201);
+    expect(html.headers.get('content-type')).toBe('text/html; charset=utf-8');
+    expect(await html.text()).toBe('<p>made</p>');
   });
 
   it('should emit null body without default content-type for 204 and other null-body statuses', async () => {
@@ -142,6 +149,7 @@ describe('createResponse', () => {
     expect(() => createResponse(200, circular)).toThrow(TypeError);
   });
 
+  // @behaviour RESP-010
   it('supports response options with headers and status text', async () => {
     const response = createResponse(
       201,
@@ -157,6 +165,17 @@ describe('createResponse', () => {
     expect(response.headers.get('x-request-id')).toBe('req-123');
     expect(response.headers.get('content-type')).toBe('application/json');
     expect(await response.json()).toEqual({ created: true });
+
+    const typed = createResponse(202, 'queued', {
+      contentType: 'text/plain',
+      statusText: 'Accepted',
+      headers: new Headers({ 'retry-after': '5' }),
+    });
+    expect(typed.status).toBe(202);
+    expect(typed.statusText).toBe('Accepted');
+    expect(typed.headers.get('content-type')).toBe('text/plain');
+    expect(typed.headers.get('retry-after')).toBe('5');
+    expect(await typed.text()).toBe('queued');
   });
 
   it('appends multiple Set-Cookie headers from response options', () => {
@@ -243,6 +262,7 @@ describe('createResponse', () => {
 });
 
 describe('route helper', () => {
+  // @behaviour ROUTE-DEF-001
   it('returns a typed route definition without internal _handler field', () => {
     const definition = route(
       {
@@ -256,8 +276,17 @@ describe('route helper', () => {
     expect(definition.options.path).toBe('/health');
     expect(typeof definition.handler).toBe('function');
     expect('_handler' in definition).toBe(false);
+    expect(Object.keys(definition).sort()).toEqual(['entry', 'handler', 'options']);
+
+    const handler = () => 'created';
+    const options = { method: 'POST', path: '/items/:id', auth: true, expose: false };
+    const post = route(options, handler);
+    expect(post.entry).toEqual({ method: 'POST', path: '/items/:id' });
+    expect(post.options).toEqual(options);
+    expect(post.handler).toBe(handler);
   });
 
+  // @behaviour ROUTE-DEF-002
   it('depRoute marks the route definition as deprecated with the same route behavior', () => {
     const definition = depRoute(
       {
@@ -271,6 +300,7 @@ describe('route helper', () => {
     expect(definition.options.path).toBe('/legacy-health');
     expect(definition.options.deprecated).toBe(true);
     expect(typeof definition.handler).toBe('function');
+    expect(Object.keys(definition).sort()).toEqual(['entry', 'handler', 'options']);
   });
 });
 
@@ -338,6 +368,8 @@ describe('APIError table-driven coverage (every helper key)', () => {
     expect(Object.keys(APIError).sort()).toEqual([...Object.keys(API_ERROR_EXPECTATIONS), 'custom'].sort());
   });
 
+  // 4xx helpers, 5xx helpers, aliases; the body shape with the given message; contentType.
+  // @behaviour APIERR-001 APIERR-002 APIERR-003 APIERR-005 APIERR-006
   for (const name of Object.keys(API_ERROR_EXPECTATIONS) as NamedApiErrorHelper[]) {
     const { status, defaultMessage } = API_ERROR_EXPECTATIONS[name];
     const helper = APIError[name];
@@ -362,19 +394,30 @@ describe('APIError table-driven coverage (every helper key)', () => {
         const body = await json<ErrorBody>(response);
 
         expect(response.status).toBe(status);
-        expect(body.message).toBe(`custom message for ${name}`);
-        expect(body.statusCode).toBe(status);
+        expect(body).toEqual({
+          error: true,
+          message: `custom message for ${name}`,
+          statusCode: status,
+          timestamp: expect.any(String),
+        });
       });
 
-      it('custom content-type argument is passed through', () => {
+      it('custom content-type argument is passed through and the body stays JSON', async () => {
         const response = helper('boom', 'text/plain');
 
         expect(response.status).toBe(status);
         expect(response.headers.get('content-type')).toBe('text/plain');
+        expect(JSON.parse(await response.text())).toEqual({
+          error: true,
+          message: 'boom',
+          statusCode: status,
+          timestamp: expect.any(String),
+        });
       });
     });
   }
 
+  // @behaviour APIERR-004
   it('APIError.custom: arbitrary status, message and content type', async () => {
     const response = APIError.custom(499, 'Client Closed Request', 'text/plain');
     expect(response.status).toBe(499);

@@ -278,6 +278,42 @@ describe('createRedisCache', () => {
     expect(closeCalled).toBe(false);
   });
 
+  // @behaviour PKG-BUNDLE-004
+  it('makes no Redis connection or command until the handler is first used', async () => {
+    let connections = 0;
+    const listener = Bun.listen({
+      hostname: '127.0.0.1',
+      port: 0,
+      socket: {
+        open(socket) {
+          connections++;
+          socket.end();
+        },
+        data() {},
+      },
+    });
+    try {
+      const supplied = createMockClient();
+      createRedisCache({ client: asClient(supplied) });
+      const owned = createRedisCache({
+        url: `redis://127.0.0.1:${listener.port}`,
+        options: { connectionTimeout: 500, autoReconnect: false, maxRetries: 0 },
+        onError: () => {},
+      });
+      await Bun.sleep(50);
+      expect(supplied.getCalls).toEqual([]);
+      expect(supplied.setCalls).toEqual([]);
+      expect(connections).toBe(0);
+
+      // First use connects (and fails open: the listener hangs up).
+      expect(await owned('first-use', async () => envelope, 60)).toEqual(envelope);
+      expect(connections).toBeGreaterThan(0);
+      await owned.close();
+    } finally {
+      listener.stop(true);
+    }
+  });
+
   it('closes a lazily created owned RedisClient via handler.close()', async () => {
     const errors: unknown[] = [];
     const handler = createRedisCache({

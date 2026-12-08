@@ -12,6 +12,7 @@ function serializeCookie(cookie: ResponseCookie): string {
 const cookieGlobals = globalThis as { __vectorSameSiteNoneRuns?: number };
 
 describe('serializeCookie (via createResponse)', () => {
+  // @behaviour COOKIE-003
   it('serializes valid cookies with all attributes', () => {
     const cookie = serializeCookie({
       name: 'session',
@@ -19,6 +20,7 @@ describe('serializeCookie (via createResponse)', () => {
       domain: 'example.com',
       path: '/app',
       maxAge: 3600,
+      expires: new Date(Date.UTC(2030, 0, 2, 3, 4, 5)),
       httpOnly: true,
       secure: true,
       sameSite: 'Lax',
@@ -26,10 +28,11 @@ describe('serializeCookie (via createResponse)', () => {
       priority: 'High',
     });
 
-    expect(cookie).toContain('session=token');
+    expect(cookie.startsWith('session=token')).toBe(true);
     expect(cookie).toContain('Domain=example.com');
     expect(cookie).toContain('Path=/app');
     expect(cookie).toContain('Max-Age=3600');
+    expect(cookie).toContain('Expires=Wed, 02 Jan 2030 03:04:05 GMT');
     expect(cookie).toContain('HttpOnly');
     expect(cookie).toContain('Secure');
     expect(cookie).toContain('SameSite=Lax');
@@ -37,10 +40,32 @@ describe('serializeCookie (via createResponse)', () => {
     expect(cookie).toContain('Priority=High');
   });
 
+  // @behaviour COOKIE-003
+  it('emits one Set-Cookie header per cookie object, and only the attributes it sets', () => {
+    const response = createResponse(
+      200,
+      { ok: true },
+      {
+        cookies: [
+          { name: 'a', value: '1' },
+          { name: 'b', value: '2', expires: '2031-05-06T07:08:09Z', httpOnly: false, secure: false },
+          { name: 'c', value: '', path: '/' },
+        ],
+      }
+    );
+    expect(response.headers.getSetCookie()).toEqual([
+      'a=1',
+      'b=2; Expires=Tue, 06 May 2031 07:08:09 GMT',
+      'c=; Path=/',
+    ]);
+  });
+
+  // @behaviour COOKIE-004 COOKIE-005
   it('accepts RFC 6265 token names and cookie-octet values', () => {
     expect(serializeCookie({ name: 'a.b-c_d~e', value: '!#-:>[]~' })).toBe('a.b-c_d~e=!#-:>[]~');
   });
 
+  // @behaviour COOKIE-004
   it('throws TypeError for names outside the RFC 6265 token grammar', () => {
     expect(() => serializeCookie({ name: 'a b', value: 'x' })).toThrow(TypeError);
     expect(() => serializeCookie({ name: 'a b', value: 'x' })).toThrow('Invalid cookie name "a b"');
@@ -49,6 +74,7 @@ describe('serializeCookie (via createResponse)', () => {
     expect(() => serializeCookie({ name: 'a"b', value: 'x' })).toThrow('Invalid cookie name "a"b"');
   });
 
+  // @behaviour COOKIE-005
   it('throws TypeError for values containing characters outside cookie-octet', () => {
     expect(() => serializeCookie({ name: 'a', value: 'x; Domain=evil' })).toThrow(TypeError);
     expect(() => serializeCookie({ name: 'a', value: 'x; Domain=evil' })).toThrow('Invalid cookie value for "a"');
@@ -59,6 +85,7 @@ describe('serializeCookie (via createResponse)', () => {
     expect(() => serializeCookie({ name: 'a', value: 'x\ny' })).toThrow('Invalid cookie value for "a"');
   });
 
+  // @behaviour COOKIE-006
   it('throws TypeError for domain/path containing semicolons or control characters', () => {
     expect(() => serializeCookie({ name: 'a', value: 'x', domain: 'ex;ample.com' })).toThrow(
       'Invalid cookie domain for "a"'
@@ -68,8 +95,13 @@ describe('serializeCookie (via createResponse)', () => {
     );
     expect(() => serializeCookie({ name: 'a', value: 'x', path: '/a;/b' })).toThrow('Invalid cookie path for "a"');
     expect(() => serializeCookie({ name: 'a', value: 'x', path: '/a\tb' })).toThrow('Invalid cookie path for "a"');
+    for (const bad of ['a\u0000b', 'a\u007fb', 'a\rb']) {
+      expect(() => serializeCookie({ name: 'a', value: 'x', domain: bad })).toThrow(TypeError);
+      expect(() => serializeCookie({ name: 'a', value: 'x', path: bad })).toThrow(TypeError);
+    }
   });
 
+  // @behaviour COOKIE-007
   it('adds Secure and warns once for SameSite=None without secure', () => {
     expect.hasAssertions();
     cookieGlobals.__vectorSameSiteNoneRuns = (cookieGlobals.__vectorSameSiteNoneRuns ?? 0) + 1;
@@ -95,6 +127,7 @@ describe('serializeCookie (via createResponse)', () => {
     }
   });
 
+  // @behaviour COOKIE-007
   it('does not warn when SameSite=None already sets secure', () => {
     expect.hasAssertions();
     const warn = spyOn(console, 'warn').mockImplementation(() => {});
@@ -108,9 +141,12 @@ describe('serializeCookie (via createResponse)', () => {
     }
   });
 
+  // @behaviour COOKIE-008
   it('passes raw string cookies through unchanged', () => {
-    const response = createResponse(200, { ok: true }, { cookies: ['legacy=a; Domain=.old.example; Path=/'] });
-    expect(response.headers.getSetCookie()).toEqual(['legacy=a; Domain=.old.example; Path=/']);
+    // Not validated: a raw string the object form would reject is still sent as written.
+    const raw = ['legacy=a; Domain=.old.example; Path=/', 'spaced=a b; SameSite=Whatever'];
+    const response = createResponse(200, { ok: true }, { cookies: raw });
+    expect(response.headers.getSetCookie()).toEqual(raw);
   });
 
   it('automatically adds Secure for Partitioned cookies without duplicating Secure', () => {
@@ -148,6 +184,7 @@ describe('serializeCookie (via createResponse)', () => {
     );
   });
 
+  // @behaviour COOKIE-005
   it('rejects non-ASCII characters (>= 0x80) in cookie values per RFC 6265 cookie-octet', () => {
     expect(() => serializeCookie({ name: 'a', value: 'café' })).toThrow('Invalid cookie value for "a"');
     expect(() => serializeCookie({ name: 'a', value: 'x\u0080y' })).toThrow('Invalid cookie value for "a"');
