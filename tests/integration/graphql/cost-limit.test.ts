@@ -24,6 +24,7 @@ import {
 import { z } from 'zod';
 import { createSchema, type GraphQLLimits, graphql, listOf, mutation, object, query } from '../../../src/graphql/index';
 import { startApp } from '../../harness';
+import { expectElapsedBelow } from '../../helpers/timing';
 
 // Default ~100 runs in PR CI; nightly sets FC_NUM_RUNS (e.g. 2000).
 const numRuns = Number(process.env.FC_NUM_RUNS ?? 100);
@@ -356,7 +357,7 @@ describe.each(ENGINES)('$engine', ({ compiledExecution }) => {
     const before = snapshot();
     const started = performance.now();
     expectCostRejection(await post(app, diamond), before);
-    expect(performance.now() - started).toBeLessThan(2000);
+    expectElapsedBelow(performance.now() - started, 2000);
   });
 
   // @behaviour GQL-LIMIT-018

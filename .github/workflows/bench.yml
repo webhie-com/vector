@@ -32,6 +32,10 @@ jobs:
             script: bench:load
           - id: soak
             script: bench:soak
+          # GraphQL regression guards, including VEC-51's per-call budget for the document-limits
+          # pass, which unit tests can't hold on a busy runner (VEC-131). Fails on a broken guard.
+          - id: graphql
+            script: bench:graphql
 
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2

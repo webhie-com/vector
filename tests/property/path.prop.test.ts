@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'bun:test';
 import * as fc from 'fast-check';
 import { buildRouteRegex, escapeRegex, normalizePath } from '../../src/utils/path';
+import { expectElapsedBelow } from '../helpers/timing';
 
 // Default ~100 runs in PR CI; nightly sets FC_NUM_RUNS (e.g. 2000).
 const numRuns = Number(process.env.FC_NUM_RUNS ?? 100);
@@ -103,7 +104,7 @@ describe('buildRouteRegex (property)', () => {
       }
       const elapsed = performance.now() - start;
 
-      expect(elapsed).toBeLessThan(500); // 10 x 10 KB attempts, well within the per-match < 50 ms budget
+      expectElapsedBelow(elapsed, 500); // 10 x 10 KB attempts, well within the per-match < 50 ms budget
     }
 
     // Single 10 KB adversarial attempt: documented < 50 ms budget.
@@ -111,7 +112,7 @@ describe('buildRouteRegex (property)', () => {
     const hugeUrl = `/${'a'.repeat(10_000)}/${'b'.repeat(10_000)}/${'c'.repeat(10_000)}`;
     const start = performance.now();
     regex.test(hugeUrl);
-    expect(performance.now() - start).toBeLessThan(50);
+    expectElapsedBelow(performance.now() - start, 50);
   });
 });
 

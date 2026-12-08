@@ -18,6 +18,7 @@ import {
   resolveGraphQLLimits,
 } from '../../../src/graphql';
 import { analyzeOperationCost } from '../../../src/graphql/rules';
+import { expectElapsedBelow } from '../../helpers/timing';
 
 const gql = requireGraphqlPeer();
 const {
@@ -380,7 +381,7 @@ describe('analyzeOperationCost', () => {
       const operation = operationOf(document);
       const started = performance.now();
       const result = analyzeOperationCost(schema, document, operation, { maxCost: 10_000, graphql: gql });
-      expect(performance.now() - started).toBeLessThan(50);
+      expectElapsedBelow(performance.now() - started, 50);
       expect(result.cost).toBe(10_001);
     }
   });

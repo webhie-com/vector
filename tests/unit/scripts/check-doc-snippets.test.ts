@@ -39,6 +39,8 @@ describe('extractSnippets', () => {
 });
 
 describe('checkDocSnippets', () => {
+  // `checkDocSnippets` runs `tsc` in a child process, which can take well over Bun's default 5 s
+  // test timeout while other test files load the machine.
   test('reports exactly one file.md:line error for the invalid block', () => {
     const dir = mkdtempSync(join(tmpdir(), 'vector-docs-check-test-'));
     try {
@@ -57,5 +59,5 @@ describe('checkDocSnippets', () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
-  });
+  }, 60_000);
 });

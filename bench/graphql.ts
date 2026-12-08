@@ -1,7 +1,9 @@
 import { mkdir } from 'node:fs/promises';
+import { parse } from 'graphql';
 import { z } from 'zod';
 import { APIError, route, startVector } from '../src';
 import {
+  analyzeDocumentLimits,
   createSchema,
   type DefaultGraphQLSchemaContext,
   defineLoaders,
@@ -12,6 +14,7 @@ import {
   type ObjectDef,
   object,
   query,
+  resolveGraphQLLimits,
 } from '../src/graphql';
 import {
   type FixtureUser,
@@ -221,6 +224,46 @@ function average(values: readonly number[]): number {
 
 function round3(value: number): number {
   return Math.round(value * 1000) / 1000;
+}
+
+// VEC-51: the document-limits pass runs on every request, so a ~4 KB valid document must analyze
+// in under 50 µs. The unit test only keeps a loose ceiling, because a busy CI runner can't hold a
+// microsecond budget (VEC-131).
+const LIMITS_ANALYSIS_BUDGET_US = 50;
+
+/** The lowest batch average of `analyzeDocumentLimits` on a ~4 KB valid document, in µs per call. */
+function measureLimitsAnalysis(): { bytes: number; minAvgUs: number } {
+  const blocks = Array.from({ length: 80 }, () => 'node { id name child { id name ...LeafFrag } }');
+  const source = `
+      query LargeValidDocument {
+        ${blocks.join('\n        ')}
+        hello
+      }
+      fragment LeafFrag on Node {
+        id
+        name
+        child { id name }
+      }
+    `;
+  const document = parse(source);
+  const limits = resolveGraphQLLimits();
+  if (analyzeDocumentLimits(document, limits).length > 0) {
+    throw new Error('The VEC-51 document must pass the default limits');
+  }
+  // Warm up (JIT tier-up), then keep the fastest of several batches so one preemption or GC pause
+  // doesn't count; a real regression slows every batch.
+  for (let i = 0; i < 1000; i += 1) {
+    analyzeDocumentLimits(document, limits);
+  }
+  let minAvgUs = Number.POSITIVE_INFINITY;
+  for (let batch = 0; batch < 5; batch += 1) {
+    const start = performance.now();
+    for (let i = 0; i < 400; i += 1) {
+      analyzeDocumentLimits(document, limits);
+    }
+    minAvgUs = Math.min(minAvgUs, ((performance.now() - start) * 1000) / 400);
+  }
+  return { bytes: Buffer.byteLength(source, 'utf8'), minAvgUs };
 }
 
 async function runWorkers(
@@ -643,7 +686,14 @@ async function main(): Promise<void> {
       `  Batch reduction: ${nplus1QueryReduction.toFixed(1)}× fewer backend calls | Latency speedup: ${nplus1LatencySpeedup.toFixed(2)}× faster`
     );
 
+    const limitsAnalysis = measureLimitsAnalysis();
+
     const guards = [
+      {
+        name: `analyzeDocumentLimits on a 4 KB document < ${LIMITS_ANALYSIS_BUDGET_US} µs per call (VEC-51)`,
+        passed: limitsAnalysis.bytes >= 4000 && limitsAnalysis.minAvgUs < LIMITS_ANALYSIS_BUDGET_US,
+        detail: `${limitsAnalysis.bytes} bytes: min batch average ${limitsAnalysis.minAvgUs.toFixed(2)} µs/call`,
+      },
       {
         name: 'Cached trivial GraphQL GET (compiled) overhead <= 3x REST GET baseline',
         passed: compiledGetTrivial.rps >= restGetBaseline.rps / 3,
@@ -711,6 +761,7 @@ async function main(): Promise<void> {
         queryReductionFactor: round3(nplus1QueryReduction),
         latencySpeedup: round3(nplus1LatencySpeedup),
       },
+      limitsAnalysis: { bytes: limitsAnalysis.bytes, minAvgUs: round3(limitsAnalysis.minAvgUs) },
       comparisons: {
         compiledGetVsRestGetOverhead: round3(compiledGetVsRestGetOverhead),
         compiledPostVsRestPostOverhead: round3(compiledPostVsRestPostOverhead),

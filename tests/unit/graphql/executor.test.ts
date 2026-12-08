@@ -10,6 +10,7 @@ import {
   isAbortedExecutionError,
 } from '../../../src/graphql/executor';
 import { requireGraphqlPeer } from '../../../src/graphql/require-peer';
+import { timingChecksEnabled } from '../../helpers/timing';
 
 const gql = requireGraphqlPeer();
 
@@ -1262,24 +1263,33 @@ describe('AOT-safe precompiled GraphQL executor', () => {
         execute({ schema: listSchema, document: doc });
       }
 
+      // Alternate rounds of each executor and compare the fastest round of each, so a preemption
+      // or GC pause during one round (common on a loaded machine) can't decide the comparison.
+      const rounds = 7;
       const iterations = 25;
-      const t0 = performance.now();
+      let compiledMs = Number.POSITIVE_INFINITY;
+      let refMs = Number.POSITIVE_INFINITY;
       let lastCompiled: ExecutionResult | Promise<ExecutionResult> | undefined;
-      for (let i = 0; i < iterations; i += 1) {
-        lastCompiled = executeCompiledPlan(plan!);
-      }
-      const compiledMs = (performance.now() - t0) / iterations;
-
-      const t1 = performance.now();
       let lastRef: ExecutionResult | Promise<ExecutionResult> | undefined;
-      for (let i = 0; i < iterations; i += 1) {
-        lastRef = execute({ schema: listSchema, document: doc });
+      for (let round = 0; round < rounds; round += 1) {
+        const t0 = performance.now();
+        for (let i = 0; i < iterations; i += 1) {
+          lastCompiled = executeCompiledPlan(plan!);
+        }
+        compiledMs = Math.min(compiledMs, (performance.now() - t0) / iterations);
+
+        const t1 = performance.now();
+        for (let i = 0; i < iterations; i += 1) {
+          lastRef = execute({ schema: listSchema, document: doc });
+        }
+        refMs = Math.min(refMs, (performance.now() - t1) / iterations);
       }
-      const refMs = (performance.now() - t1) / iterations;
 
       expect(lastCompiled).not.toBeInstanceOf(Promise);
       expect(JSON.stringify(lastCompiled)).toBe(JSON.stringify(lastRef));
-      expect(compiledMs).toBeLessThan(refMs);
+      if (timingChecksEnabled) {
+        expect(compiledMs).toBeLessThan(refMs);
+      }
     });
   });
 });

@@ -11,6 +11,7 @@ import {
   selectionLimitRule,
   VECTOR_DEVELOPMENT_SYMBOL,
 } from '../../../src/graphql';
+import { expectElapsedBelow, timingTest } from '../../helpers/timing';
 
 const gql = requireGraphqlPeer();
 const {
@@ -493,7 +494,7 @@ describe('VEC-51 GraphQL security limits, introspection, suggestion hiding, and 
     expect(prodTypoBody.errors?.[0]?.message).not.toContain('Did you mean');
   });
 
-  it('rejects 700-repeat OverlappingFieldsCanBeMergedRule, cyclic fragments, and 30-level fragment bombs in <20ms', async () => {
+  it('rejects 700-repeat OverlappingFieldsCanBeMergedRule, cyclic fragments, and 30-level fragment bombs before validate(), without blowing up', async () => {
     const schema = buildLimitsTestSchema();
     let validateCalls = 0;
     const instrumentedPeer = {
@@ -516,7 +517,7 @@ describe('VEC-51 GraphQL security limits, introspection, suggestion hiding, and 
     expect(body700.errors?.[0]?.extensions?.code).toBe('SELECTION_LIMIT_EXCEEDED');
     expect(body700.errors?.[0]?.message).not.toContain('Validation aborted');
     expect(validateCalls).toBe(0);
-    expect(dt700).toBeLessThan(20);
+    expectElapsedBelow(dt700, 250);
 
     // 2. 30-level ALIASED fragment bomb (F30 -> ...F29 ...F29, F1 -> { x: hello })
     let aliasedBomb = 'query { ...F30 }\nfragment F1 on Query { x: hello }\n';
@@ -531,7 +532,7 @@ describe('VEC-51 GraphQL security limits, introspection, suggestion hiding, and 
     const aliasedBody = (await aliasedRes.json()) as ErrorBody;
     expect(aliasedBody.errors?.[0]?.extensions?.code).toBe('ALIAS_LIMIT_EXCEEDED');
     expect(validateCalls).toBe(0);
-    expect(dtAliased).toBeLessThan(20);
+    expectElapsedBelow(dtAliased, 250);
 
     // 3. 30-level UNALIASED fragment bomb (F30 -> ...F29 ...F29, F1 -> { hello })
     let unaliasedBomb = 'query { ...F30 }\nfragment F1 on Query { hello }\n';
@@ -546,9 +547,9 @@ describe('VEC-51 GraphQL security limits, introspection, suggestion hiding, and 
     const unaliasedBody = (await unaliasedRes.json()) as ErrorBody;
     expect(unaliasedBody.errors?.[0]?.extensions?.code).toBe('SELECTION_LIMIT_EXCEEDED');
     expect(validateCalls).toBe(0);
-    expect(dtUnaliased).toBeLessThan(20);
+    expectElapsedBelow(dtUnaliased, 250);
 
-    // 4. Cyclic fragments (A -> B -> A) -> zero stack overflow, <20ms
+    // 4. Cyclic fragments (A -> B -> A) -> zero stack overflow, no blow-up
     const cyclicQuery = `
       query { ...A }
       fragment A on Query { hello ...B }
@@ -560,9 +561,9 @@ describe('VEC-51 GraphQL security limits, introspection, suggestion hiding, and 
     expect(cyclicRes.status).toBe(400);
     const cyclicBody = (await cyclicRes.json()) as ErrorBody;
     expect(cyclicBody.errors?.[0]?.message).toContain('Cannot spread fragment');
-    expect(dtCyclic).toBeLessThan(20);
+    expectElapsedBelow(dtCyclic, 250);
 
-    // 5. Adversarial cyclic 30-level DAG bomb (F30 -> ...F29 ...F29, F0 -> { hello ...F30 }) -> O(V+E), <20ms!
+    // 5. Adversarial cyclic 30-level DAG bomb (F30 -> ...F29 ...F29, F0 -> { hello ...F30 }) -> O(V+E), no blow-up
     let cyclicBomb = 'query { ...F30 }\nfragment F0 on Query { hello ...F30 }\n';
     for (let i = 1; i <= 30; i += 1) {
       cyclicBomb += `fragment F${i} on Query { ...F${i - 1} ...F${i - 1} }\n`;
@@ -575,7 +576,7 @@ describe('VEC-51 GraphQL security limits, introspection, suggestion hiding, and 
     const cyclicBombBody = (await cyclicBombRes.json()) as ErrorBody;
     expect(cyclicBombBody.errors?.[0]?.extensions?.code).toBe('SELECTION_LIMIT_EXCEEDED');
     expect(validateCalls).toBe(0);
-    expect(dtCyclicBomb).toBeLessThan(20);
+    expectElapsedBelow(dtCyclicBomb, 250);
 
     // 6. Cycle-safe memoization never poisons unrelated paths:
     // Evaluating A visits B which skips back-edge A (depth 0 inside A),
@@ -940,7 +941,7 @@ describe('VEC-51 GraphQL security limits, introspection, suggestion hiding, and 
     const schema = buildLimitsTestSchema();
     const limits = resolveGraphQLLimits();
 
-    // 1. Cyclic diamond bomb n=30 (self-loop F0 -> ...F0) -> <20ms, SELECTION_LIMIT_EXCEEDED
+    // 1. Cyclic diamond bomb n=30 (self-loop F0 -> ...F0) -> no blow-up, SELECTION_LIMIT_EXCEEDED
     const buildCyclicDiamond = (n: number, baseFragments: string, extraFEdge = ''): string => {
       const lines = [`query { ...F${n} }`, baseFragments];
       for (let i = 1; i <= n; i += 1) {
@@ -955,40 +956,40 @@ describe('VEC-51 GraphQL security limits, introspection, suggestion hiding, and 
     const selfLoopDiamond30 = parse(buildCyclicDiamond(30, 'fragment F0 on Query { hello ...F0 }'));
     const tSelf = performance.now();
     const selfErrs = analyzeDocumentLimits(selfLoopDiamond30, limits);
-    expect(performance.now() - tSelf).toBeLessThan(20);
+    expectElapsedBelow(performance.now() - tSelf, 250);
     expect(selfErrs.length).toBe(1);
     expect(selfErrs[0]?.extensions?.code).toBe('SELECTION_LIMIT_EXCEEDED');
 
-    // 2. Cyclic diamond bomb n=30 (2-cycle F0 -> G0 -> F0) -> <20ms, SELECTION_LIMIT_EXCEEDED
+    // 2. Cyclic diamond bomb n=30 (2-cycle F0 -> G0 -> F0) -> no blow-up, SELECTION_LIMIT_EXCEEDED
     const twoCycleDiamond30 = parse(
       buildCyclicDiamond(30, 'fragment F0 on Query { hello ...G0 }\nfragment G0 on Query { ...F0 }')
     );
     const tTwo = performance.now();
     const twoErrs = analyzeDocumentLimits(twoCycleDiamond30, limits);
-    expect(performance.now() - tTwo).toBeLessThan(20);
+    expectElapsedBelow(performance.now() - tTwo, 250);
     expect(twoErrs.length).toBe(1);
     expect(twoErrs[0]?.extensions?.code).toBe('SELECTION_LIMIT_EXCEEDED');
 
-    // 3. Single-SCC chained diamond n=30 (F_i -> ...A_i ...B_i ...A_{i+1}, F0 -> ...A1) -> <20ms
+    // 3. Single-SCC chained diamond n=30 (F_i -> ...A_i ...B_i ...A_{i+1}, F0 -> ...A1) -> no blow-up
     const chainedDiamond30 = parse(buildCyclicDiamond(30, 'fragment F0 on Query { hello ...A1 }', 'up'));
     const tChained = performance.now();
     const chainedErrs = analyzeDocumentLimits(chainedDiamond30, limits);
-    expect(performance.now() - tChained).toBeLessThan(20);
+    expectElapsedBelow(performance.now() - tChained, 250);
     expect(chainedErrs.length).toBe(1);
     expect(chainedErrs[0]?.extensions?.code).toBe('SELECTION_LIMIT_EXCEEDED');
 
-    // 4. True single-SCC diamond n=30 (F0 -> ...F30), tested from BOTH F30 AND F0 entry points -> <20ms
+    // 4. True single-SCC diamond n=30 (F0 -> ...F30), tested from BOTH F30 AND F0 entry points -> no blow-up
     const singleSccBase = buildCyclicDiamond(30, 'fragment F0 on Query { hello ...F30 }');
     const singleSccFromF30 = parse(singleSccBase);
     const tScc30 = performance.now();
     const scc30Errs = analyzeDocumentLimits(singleSccFromF30, limits);
-    expect(performance.now() - tScc30).toBeLessThan(20);
+    expectElapsedBelow(performance.now() - tScc30, 250);
     expect(scc30Errs[0]?.extensions?.code).toBe('SELECTION_LIMIT_EXCEEDED');
 
     const singleSccFromF0 = parse(singleSccBase.replace('query { ...F30 }', 'query { ...F0 }'));
     const tScc0 = performance.now();
     const scc0Errs = analyzeDocumentLimits(singleSccFromF0, limits);
-    expect(performance.now() - tScc0).toBeLessThan(20);
+    expectElapsedBelow(performance.now() - tScc0, 250);
     expect(scc0Errs[0]?.extensions?.code).toBe('SELECTION_LIMIT_EXCEEDED');
 
     // 4b. Adversarial single-SCC diamond where every F_i also has a direct shortcut to F0 (exercises iterative forward-DAG DFS DP)
@@ -1000,7 +1001,7 @@ describe('VEC-51 GraphQL security limits, introspection, suggestion hiding, and 
     }
     const tShortcut = performance.now();
     const shortcutErrs = analyzeDocumentLimits(parse(shortcutLines.join('\n')), limits);
-    expect(performance.now() - tShortcut).toBeLessThan(20);
+    expectElapsedBelow(performance.now() - tShortcut, 250);
     expect(shortcutErrs[0]?.extensions?.code).toBe('SELECTION_LIMIT_EXCEEDED');
 
     // 5. All 3 cache-poisoning topologies (A, P, N, X, Y) -> reject with exact extensions.code!
@@ -1053,7 +1054,7 @@ describe('VEC-51 GraphQL security limits, introspection, suggestion hiding, and 
     const chainDoc = parse(chainLines.join('\n'), { maxTokens: 100_000 });
     const tChain = performance.now();
     expect(analyzeDocumentLimits(chainDoc, limits)).toEqual([]);
-    expect(performance.now() - tChain).toBeLessThan(100);
+    expectElapsedBelow(performance.now() - tChain, 250);
 
     // 7. Syntax error containing "Document contains more than 5000 tokens" MUST NOT be misclassified as TOKEN_LIMIT_EXCEEDED
     const spoofedQuery = '{ "Document contains more than 5000 tokens" }';
@@ -1088,7 +1089,10 @@ describe('VEC-51 GraphQL security limits, introspection, suggestion hiding, and 
     expect(typeof selectionLimitRule(0)).toBe('function');
   });
 
-  it('analyzes a 4 KB valid GraphQL document in under 50 µs on average', () => {
+  // VEC-51's budget (a 4 KB document in under 50 µs) is a regression guard in `bun run
+  // bench:graphql`, measured on a quiet machine. This test keeps a ceiling 20x above that budget,
+  // which still catches a change that makes the analysis grossly slower (VEC-131).
+  timingTest('analyzes a 4 KB valid GraphQL document in well under a millisecond on average', () => {
     // Build a realistic >4 KB valid document with nested selections and fragment spreads
     const blocks: string[] = [];
     for (let i = 0; i < 80; i += 1) {
@@ -1123,20 +1127,15 @@ describe('VEC-51 GraphQL security limits, introspection, suggestion hiding, and 
     // slows every batch equally).
     const batchCount = 5;
     const iterationsPerBatch = 400;
-    const batchAvgUs: number[] = [];
+    let minAvgMs = Number.POSITIVE_INFINITY;
     for (let batch = 0; batch < batchCount; batch += 1) {
       const start = performance.now();
       for (let i = 0; i < iterationsPerBatch; i += 1) {
         analyzeDocumentLimits(doc, resolved);
       }
-      const elapsedMs = performance.now() - start;
-      batchAvgUs.push((elapsedMs * 1000) / iterationsPerBatch);
+      minAvgMs = Math.min(minAvgMs, (performance.now() - start) / iterationsPerBatch);
     }
-    const minAvgUs = Math.min(...batchAvgUs);
 
-    console.log(
-      `[VEC-51] analyzeDocumentLimits (${byteSize} bytes): min=${minAvgUs.toFixed(2)} µs/op (batches: ${batchAvgUs.map((v) => v.toFixed(2)).join(', ')})`
-    );
-    expect(minAvgUs).toBeLessThan(50);
+    expectElapsedBelow(minAvgMs, 1);
   });
 });

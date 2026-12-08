@@ -10,6 +10,7 @@ import { CheckpointProcessManager } from '../../../src/checkpoint/process-manage
 import { CheckpointResolver } from '../../../src/checkpoint/resolver';
 import type { CheckpointManifest } from '../../../src/checkpoint/types';
 import { cleanupDir, createManifest, createTestCheckpoint } from '../../helpers/checkpoint';
+import { expectElapsedBelow } from '../../helpers/timing';
 import { withTempDir } from '../../helpers/tmp';
 import { waitFor } from '../../helpers/wait';
 
@@ -164,7 +165,7 @@ describe('CheckpointProcessManager child-process regressions', () => {
         const started = Date.now();
         const response = await fetch('http://localhost/log', { unix: spawned.socketPath } as any);
         expect(response.status).toBe(200);
-        expect(Date.now() - started).toBeLessThan(1000);
+        expectElapsedBelow(Date.now() - started, 1000);
       }
       // The response and the child's log line travel on different pipes (socket vs stdout), so the
       // last few lines can still be in flight when the last response arrives. Keep capturing until
@@ -204,7 +205,7 @@ describe('CheckpointProcessManager child-process regressions', () => {
       await Bun.sleep(2);
     }
     expect(detectedMs).toBeGreaterThanOrEqual(0);
-    expect(detectedMs).toBeLessThan(100);
+    expectElapsedBelow(detectedMs, 100);
     expect(existsSync(spawned.socketPath)).toBe(false);
 
     const respawned = await liveManager.spawn(manifest, TEST_STORAGE_DIR);
@@ -542,7 +543,7 @@ process.on('SIGTERM', () => {
     await inProgressStop;
 
     // 3 children x 350ms sequential would be >= 1050ms; concurrent stopAll finishes well under 900ms.
-    expect(elapsed).toBeLessThan(900);
+    expectElapsedBelow(elapsed, 900);
 
     // Crucially, conc-1 (which was already in `stopping`) MUST have finished exiting before stopAll returned.
     for (const pid of [s1.pid, s2.pid, s3.pid]) {
