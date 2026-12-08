@@ -227,9 +227,14 @@ function normalizeRoutePathForOpenAPI(path: string): RoutePathShape {
   };
 }
 
-/** Template with parameter names and repeated or trailing slashes erased (as `buildRouteRegex` does). */
+/** Repeated and trailing slashes removed, as `buildRouteRegex` does before matching. */
+function collapseSlashes(path: string): string {
+  return path.replace(/\/+(\/|$)/g, '$1');
+}
+
+/** The path with parameter names erased too: equal for paths the router matches the same way. */
 function pathTemplateShape(openapiPath: string): string {
-  return openapiPath.replace(/\{[^}]*\}/g, '{}').replace(/\/+(\/|$)/g, '$1');
+  return collapseSlashes(openapiPath.replace(/\{[^}]*\}/g, '{}'));
 }
 
 function createOperationId(method: string, path: string): string {
@@ -1180,7 +1185,7 @@ export function generateOpenAPIDocument<TTypes extends VectorTypes>(
   const usedAuthKinds = new Set<AuthKind>();
   // operationId -> the route it was issued to and how, e.g. "GET /users (generated)".
   const issuedOperationIds = new Map<string, string>();
-  // "GET /users/{id}" -> the route documented there; template shape -> first OpenAPI path with it.
+  // "GET /users/{id}" -> the route last documented there; template shape -> first OpenAPI path with it.
   const documentedOperations = new Map<string, string>();
   const pathsByShape = new Map<string, string>();
 
@@ -1205,9 +1210,8 @@ export function generateOpenAPIDocument<TTypes extends VectorTypes>(
     const documentedBy = documentedOperations.get(operationKey);
     if (documentedBy) {
       warnings.push(
-        `[OpenAPI] ${routeLabel}: skipped, it converts to ${operationKey}, which ${documentedBy} already documents.`
+        `[OpenAPI] ${routeLabel}: converts to ${operationKey} like ${documentedBy}; the document keeps only the last one registered.`
       );
-      continue;
     }
     documentedOperations.set(operationKey, routeLabel);
     const templateShape = pathTemplateShape(openapiPath);
@@ -1215,8 +1219,9 @@ export function generateOpenAPIDocument<TTypes extends VectorTypes>(
     if (equivalentPath === undefined) {
       pathsByShape.set(templateShape, openapiPath);
     } else if (equivalentPath !== openapiPath) {
+      const namesDiffer = collapseSlashes(equivalentPath) !== collapseSlashes(openapiPath);
       warnings.push(
-        `[OpenAPI] ${route.path}: path ${openapiPath} is equivalent to ${equivalentPath} (only parameter names or a trailing slash differ), which OpenAPI forbids; use one form for both.`
+        `[OpenAPI] ${route.path}: path ${openapiPath} is equivalent to ${equivalentPath}: Vector matches both against the same URL paths${namesDiffer ? ', and OpenAPI forbids templated paths that differ only in parameter names' : ''}; use one form for both.`
       );
     }
 

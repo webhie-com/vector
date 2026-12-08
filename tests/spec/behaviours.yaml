@@ -2634,13 +2634,13 @@ behaviours:
     status: active
   - id: OAS-066
     area: openapi
-    statement: "Routes whose OpenAPI paths differ only in parameter names or a trailing slash (`/users/:id`, `/users/:userId`, `/users/:id/`) are all emitted with a warning; a route converting to a path and method already documented (`GET /files/*` after `GET /files/:wildcard+`) is skipped with a warning and the first one registered is kept."
+    statement: "Routes whose OpenAPI paths differ only in parameter names or a trailing slash (`/users/:id`, `/users/:userId`, `/users/:id/`) are all emitted, each later one with a warning that Vector matches them against the same URL paths (adding that OpenAPI forbids them when parameter names differ); when routes convert to the same path and method (`GET /files/:wildcard+` and `GET /files/*`), the last one registered is documented with a warning naming both."
     source: "docs/openapi.md:206"
     layers: [unit, integration]
     status: active
   - id: OAS-067
     area: openapi
-    statement: "The docs page loads its `docs.exposePaths`-filtered document from `<docs.path>/openapi.json` (`/openapi.json` for `docs.path: '/'`); with the docs UI enabled, startup throws when `openapi.path` (after normalization) equals `docs.path` or that path."
+    statement: "The docs page loads its `docs.exposePaths`-filtered document from `<docs.path>/openapi.json` (`/openapi.json` for `docs.path: '/'`); with the docs UI enabled, startup throws when `openapi.path` (after normalization) equals `docs.path`, or equals that document's path while `docs.exposePaths` is set; without `exposePaths` that overlap starts and the page loads the full document."
     source:
       - "docs/openapi.md:151"
       - "docs/migration.md:25"
@@ -2648,7 +2648,7 @@ behaviours:
     status: active
   - id: OAS-068
     area: openapi
-    statement: "In every target, a local `$ref` other than `#/$defs/<name>` or `#/definitions/<name>` (`#/properties/a`, `#/$defs/Outer/$defs/Inner`) is replaced by the subschema it points at; one that does not resolve to a schema, or refers back to itself, becomes `{}` with a warning naming the route and the ref."
+    statement: "In every target, a local `$ref` other than `#/$defs/<name>` or `#/definitions/<name>` (`#/properties/a`, `#/$defs/Outer/$defs/Inner`) is replaced by the subschema it points at, with keywords next to the `$ref` overriding the subschema's; one that does not resolve to a schema, or refers back to itself, becomes `{}` with a warning naming the route and the ref."
     source: "docs/openapi.md:215"
     layers: [unit, integration]
     status: active

@@ -1,7 +1,8 @@
 // Property tests for VEC-105 (audit OAS-4, OAS-5, OAS-7) over generated routes and schemas:
 // - any method that is not an OpenAPI Path Item field is skipped with a warning, and the document validates;
-// - two routes whose paths differ only in parameter names or a trailing slash are reported as equivalent,
-//   and a second route converting to the same path and method is skipped with a warning;
+// - two routes whose paths differ only in parameter names or a trailing slash are reported as equivalent
+//   (as breaking an OpenAPI rule only when parameter names differ), and a second route converting to the
+//   same path and method warns and replaces the first in the document;
 // - a local `$ref` to any node of the converter output is replaced by that node, and one to nothing
 //   (or back into itself) becomes `{}` with a warning.
 // Each document is validated as OpenAPI 3.0.3 and 3.1.0.
@@ -118,7 +119,7 @@ describe('VEC-105 OpenAPI properties over generated routes', () => {
   });
 
   // @behaviour OAS-066
-  test('same-shape paths warn exactly when their OpenAPI paths differ; same path and method keeps the first', async () => {
+  test('same-shape paths warn exactly when their OpenAPI paths differ; same path and method keeps the last', async () => {
     await fc.assert(
       fc.asyncProperty(
         shape,
@@ -143,18 +144,24 @@ describe('VEC-105 OpenAPI properties over generated routes', () => {
             const paths = document.paths as Json;
             const [firstKey, secondKey] = [toOpenAPIPath(first), toOpenAPIPath(second)];
             const equivalent = warnings.filter((warning) => warning.includes('equivalent'));
-            const skipped = warnings.filter((warning) => warning.includes(`${secondMethod} ${second}`));
+            const replaced = warnings.filter((warning) => warning.includes('keeps only the last one registered'));
 
+            expect(paths[secondKey][secondMethod.toLowerCase()].operationId).toBe('second');
             if (firstKey === secondKey && sameMethod) {
               expect(Object.keys(paths)).toEqual([firstKey]);
-              expect(paths[firstKey].get.operationId).toBe('first');
-              expect(skipped).toHaveLength(1);
+              expect(replaced).toEqual([
+                `[OpenAPI] GET ${second}: converts to GET ${secondKey} like GET ${first}; the document keeps only the last one registered.`,
+              ]);
             } else {
-              expect(paths[secondKey][secondMethod.toLowerCase()].operationId).toBe('second');
-              expect(skipped).toEqual([]);
+              expect(paths[firstKey].get.operationId).toBe('first');
+              expect(replaced).toEqual([]);
             }
             expect(equivalent).toHaveLength(firstKey === secondKey ? 0 : 1);
-            expect(warnings).toHaveLength(equivalent.length + skipped.length);
+            const namesDiffer = firstKey !== secondKey.replace(/\/$/, '');
+            expect(equivalent.filter((warning) => warning.includes('OpenAPI forbids'))).toHaveLength(
+              equivalent.length && Number(namesDiffer)
+            );
+            expect(warnings).toHaveLength(equivalent.length + replaced.length);
           }
         }
       ),

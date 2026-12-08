@@ -168,13 +168,16 @@ export function createComponentRegistry(): ComponentRegistry {
   };
 }
 
-function containsRootSelfRef(value: unknown): boolean {
+function containsRef(value: unknown, matches: (ref: unknown) => boolean): boolean {
   if (Array.isArray(value)) {
-    return value.some((item) => containsRootSelfRef(item));
+    return value.some((item) => containsRef(item, matches));
   }
   if (!isPlainObject(value)) return false;
-  if (value.$ref === ROOT_SELF_REF) return true;
-  return Object.keys(value).some((key) => containsRootSelfRef(value[key]));
+  return matches(value.$ref) || Object.keys(value).some((key) => containsRef(value[key], matches));
+}
+
+function containsRootSelfRef(value: unknown): boolean {
+  return containsRef(value, (ref) => ref === ROOT_SELF_REF);
 }
 
 function rewriteRefs(value: unknown, refMap: Map<string, string>, selfRefTarget: string | null): void {
@@ -233,7 +236,6 @@ function resolveLocalPointer(root: JsonSchema, ref: string): unknown {
  * object, or that is reached again while being inlined, becomes `{}` and is passed to `onUnresolved`.
  */
 function inlineLocalPointerRefs(root: JsonSchema, onUnresolved: (ref: string) => void): void {
-  const source = cloneJson(root);
   const definitionNames = new Set<string>();
   for (const key of ['$defs', 'definitions']) {
     const container = root[key];
@@ -250,7 +252,11 @@ function inlineLocalPointerRefs(root: JsonSchema, onUnresolved: (ref: string) =>
         !ref.slice(prefix.length).includes('/') &&
         definitionNames.has(decodeRefSegment(ref.slice(prefix.length)))
     );
+  const needsInlining = (ref: unknown): ref is string =>
+    typeof ref === 'string' && ref.startsWith('#') && !isLiftable(ref);
+  if (!containsRef(root, needsInlining)) return;
 
+  const source = cloneJson(root);
   const visit = (value: unknown, inlining: readonly string[]): void => {
     if (Array.isArray(value)) {
       for (const item of value) visit(item, inlining);
@@ -261,7 +267,7 @@ function inlineLocalPointerRefs(root: JsonSchema, onUnresolved: (ref: string) =>
       if (key !== '$ref') visit(entry, inlining);
     }
     const ref = value.$ref;
-    if (typeof ref !== 'string' || !ref.startsWith('#') || isLiftable(ref)) return;
+    if (!needsInlining(ref)) return;
 
     delete value.$ref;
     const target = inlining.includes(ref) ? undefined : resolveLocalPointer(source, ref);

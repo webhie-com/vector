@@ -288,22 +288,47 @@ describe('VEC-105 (OAS-5): equivalent and colliding route paths are reported', (
         '/plain/',
       ].sort()
     );
-    for (const [first, second] of [
-      ['/users/{id}', '/users/{userId}'],
-      ['/orgs/{org}/teams/{team}', '/orgs/{o}/teams/{t}'],
-      ['/files/{name}.{ext}', '/files/{base}.{type}'],
-      ['/items/{id}', '/items/{id}/'],
-      ['/plain', '/plain/'],
+    // Every pair matches the same URL paths in Vector; only differing parameter names break the
+    // OpenAPI rule against equivalent templated paths (a trailing slash makes a distinct OpenAPI path).
+    for (const [first, second, namesDiffer] of [
+      ['/users/{id}', '/users/{userId}', true],
+      ['/orgs/{org}/teams/{team}', '/orgs/{o}/teams/{t}', true],
+      ['/files/{name}.{ext}', '/files/{base}.{type}', true],
+      ['/items/{id}', '/items/{id}/', false],
+      ['/plain', '/plain/', false],
     ] as const) {
-      expect(warnLines(app, '[OpenAPI]', 'equivalent', `${second} `, `${first} `)).toHaveLength(1);
+      const lines = warnLines(app, '[OpenAPI]', 'equivalent', `${second} `, `${first}:`, 'same URL paths');
+      expect(lines).toHaveLength(1);
+      expect({ first, second, forbids: lines[0]!.text.includes('OpenAPI forbids') }).toEqual({
+        first,
+        second,
+        forbids: namesDiffer,
+      });
     }
     expect(openapiWarnings(app)).toHaveLength(pairs.length);
+  });
+
+  // @behaviour OAS-066
+  test('a trailing-slash twin really is the same route path in Vector', async () => {
+    await using app = await startApp({
+      routes: [
+        route({ method: 'GET', path: '/users/:id', expose: true }, () => ({ route: 'plain' })),
+        route({ method: 'POST', path: '/users/:id/', expose: true }, () => ({ route: 'slash' })),
+      ],
+      config: { development: true },
+    });
+
+    for (const path of ['/users/1', '/users/1/']) {
+      expect(await (await app.fetch(path)).json()).toEqual({ route: 'plain' });
+      expect(await (await app.fetch(path, { method: 'POST' })).json()).toEqual({ route: 'slash' });
+    }
+    expect(warnLines(app, '[OpenAPI]', '/users/{id}/ is equivalent to /users/{id}:')).toHaveLength(1);
   });
 
   // @behaviour OAS-025 OAS-066
   test.each(
     TARGETS
-  )('%s: a second route converting to the same path and method is skipped with a warning', async (target) => {
+  )('%s: a second route converting to the same path and method warns; the last one is documented', async (target) => {
     await using app = await startApp({
       routes: [
         route({ method: 'GET', path: '/blobs/*', expose: true, schema: { operationId: 'getBlob' } }, () => ({
@@ -320,7 +345,7 @@ describe('VEC-105 (OAS-5): equivalent and colliding route paths are reported', (
 
     const doc = await fetchValidDocument(app);
     expect(Object.keys(doc.paths)).toEqual(['/blobs/{wildcard}']);
-    expect(doc.paths['/blobs/{wildcard}'].get.operationId).toBe('getBlob');
+    expect(doc.paths['/blobs/{wildcard}'].get.operationId).toBe('getBlobGreedy');
     expect(doc.paths['/blobs/{wildcard}'].delete).toBeDefined();
     expect(warnLines(app, '[OpenAPI]', 'GET /blobs/:wildcard+', 'GET /blobs/*')).toHaveLength(1);
     expect(openapiWarnings(app)).toHaveLength(1);
@@ -345,7 +370,7 @@ describe('VEC-105 (OAS-5): equivalent and colliding route paths are reported', (
   });
 });
 
-describe('VEC-105 (OAS-6): the docs page and the documents never share a path', () => {
+describe('VEC-105 (OAS-6): the docs page gets its own paths', () => {
   const routes = [getRoute('/public'), getRoute('/secret')];
 
   // @behaviour OAS-051 OAS-054 OAS-067
@@ -376,17 +401,45 @@ describe('VEC-105 (OAS-6): the docs page and the documents never share a path', 
     ['/docs', '/docs'],
     ['docs', '/docs/'],
     ['/api/', 'api'],
+  ])('openapi.path %p equal to docs.path %p fails startup', async (path, docs) => {
+    for (const exposePaths of [undefined, ['/public']]) {
+      const message = await startupError({
+        routes,
+        config: { development: true, openapi: { path, docs: { enabled: true, path: docs, exposePaths } } },
+      });
+      expect(message).toContain('openapi.path');
+      expect(message).toContain('docs.path');
+      expect(message).toContain('unreachable');
+    }
+  });
+
+  // @behaviour OAS-067
+  test.each([
     [undefined, '/'],
     ['/openapi.json', '/'],
     ['/docs/openapi.json', undefined],
     ['/a/openapi.json', '/a/'],
-  ])('openapi.path %p with docs.path %p fails startup', async (path, docs) => {
+  ])('openapi.path %p at the docs page document (docs.path %p) fails startup only with exposePaths', async (path, docs) => {
     const message = await startupError({
       routes,
-      config: { development: true, openapi: { path, docs: { enabled: true, path: docs } } },
+      config: { development: true, openapi: { path, docs: { enabled: true, path: docs, exposePaths: ['/public'] } } },
     });
+    expect(message).toContain('docs.exposePaths');
     expect(message).toContain('openapi.path');
-    expect(message).toContain('docs.path');
+
+    // Without a filter the docs page wants the unfiltered document anyway: it starts and shows every path.
+    for (const exposePaths of [undefined, []]) {
+      for (const target of TARGETS) {
+        await using app = await startApp({
+          routes,
+          config: { development: true, openapi: { target, path, docs: { enabled: true, path: docs, exposePaths } } },
+        });
+        const specPath = path ?? '/openapi.json';
+        const html = await (await app.fetch(docs?.replace(/(.)\/$/, '$1') ?? '/docs')).text();
+        expect(html).toContain(`data-spec-url="${specPath}"`);
+        expect(Object.keys((await fetchValidDocument(app, specPath)).paths)).toEqual(['/public', '/secret']);
+      }
+    }
   });
 
   // @behaviour OAS-067
@@ -410,8 +463,14 @@ describe('VEC-105 (OAS-7): local $refs that are not root definitions are inlined
   const RESOLVABLE = {
     type: 'object',
     properties: {
-      address: { type: 'object', properties: { city: { type: 'string' } }, required: ['city'] },
+      address: {
+        type: 'object',
+        description: 'An address',
+        properties: { city: { type: 'string' } },
+        required: ['city'],
+      },
       billing: { $ref: '#/properties/address' },
+      // Keywords next to the $ref win over the target's.
       shipping: { $ref: '#/properties/address', description: 'Where to ship' },
       list: { type: 'array', items: { type: 'integer', minimum: 1 } },
       first: { $ref: '#/properties/list/items' },
@@ -469,7 +528,12 @@ describe('VEC-105 (OAS-7): local $refs that are not root definitions are inlined
       expect.objectContaining({ name: 'name', in: 'query', schema: { type: 'string', minLength: 2 } }),
     ]);
     const output = operation.responses['200'].content['application/json'].schema.properties;
-    const address = { type: 'object', properties: { city: { type: 'string' } }, required: ['city'] };
+    const address = {
+      type: 'object',
+      description: 'An address',
+      properties: { city: { type: 'string' } },
+      required: ['city'],
+    };
     expect(output.billing).toEqual(address);
     expect(output.shipping).toEqual({ ...address, description: 'Where to ship' });
     expect(output.chained).toEqual(address);

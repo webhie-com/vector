@@ -558,18 +558,24 @@ export class OpenAPIEndpoints {
   }
 
   /**
-   * Startup checks when OpenAPI is enabled: the document, the docs page and the docs page's
-   * filtered document need distinct paths, no route may take a reserved path, and the document is
-   * generated now, so a broken one (e.g. a duplicate operationId) fails startup instead of requests.
+   * Startup checks when OpenAPI is enabled: the docs page must not share the document's path, nor
+   * may its filtered document when `exposePaths` filters it (it would be served unfiltered); no route
+   * may take a reserved path; and the document is generated now, so a broken one (e.g. a duplicate
+   * operationId) fails startup instead of requests.
    */
   validateAtStartup(): void {
     if (!this.config.enabled) {
       return;
     }
     const { path, docs } = this.config;
-    if (docs.enabled && (path === docs.path || path === this.getOpenAPIDocsSpecPath())) {
+    if (docs.enabled && path === docs.path) {
       throw new Error(
-        `[OpenAPI] openapi.path "${path}" collides with the docs UI (docs.path "${docs.path}" serves the page there and its filtered document at ${this.getOpenAPIDocsSpecPath()}); change openapi.path or docs.path.`
+        `[OpenAPI] openapi.path and docs.path are both "${path}", so the docs page would be unreachable; give them different values.`
+      );
+    }
+    if (docs.enabled && this.exposePathMatchers && path === this.getOpenAPIDocsSpecPath()) {
+      throw new Error(
+        `[OpenAPI] openapi.path "${path}" is where the docs page (docs.path "${docs.path}") loads its document, so docs.exposePaths would not filter it; change openapi.path or docs.path.`
       );
     }
     this.validateReservedOpenAPIPaths();
