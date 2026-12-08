@@ -188,9 +188,19 @@ describe('build and compile: -e patterns are added to the config routeExcludePat
   }
 });
 
-describe('generate and build: a config file that cannot be read statically fails closed', () => {
-  /** Config files `ConfigLoader` refuses; `null` puts a directory at the config path. */
-  const UNREADABLE: Array<{ name: string; file: string; contents: string | null; error: (path: string) => RegExp }> = [
+describe('generate and build: a config they cannot read, or a value of the wrong type, fails the command', () => {
+  interface BadConfig {
+    name: string;
+    file: string;
+    /** `null` puts a directory at the config path. */
+    contents: string | null;
+    error: (path: string) => RegExp;
+  }
+  const wrongType = (field: string, expected: string) => (path: string) =>
+    new RegExp(`^Error: Config file ${escapeRegExp(path)}: ${field} must be ${expected}$`);
+
+  /** Config files `ConfigLoader` refuses, with or without `--routes` and `-e`. */
+  const UNREADABLE: BadConfig[] = [
     {
       name: 'malformed JSON',
       file: 'vector.config.json',
@@ -210,43 +220,107 @@ describe('generate and build: a config file that cannot be read statically fails
       error: (path) => new RegExp(`^Error: Failed to load config from ${escapeRegExp(path)}: `),
     },
   ];
-  const FLAGS = [[], ['--routes', 'routes', '-e', 'other.ts']];
+  /** Configs that load but whose `routesDir` or `routeExcludePatterns` has the wrong type. */
+  const WRONG_TYPE: BadConfig[] = [
+    {
+      name: 'JSON routeExcludePatterns that is a string',
+      file: 'vector.config.json',
+      contents: `{"routeExcludePatterns":"internal/**"}`,
+      error: wrongType('routeExcludePatterns', 'an array of strings'),
+    },
+    {
+      name: 'JSON routeExcludePatterns with a number in it',
+      file: 'vector.config.json',
+      contents: `{"routeExcludePatterns":["internal/**", 1]}`,
+      error: wrongType('routeExcludePatterns', 'an array of strings'),
+    },
+    {
+      name: 'JSON routeExcludePatterns that is null',
+      file: 'vector.config.json',
+      contents: `{"routeExcludePatterns":null}`,
+      error: wrongType('routeExcludePatterns', 'an array of strings'),
+    },
+    {
+      name: 'JSON routesDir that is a number',
+      file: 'vector.config.json',
+      contents: `{"routesDir":5}`,
+      error: wrongType('routesDir', 'a string'),
+    },
+    {
+      name: 'TypeScript routeExcludePatterns that is a string',
+      file: 'vector.config.ts',
+      contents: `export default { routeExcludePatterns: 'internal/**' as unknown as string[] };`,
+      error: wrongType('routeExcludePatterns', 'an array of strings'),
+    },
+  ];
+  const CASES = [
+    ...UNREADABLE.flatMap((config) =>
+      [[], ['--routes', 'routes', '-e', 'other.ts']].map((flags) => ({ config, flags }))
+    ),
+    ...WRONG_TYPE.map((config) => ({ config, flags: [] as string[] })),
+  ];
 
-  for (const config of UNREADABLE) {
-    for (const flags of FLAGS) {
-      for (const [command, run] of [
-        ['generate', runGenerateCli],
-        ['build --no-compile', (argv: string[], deps: object) => runBuildCli(['--no-compile', ...argv], deps)],
-      ] as const) {
-        // @behaviour GEN-013
-        it(`${command} ${['--config', config.file, ...flags].join(' ')}: ${config.name} exits 1 and writes no manifest`, async () => {
-          const dir = await project(routeFiles());
-          if (config.contents === null) {
-            await mkdir(join(dir, config.file));
-          } else {
-            await writeFile(join(dir, config.file), config.contents);
-          }
-          const logs: string[] = [];
-          let spawned = false;
+  for (const { config, flags } of CASES) {
+    for (const [command, run] of [
+      ['generate', runGenerateCli],
+      [
+        'build --no-compile --entry ./src/api.ts',
+        (argv: string[], deps: object) => runBuildCli(['--no-compile', '--entry', './src/api.ts', ...argv], deps),
+      ],
+    ] as const) {
+      // @behaviour GEN-013
+      it(`${command} ${['--config', config.file, ...flags].join(' ')}: ${config.name} exits 1 and writes no manifest`, async () => {
+        const dir = await project({ ...routeFiles(), 'src/api.ts': `import '../.vector/routes.generated';\n` });
+        if (config.contents === null) {
+          await mkdir(join(dir, config.file));
+        } else {
+          await writeFile(join(dir, config.file), config.contents);
+        }
+        const logs: string[] = [];
+        let spawned = false;
 
-          const code = await run(['--config', config.file, ...flags], {
-            cwd: dir,
-            log: (m: string) => logs.push(m),
-            spawn: () => {
-              spawned = true;
-              return { exitCode: 0 };
-            },
-            capabilities: STABLE_BUN,
-          });
-
-          expect(code, logs.join('\n')).toBe(1);
-          expect(logs.join('\n')).toMatch(config.error(join(dir, config.file)));
-          expect(spawned).toBe(false);
-          expect(existsSync(join(dir, '.vector'))).toBe(false);
+        const code = await run(['--config', config.file, ...flags], {
+          cwd: dir,
+          log: (m: string) => logs.push(m),
+          spawn: () => {
+            spawned = true;
+            return { exitCode: 0 };
+          },
+          capabilities: STABLE_BUN,
         });
-      }
+
+        expect(code, logs.join('\n')).toBe(1);
+        expect(logs.join('\n')).toMatch(config.error(join(dir, config.file)));
+        expect(spawned).toBe(false);
+        expect(existsSync(join(dir, '.vector'))).toBe(false);
+      });
     }
   }
+});
+
+describe('generate: once the config is imported, both values come from it', () => {
+  // The source settles `routeExcludePatterns` as `[]` but not `routesDir`, so the config is imported
+  // for `routesDir`; reading it adds `internal/**`, which only the loaded list has.
+  // @behaviour GEN-011
+  it('a routesDir getter that adds to routeExcludePatterns', async () => {
+    const dir = await project({
+      'vector.config.ts': `export default {
+  routeExcludePatterns: [] as string[],
+  get routesDir() {
+    this.routeExcludePatterns.push('internal/**');
+    return './routes';
+  },
+};`,
+      ...routeFiles(),
+    });
+    const logs: string[] = [];
+
+    await failOnError(runGenerateCli(['-e', 'other.ts'], { cwd: dir, log: (m) => logs.push(m) }), logs);
+
+    expect(await manifestRoutes(join(dir, '.vector', 'routes.generated.ts'))).toEqual(
+      expectedRoutes(['internal/admin', 'other'])
+    );
+  });
 });
 
 describe('generate: a routesDir the config changes after defining it', () => {

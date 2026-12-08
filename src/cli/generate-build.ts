@@ -200,9 +200,21 @@ async function resolveRouteGenConfig(params: {
       // `--routes` only avoids the import when `routesDir` is the one value it was needed for.
       throw new Error(needsDynamicExcludes ? msg : `${msg} (fix the config error, or pass --routes <dir> explicitly)`);
     }
+    // `ConfigLoader` does not check types, and a wrong one would build the wrong routes or fail obscurely.
+    const loadedRoutesDir: unknown = loaded.routesDir;
+    const loadedExcludes: unknown = loaded.routeExcludePatterns;
+    if (typeof loadedRoutesDir !== 'string') {
+      throw new Error(`Config file ${staticMeta.resolvedPath}: routesDir must be a string`);
+    }
+    if (
+      loadedExcludes !== undefined &&
+      !(Array.isArray(loadedExcludes) && loadedExcludes.every((pattern) => typeof pattern === 'string'))
+    ) {
+      throw new Error(`Config file ${staticMeta.resolvedPath}: routeExcludePatterns must be an array of strings`);
+    }
     // The loaded config is what `vector start` runs with, so both values come from it.
-    routesDir = cliRoutesDir ?? loaded.routesDir;
-    configExcludes = loaded.routeExcludePatterns;
+    routesDir = cliRoutesDir ?? loadedRoutesDir;
+    configExcludes = loadedExcludes as string[] | undefined;
   }
 
   const combinedExcludes = [...(configExcludes ?? []), ...(cliExcludePatterns ?? [])];

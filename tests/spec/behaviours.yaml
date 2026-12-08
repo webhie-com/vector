@@ -3346,7 +3346,7 @@ behaviours:
     status: active
   - id: GEN-013
     area: static-build
-    statement: "`generate`, `build` and `compile` import a config they cannot read statically (a malformed JSON config, JSON that is not an object or has a `routesDir` or `routeExcludePatterns` of the wrong type, or a config path that cannot be read), so such a config fails the command with `Failed to load config from <path>: <cause>` or `Config file <path> must default-export a config object`, with or without `--routes` and `--exclude`, and nothing is generated or built."
+    statement: "`generate`, `build` and `compile` import a config they cannot read statically (a malformed JSON config, JSON that is not an object, or a config path that cannot be read), so it fails the command with `Failed to load config from <path>: <cause>` or `Config file <path> must default-export a config object`, with or without `--routes` and `--exclude`. A config they import, of any type, whose `routesDir` is not a string, or whose `routeExcludePatterns` is set but is not an array of strings, fails the command with `Config file <path>: routesDir must be a string` or `Config file <path>: routeExcludePatterns must be an array of strings`. Either way the command exits `1` and nothing is generated or built."
     source:
       - "docs/cli-and-discovery.md:30"
       - "docs/configuration.md:201"
