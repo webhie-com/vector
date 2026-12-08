@@ -2,7 +2,7 @@ import type { Server } from 'bun';
 import { AuthManager } from '../auth/protected';
 import { CacheManager } from '../cache/manager';
 import type { CheckpointConfig } from '../checkpoint/types';
-import { CHECKPOINTS_OPT_IN_REQUIRED } from '../constants';
+import { CHECKPOINTS_OPT_IN_REQUIRED, DEFAULT_CONFIG } from '../constants';
 import { MiddlewareManager } from '../middleware/manager';
 import type {
   CacheHandler,
@@ -21,6 +21,27 @@ import { logger } from '../utils/logger';
 import { VectorRouter } from './router';
 import { VectorServer } from './server';
 import { registerStaticRoutes } from './static-routes';
+
+/** The longest delay `setTimeout` honours; Bun fires longer ones after 1 ms. */
+const MAX_SHUTDOWN_TIMEOUT_MS = 2_147_483_647;
+
+function assertShutdownTimeout(value: unknown): void {
+  if (value === undefined) {
+    return;
+  }
+  if (typeof value !== 'number' || !(value > 0) || value > MAX_SHUTDOWN_TIMEOUT_MS) {
+    // Objects (a null-prototype one cannot even be converted to a string) are named by type only.
+    const shown =
+      typeof value === 'string'
+        ? JSON.stringify(value)
+        : value === null || (typeof value !== 'object' && typeof value !== 'function')
+          ? String(value)
+          : `a value of type ${typeof value}`;
+    throw new RangeError(
+      `shutdownTimeoutMs must be a number greater than 0 and at most ${MAX_SHUTDOWN_TIMEOUT_MS} (milliseconds); got ${shown}`
+    );
+  }
+}
 
 /**
  * Core static Vector runtime without dynamic `import()`, `RouteScanner`,
@@ -101,6 +122,7 @@ export class VectorRuntime<TTypes extends VectorTypes = DefaultVectorTypes> {
     if (config !== undefined) {
       this.config = { ...config };
     }
+    assertShutdownTimeout(this.config.shutdownTimeoutMs);
 
     const gatewayOption = this.checkpointGatewayOption;
     const startsCheckpoints = this.startsCheckpoints();
@@ -259,9 +281,12 @@ export class VectorRuntime<TTypes extends VectorTypes = DefaultVectorTypes> {
     }
 
     this.shutdownPromise = (async () => {
-      // Stop accepting new traffic first and wait for in-flight requests to
-      // drain BEFORE checkpoint `stopAll()` and `shutdown` hooks run.
-      const drain = this.server ? this.server.stop() : undefined;
+      // Stop accepting new traffic first and let in-flight requests (open streams included) finish
+      // BEFORE checkpoint `stopAll()` and `shutdown` hooks run. They get half of shutdownTimeoutMs;
+      // then the connections still open are closed, so a stream that never ends cannot keep the
+      // hooks from running.
+      const shutdownTimeoutMs = this.config.shutdownTimeoutMs ?? DEFAULT_CONFIG.SHUTDOWN_TIMEOUT_MS;
+      const drain = this.server ? this.server.stop(shutdownTimeoutMs / 2) : undefined;
       this.server = null;
       await drain;
 

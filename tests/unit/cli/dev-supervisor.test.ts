@@ -312,6 +312,62 @@ describe('dev supervisor', () => {
     expect(first.signals.filter((signal) => signal === 9)).toHaveLength(2);
   });
 
+  // VEC-102: the child enforces its own shutdownTimeoutMs, which may be longer than childExitTimeoutMs.
+  it('on a shutdown signal, waits for the child past childExitTimeoutMs and exits with its code', async () => {
+    jest.useFakeTimers();
+    try {
+      const signalListeners = new Map<string, Array<() => void>>();
+      const { deps, children, exitCode } = createDeps({
+        onSignal: (event, listener) => {
+          signalListeners.set(event, [...(signalListeners.get(event) ?? []), listener]);
+        },
+      });
+
+      await runDevSupervisor(deps);
+      const child = children[0]!;
+
+      signalListeners.get('SIGTERM')![0]!();
+      expect(child.signals).toEqual(['SIGTERM']);
+      jest.advanceTimersByTime(60_000);
+      await Promise.resolve();
+
+      // Not SIGKILLed after childExitTimeoutMs (40 ms here): the child's own timeout decides.
+      expect(child.signals).toEqual(['SIGTERM']);
+      expect(exitCode.value).toBeNull();
+
+      child.resolveExit(1);
+      await child.exited;
+      await Promise.resolve();
+      expect(exitCode.value).toBe(1);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('exits 1 on a shutdown signal when the child exit promise rejects', async () => {
+    const signalListeners = new Map<string, Array<() => void>>();
+    let rejectExit: (error: Error) => void = () => {};
+    const { deps, exitCode } = createDeps({
+      spawn: () => ({
+        pid: 2000,
+        kill: () => true,
+        exited: new Promise<number>((_resolve, reject) => {
+          rejectExit = reject;
+        }),
+      }),
+      onSignal: (event, listener) => {
+        signalListeners.set(event, [...(signalListeners.get(event) ?? []), listener]);
+      },
+    });
+
+    await runDevSupervisor(deps);
+    signalListeners.get('SIGINT')![0]!();
+    rejectExit(new Error('lost the child'));
+
+    await pollUntil(() => exitCode.value !== null);
+    expect(exitCode.value).toBe(1);
+  });
+
   it('reuses the in-flight stopPromise when SIGINT arrives mid-reload instead of double-signaling', async () => {
     const signalListeners = new Map<string, Array<() => void>>();
     const { deps, watchers, children, exitCode } = createDeps({

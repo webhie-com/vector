@@ -16,6 +16,7 @@ import { authenticate, routerMatrix, startApp, users } from '../harness'; // adj
 | `acceptNeverReply()`, `refuseConnections()`, `closeMidResponse()` | Misbehaving Redis servers or upstreams |
 | `fakeRedis()`, `tcpProxy(target)` | A working Redis, and taking it (or a live one) down and back up |
 | `startCli(command, { files, args, env, waitForReady })` | The built `vector` CLI in a temp project (e2e only) |
+| `buildBinary({ files, args })`, `startBinary(path, { env })` | A binary built by `vector build`, run like `startCli` (e2e only) |
 
 The harness's own tests are in this directory (`bun run test` runs them) and in
 `tests/e2e/harness-cli.e2e.test.ts`.
@@ -177,6 +178,14 @@ to this repo's built package.
   `url` is `''` until the first readiness line.
 - **`output`** is everything the CLI has printed so far, stdout and stderr in arrival order, with
   ANSI codes stripped.
+- **`waitFor(pattern)`** resolves with the matching text once `output` contains `pattern` (a string
+  or a RegExp; anything printed so far counts). It rejects if the CLI exits first or nothing
+  matches within 45 s. Use it to wait for a line a hook or a route prints instead of sleeping.
+- **`pid`** is the CLI's process id, which is also its process group id: `process.kill(pid, signal)`
+  signals the CLI alone (like `kill <pid>`), `process.kill(-pid, signal)` signals it together with
+  a `vector dev` child (like Ctrl+C in a terminal).
+- **`exited`** resolves with the exit code once the CLI exits on its own, after its output has been
+  read, without sending it anything. Pair it with a signal you sent through `pid`.
 
 A CLI that exits without becoming ready (with the default `waitForReady`) rejects with its exit
 code and output, so a startup failure is asserted on the rejection:
@@ -206,6 +215,35 @@ const url = await reloaded; // dev rebinds port 0 on every reload; `app.url` fol
 await fetch(`${url}/hello`);
 
 const exitCode = await app.stop(); // SIGTERM, then SIGKILL to the group; 143 after a graceful exit
+```
+
+To test signal handling, send the signal yourself and wait on what the process prints:
+
+```ts
+await using app = await startCli('dev', { files });
+process.kill(-app.pid, 'SIGINT'); // Ctrl+C: the supervisor and the child both get it
+await app.waitFor('[test] shutdown hook started');
+expect(await app.exited).toBe(130);
+```
+
+`buildBinary({ files, args })` runs the built CLI's `vector build --outfile <project>/server` in a
+temp project set up as for `startCli`, and rejects with the build output if the build fails. The
+binary listens where the project's `vector.config.ts` says, so give it `port: 0` and
+`hostname: '127.0.0.1'`. `startBinary(path, { env })` runs it in a fresh, empty directory and
+resolves on its `Listening on <url>` line, returning the same handle as `startCli`. A build takes
+seconds, so build once in `beforeAll`, remove it in `afterAll` (`remove()`), and vary behaviour per
+test through `env`, which the binary's config can read when it starts:
+
+```ts
+let binary: BuiltBinary;
+beforeAll(async () => {
+  binary = await buildBinary({ files });
+});
+afterAll(() => binary?.remove());
+
+test('...', async () => {
+  await using app = await startBinary(binary.path, { env: { SHUTDOWN_HOOK: 'hang' } });
+});
 ```
 
 ## Safety net

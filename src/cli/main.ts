@@ -241,7 +241,12 @@ export async function main(argv: string[], deps: CliDeps = {}): Promise<number> 
       on: deps.onSignal,
       off: deps.offSignal,
       exit,
+      // Under the dev supervisor a Ctrl+C reaches this process twice (the terminal signals the whole
+      // process group, and the supervisor forwards what it receives so that `kill <supervisor-pid>`
+      // works too). The repeat is that duplicate; a real second signal makes the supervisor kill us.
+      repeatSignalForcesExit: !(isDev && process.env[CHILD_ENV_FLAG] === '1'),
       getTarget: () => ({
+        timeoutMs: app?.config.shutdownTimeoutMs,
         shutdown: async () => {
           shutdownRequested = true;
           if (app) {

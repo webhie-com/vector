@@ -56,7 +56,7 @@ describe('shutdownTimeoutMs validation', () => {
       fc.constantFrom(MAX_TIMEOUT_MS + 1, Number.POSITIVE_INFINITY),
       fc.double({ min: MAX_TIMEOUT_MS, minExcluded: true }),
       // Not a number at all (`undefined` means "use the default" and is not part of this class)
-      fc.constantFrom('5000', '', null, true, false, 5000n, [5000], { ms: 5000 }),
+      fc.constantFrom('5000', '', null, true, false, 5000n, [5000], { ms: 5000 }, Object.create(null), () => 5000),
       fc.anything({ withBigInt: true }).filter((value) => value !== undefined && typeof value !== 'number')
     );
 

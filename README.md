@@ -109,7 +109,7 @@ Notes:
 
 - `startVector()` does not enable file watching.
 - `app.stop()` stops immediately (used for dev reload flows).
-- `await app.shutdown()` performs graceful shutdown and runs config `shutdown` hook.
+- `await app.shutdown()` performs graceful shutdown and runs config `shutdown` hook (requests in flight get half of `shutdownTimeoutMs`, then open connections are closed).
 
 ## Optional: Validation + OpenAPI
 

@@ -133,7 +133,7 @@ async function openStream(url: string): Promise<{ ended: Promise<void> }> {
 }
 
 describe('vector start: graceful shutdown', () => {
-  // @behaviour LIFE-008 LIFE-005 CLI-026
+  // @behaviour LIFE-008 LIFE-009 LIFE-005 CLI-026
   test(
     'with an open SSE stream, SIGTERM closes it once half of shutdownTimeoutMs has passed, runs the shutdown hook and exits 143 within the timeout',
     async () => {
@@ -225,7 +225,7 @@ describe('vector start: graceful shutdown', () => {
     TEST_TIMEOUT_MS
   );
 
-  // @behaviour LIFE-009
+  // @behaviour CLI-032
   test(
     'a shutdown hook that throws exits 1 with the error, without waiting for the timeout',
     async () => {
@@ -393,7 +393,7 @@ describe('binary built by vector build: graceful shutdown', () => {
     await binary?.remove();
   });
 
-  // @behaviour BUILD-012
+  // @behaviour BUILD-013
   test(
     'prints its Listening on <url> line once it serves requests',
     async () => {
@@ -405,7 +405,7 @@ describe('binary built by vector build: graceful shutdown', () => {
     TEST_TIMEOUT_MS
   );
 
-  // @behaviour BUILD-011 LIFE-008
+  // @behaviour BUILD-012 LIFE-008
   test(
     'with an open SSE stream, SIGTERM runs the shutdown hook and exits 143 within shutdownTimeoutMs',
     async () => {
@@ -424,7 +424,7 @@ describe('binary built by vector build: graceful shutdown', () => {
     TEST_TIMEOUT_MS
   );
 
-  // @behaviour BUILD-011
+  // @behaviour BUILD-012
   test(
     'a shutdown hook that never resolves exits 1 at shutdownTimeoutMs with a forced-exit message',
     async () => {
@@ -441,7 +441,7 @@ describe('binary built by vector build: graceful shutdown', () => {
     TEST_TIMEOUT_MS
   );
 
-  // @behaviour BUILD-011
+  // @behaviour BUILD-012
   test.each([
     ['SIGTERM', 'SIGINT'],
     ['SIGINT', 'SIGTERM'],
