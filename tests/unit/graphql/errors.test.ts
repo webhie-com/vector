@@ -68,6 +68,7 @@ function withNodeEnv(value: string | undefined, fn: () => void | Promise<void>):
 }
 
 describe('resolveDevFlag and resolveMaskErrors', () => {
+  // @behaviour GQL-SEC-006
   it('honors explicit booleans, context VECTOR_DEVELOPMENT_SYMBOL, and fail-safe NODE_ENV fallback', () => {
     withNodeEnv(undefined, () => {
       expect(resolveDevFlag(true)).toBe(true);
@@ -165,6 +166,7 @@ describe('resolveDevFlag and resolveMaskErrors', () => {
 });
 
 describe('stripStackFromExtensions', () => {
+  // @behaviour GQL-ERR-008
   it('removes stack and exception.stacktrace without mutating input objects', () => {
     const originalException = { stacktrace: ['at resolver.ts:1:1'], detail: 'keep-me' };
     const original = {
@@ -188,6 +190,7 @@ describe('stripStackFromExtensions', () => {
 });
 
 describe('toGraphQLError', () => {
+  // @behaviour GQL-ERR-001 GQL-ERR-002
   it('maps the full APIError status table, non-JSON bodies, and already-consumed responses safely', async () => {
     const errorSpy = spyOn(console, 'error').mockImplementation(() => {});
     try {
@@ -309,6 +312,7 @@ describe('toGraphQLError', () => {
     }
   });
 
+  // @behaviour GQL-ERR-003 GQL-ERR-004
   it('maps VectorError subclasses and cross-bundle Symbol.for("vector-framework.error") objects', async () => {
     const errorSpy = spyOn(console, 'error').mockImplementation(() => {});
     try {
@@ -381,12 +385,26 @@ describe('toGraphQLError', () => {
       expect(mappedCrossServer.message).toBe('Unexpected error.');
       expect(mappedCrossServer.extensions).toEqual({ code: 'CROSS_BUNDLE_500' });
 
+      // Without the brand, a Vector-like name, code and 4xx status are not trusted: masked as internal.
+      for (const name of ['VectorError', 'ValidationError', 'AuthenticationError']) {
+        const imitation = Object.assign(new Error('imitation secret'), { name, code: 'FAKE', statusCode: 400 });
+        for (const thrown of [imitation, { name, code: 'FAKE', statusCode: 400, message: 'imitation secret' }]) {
+          const mapped = await toGraphQLError(thrown, { maskErrors: true });
+          expect({ name, message: mapped.message, extensions: mapped.extensions }).toEqual({
+            name,
+            message: 'Unexpected error.',
+            extensions: { code: 'INTERNAL_SERVER_ERROR' },
+          });
+        }
+      }
+
       expect(errorSpy).toHaveBeenCalled();
     } finally {
       errorSpy.mockRestore();
     }
   });
 
+  // @behaviour GQL-ERR-007
   it('masks foreign errors with .code (ENOENT, PostgresError, RedisError, raw strings) under maskErrors: true', async () => {
     const errorSpy = spyOn(console, 'error').mockImplementation(() => {});
     try {
@@ -524,6 +542,75 @@ describe('toGraphQLError', () => {
   });
 });
 
+describe('toGraphQLError: non-Error throws and foreign GraphQLErrors', () => {
+  // @behaviour GQL-ERR-007
+  it('maps every non-Error thrown value to INTERNAL_SERVER_ERROR, masked or readably formatted, and logs it', async () => {
+    const errorSpy = spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const cases: Array<[label: string, value: unknown, unmasked: string]> = [
+        ['null', null, 'null'],
+        ['undefined', undefined, 'undefined'],
+        ['number', 42, '42'],
+        ['NaN', Number.NaN, 'NaN'],
+        ['boolean', false, 'false'],
+        ['bigint', 10n, '10'],
+        ['symbol', Symbol('secret'), 'Symbol(secret)'],
+        ['string', 'raw secret', 'raw secret'],
+        ['plain object', { secret: true }, '[object Object]'],
+        ['null-prototype object', Object.create(null), '[Object: null prototype]'],
+      ];
+      for (const [label, value, unmasked] of cases) {
+        errorSpy.mockClear();
+        const masked = await toGraphQLError(value, { maskErrors: true });
+        expect({ label, message: masked.message, extensions: masked.extensions }).toEqual({
+          label,
+          message: 'Unexpected error.',
+          extensions: { code: 'INTERNAL_SERVER_ERROR' },
+        });
+        expect(errorSpy).toHaveBeenCalledWith('GraphQL resolver error:', value);
+
+        const revealed = await toGraphQLError(value, { maskErrors: false });
+        expect({ label, message: revealed.message, extensions: revealed.extensions }).toEqual({
+          label,
+          message: unmasked,
+          extensions: { code: 'INTERNAL_SERVER_ERROR' },
+        });
+      }
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
+
+  // @behaviour GQL-ERR-005
+  it('treats a GraphQLError from another graphql-js copy (same name and tag) as a GraphQLError', async () => {
+    // A second graphql-js instance (e.g. a nested node_modules copy) has its own GraphQLError class,
+    // so `instanceof` fails; its name and Symbol.toStringTag still identify it.
+    class ForeignGraphQLError extends Error {
+      override name = 'GraphQLError';
+      readonly extensions = { code: 'FOREIGN_CODE', stack: 'at secret.ts:1' };
+      readonly originalError = undefined;
+      get [Symbol.toStringTag](): string {
+        return 'GraphQLError';
+      }
+    }
+    const errorSpy = spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const foreign = new ForeignGraphQLError('Deliberate rejection');
+      expect(foreign instanceof GraphQLError).toBe(false);
+      const mapped = await toGraphQLError(foreign, { maskErrors: true });
+      expect(mapped.message).toBe('Deliberate rejection');
+      expect(mapped.extensions).toEqual({ code: 'FOREIGN_CODE' });
+      expect(errorSpy).not.toHaveBeenCalled();
+
+      // A plain Error that only imitates the name (no tag) is an unexpected error.
+      const imitation = Object.assign(new Error('imitation secret'), { name: 'GraphQLError' });
+      expect((await toGraphQLError(imitation, { maskErrors: true })).message).toBe('Unexpected error.');
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
+});
+
 describe('createGraphQLHandler error mapping integration', () => {
   function buildErrorSchema() {
     return new GraphQLSchema({
@@ -597,6 +684,7 @@ describe('createGraphQLHandler error mapping integration', () => {
     });
   }
 
+  // @behaviour GQL-ERR-005 GQL-ERR-006
   it('keeps HTTP 200 with sibling fields resolved, preserves path/locations, masks unexpected errors, and logs original', async () => {
     const schema = buildErrorSchema();
     const errorSpy = spyOn(console, 'error').mockImplementation(() => {});
@@ -697,6 +785,7 @@ describe('createGraphQLHandler error mapping integration', () => {
     }
   });
 
+  // @behaviour GQL-ERR-006
   it('reveals original messages when maskErrors: false while still stripping stack & exception.stacktrace', async () => {
     const schema = buildErrorSchema();
     const errorSpy = spyOn(console, 'error').mockImplementation(() => {});

@@ -54,3 +54,84 @@ exclusions:
       (an empty one is still a Uint8Array and is counted as 0 bytes); only a hand-built stream that
       enqueues undefined, which is not a valid body and is not documented input, could reach it.
     layers: [unit]
+  # --- GraphQL / OpenAPI (VEC-114 part 2) ---
+  - file: src/graphql/ui/explorer.ts
+    function: bootExplorer
+    reason: >-
+      Browser-only DOM wiring of the GraphQL explorer page (event listeners, rendering into
+      the explorer HTML). It runs only in a browser against explorer.html, never under Bun;
+      main() returns before calling it without the page's elements. The explorer logic it
+      wires lives in src/graphql/ui/lib.ts, which is unit tested. Testing this needs a real
+      browser (no DOM in Bun), not a hand-rolled DOM stub that would mirror the code.
+    layers: [unit]
+  - file: src/openapi/ui/docs.ts
+    function: boot
+    reason: >-
+      Browser-only DOM wiring of the OpenAPI docs page (sidebar, endpoint panel, try-it
+      form). It runs only in a browser after the spec loads, never under Bun. The docs logic
+      it wires lives in src/openapi/ui/lib.ts, which is unit tested. Testing this needs a
+      real browser (no DOM in Bun), not a hand-rolled DOM stub that would mirror the code.
+    layers: [unit]
+  - file: src/openapi/serve.ts
+    lines: [386]
+    reason: >-
+      generateOpenAPIDocument always returns a document whose `paths` is an object (the
+      OpenAPIDocument type requires it), so the docs.exposePaths filter's `{}` fallback for a
+      missing or non-object `paths` cannot run.
+    layers: [unit]
+  - file: src/graphql/handler.ts
+    lines: [200]
+    reason: >-
+      negotiateAcceptMediaType trims each media range and skips ranges whose "/" is first or
+      last, so both halves around the slash contain a non-whitespace character and the
+      empty type/subtype check cannot be true.
+    layers: [unit]
+  - file: src/graphql/handler.ts
+    lines: [438]
+    reason: >-
+      releaseLock() runs in a finally block after every read() has settled, so no read is
+      pending and it does not throw (Bun and the Streams spec only reject pending reads). The
+      empty catch is defensive.
+    layers: [unit]
+  - file: src/graphql/handler.ts
+    lines: [641, 833, 849]
+    reason: >-
+      `if (!err) continue` guards that exist for noUncheckedIndexedAccess: they index a dense
+      readonly GraphQLError[] inside `for (i < errors.length)`, so the element is never undefined.
+    layers: [unit]
+  - file: src/graphql/handler.ts
+    lines: [874, 981]
+    reason: >-
+      Copies `result.extensions` onto the response. Neither graphql-js execute() (16 or 17)
+      nor Vector's compiled executor ever sets `extensions` on an ExecutionResult, and the
+      handler has no extensions hook, so the copy never runs.
+    layers: [unit]
+  - file: src/graphql/handler.ts
+    lines: [969]
+    reason: >-
+      An ExecutionResult always has data or errors. Results with data return earlier, so with
+      no data there are always errors, and the "no errors" response cannot be reached.
+    layers: [unit]
+  - file: src/graphql/handler.ts
+    lines: ["1166-1172"]
+    reason: >-
+      The pipeline always includes graphql-js specifiedRules. A parsed document with zero
+      operations either has a non-executable definition (ExecutableDefinitionsRule) or only
+      fragments (NoUnusedFragmentsRule), and an empty document does not parse. So it is
+      rejected in validation before operation selection checks operationCount === 0.
+    layers: [unit]
+  - file: src/graphql/handler.ts
+    lines: ["1198-1204"]
+    reason: >-
+      After operation selection, `operation` is set: one operation gives defaultOperation
+      (that operation), zero or several operations return an error earlier, and an unknown
+      operationName returns "Unknown operation named". The final `!operation` check is
+      defensive.
+    layers: [unit]
+  - file: src/graphql/errors.ts
+    lines: ["146-147"]
+    reason: >-
+      stringifyThrown has already handled null, undefined and objects, so the remaining value is
+      a primitive (string, number, boolean, bigint or symbol). String() of a primitive never
+      throws (String(symbol) is allowed), so the catch cannot run.
+    layers: [unit]
