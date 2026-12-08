@@ -148,6 +148,46 @@ export function normalizeFederationOptions(
   };
 }
 
+/** The Federation version that introduced each version-gated directive or argument Vector can emit. */
+const FEDERATION_FEATURES: readonly {
+  readonly name: string;
+  readonly since: string;
+  readonly usedBy: (app: DirectiveApplication) => boolean;
+}[] = [
+  { name: '@composeDirective', since: '2.1', usedBy: (app) => app.name === 'composeDirective' },
+  { name: '@interfaceObject', since: '2.3', usedBy: (app) => app.name === 'interfaceObject' },
+  {
+    name: '@override(label:)',
+    since: '2.7',
+    usedBy: (app) => app.name === 'override' && app.args?.label !== undefined,
+  },
+];
+
+function isVersionAtLeast(version: string, minimum: string): boolean {
+  const [major = 0, minor = 0] = version.split('.').map(Number);
+  const [minMajor = 0, minMinor = 0] = minimum.split('.').map(Number);
+  return major > minMajor || (major === minMajor && minor >= minMinor);
+}
+
+/**
+ * Throws when `directives` use a Federation directive or argument newer than the pinned `version`
+ * (VEC-104): the subgraph SDL links that version, which does not define it, so composition would fail.
+ */
+export function assertFederationVersionSupports(
+  directives: readonly DirectiveApplication[],
+  version: FederationVersion,
+  location: string
+): void {
+  for (const app of directives) {
+    const feature = FEDERATION_FEATURES.find((candidate) => candidate.usedBy(app));
+    if (feature && !isVersionAtLeast(version, feature.since)) {
+      throw new ConfigurationError(
+        `[createSchema] ${location}: ${feature.name} requires Apollo Federation ${feature.since} or later, but federation.version is "${version}".`
+      );
+    }
+  }
+}
+
 export function normalizeFederationKeys(
   keys: FederationKeyDef | readonly FederationKeyDef[] | undefined,
   objectName: string

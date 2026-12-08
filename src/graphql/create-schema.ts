@@ -45,6 +45,7 @@ import {
 import { resolveDevFlag } from './env';
 import { GRAPHQL_NO_INFO_SYMBOL } from './executor';
 import {
+  assertFederationVersionSupports,
   buildFederationArtifacts,
   buildFieldFederationDirectives,
   buildObjectFederationDirectives,
@@ -642,6 +643,13 @@ class SchemaCompiler {
     this.registerInitialObjects(options.objects);
   }
 
+  /** Throws for a Federation directive or argument the pinned `federation.version` does not have. */
+  private assertFederationVersion(directives: readonly DirectiveApplication[], location: string): void {
+    if (this.federationOpts.enabled) {
+      assertFederationVersionSupports(directives, this.federationOpts.version, location);
+    }
+  }
+
   private registerScalars(scalars: CreateSchemaOptions['scalars']): void {
     if (scalars !== undefined) {
       if (Array.isArray(scalars)) {
@@ -810,6 +818,7 @@ class SchemaCompiler {
         })
       );
     }
+    this.assertFederationVersion(objectDirectives, `object ${name}`);
 
     let rootSchemaJson: JsonSchema | null = null;
     let schemaJson: JsonSchema | null = null;
@@ -1084,6 +1093,7 @@ class SchemaCompiler {
       if (this.federationOpts.enabled) {
         directives.push(...buildFieldFederationDirectives(override ?? {}, externalFieldSet.has(fieldName)));
       }
+      this.assertFederationVersion(directives, location);
 
       prepared.push({
         fieldName,
@@ -1233,6 +1243,7 @@ class SchemaCompiler {
     const outputHint = opKind === 'Mutation' ? `${hintBase}Payload` : `${hintBase}Result`;
     const type = this.compileOutputRef(rawOutput, location, outputHint);
     const directives = validateDirectivesList(def.directives, location);
+    this.assertFederationVersion(directives, location);
 
     return {
       fieldName,
@@ -2162,6 +2173,7 @@ class SchemaCompiler {
 
   compile(options: CreateSchemaOptions<unknown, unknown>): GraphQLSchema {
     const schemaDirectives = validateDirectivesList(options.schemaDirectives, 'schema');
+    this.assertFederationVersion(schemaDirectives, 'schema');
     const queryEntries = options.query ? Object.entries(options.query) : [];
     const mutationEntries = options.mutation ? Object.entries(options.mutation) : [];
 
