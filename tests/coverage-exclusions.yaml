@@ -82,33 +82,33 @@ exclusions:
       missing or non-object `paths` cannot run.
     layers: [unit]
   - file: src/graphql/handler.ts
-    lines: [200]
+    lines: [203]
     reason: >-
       negotiateAcceptMediaType trims each media range and skips ranges whose "/" is first or
       last, so both halves around the slash contain a non-whitespace character and the
       empty type/subtype check cannot be true.
     layers: [unit]
   - file: src/graphql/handler.ts
-    lines: [438]
+    lines: [441]
     reason: >-
       releaseLock() runs in a finally block after every read() has settled, so no read is
       pending and it does not throw (Bun and the Streams spec only reject pending reads). The
       empty catch is defensive.
     layers: [unit]
   - file: src/graphql/handler.ts
-    lines: [641, 833, 849]
+    lines: [654, 846, 862]
     reason: >-
       `if (!err) continue` guards that exist for noUncheckedIndexedAccess: they index a dense
       readonly GraphQLError[] inside `for (i < errors.length)`, so the element is never undefined.
     layers: [unit]
   - file: src/graphql/handler.ts
-    lines: [969]
+    lines: [993]
     reason: >-
       An ExecutionResult always has data or errors. Results with data return earlier, so with
       no data there are always errors, and the "no errors" response cannot be reached.
     layers: [unit]
   - file: src/graphql/handler.ts
-    lines: ["1166-1172"]
+    lines: ["1190-1196"]
     reason: >-
       The pipeline always includes graphql-js specifiedRules. A parsed document with zero
       operations either has a non-executable definition (ExecutableDefinitionsRule) or only
@@ -116,7 +116,7 @@ exclusions:
       rejected in validation before operation selection checks operationCount === 0.
     layers: [unit]
   - file: src/graphql/handler.ts
-    lines: ["1198-1204"]
+    lines: ["1222-1228"]
     reason: >-
       After operation selection, `operation` is set: one operation gives defaultOperation
       (that operation), zero or several operations return an error earlier, and an unknown
@@ -168,28 +168,28 @@ exclusions:
       17. The CI graphql@16 job runs the GraphQL unit and property suites through these lines.
     layers: [unit]
   - file: src/graphql/federation.ts
-    lines: [411]
+    lines: [451]
     reason: >-
       `_service` throws "Federation schema is not initialized" if it runs before bindSchema().
       createSchema() binds the schema right after constructing it, before returning it, so no
       request can reach the resolver first.
     layers: [unit]
   - file: src/graphql/federation.ts
-    lines: ["476-478"]
+    lines: ["516-518"]
     reason: >-
       The `_Entity` resolveType falls back to an explicit `__typename` for objects it has not
       tagged. Values reach it only from the `_entities` resolver, which tags every object result
       (sync, or when its promise settles) in the WeakMap first, so the fallback never runs.
     layers: [unit]
   - file: src/graphql/federation.ts
-    lines: ["492-494"]
+    lines: ["532-534"]
     reason: >-
       `_entities(representations: [_Any!]!)` receives its argument after GraphQL input coercion,
       which turns a single non-list value into a one-item list, so `representations` is always
       an array and this BAD_USER_INPUT throw cannot run.
     layers: [unit]
   - file: src/graphql/federation.ts
-    lines: [536]
+    lines: [576]
     reason: >-
       A noUncheckedIndexedAccess guard (`if (!item) continue`) in a loop over `validated`, a dense
       array the resolver has just filled with one entry per representation, so the entry is
