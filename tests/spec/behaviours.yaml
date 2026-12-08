@@ -19,8 +19,9 @@
 #   question  optional open question for the maintainer
 #
 # Tests cite IDs in a `//` line comment: `// @behaviour CACHE-001 CACHE-002` (block comments
-# are not recognised). Layers come from the test directory: tests/unit and tests/property ->
-# unit, tests/integration -> integration, tests/e2e and tests/contract -> e2e.
+# are not recognised). Layers come from the test directory: tests/unit, tests/property and the
+# compile-time tests/types (`*.test-d.ts`) -> unit, tests/integration -> integration, tests/e2e and
+# tests/contract -> e2e.
 # scripts/check-behaviour-coverage.ts reports active behaviours without a tagged test at
 # each required layer.
 

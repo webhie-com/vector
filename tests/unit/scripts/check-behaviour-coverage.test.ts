@@ -222,6 +222,7 @@ describe('layerForFile', () => {
   it('maps each test directory to its layer', () => {
     expect(layerForFile('tests/unit/a.test.ts')).toBe('unit');
     expect(layerForFile('tests/property/a.test.ts')).toBe('unit');
+    expect(layerForFile('tests/types/route.test-d.ts')).toBe('unit');
     expect(layerForFile('tests/integration/deep/b.test.ts')).toBe('integration');
     expect(layerForFile('tests\\e2e\\c.test.ts')).toBe('e2e');
     expect(layerForFile('tests/contract/d.test.ts')).toBe('e2e');
@@ -291,6 +292,7 @@ describe('collectTags and main', () => {
       'tests/unit/a.test.ts': tag('A-001'),
       'tests/integration/nested/b.spec.ts': `\n${tag('A-001')}`,
       'tests/contract/c.test.ts': `${tag('A-001 oops')}`,
+      'tests/types/d.test-d.ts': tag('A-001'),
       'tests/unit/helpers.ts': tag('NOT-001'),
       'tests/unit/node_modules/x.test.ts': tag('NOT-002'),
     });
@@ -298,6 +300,7 @@ describe('collectTags and main', () => {
     expect(tags.sort((a, b) => a.file.localeCompare(b.file))).toEqual([
       { id: 'A-001', line: 1, file: 'tests/contract/c.test.ts', layer: 'e2e' },
       { id: 'A-001', line: 2, file: 'tests/integration/nested/b.spec.ts', layer: 'integration' },
+      { id: 'A-001', line: 1, file: 'tests/types/d.test-d.ts', layer: 'unit' },
       { id: 'A-001', line: 1, file: 'tests/unit/a.test.ts', layer: 'unit' },
     ]);
     expect(malformed).toEqual([{ file: 'tests/contract/c.test.ts', line: 1, token: 'oops' }]);

@@ -21,10 +21,14 @@ import { join, relative, resolve, sep } from 'node:path';
 export const LAYERS = ['unit', 'integration', 'e2e'] as const;
 export type Layer = (typeof LAYERS)[number];
 
-/** Test directory -> layer. Contract tests run against the packed tarball, so they count as e2e. */
+/**
+ * Test directory -> layer. Contract tests run against the packed tarball, so they count as e2e.
+ * The compile-time type tests in tests/types (`*.test-d.ts`, checked by `bun run typecheck`) are unit tests.
+ */
 export const LAYER_DIRS: Readonly<Record<string, Layer>> = {
   'tests/unit': 'unit',
   'tests/property': 'unit',
+  'tests/types': 'unit',
   'tests/integration': 'integration',
   'tests/e2e': 'e2e',
   'tests/contract': 'e2e',
@@ -38,7 +42,7 @@ const ID_PATTERN = /^[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)*-\d{3}$/;
 const STATUS_PATTERN = /^(?:active|experimental|known-bug: VEC-\d+)$/;
 const TAG_PATTERN = /\/\/\s*@behaviour\b(.*)$/;
 const FILE_LINE_SOURCE = /^([\w./-]+\.\w+):(\d+)$/;
-const TEST_FILE_PATTERN = /[._](?:test|spec)\.[cm]?[jt]sx?$/;
+const TEST_FILE_PATTERN = /[._](?:test|spec)(?:-d)?\.[cm]?[jt]sx?$/;
 const ALLOWED_KEYS = new Set(['id', 'area', 'statement', 'source', 'layers', 'status', 'question']);
 
 export interface Behaviour {
