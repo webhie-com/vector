@@ -1,7 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from 'bun:test';
 import type { Server } from 'bun';
 import { type AuditFail, serverAudits } from 'graphql-http';
-import { withRetry } from './support/http-client';
 import { getGraphQLLoaderBatchCalls, resetState as resetGraphQLFixtureState } from './support/test-graphql-routes';
 import testServer from './support/test-server';
 
@@ -36,17 +35,6 @@ describe('E2E GraphQL-over-HTTP Compliance & Real-HTTP Flows', () => {
     });
 
     baseUrl = `http://127.0.0.1:${server.port}`;
-
-    await withRetry(
-      async () => {
-        const res = await fetch(`${baseUrl}/health`);
-        if (res.status !== 200) {
-          throw new Error('Server not ready');
-        }
-      },
-      5,
-      1000
-    );
   });
 
   afterAll(() => {

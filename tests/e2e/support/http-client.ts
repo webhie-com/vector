@@ -154,23 +154,3 @@ export async function concurrentRequests<T = any>(
 
   return results;
 }
-
-// Retry helper
-export async function withRetry<T = any>(fn: () => Promise<T>, maxRetries = 3, delay = 1000): Promise<T> {
-  let lastError: Error | undefined;
-
-  for (let i = 0; i < maxRetries; i++) {
-    try {
-      return await fn();
-    } catch (error: any) {
-      lastError = error;
-      if (i < maxRetries - 1) {
-        await new Promise((resolve) => setTimeout(resolve, delay * (i + 1)));
-      }
-    }
-  }
-
-  // Re-throws the last caught value verbatim; typed Error but not statically provable.
-  // oxlint-disable-next-line no-throw-literal -- preserving original thrown value identity
-  throw lastError;
-}

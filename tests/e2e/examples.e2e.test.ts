@@ -3,7 +3,7 @@ import * as commerceRoutes from '../../examples/routes/commerce';
 import * as eventsRoutes from '../../examples/routes/events';
 import { startVector } from '../../src/index';
 import type { StandardSchemaV1, StartedVectorApp } from '../../src/types';
-import { createClient, withRetry } from './support/http-client';
+import { createClient } from './support/http-client';
 
 type OutputSchemaMap = Record<string | number, StandardSchemaV1> | StandardSchemaV1 | undefined;
 
@@ -56,17 +56,6 @@ describe('E2E bundled examples (vector.config.ts + examples/routes)', () => {
     });
 
     client = createClient(`http://127.0.0.1:${app.config.port}`);
-
-    await withRetry(
-      async () => {
-        const response = await client.get('/health');
-        if (response.status !== 200) {
-          throw new Error('Server not ready');
-        }
-      },
-      5,
-      500
-    );
   });
 
   afterAll(async () => {

@@ -1,0 +1,263 @@
+// VEC-119: what the `vector` CLI prints, and how it exits, for help, version and usage errors.
+// Written from `vector --help`, the per-command `--help` texts, docs/cli-and-discovery.md
+// (Flags), docs/checkpoints.md (CLI Reference, Exit Codes) and CHANGELOG.md, against the BUILT CLI
+// (`bun run build`) run as a real process. None of these commands starts a server.
+import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { existsSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { type RunResult, type VectorProject, vectorProject } from '../harness';
+
+const REPO_ROOT = join(import.meta.dir, '..', '..');
+const TEST_TIMEOUT_MS = 60_000;
+const VERSION = (JSON.parse(readFileSync(join(REPO_ROOT, 'package.json'), 'utf8')) as { version: string }).version;
+
+const COMMANDS = ['dev', 'start', 'generate', 'build', 'compile', 'checkpoint'];
+/** The global options, as `-short, --long` (or `--long` alone) in the usage text. */
+const GLOBAL_OPTIONS = [
+  /-p, --port\b/,
+  /-H, --host\b/,
+  /-r, --routes\b/,
+  /-w, --watch\b/,
+  /-c, --config\b/,
+  /\s--cors\b/,
+  /\s--no-cors\b/,
+  /-h, --help\b/,
+  /-v, --version\b/,
+];
+const STACK_FRAME = /^\s+at\s/m;
+
+let project: VectorProject;
+
+beforeAll(async () => {
+  // An empty project: no vector.config.ts, no routes. Nothing here may need either.
+  project = await vectorProject();
+});
+
+afterAll(async () => {
+  await project?.remove();
+});
+
+const vector = (...args: string[]): Promise<RunResult> => project.vector(args);
+/** A `test.each` row as argv. Bun's types add a `done` callback, which rest parameters never get. */
+const argv = (row: unknown[]): string[] => row as string[];
+
+/** The command names listed under `Commands:`, in order. */
+function listedCommands(usage: string): string[] {
+  const section = usage.split(/^Commands:$/m)[1]?.split(/^Options:$/m)[0] ?? '';
+  return [...section.matchAll(/^ {2}(\S+)/gm)].map((match) => match[1] ?? '');
+}
+
+describe('vector --help', () => {
+  // @behaviour CLI-001 CKPT-OPTIN-013
+  test.each(['--help', '-h'])(
+    'vector %s prints usage with every command and global option to stdout and exits 0',
+    async (flag) => {
+      const result = await vector(flag);
+
+      expect(result.code).toBe(0);
+      expect(result.stderr).toBe('');
+      expect(result.stdout).toContain('Usage: vector');
+      expect(listedCommands(result.stdout)).toEqual(COMMANDS);
+      for (const option of GLOBAL_OPTIONS) {
+        expect(result.stdout).toMatch(option);
+      }
+      expect(result.stdout).toMatch(/^ {2}checkpoint\s+\[experimental\]/m);
+    },
+    TEST_TIMEOUT_MS
+  );
+
+  // @behaviour CLI-030
+  test.each([
+    ['dev', '--help'],
+    ['start', '--help'],
+    ['dev', '-h'],
+    ['start', '-h'],
+  ])(
+    'vector %s %s prints the global usage and exits 0',
+    async (command, flag) => {
+      const global = await vector('--help');
+      const result = await vector(command, flag);
+
+      expect(result.code).toBe(0);
+      expect(result.stdout.trim()).toBe(global.stdout.trim());
+    },
+    TEST_TIMEOUT_MS
+  );
+});
+
+describe('vector --version', () => {
+  // @behaviour CLI-002
+  test.each(['--version', '-v'])(
+    'vector %s prints the installed package version and exits 0',
+    async (flag) => {
+      const result = await vector(flag);
+
+      expect(result.code).toBe(0);
+      expect(result.stdout.trim()).toBe(VERSION);
+      expect(result.stderr).toBe('');
+    },
+    TEST_TIMEOUT_MS
+  );
+});
+
+describe('usage errors exit 2 with the error and usage on stderr', () => {
+  /** `-h <value>`, the pre-1.x spelling of `--host <value>`, must fail with the hint (exit 2). */
+  async function expectHostHint(args: string[]): Promise<void> {
+    const result = await vector(...args);
+
+    expect(result.code).toBe(2);
+    expect(result.stderr).toContain('-h is now --help; use -H/--host');
+    expect(result.stdout).not.toContain('Listening on');
+    expect(result.stderr).not.toMatch(STACK_FRAME);
+  }
+
+  // @behaviour CLI-004
+  test.each([
+    ['-h', '0.0.0.0'],
+    ['-h', 'localhost'],
+    ['-h', '127.0.0.1', 'start'],
+    ['-h', '0.0.0.0', 'dev'],
+  ])(
+    'vector %s %s ... exits 2 with the -h hint and serves nothing',
+    (...row) => expectHostHint(argv(row)),
+    TEST_TIMEOUT_MS
+  );
+
+  // Known bug VEC-125: after a command, `-h <value>` is read as `--help`,
+  // so `vector start -h 0.0.0.0` (the old way to set the host, e.g. in a Dockerfile) prints the
+  // usage and exits 0 instead of failing with the hint. The control is the passing case above with
+  // the command after the option instead of before it.
+  // @behaviour CLI-004
+  test.failing.each([
+    ['start', '-h', '127.0.0.1'],
+    ['dev', '-h', '0.0.0.0'],
+  ])(
+    'vector %s -h %s exits 2 with the -h hint and serves nothing',
+    (...row) => expectHostHint(argv(row)),
+    TEST_TIMEOUT_MS
+  );
+
+  // @behaviour CLI-005
+  test.each([['--bogus'], ['start', '--bogus'], ['dev', '--no-such-flag'], ['start', '-x'], ['--port=0', '--verbose']])(
+    'an unknown flag (vector %s ...) exits 2 naming it, with usage on stderr and nothing on stdout',
+    async (...row) => {
+      const args = argv(row);
+      const result = await vector(...args);
+      const flag = args.at(-1) ?? '';
+
+      expect(result.code).toBe(2);
+      expect(result.stderr).toContain(flag);
+      expect(result.stderr).toContain('Usage: vector');
+      expect(result.stdout).toBe('');
+      expect(result.stderr).not.toMatch(STACK_FRAME);
+    },
+    TEST_TIMEOUT_MS
+  );
+
+  // @behaviour CLI-006
+  test.each(['bogus', 'serve', 'deploy', 'Start'])(
+    'an unknown command (vector %s) exits 2 naming it, with usage on stderr and nothing on stdout',
+    async (command) => {
+      const result = await vector(command);
+
+      expect(result.code).toBe(2);
+      expect(result.stderr).toContain(command);
+      expect(result.stderr).toContain('Usage: vector');
+      expect(result.stdout).toBe('');
+      expect(result.stderr).not.toMatch(STACK_FRAME);
+    },
+    TEST_TIMEOUT_MS
+  );
+});
+
+describe('generate, build and compile --help', () => {
+  /** Options each command's help documents (cli: vector <command> --help). */
+  const COMMAND_OPTIONS: Record<string, RegExp[]> = {
+    generate: [/-c, --config\b/, /-r, --routes\b/, /-o, --out\b/, /-e, --exclude\b/, /--entry\b/, /--vector-import\b/],
+    build: [
+      /-c, --config\b/,
+      /-r, --routes\b/,
+      /-o, --outfile\b/,
+      /--out\b/,
+      /--routes-out\b/,
+      /--entry\b/,
+      /--entry-out\b/,
+      /-e, --exclude\b/,
+      /--compile\b/,
+      /--aot\b/,
+      /--trim\b/,
+      /--disallow-code-generation-from-strings\b/,
+      /--vector-import\b/,
+    ],
+    compile: [
+      /-c, --config\b/,
+      /-r, --routes\b/,
+      /-o, --outfile\b/,
+      /--out\b/,
+      /--routes-out\b/,
+      /--entry\b/,
+      /--entry-out\b/,
+      /-e, --exclude\b/,
+      /--aot \/ --no-aot\b/,
+      /--record-order\b/,
+      /--order\b/,
+      /--explain\b/,
+      /--vector-import\b/,
+    ],
+  };
+
+  for (const [command, options] of Object.entries(COMMAND_OPTIONS)) {
+    // @behaviour GEN-009 BUILD-010 COMPILE-011
+    test.each(['--help', '-h'])(
+      `vector ${command} %s prints its own usage and exits 0 without writing anything`,
+      async (flag) => {
+        const result = await vector(command, flag);
+
+        expect(result.code).toBe(0);
+        expect(result.stdout).toContain(`Usage: vector ${command}`);
+        for (const option of options) {
+          expect(result.stdout).toMatch(option);
+        }
+        expect(existsSync(join(project.dir, '.vector'))).toBe(false);
+        expect(existsSync(join(project.dir, 'dist'))).toBe(false);
+      },
+      TEST_TIMEOUT_MS
+    );
+  }
+});
+
+describe('vector checkpoint --help', () => {
+  // @behaviour CKPT-OPTIN-014
+  test('says checkpoints are experimental, how to opt in, and lists --experimental', async () => {
+    const result = await vector('checkpoint', '--help');
+
+    expect(result.code).toBe(0);
+    expect(result.stdout).toContain('Checkpoints are experimental');
+    expect(result.stdout).toContain('--experimental');
+    expect(result.stdout).toContain('experimental: { checkpoints: true }');
+    expect(result.stdout).toMatch(/^\s+--experimental\s+\S/m);
+  });
+
+  // @behaviour CKPT-OPTIN-012
+  test.each([
+    ['--help'],
+    ['-h'],
+    ['publish', '--help'],
+    ['publish', '--version', '1.0.0', '-h'],
+    ['list', '-h'],
+    ['activate', '1.0.0', '--help'],
+    ['rollback', '--help'],
+    ['remove', '1.0.0', '-h'],
+  ])(
+    'vector checkpoint %s ... prints the checkpoint usage and exits 0 without the opt-in or touching storage',
+    async (...row) => {
+      const result = await vector('checkpoint', ...argv(row));
+
+      expect(result.code).toBe(0);
+      expect(result.stdout).toContain('Usage: vector checkpoint');
+      expect(result.output).not.toMatch(/^Error:/m);
+      expect(existsSync(join(project.dir, '.vector'))).toBe(false);
+    },
+    TEST_TIMEOUT_MS
+  );
+});
