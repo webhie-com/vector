@@ -169,7 +169,7 @@ export function parseGateConfig(raw: unknown): GateConfig {
       for (const metric of METRICS) {
         const target = gate[metric];
         if (target === undefined) continue;
-        if (typeof target !== 'number' || target < 0 || target > 100) {
+        if (typeof target !== 'number' || !(target >= 0 && target <= 100)) {
           throw new Error(`${where}.${tier}.${metric} must be a percentage between 0 and 100`);
         }
         result[metric] = target;

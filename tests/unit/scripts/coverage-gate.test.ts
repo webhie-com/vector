@@ -82,6 +82,12 @@ describe('gate config', () => {
     expect(() => parseGateConfig(layers({ fast: { mode: 'off' } }))).toThrow('unknown tier "fast"');
     expect(() => parseGateConfig(layers({ runtime: { mode: 'strict' } }))).toThrow('mode must be one of');
     expect(() => parseGateConfig(layers({ runtime: { mode: 'target', lines: 120 } }))).toThrow('between 0 and 100');
+    // `lines: .nan` in the YAML parses to NaN, which every < and > comparison lets through.
+    const nanTarget = Bun.YAML.parse('critical: []\nlayers:\n  unit:\n    runtime: { mode: target, lines: .nan }\n');
+    expect(() => parseGateConfig(nanTarget)).toThrow('runtime.lines must be a percentage between 0 and 100');
+    expect(() => parseGateConfig(layers({ runtime: { mode: 'ratchet', functions: Number.NaN } }))).toThrow(
+      'runtime.functions must be a percentage between 0 and 100'
+    );
     expect(() => parseGateConfig(layers({ runtime: { mode: 'ratchet' } }))).toThrow('has no lines/functions target');
   });
 
