@@ -68,7 +68,7 @@ interface RouteOptions {
 - `openapi: false` (default `true`): route is omitted from `/openapi.json` and `/docs` but still served normally (see [OpenAPI and Docs UI](./openapi.md))
 - `deprecated: true`: marks the operation `deprecated: true` in the OpenAPI document and `/docs` UI (you can also use the `depRoute()` shorthand)
 - `cache: null`: explicitly disables caching for the route
-- `schema.tag`, `schema.summary`, `schema.description`, `schema.operationId`: OpenAPI operation metadata (`operationId` must be unique across generated routes; duplicates throw during OpenAPI generation)
+- `schema.tag`, `schema.summary`, `schema.description`, `schema.operationId`: OpenAPI operation metadata (`operationId` must be unique across generated routes; with OpenAPI enabled, a duplicate fails server startup)
 - `schema.output` map keys accept specific status codes (`200`, `"201"`), OpenAPI status ranges (`"1XX"`–`"5XX"`), or `"default"`
 
 ## Request Fields

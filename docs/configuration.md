@@ -376,7 +376,7 @@ const config: VectorConfigSchema = {
     docs: {
       // boolean: built-in docs UI
       enabled: true,
-      // string: docs UI endpoint
+      // string: docs UI endpoint, not equal to openapi.path (its filtered document is <path>/openapi.json, which may equal openapi.path only without exposePaths)
       path: "/docs",
       // string[]: optional path filters for docs UI only
       exposePaths: ["/health", "/users*"],

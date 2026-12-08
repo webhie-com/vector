@@ -19,7 +19,7 @@ import {
   type StandardJSONSchemaV1,
   type StandardSchemaV1,
 } from '../../../src/index';
-import { authenticate, startApp, type TestApp } from '../../harness';
+import { authenticate, type StartAppOptions, startApp, type TestApp } from '../../harness';
 import { assertOpenAPISemantics, assertValidOpenAPIDocument } from '../../helpers/openapi-assert';
 
 type Json = Record<string, any>;
@@ -60,6 +60,28 @@ async function fetchDocument(app: TestApp, env: Record<string, string | undefine
     const res = await app.fetch('/openapi.json');
     expect(res.status).toBe(200);
     return (await res.json()) as Json;
+  } finally {
+    restore();
+  }
+}
+
+/**
+ * Start an app with the given log environment in force while it starts, which is when the document is
+ * first generated (VEC-105). The harness sets `VECTOR_LOG_LEVEL=debug` before Vector starts, so the
+ * variables are applied from the `startup` hook and restored once the app is up.
+ */
+async function startAppWithLogEnv(options: StartAppOptions, env: Record<string, string | undefined>): Promise<TestApp> {
+  let restore = () => {};
+  try {
+    return await startApp({
+      ...options,
+      config: {
+        ...options.config,
+        startup: () => {
+          restore = setEnv(env);
+        },
+      },
+    });
   } finally {
     restore();
   }
@@ -406,10 +428,10 @@ const oauthRoute = (path: string) => route({ method: 'GET', path, expose: true, 
 describe('VEC-100 (OAS-8): generation warnings are logged in development', () => {
   // @behaviour OAS-063
   test('development, default log level: a warning is logged at warn exactly once', async () => {
-    await using app = await startApp({
-      routes: [opaqueRoute('/opaque')],
-      config: { development: true, openapi: { docs: true } },
-    });
+    await using app = await startAppWithLogEnv(
+      { routes: [opaqueRoute('/opaque')], config: { development: true, openapi: { docs: true } } },
+      DEFAULT_LOG_LEVEL
+    );
 
     await fetchDocument(app, DEFAULT_LOG_LEVEL);
     await fetchDocument(app, DEFAULT_LOG_LEVEL);
@@ -454,7 +476,10 @@ describe('VEC-100 (OAS-8): generation warnings are logged in development', () =>
       { env: { VECTOR_LOG_LEVEL: 'silent', LOG_LEVEL: 'debug' }, logged: 0 },
     ];
     for (const { env, logged } of cases) {
-      await using app = await startApp({ routes: [opaqueRoute('/opaque')], config: { development: true } });
+      await using app = await startAppWithLogEnv(
+        { routes: [opaqueRoute('/opaque')], config: { development: true } },
+        env
+      );
       await fetchDocument(app, env);
       expect({ env, logged: warnLines(app, '/opaque').length }).toEqual({ env, logged });
     }

@@ -917,6 +917,18 @@ export function renderRequestBodySchemaHtml(
   return `<div><h3 class="text-sm font-semibold mb-3 flex items-center border-b border-light-border dark:border-dark-border pb-2">Request Body</h3>${rows}</div>`;
 }
 
+const JSON_MEDIA_TYPE = /^application\/(?:[^;]*\+)?json\s*(?:;|$)/i;
+
+/** The schema of the first media type that has one, JSON (`application/json`, `*+json`) first. */
+function pickResponseSchema(content: SchemaObject): SchemaObject | null {
+  const mediaTypes = Object.keys(content);
+  for (const mediaType of [...mediaTypes.filter((type) => JSON_MEDIA_TYPE.test(type)), ...mediaTypes]) {
+    const media = content[mediaType];
+    if (isSchemaObject(media) && isSchemaObject(media.schema)) return media.schema;
+  }
+  return null;
+}
+
 export function renderResponseSchemasHtml(
   responses: Record<string, unknown> | undefined | null,
   componentsSchemas?: Record<string, SchemaObject>
@@ -943,10 +955,9 @@ export function renderResponseSchemasHtml(
         : '';
 
     const content = isSchemaObject(responseDef.content) ? responseDef.content : null;
-    const appJson = content && isSchemaObject(content['application/json']) ? content['application/json'] : null;
-    const jsonSchema = appJson && isSchemaObject(appJson.schema) ? appJson.schema : null;
+    const schema = content ? pickResponseSchema(content) : null;
 
-    const rows = jsonSchema ? renderRootSchemaRows(jsonSchema, componentsSchemas) : '';
+    const rows = schema ? renderRootSchemaRows(schema, componentsSchemas) : '';
     if (!responseDesc && !rows) continue;
 
     const descHtml = responseDesc

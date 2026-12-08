@@ -52,7 +52,7 @@ describe('OpenAPI server endpoints', () => {
       },
     });
 
-    expect(() => (server as any).validateReservedOpenAPIPaths()).toThrow(/reserved path conflict/i);
+    expect(() => (server as any).validateOpenAPIAtStartup()).toThrow(/reserved path conflict/i);
   });
 
   it('rejects user route conflicts with reserved docs path when docs are enabled', () => {
@@ -71,7 +71,7 @@ describe('OpenAPI server endpoints', () => {
       },
     });
 
-    expect(() => (server as any).validateReservedOpenAPIPaths()).toThrow(/reserved path conflict/i);
+    expect(() => (server as any).validateOpenAPIAtStartup()).toThrow(/reserved path conflict/i);
   });
 
   it('does not reject /docs route when docs UI is disabled', () => {
@@ -90,7 +90,7 @@ describe('OpenAPI server endpoints', () => {
       },
     });
 
-    expect(() => (server as any).validateReservedOpenAPIPaths()).not.toThrow();
+    expect(() => (server as any).validateOpenAPIAtStartup()).not.toThrow();
   });
 
   it('rejects user route conflicts with reserved docs asset path when docs are enabled', () => {
@@ -109,7 +109,7 @@ describe('OpenAPI server endpoints', () => {
       },
     });
 
-    expect(() => (server as any).validateReservedOpenAPIPaths()).toThrow(/reserved path conflict/i);
+    expect(() => (server as any).validateOpenAPIAtStartup()).toThrow(/reserved path conflict/i);
   });
 
   it('rejects user route conflicts with reserved logo asset paths when docs are enabled', () => {
@@ -129,7 +129,7 @@ describe('OpenAPI server endpoints', () => {
       },
     });
 
-    expect(() => (server as any).validateReservedOpenAPIPaths()).toThrow(/reserved path conflict/i);
+    expect(() => (server as any).validateOpenAPIAtStartup()).toThrow(/reserved path conflict/i);
   });
 
   it('rejects user route conflicts with reserved favicon asset paths when docs are enabled', () => {
@@ -150,7 +150,7 @@ describe('OpenAPI server endpoints', () => {
       },
     });
 
-    expect(() => (server as any).validateReservedOpenAPIPaths()).toThrow(/reserved path conflict/i);
+    expect(() => (server as any).validateOpenAPIAtStartup()).toThrow(/reserved path conflict/i);
   });
 
   it('rejects static route conflicts with reserved openapi path', () => {
@@ -169,7 +169,7 @@ describe('OpenAPI server endpoints', () => {
       },
     });
 
-    expect(() => (server as any).validateReservedOpenAPIPaths()).toThrow(/reserved path conflict/i);
+    expect(() => (server as any).validateOpenAPIAtStartup()).toThrow(/reserved path conflict/i);
   });
 
   it('rejects static route conflicts with reserved docs path when docs are enabled', () => {
@@ -188,7 +188,7 @@ describe('OpenAPI server endpoints', () => {
       },
     });
 
-    expect(() => (server as any).validateReservedOpenAPIPaths()).toThrow(/reserved path conflict/i);
+    expect(() => (server as any).validateOpenAPIAtStartup()).toThrow(/reserved path conflict/i);
   });
 
   it('rejects static route conflicts with reserved docs asset path when docs are enabled', () => {
@@ -207,7 +207,7 @@ describe('OpenAPI server endpoints', () => {
       },
     });
 
-    expect(() => (server as any).validateReservedOpenAPIPaths()).toThrow(/reserved path conflict/i);
+    expect(() => (server as any).validateOpenAPIAtStartup()).toThrow(/reserved path conflict/i);
   });
 
   it('rejects static route conflicts with reserved logo asset paths when docs are enabled', () => {
@@ -227,7 +227,7 @@ describe('OpenAPI server endpoints', () => {
       },
     });
 
-    expect(() => (server as any).validateReservedOpenAPIPaths()).toThrow(/reserved path conflict/i);
+    expect(() => (server as any).validateOpenAPIAtStartup()).toThrow(/reserved path conflict/i);
   });
 
   it('rejects static route conflicts with reserved favicon asset paths when docs are enabled', () => {
@@ -246,6 +246,6 @@ describe('OpenAPI server endpoints', () => {
       },
     });
 
-    expect(() => (server as any).validateReservedOpenAPIPaths()).toThrow(/reserved path conflict/i);
+    expect(() => (server as any).validateOpenAPIAtStartup()).toThrow(/reserved path conflict/i);
   });
 });

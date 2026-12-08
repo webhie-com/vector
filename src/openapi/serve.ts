@@ -257,6 +257,8 @@ export class OpenAPIEndpoints {
   private routeSource: OpenAPIRouteSource;
   private development: boolean | undefined;
   private openapiDocCache: Record<string, unknown> | null = null;
+  // A failed generation is rethrown until routes change instead of rerunning on every request.
+  private openapiDocError: { error: unknown } | null = null;
   private openapiJsonCache: OpenAPICacheEntry | null = null;
   private openapiDocsJsonCache: OpenAPICacheEntry | null = null;
   private openapiDocsHtmlCache: OpenAPICacheEntry | null = null;
@@ -343,17 +345,26 @@ export class OpenAPIEndpoints {
     if (this.openapiDocCache) {
       return this.openapiDocCache;
     }
+    if (this.openapiDocError) {
+      throw this.openapiDocError.error;
+    }
 
     const isReserved = (path: string) =>
       path === this.config.path ||
       (this.config.docs.enabled && (path === this.config.docs.path || path === this.getOpenAPIDocsSpecPath()));
     const routes = this.routeSource.getRouteDefinitions().filter((route) => !isReserved(route.path));
 
-    const result = generateOpenAPIDocument(routes, {
-      target: this.config.target,
-      info: this.config.info,
-      auth: this.config.auth,
-    });
+    let result: ReturnType<typeof generateOpenAPIDocument>;
+    try {
+      result = generateOpenAPIDocument(routes, {
+        target: this.config.target,
+        info: this.config.info,
+        auth: this.config.auth,
+      });
+    } catch (error) {
+      this.openapiDocError = { error };
+      throw error;
+    }
 
     this.logOpenAPIConversionWarnings(result.warnings);
 
@@ -442,6 +453,7 @@ export class OpenAPIEndpoints {
 
   invalidateOpenAPICaches(): void {
     this.openapiDocCache = null;
+    this.openapiDocError = null;
     this.openapiJsonCache = null;
     this.openapiDocsJsonCache = null;
     this.openapiDocsHtmlCache = null;
@@ -544,6 +556,32 @@ export class OpenAPIEndpoints {
       throw new Error(this.formatReservedOpenAPIPathConflictMessage(conflicts));
     }
   }
+
+  /**
+   * Startup checks when OpenAPI is enabled: the docs page must not share the document's path, nor
+   * may its filtered document when `exposePaths` filters it (it would be served unfiltered); no route
+   * may take a reserved path; and the document is generated now, so a broken one (e.g. a duplicate
+   * operationId) fails startup instead of requests.
+   */
+  validateAtStartup(): void {
+    if (!this.config.enabled) {
+      return;
+    }
+    const { path, docs } = this.config;
+    if (docs.enabled && path === docs.path) {
+      throw new Error(
+        `[OpenAPI] openapi.path and docs.path are both "${path}", so the docs page would be unreachable; give them different values.`
+      );
+    }
+    if (docs.enabled && this.exposePathMatchers && path === this.getOpenAPIDocsSpecPath()) {
+      throw new Error(
+        `[OpenAPI] openapi.path "${path}" is where the docs page (docs.path "${docs.path}") loads its document, so docs.exposePaths would not filter it; change openapi.path or docs.path.`
+      );
+    }
+    this.validateReservedOpenAPIPaths();
+    this.getOpenAPIDocument();
+  }
+
   /**
    * Direct dispatch for a known reserved OpenAPI/docs/asset path (used by Bun's
    * native route table in `VectorServer.buildNativeRoutes` without URL parsing).
