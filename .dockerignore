@@ -19,5 +19,10 @@ benchmark-results
 # Logs
 *.log
 
+# Secrets: never send env files, private keys or registry tokens to the build context
+**/.env*
+**/*.pem
+**/.npmrc
+
 # NOTE: `tests/` and `examples/` are intentionally NOT ignored — the `test`
 # stage runs the suites and the `example` stage serves examples/routes.
