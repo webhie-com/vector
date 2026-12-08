@@ -167,6 +167,10 @@ Cookie objects are validated so user-controlled data cannot inject attributes in
   matches `/files/report.pdf` with `name=report`, `ext=pdf`); `:name+` captures greedily
   across segments; `*` matches zero or more trailing segments; a trailing slash is always
   accepted.
+- `*` puts what it matched after its `/` into `ctx.params.wildcard`, percent-decoded like
+  every param: `/files/*` gives `wildcard === "a/b"` for `/files/a/b` and `""` for `/files/`,
+  and leaves it unset for `/files`, where `*` matched nothing. A second `*` fills `wildcard2`,
+  and so on; these are the same names the OpenAPI document uses (`/files/{wildcard}`).
 
 ## Method Mismatch and OPTIONS
 
@@ -238,8 +242,8 @@ Without a custom handler, entries live in an in-memory LRU bounded by `memoryCac
 Keys are built as `JSON.stringify([...parts])`, so parts are encoded unambiguously:
 
 - Default key (`cache: <ttl>` or `cache: { ttl }`): `method`, registered `routePath`, request `pathname`, normalized `search` (query params sorted), and user identity.
-- String `key` (`cache: { ttl, key: 'k' }`) is a namespace: `method`, registered `routePath`, your `key`, sorted resolved params, and user identity (the query string is excluded). Two routes using the same `key: 'k'` never collide, and `/users/:id` with `key: 'user'` gets one entry per `id`.
-- Function `key` (`cache: { ttl, key: (ctx) => JSON.stringify(ctx.content) }`): the returned value is prefixed with `method` and `routePath`, so it cannot collide across routes. Function keys are the only way to cache non-GET methods, and `ctx.content` is already parsed when the key is built.
+- String `key` (`cache: { ttl, key: 'k' }`) is a namespace: `method`, registered `routePath`, your `key`, sorted resolved params, and user identity (the query string is excluded). Two routes using the same `key: 'k'` never collide, `/users/:id` with `key: 'user'` gets one entry per `id`, and `/files/*` gets one entry per `ctx.params.wildcard`.
+- Function `key` (`cache: { ttl, key: (ctx) => JSON.stringify(ctx.content) }`): `method`, registered `routePath`, the returned value, and user identity, so it cannot collide across routes or users. Function keys are the only way to cache non-GET methods, and `ctx.content` is already parsed when the key is built. The function must synchronously return a non-empty string or a finite number; any other result (e.g. `undefined`, an object or a Promise) skips the cache for that request (nothing is read or stored) and logs a `[vector] cache bypassed for <METHOD> <path>` warning once per route.
 - Validation failures are never cached: body parsing and `schema.input` validation run before the cache lookup.
 - With `checkpoint.cacheKeyOverride: true`, `checkpoint=<version>` is appended to the parts of explicit string keys for version-tagged requests (never replacing the key).
 
@@ -248,7 +252,7 @@ Keys are built as `JSON.stringify([...parts])`, so parts are encoded unambiguous
 - Identity defaults to `authUser.id ?? authUser.sub ?? authUser.userId`, stringified. Customize it with the `cacheIdentity(authUser)` config option (returning `null`/`undefined` means "no identity").
 - Unauthenticated routes use `anonymous`.
 - On `auth` routes with no derivable identity (and `shared` not `true`), the cache is bypassed per request and a warning is logged once per route.
-- `cache: { ttl: 60, shared: true }` omits identity from the key so all users share one entry (explicit opt-in).
+- Every key kind (default, string and function) includes the identity, so two users never share an entry; `cache: { ttl: 60, shared: true }` omits identity from the key so all users share one entry (explicit opt-in).
 
 ## Error Handling
 

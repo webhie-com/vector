@@ -25,26 +25,46 @@ export function escapeRegex(value: string): string {
  * The path is tokenized by `/`: static segments are regex-escaped (so `/a+b` and
  * `/v1/(legacy)` match literally), `:name` captures one segment (`.:ext` keeps its
  * literal dot), `:name+` captures greedily across segments, and `*` stays optional
- * (`(/.*)?`). A trailing slash is always accepted (`\/*$`).
+ * (`(?:/(?<wildcard>.*))?`). A trailing slash is always accepted (`\/*$`).
+ * `*` captures are named like the OpenAPI path parameters: `wildcard`, `wildcard2`, ...
  */
 export function buildRouteRegex(path: string): RegExp {
   const segments = path.replace(/\/+(\/|$)/g, '$1').split('/');
   let source = '';
-  const usedNames = new Set<string>();
+  const names = { used: new Set<string>(), wildcards: 0 };
 
   for (let i = 0; i < segments.length; i++) {
-    const part = segmentToRegexSource(segments[i] ?? '', usedNames);
+    const segment = segments[i] ?? '';
     // `*` keeps the legacy `(\/?)\*` semantics: the separator belongs to its optional group.
-    if (i > 0 && part !== '(/.*)?') {
+    if (i > 0 && segment !== '*') {
       source += '/';
     }
-    source += part;
+    source += segmentToRegexSource(segment, names);
   }
 
   return new RegExp(`^${source}\\/*$`);
 }
 
-function segmentToRegexSource(segment: string, usedNames: Set<string>): string {
+interface CaptureNames {
+  used: Set<string>;
+  wildcards: number;
+}
+
+/**
+ * `(?<name>)` requires a unique JS identifier: degenerate names like `:1` and duplicates
+ * like `:a/:a` fall back to a positional group so the regex always compiles (same defect
+ * family as VEC-15's escaping work; VEC-41 "never throws" criterion).
+ */
+function captureGroup(name: string, pattern: string, names: CaptureNames): string {
+  const isValidName = /^[\p{ID_Start}$_][\p{ID_Continue}$]*$/u.test(name);
+  if (isValidName && !names.used.has(name)) {
+    names.used.add(name);
+    return `(?<${name}>${pattern})`;
+  }
+  return `(${pattern})`;
+}
+
+function segmentToRegexSource(segment: string, names: CaptureNames): string {
   let source = '';
   let i = 0;
 
@@ -54,7 +74,9 @@ function segmentToRegexSource(segment: string, usedNames: Set<string>): string {
     // Bare `*` segment keeps the legacy `(\/?)\*` semantics: the separator belongs to its optional group.
     // A `*` followed by a suffix in the same segment (e.g. `/*.js`) matches across paths with the suffix required.
     if (char === '*' && i === 0) {
-      source += segment.length === 1 ? '(/.*)?' : '.*';
+      names.wildcards += 1;
+      const wildcard = captureGroup(names.wildcards === 1 ? 'wildcard' : `wildcard${names.wildcards}`, '.*', names);
+      source += segment.length === 1 ? `(?:/${wildcard})?` : wildcard;
       i += 1;
       continue;
     }
@@ -67,19 +89,7 @@ function segmentToRegexSource(segment: string, usedNames: Set<string>): string {
         // emitted metacharacter is produced through one escaper (VEC-41).
         source += escapeRegex('.');
       }
-      // `(?<name>)` requires a unique JS identifier: degenerate names like
-      // `:1` and duplicates like `:a/:a` fall back to a positional group so
-      // the regex always compiles (same defect family as VEC-15's escaping
-      // work; VEC-41 "never throws" criterion).
-      const capture = param[2] ? '[\\s\\S]+' : '[^/]+?';
-      const name = param[1] ?? '';
-      const isValidName = /^[\p{ID_Start}$_][\p{ID_Continue}$]*$/u.test(name);
-      if (isValidName && !usedNames.has(name)) {
-        usedNames.add(name);
-        source += `(?<${name}>${capture})`;
-      } else {
-        source += `(${capture})`;
-      }
+      source += captureGroup(param[1] ?? '', param[2] ? '[\\s\\S]+' : '[^/]+?', names);
       i += param[0].length;
       continue;
     }

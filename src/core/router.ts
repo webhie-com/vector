@@ -59,6 +59,7 @@ export class VectorRouter<TTypes extends VectorTypes = DefaultVectorTypes> {
     getCheckpointGateway: () => this.checkpointGateway,
     getCacheIdentityResolver: () => this.cacheIdentityResolver,
     identityWarningRoutes: this.cacheIdentityWarningRoutes,
+    keyWarningRoutes: new Set<string>(),
   };
   private readonly contextCacheRuntime: VectorContextCacheRuntime;
   private requestHandlerDeps: RequestHandlerDeps<TTypes>;

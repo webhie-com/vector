@@ -24,6 +24,8 @@ export interface RouteCacheDeps<TTypes extends VectorTypes = DefaultVectorTypes>
   getCacheIdentityResolver: () => ((authUser: GetAuthType<TTypes>) => string | null | undefined) | null;
   /** Warning-once bookkeeping, shared for the router's lifetime. */
   identityWarningRoutes: Set<string>;
+  /** Routes already warned about a `cache.key` function result that is not a valid key. */
+  keyWarningRoutes: Set<string>;
 }
 
 /**
@@ -54,9 +56,12 @@ export function buildContextCacheKey(key: string, gateway: CheckpointGatewayLike
 
 /**
  * Builds the cache key for a route as `JSON.stringify([...parts])` so parts are encoded
- * unambiguously (never by joining raw values with ':'). Returns `null` when the route must
- * bypass the cache: a non-GET/HEAD method without a function `cache.key`, or an `auth`
- * route without a derivable identity (which also logs a one-time warning per route).
+ * unambiguously (never by joining raw values with ':'). Every key kind ends with the user
+ * identity unless `cache.shared` is true. Returns `null` when the request must bypass the
+ * cache: a non-GET/HEAD method without a function `cache.key`, an `auth` route without a
+ * derivable identity, or a `cache.key` function that returned neither a non-empty string
+ * nor a finite number (the last two also log a one-time warning per route).
+ * `routing` is trusted only when its `pathname` is a string; otherwise the request URL is parsed.
  */
 export function buildRouteCacheKey<TTypes extends VectorTypes = DefaultVectorTypes>(
   options: RouteOptions<TTypes>,
@@ -76,18 +81,27 @@ export function buildRouteCacheKey<TTypes extends VectorTypes = DefaultVectorTyp
     return null;
   }
 
-  // Function keys are user-computed (e.g. from ctx.content); prefix method + routePath
-  // so they cannot collide across routes.
-  if (typeof key === 'function') {
-    const parts: unknown[] = [method, routePath, key(context)];
-    return applyCheckpointCacheNamespace(JSON.stringify(parts), deps.getCheckpointGateway(), request);
-  }
-
   const shared = cacheObject?.shared === true;
   const identity = shared ? null : resolveRouteCacheIdentity(options, context, deps.getCacheIdentityResolver());
   if (!shared && identity === null) {
     warnMissingCacheIdentityOnce(deps.identityWarningRoutes, method, routePath);
     return null;
+  }
+
+  // Function keys are user-computed (e.g. from ctx.content); prefix method + routePath
+  // so they cannot collide across routes.
+  if (typeof key === 'function') {
+    const userKey: unknown = key(context);
+    if (!isValidFunctionKey(userKey)) {
+      warnInvalidFunctionKeyOnce(deps.keyWarningRoutes, method, routePath, userKey);
+      return null;
+    }
+
+    const parts: unknown[] = [method, routePath, userKey];
+    if (!shared) {
+      parts.push(identity);
+    }
+    return applyCheckpointCacheNamespace(JSON.stringify(parts), deps.getCheckpointGateway(), request);
   }
 
   const stringKey = typeof key === 'string' && key.length > 0 ? key : null;
@@ -108,7 +122,7 @@ export function buildRouteCacheKey<TTypes extends VectorTypes = DefaultVectorTyp
 
   let pathname: string;
   let search: string;
-  if (routing) {
+  if (typeof routing?.pathname === 'string') {
     // VEC-16: `appFetch`/`handle()` already parsed the URL once; reuse pathname/search.
     pathname = routing.pathname;
     search = normalizeSearch(routing.search);
@@ -202,5 +216,39 @@ export function warnMissingCacheIdentityOnce(warnedRoutes: Set<string>, method: 
   console.warn(
     `[vector] cache bypassed for ${routeKey}: auth route provided no identity (id, sub, or userId); ` +
       'return one from the auth handler, configure cacheIdentity, or set cache.shared: true'
+  );
+}
+
+function isValidFunctionKey(value: unknown): value is string | number {
+  return (typeof value === 'string' && value.length > 0) || (typeof value === 'number' && Number.isFinite(value));
+}
+
+function describeFunctionKeyResult(value: unknown): string {
+  if (value === '') {
+    return 'an empty string';
+  }
+  if (value === null || typeof value === 'number') {
+    return String(value);
+  }
+  if (value instanceof Promise) {
+    return 'a Promise (cache.key is not awaited)';
+  }
+  return typeof value;
+}
+
+function warnInvalidFunctionKeyOnce(
+  warnedRoutes: Set<string>,
+  method: string,
+  routePath: string,
+  value: unknown
+): void {
+  const routeKey = `${method} ${routePath}`;
+  if (warnedRoutes.has(routeKey)) {
+    return;
+  }
+  warnedRoutes.add(routeKey);
+  console.warn(
+    `[vector] cache bypassed for ${routeKey}: cache.key returned ${describeFunctionKeyResult(value)}; ` +
+      'return a non-empty string or a finite number'
   );
 }
