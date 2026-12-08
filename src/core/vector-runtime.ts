@@ -18,6 +18,7 @@ import type {
   VectorTypes,
 } from '../types';
 import { logger } from '../utils/logger';
+import { validateServerConfig } from './config-normalizer';
 import { VectorRouter } from './router';
 import { VectorServer } from './server';
 import { registerStaticRoutes } from './static-routes';
@@ -112,6 +113,9 @@ export class VectorRuntime<TTypes extends VectorTypes = DefaultVectorTypes> {
   }
 
   async startServer(config?: VectorConfig<TTypes>): Promise<Server<undefined>> {
+    // Fail on a misconfigured server option before a running server stops, startup hooks run or the port is bound.
+    validateServerConfig(config ?? this.config);
+
     if (this.server) {
       const previousServer = this.server;
       this.server = null;

@@ -1,3 +1,4 @@
+import { ConfigurationError } from '../errors';
 import type {
   CacheHandler,
   CorsOptions,
@@ -10,6 +11,8 @@ import type {
 } from '../types';
 
 const STRICT_PORT_STRING_RE = /^\d+$/;
+/** Bun's `idleTimeout` range, in seconds. */
+const MAX_IDLE_TIMEOUT = 255;
 
 const DEFAULT_BOOLEAN_CORS_OPTIONS: CorsOptions = {
   origin: '*',
@@ -43,6 +46,35 @@ export function normalizePort(port: number | string | undefined | null): number 
   }
 
   return normalized;
+}
+
+/**
+ * Rejects server options Vector would otherwise misapply (VEC-104). A negative, `NaN` or non-number
+ * `maxRequestBodySize` used to fall back to Bun's 128 MB default, a negative `idleTimeout` reached Bun,
+ * which accepts it, and a string `routeExcludePatterns` was spread into single-character patterns.
+ * `maxRequestBodySize: 0` and `Infinity` keep meaning Bun's default.
+ */
+export function validateServerConfig<TTypes extends VectorTypes>(config: VectorConfig<TTypes>): void {
+  const { maxRequestBodySize, idleTimeout, routeExcludePatterns } = config;
+  if (maxRequestBodySize !== undefined && !(typeof maxRequestBodySize === 'number' && maxRequestBodySize >= 0)) {
+    throw new ConfigurationError(
+      `Invalid maxRequestBodySize: ${String(maxRequestBodySize)}. It must be a number of bytes, at least 0 (0 or Infinity uses Bun's default).`
+    );
+  }
+  if (
+    idleTimeout !== undefined &&
+    !(Number.isInteger(idleTimeout) && idleTimeout >= 0 && idleTimeout <= MAX_IDLE_TIMEOUT)
+  ) {
+    throw new ConfigurationError(
+      `Invalid idleTimeout: ${String(idleTimeout)}. It must be a whole number of seconds from 0 to ${MAX_IDLE_TIMEOUT}.`
+    );
+  }
+  if (
+    routeExcludePatterns !== undefined &&
+    !(Array.isArray(routeExcludePatterns) && routeExcludePatterns.every((pattern) => typeof pattern === 'string'))
+  ) {
+    throw new ConfigurationError('Invalid routeExcludePatterns: it must be an array of glob strings.');
+  }
 }
 
 export function normalizeCorsConfig(cors: CorsOptions | boolean | undefined): CorsOptions | false | undefined {
