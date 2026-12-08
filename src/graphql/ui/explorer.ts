@@ -13,6 +13,7 @@ import {
   type ExplorerGraphQLError,
   escapeAttr,
   escapeHtml,
+  explorerStorageKey,
   extractOperationNames,
   formatByteSize,
   formatGraphQL,
@@ -76,11 +77,12 @@ interface HistoryItem {
   latencyMs: number;
 }
 
-const PERSIST_CREDS_KEY = 'vector-gql-persist-creds-v1';
-const STORED_AUTH_KEY = 'vector-gql-auth-v1';
-const STORED_HEADERS_KEY = 'vector-gql-headers-v1';
-const HISTORY_ENABLED_KEY = 'vector-gql-history-enabled-v1';
-const STORED_HISTORY_KEY = 'vector-gql-history-v1';
+// Persisted settings, each stored per endpoint under `explorerStorageKey(name, endpointPath)` (VEC-104).
+const PERSIST_CREDS_KEY = 'persist-creds';
+const STORED_AUTH_KEY = 'auth';
+const STORED_HEADERS_KEY = 'headers';
+const HISTORY_ENABLED_KEY = 'history-enabled';
+const STORED_HISTORY_KEY = 'history';
 const SCHEMA_PAGE_SIZE = 100;
 const MAX_HISTORY_ITEMS = 50;
 const AUTO_CLOSE_PAIRS: Record<string, string> = {
@@ -116,8 +118,29 @@ function applyThemeFromStorage(): void {
   }
 }
 
+/**
+ * Removes the keys earlier versions stored these settings under, shared by every Explorer on the
+ * origin, so one endpoint's history and saved credentials never show up on another.
+ */
+function removeOriginWideStorage(): void {
+  for (const name of [
+    PERSIST_CREDS_KEY,
+    STORED_AUTH_KEY,
+    STORED_HEADERS_KEY,
+    HISTORY_ENABLED_KEY,
+    STORED_HISTORY_KEY,
+  ]) {
+    try {
+      localStorage.removeItem(`vector-gql-${name}-v1`);
+    } catch {
+      // Ignore storage restrictions.
+    }
+  }
+}
+
 function main(): void {
   applyThemeFromStorage();
+  removeOriginWideStorage();
   const queryInput = getEl<HTMLTextAreaElement>('query-input');
   const queryHighlight = getEl<HTMLPreElement>('query-highlight');
   const editorGutter = getEl<HTMLPreElement>('editor-gutter');
@@ -214,6 +237,9 @@ function bootExplorer(
     configuredExplorerPath || undefined
   );
 
+  // History and saved credentials belong to this endpoint: two Explorers on one origin must not share them.
+  const scoped = (name: string): string => explorerStorageKey(name, endpointPath);
+
   const endpointBadge = getEl('endpoint-badge');
   if (endpointBadge) {
     endpointBadge.textContent = `POST ${endpointPath}`;
@@ -221,8 +247,8 @@ function bootExplorer(
   }
 
   // Persistent opt-in flags (both strictly OFF by default).
-  let persistCreds = readStorage(PERSIST_CREDS_KEY) === 'true';
-  let historyEnabled = readStorage(HISTORY_ENABLED_KEY) === 'true';
+  let persistCreds = readStorage(scoped(PERSIST_CREDS_KEY)) === 'true';
+  let historyEnabled = readStorage(scoped(HISTORY_ENABLED_KEY)) === 'true';
 
   let authState: AuthState = {
     mode: 'none',
@@ -237,7 +263,7 @@ function bootExplorer(
   let historyItems: HistoryItem[] = [];
 
   if (persistCreds) {
-    const savedAuth = readStorage(STORED_AUTH_KEY);
+    const savedAuth = readStorage(scoped(STORED_AUTH_KEY));
     if (savedAuth) {
       try {
         const parsed = JSON.parse(savedAuth) as Partial<AuthState>;
@@ -246,7 +272,7 @@ function bootExplorer(
         // Ignore corrupt stored state.
       }
     }
-    const savedHeaders = readStorage(STORED_HEADERS_KEY);
+    const savedHeaders = readStorage(scoped(STORED_HEADERS_KEY));
     if (savedHeaders) {
       try {
         const parsed = JSON.parse(savedHeaders) as unknown;
@@ -266,7 +292,7 @@ function bootExplorer(
   }
 
   if (historyEnabled) {
-    const savedHist = readStorage(STORED_HISTORY_KEY);
+    const savedHist = readStorage(scoped(STORED_HISTORY_KEY));
     if (savedHist) {
       try {
         const parsed = JSON.parse(savedHist) as unknown;
@@ -349,23 +375,23 @@ function bootExplorer(
 
   function saveCredsIfOptedIn(): void {
     if (persistCreds) {
-      writeStorage(PERSIST_CREDS_KEY, 'true');
-      writeStorage(STORED_AUTH_KEY, JSON.stringify(authState));
-      writeStorage(STORED_HEADERS_KEY, JSON.stringify(headerRows));
+      writeStorage(scoped(PERSIST_CREDS_KEY), 'true');
+      writeStorage(scoped(STORED_AUTH_KEY), JSON.stringify(authState));
+      writeStorage(scoped(STORED_HEADERS_KEY), JSON.stringify(headerRows));
     } else {
-      removeStorage(PERSIST_CREDS_KEY);
-      removeStorage(STORED_AUTH_KEY);
-      removeStorage(STORED_HEADERS_KEY);
+      removeStorage(scoped(PERSIST_CREDS_KEY));
+      removeStorage(scoped(STORED_AUTH_KEY));
+      removeStorage(scoped(STORED_HEADERS_KEY));
     }
   }
 
   function saveHistoryIfOptedIn(): void {
     if (historyEnabled) {
-      writeStorage(HISTORY_ENABLED_KEY, 'true');
-      writeStorage(STORED_HISTORY_KEY, JSON.stringify(historyItems.slice(0, MAX_HISTORY_ITEMS)));
+      writeStorage(scoped(HISTORY_ENABLED_KEY), 'true');
+      writeStorage(scoped(STORED_HISTORY_KEY), JSON.stringify(historyItems.slice(0, MAX_HISTORY_ITEMS)));
     } else {
-      removeStorage(HISTORY_ENABLED_KEY);
-      removeStorage(STORED_HISTORY_KEY);
+      removeStorage(scoped(HISTORY_ENABLED_KEY));
+      removeStorage(scoped(STORED_HISTORY_KEY));
     }
   }
 
