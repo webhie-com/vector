@@ -7,7 +7,7 @@
 // `resolveType`, aliases, inline fragments, named fragments spread more than once, and
 // `@skip`/`@include` directives that send the compiled path back to graphql-js. Each operation goes
 // through two handlers built from fresh copies of the schema, one with `compiledExecution: false`;
-// status, content type and body must be identical.
+// status, content type, data and errors must be the same.
 import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
 import * as fc from 'fast-check';
 import type { GraphQLObjectType as ObjectType } from 'graphql';
@@ -29,6 +29,13 @@ const {
   GraphQLString,
   GraphQLUnionType,
 } = gql;
+// graphql-js 16 differs from 17 (which the compiled executor follows) where a non-null field fails
+// while a sibling is still pending: it waits for the sibling before failing the object, so it goes
+// on to execute later list items and reports their errors too. When a later item of a non-null
+// list then fails synchronously, 16 abandons the earlier item, whose rejection goes unhandled.
+// Under 16 those lists put their null item first, so no earlier item is abandoned, and errors are
+// compared by the response positions they null rather than one by one (see `comparable`).
+const graphql16 = gql.versionInfo.major < 17;
 
 interface ItemSource {
   kind: 'item';
@@ -150,13 +157,18 @@ function buildSchema(step: () => void = () => {}) {
       },
       strict: {
         type: new GraphQLNonNull(new GraphQLList(new GraphQLNonNull(Item))),
-        resolve: (s: ItemSource) => [item(`${s.id}.s`, s.depth + 1), ...(s.depth === 1 ? [null] : [])],
+        resolve: (s: ItemSource) => {
+          const items: (ItemSource | null)[] = [item(`${s.id}.s`, s.depth + 1)];
+          if (s.depth === 1) items[graphql16 ? 'unshift' : 'push'](null);
+          return items;
+        },
       },
       gen: {
         type: new GraphQLList(new GraphQLNonNull(Item)),
         *resolve(s: ItemSource) {
+          if (s.depth === 2 && graphql16) yield null;
           yield item(`${s.id}.g0`, s.depth + 1);
-          if (s.depth === 2) yield null;
+          if (s.depth === 2 && !graphql16) yield null;
           yield item(`${s.id}.g1`, s.depth + 1);
         },
       },
@@ -320,6 +332,32 @@ async function run(
   return { status: response.status, type: response.headers.get('content-type'), body: await response.text() };
 }
 
+/** The part of an error's path that exists in the response data: where its null landed. */
+function landing(data: unknown, path: readonly (string | number)[] = []): string {
+  const found: (string | number)[] = [];
+  let node = data;
+  for (const key of path) {
+    if (node === null || typeof node !== 'object' || !(key in node)) break;
+    found.push(key);
+    node = (node as Record<string | number, unknown>)[key];
+  }
+  return JSON.stringify(found);
+}
+
+// The spec leaves the order of the errors list open (graphql-js 16 and 17 order sibling errors
+// differently), so errors compare as a sorted list; everything else compares exactly, in order.
+// Under graphql-js 16 the errors are compared by the set of positions they null (see `graphql16`).
+function comparable({ body, ...rest }: Awaited<ReturnType<typeof run>>) {
+  const { errors, ...others } = JSON.parse(body) as {
+    data?: unknown;
+    errors?: { path?: (string | number)[] }[];
+  };
+  const errorKeys = graphql16
+    ? [...new Set(errors?.map((e) => landing(others.data, e.path)))]
+    : errors?.map((e) => JSON.stringify(e));
+  return { ...rest, body: JSON.stringify(others), errors: errorKeys?.sort() };
+}
+
 describe('compiled execution matches graphql-js execute()', () => {
   // Resolver errors are logged by the handler; the responses are what is compared.
   let quiet: ReturnType<typeof spyOn>;
@@ -329,7 +367,7 @@ describe('compiled execution matches graphql-js execute()', () => {
   afterAll(() => quiet.mockRestore());
 
   // @behaviour GQL-HANDLER-002
-  test('random queries and mutations give the same status, content type and body', async () => {
+  test('random queries and mutations give the same status, content type, data and errors', async () => {
     await fc.assert(
       fc.asyncProperty(
         operation,
@@ -339,7 +377,7 @@ describe('compiled execution matches graphql-js execute()', () => {
           const variables = { flag, ...(id === undefined ? {} : { id }) };
           const compiled = await run(true, query, variables);
           const reference = await run(false, query, variables);
-          expect({ query, ...compiled }).toEqual({ query, ...reference });
+          expect({ query, ...comparable(compiled) }).toEqual({ query, ...comparable(reference) });
         }
       ),
       { numRuns }
