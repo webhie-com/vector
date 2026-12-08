@@ -197,11 +197,9 @@ export function negotiateAcceptMediaType(acceptHeader: string | null): Negotiate
     if (slashIndex <= 0 || slashIndex === mediaRange.length - 1) {
       continue;
     }
+    // Both halves are non-empty: the range is trimmed and the first "/" is neither first nor last.
     const type = mediaRange.slice(0, slashIndex).trim();
     const subtype = mediaRange.slice(slashIndex + 1).trim();
-    if (type.length === 0 || subtype.length === 0) {
-      continue;
-    }
 
     let q = 1;
     let invalid = false;

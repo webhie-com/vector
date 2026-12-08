@@ -82,33 +82,26 @@ exclusions:
       missing or non-object `paths` cannot run.
     layers: [unit]
   - file: src/graphql/handler.ts
-    lines: [203]
-    reason: >-
-      negotiateAcceptMediaType trims each media range and skips ranges whose "/" is first or
-      last, so both halves around the slash contain a non-whitespace character and the
-      empty type/subtype check cannot be true.
-    layers: [unit]
-  - file: src/graphql/handler.ts
-    lines: [441]
+    lines: [439]
     reason: >-
       releaseLock() runs in a finally block after every read() has settled, so no read is
       pending and it does not throw (Bun and the Streams spec only reject pending reads). The
       empty catch is defensive.
     layers: [unit]
   - file: src/graphql/handler.ts
-    lines: [654, 846, 862]
+    lines: [652, 844, 860]
     reason: >-
       `if (!err) continue` guards that exist for noUncheckedIndexedAccess: they index a dense
       readonly GraphQLError[] inside `for (i < errors.length)`, so the element is never undefined.
     layers: [unit]
   - file: src/graphql/handler.ts
-    lines: [993]
+    lines: [991]
     reason: >-
       An ExecutionResult always has data or errors. Results with data return earlier, so with
       no data there are always errors, and the "no errors" response cannot be reached.
     layers: [unit]
   - file: src/graphql/handler.ts
-    lines: ["1190-1196"]
+    lines: ["1188-1194"]
     reason: >-
       The pipeline always includes graphql-js specifiedRules. A parsed document with zero
       operations either has a non-executable definition (ExecutableDefinitionsRule) or only
@@ -116,7 +109,7 @@ exclusions:
       rejected in validation before operation selection checks operationCount === 0.
     layers: [unit]
   - file: src/graphql/handler.ts
-    lines: ["1222-1228"]
+    lines: ["1220-1226"]
     reason: >-
       After operation selection, `operation` is set: one operation gives defaultOperation
       (that operation), zero or several operations return an error earlier, and an unknown
