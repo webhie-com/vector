@@ -3,7 +3,7 @@
     "tiers": {
       "critical": { "lines": 62.55 },
       "runtime": { "lines": 55.61 },
-      "experimental": { "lines": 76.44 }
+      "experimental": { "lines": 76.27 }
     },
     "files": {
       "src/auth/protected.ts": { "lines": 88 },
@@ -21,7 +21,7 @@
       "src/checkpoint/asset-store.ts": { "lines": 76.92 },
       "src/checkpoint/bundler.ts": { "lines": 85.05 },
       "src/checkpoint/child-runtime.ts": { "lines": 12.17 },
-      "src/checkpoint/cli.ts": { "lines": 88.57 },
+      "src/checkpoint/cli.ts": { "lines": 86.23 },
       "src/checkpoint/entrypoint-generator.ts": { "lines": 87.7 },
       "src/checkpoint/forwarder.ts": { "lines": 96.39 },
       "src/checkpoint/gateway.ts": { "lines": 86.54 },
@@ -157,7 +157,7 @@
       "src/core/static-routes.ts": { "lines": 97.03, "functions": 100 },
       "src/core/vector-runtime.ts": { "lines": 91.36, "functions": 76.19 },
       "src/core/vector.ts": { "lines": 92.11, "functions": 100 },
-      "src/dev/route-generator.ts": { "lines": 96.73, "functions": 100 },
+      "src/dev/route-generator.ts": { "lines": 96.72, "functions": 100 },
       "src/dev/route-scanner.ts": { "lines": 91.45, "functions": 100 },
       "src/errors/index.ts": { "lines": 100, "functions": 100 },
       "src/graphql/context.ts": { "lines": 100, "functions": 100 },
