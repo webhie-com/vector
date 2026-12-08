@@ -446,6 +446,14 @@ behaviours:
     layers: [integration]
     status: active
     question: "Docs do not say whether `app.stop()` runs the config `shutdown` hook or stops a checkpoint gateway."
+  - id: LIFE-008
+    area: lifecycle
+    statement: "With a streaming response (e.g. SSE) still open when `vector start` receives `SIGTERM`, the config `shutdown` hook still runs and the process exits `143` (`128 + N`) instead of force-exiting `1` at the shutdown timeout."
+    source:
+      - "docs/configuration.md:191"
+      - "CHANGELOG.md:23"
+    layers: [e2e]
+    status: "known-bug: VEC-102"
 
   # --- programmatic-api ---
   - id: PROG-001
@@ -1250,13 +1258,22 @@ behaviours:
     question: "There is no documented public API for adding routes after startup; how is this reachable (dev reload only)?"
   - id: AUTH-007
     area: auth
-    statement: "An auth handler returning `undefined`, `null` or `false` denies the request with `401`."
+    statement: "An auth handler returning `undefined` or `null` denies the request with `401`."
+    source:
+      - "docs/routing.md:271"
+      - "docs/configuration.md:443"
+    layers: [integration]
+    status: active
+    question: "Docs only show throwing to deny; a nullish result is assumed to count as a failure."
+  - id: AUTH-008
+    area: auth
+    statement: "An auth handler returning `false` (or another falsy value such as `0` or `''`) denies the request with `401`."
     source:
       - "docs/routing.md:271"
       - "docs/configuration.md:443"
     layers: [integration]
     status: "known-bug: VEC-91"
-    question: "Docs only show throwing to deny. VEC-91 decides that every falsy result (`false`, `0`, `''`, `NaN`, `null`, `undefined`) is a `401` while truthy values such as `true` stay accepted."
+    question: "VEC-91 decides that every falsy result is a `401`, while truthy values such as `true` stay accepted."
   - id: EXPOSE-001
     area: auth
     statement: "A route with `expose: false` returns `403 Forbidden` and its handler never runs."
@@ -2260,7 +2277,13 @@ behaviours:
     status: active
   - id: OAS-033
     area: openapi
-    statement: "Any other converter failure falls back to `{}` with a warning, and the route is still documented."
+    statement: "Any other converter failure falls back to `{}`, and the route is still documented."
+    source: "docs/openapi.md:214"
+    layers: [integration]
+    status: active
+  - id: OAS-060
+    area: openapi
+    statement: "A converter failure that falls back to `{}` logs a warning."
     source: "docs/openapi.md:214"
     layers: [integration]
     status: "known-bug: VEC-100"
@@ -2373,7 +2396,13 @@ behaviours:
     status: active
   - id: OAS-049
     area: openapi
-    statement: "`OAuth2` and `OpenIdConnect` schemes use `https://example.com/...` placeholder URLs unless overridden, and generation warns when placeholders are emitted."
+    statement: "`OAuth2` and `OpenIdConnect` schemes use `https://example.com/...` placeholder URLs unless overridden via `openapi.auth.securitySchemes`."
+    source: "docs/openapi.md:110"
+    layers: [integration]
+    status: active
+  - id: OAS-061
+    area: openapi
+    statement: "Generation logs a warning when `OAuth2`/`OpenIdConnect` placeholder URLs are emitted without an override."
     source: "docs/openapi.md:110"
     layers: [integration]
     status: "known-bug: VEC-100"
@@ -3072,6 +3101,15 @@ behaviours:
     source: "cli: vector generate --help"
     layers: [e2e]
     status: active
+  - id: GEN-010
+    area: static-build
+    statement: "For `generate`, `build` and `compile`, `-e/--exclude` patterns add to the config's `routeExcludePatterns` even when the config builds that list non-literally (e.g. `[...base, '*.internal.ts']`): files matched by either are left out of the manifest."
+    source:
+      - "cli: vector generate --help"
+      - "cli: vector build --help"
+      - "cli: vector compile --help"
+    layers: [e2e]
+    status: "known-bug: VEC-101"
   - id: BUILD-001
     area: static-build
     statement: "`vector build` regenerates the manifest and produces a standalone executable (default `dist/server`) that serves the discovered routes."

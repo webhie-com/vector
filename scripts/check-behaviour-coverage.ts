@@ -7,13 +7,16 @@ import { join, relative, resolve, sep } from 'node:path';
 //   // @behaviour CACHE-001 CACHE-002
 //
 // Block comments are not recognised, and every token after `@behaviour` must be an ID.
-// A tag's layer comes from its directory (see LAYER_DIRS). The report covers:
-//   - active behaviours with no tagged test at one of their required layers,
-//   - tags naming IDs the spec does not define, and malformed tags,
-//   - `file:line` sources that no longer exist or point at a blank line,
-//   - tags at a layer the entry does not list (warning only).
-// Report-only by default; `--strict` exits 1 on anything but warnings. A structurally
-// invalid spec always exits 1. YAML is parsed with Bun's built-in `Bun.YAML`.
+// A tag's layer comes from its directory (see LAYER_DIRS).
+//
+// Always exit 1: a structurally invalid spec, tags naming IDs the spec does not define,
+// and malformed tags.
+// Exit 1 only with `--strict`: active behaviours with no tagged test at a required layer,
+// and stale sources. A stale source is a `file:line` whose file is missing or whose line is
+// blank or past the end; a line whose text changed is NOT detected, so "0 stale sources"
+// does not prove every citation still says what the entry claims.
+// Warning only: tags at a layer the entry does not list.
+// YAML is parsed with Bun's built-in `Bun.YAML`.
 
 export const LAYERS = ['unit', 'integration', 'e2e'] as const;
 export type Layer = (typeof LAYERS)[number];
@@ -150,7 +153,10 @@ export function parseSpec(text: string): { behaviours: Behaviour[]; errors: stri
   return { behaviours, errors };
 }
 
-/** Reports `file:line` sources whose file is missing or whose line is out of range or blank. */
+/**
+ * Reports `file:line` sources whose file is missing or whose line is out of range or blank.
+ * It cannot tell whether a non-blank line still says what the entry claims.
+ */
 export function validateSources(behaviours: Behaviour[], root: string): string[] {
   const problems: string[] = [];
   const cache = new Map<string, string[] | null>();
@@ -268,7 +274,9 @@ export function formatReport(input: ReportInput, verbose = false): string[] {
   const lines = [
     `${LOG_PREFIX} ${behaviours.length} behaviours (${active.length} active, ${count('experimental')} experimental, ${count('known-bug')} known-bug); ${tags.length} tags in ${files} test files`,
     `${LOG_PREFIX} active layer coverage: ${perLayer.join(', ')}`,
-    `${LOG_PREFIX} ${result.missing.length} active behaviours lack a tagged test; ${result.unknown.length} unknown IDs; ${malformed.length} malformed tags; ${staleSources.length} stale sources; ${result.offLayer.length} off-layer tags (warning)`,
+    `${LOG_PREFIX} tag errors (always fail): ${result.unknown.length} unknown IDs, ${malformed.length} malformed tags`,
+    `${LOG_PREFIX} gaps (fail with --strict): ${result.missing.length} active behaviours lack a tagged test, ${staleSources.length} stale sources (detects missing files and blank or past-the-end lines only, not changed text)`,
+    `${LOG_PREFIX} warnings: ${result.offLayer.length} off-layer tags`,
   ];
   const section = (title: string, items: string[]) => {
     if (items.length > 0) lines.push(`${LOG_PREFIX} ${title}:`, ...items.map((item) => `  ${item}`));
@@ -339,14 +347,16 @@ export function main(argv: string[], options: MainOptions = {}): number {
     log(line);
   }
 
-  const failed =
-    result.missing.length > 0 || result.unknown.length > 0 || malformed.length > 0 || staleSources.length > 0;
-  if (!failed) {
+  if (result.unknown.length > 0 || malformed.length > 0) {
+    log(`${LOG_PREFIX} FAIL: fix the tag errors above`);
+    return 1;
+  }
+  if (result.missing.length === 0 && staleSources.length === 0) {
     log(`${LOG_PREFIX} OK`);
     return 0;
   }
   if (argv.includes('--strict')) return 1;
-  log(`${LOG_PREFIX} report-only (pass --strict to fail on these)`);
+  log(`${LOG_PREFIX} report-only (pass --strict to fail on gaps and stale sources)`);
   return 0;
 }
 

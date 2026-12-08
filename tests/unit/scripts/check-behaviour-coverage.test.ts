@@ -142,7 +142,7 @@ describe('parseSpec', () => {
   });
 
   it('rejects empty layers, duplicate layers, non-mapping entries and duplicate ids', () => {
-    const { errors } = parseSpec(
+    const { behaviours, errors } = parseSpec(
       specText([
         entry({ layers: [] }),
         entry({ id: 'AREA-002', layers: ['unit', 'unit'] }),
@@ -155,6 +155,8 @@ describe('parseSpec', () => {
       'behaviours[1] (AREA-002): "layers" contains duplicates',
       'behaviours[2]: expected a mapping',
     ]);
+    // A rejected entry does not reserve its ID: the later valid AREA-002 is accepted.
+    expect(behaviours.map((b) => b.id)).toEqual(['AREA-002']);
     expect(parseSpec(specText([entry(), entry()])).errors).toEqual(['behaviours[1] (AREA-001): duplicate id']);
   });
 
@@ -267,7 +269,9 @@ describe('formatReport', () => {
     const lines = formatReport(input);
     expect(lines[0]).toContain('2 behaviours (1 active, 0 experimental, 1 known-bug); 2 tags in 2 test files');
     expect(lines[1]).toContain('active layer coverage: unit 1/1, integration 0/0, e2e 0/1');
-    expect(lines[2]).toContain('1 active behaviours lack a tagged test');
+    expect(lines[2]).toContain('tag errors (always fail): 0 unknown IDs, 0 malformed tags');
+    expect(lines[3]).toContain('1 active behaviours lack a tagged test, 0 stale sources');
+    expect(lines[3]).toContain('blank or past-the-end lines only, not changed text');
     expect(lines.join('\n')).not.toContain('A-001: e2e');
   });
 
@@ -318,20 +322,26 @@ describe('collectTags and main', () => {
     });
     const report = run(['--strict'], root);
     expect(report.code).toBe(0);
-    expect(report.out).toContain('1 off-layer tags (warning)');
+    expect(report.out).toContain('warnings: 1 off-layer tags');
     expect(report.out).toContain('OK');
   });
+
+  const covered = { ...base, 'tests/unit/a.test.ts': tag('A-001'), 'tests/integration/b.test.ts': tag('A-001') };
 
   it.each([
     ['an unknown ID', { 'tests/e2e/c.test.ts': tag('GONE-001') }, 'GONE-001'],
     ['a malformed tag', { 'tests/e2e/c.test.ts': tag('A-001, see docs') }, '"see"'],
-    ['a stale source', { 'docs/x.md': '' }, 'A-001: docs/x.md:1 is blank or past the end'],
-  ])('lists %s and fails only under --strict', (_name, extra, detail) => {
-    const covered = { ...base, 'tests/unit/a.test.ts': tag('A-001'), 'tests/integration/b.test.ts': tag('A-001') };
-    const root = makeRepo({ ...covered, ...extra });
+  ])('lists %s and fails even without --strict', (_name, extra, detail) => {
+    const report = run([], makeRepo({ ...covered, ...extra }));
+    expect(report.code).toBe(1);
+    expect(report.out).toContain(detail);
+  });
+
+  it('lists a stale source and fails only under --strict', () => {
+    const root = makeRepo({ ...covered, 'docs/x.md': '' });
     const report = run([], root);
     expect(report.code).toBe(0);
-    expect(report.out).toContain(detail);
+    expect(report.out).toContain('A-001: docs/x.md:1 is blank or past the end');
     expect(run(['--strict'], root).code).toBe(1);
   });
 
