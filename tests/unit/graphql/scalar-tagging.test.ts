@@ -42,4 +42,27 @@ describe('gqlId() and gqlScalar() on other Standard Schema implementations', () 
       expect(typeOf('plain')).toBe(GraphQLString);
     });
   }
+
+  // The docs promise the tagged schema keeps "its exact TypeScript type", so a callable one must still
+  // be callable and expose everything the original does, own properties and inherited ones alike.
+  // @behaviour GQL-SCALAR-008
+  test('a tagged callable schema is still callable and keeps its own properties', () => {
+    const original = Object.assign((value: unknown) => `called with ${String(value)}`, {
+      '~standard': standard(),
+      extra: 'own',
+    });
+    const tagged = gqlScalar(original, 'DateTime');
+
+    expect(tagged('x')).toBe('called with x');
+    expect(tagged.extra).toBe('own');
+    expect(tagged.call(null, 'y')).toBe('called with y');
+    expect(tagged['~standard'].vendor).toBe('custom');
+    expect(tagged['~standard'].validate('s')).toEqual({ value: 's' });
+    expect(['extra' in tagged, '~standard' in tagged, 'call' in tagged, 'missing' in tagged]).toEqual([
+      true,
+      true,
+      true,
+      false,
+    ]);
+  });
 });

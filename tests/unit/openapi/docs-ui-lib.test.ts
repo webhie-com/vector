@@ -58,6 +58,13 @@ describe('renderMarkdown link allowlist & inline formatting (OAPI-08, VEC-81)', 
     expect(html).toContain('rel="noopener noreferrer"');
   });
 
+  it('drops a link whose URL cannot be parsed instead of passing the raw text through', () => {
+    expect(resolveLinkHref('http://[::1', BASE_URL)).toBeNull();
+    const html = renderMarkdown('[click](http://[::1)', BASE_URL);
+    expect(html).not.toContain('<a ');
+    expect(html).not.toContain('href');
+  });
+
   it('does not double-escape ampersands in link query strings', () => {
     const html = renderMarkdown('[docs](https://example.com?a=1&b=2&c=3)', BASE_URL);
     expect(html).toContain('href="https://example.com/?a=1&amp;b=2&amp;c=3"');
