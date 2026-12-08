@@ -233,7 +233,7 @@ export function warnMissingCacheIdentityOnce(warnedRoutes: Set<string>, method: 
   warnedRoutes.add(routeKey);
   console.warn(
     `[vector] cache bypassed for ${routeKey}: ctx.authUser has no identity ` +
-      '(id, sub, or userId as a non-empty string or a number); ' +
+      '(id, sub, or userId as a non-empty string, a number or a bigint); ' +
       'return one from the auth handler or middleware that sets it, configure cacheIdentity, ' +
       'or set cache.shared: true if every user gets the same response'
   );

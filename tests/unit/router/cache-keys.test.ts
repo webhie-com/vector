@@ -475,7 +475,7 @@ describe('buildRouteCacheKey: identity (VEC-89)', () => {
       }
       expect(warn).toHaveBeenCalledTimes(6); // one route, once for each fresh router (deps)
       expect(String(warn.mock.calls[0]![0])).toStartWith(
-        '[vector] cache bypassed for GET /me: ctx.authUser has no identity (id, sub, or userId as a non-empty string or a number)'
+        '[vector] cache bypassed for GET /me: ctx.authUser has no identity (id, sub, or userId as a non-empty string, a number or a bigint)'
       );
     } finally {
       warn.mockRestore();
