@@ -49,11 +49,37 @@ const Node: InstanceType<typeof GraphQLObjectType> = new GraphQLObjectType({
   }),
 });
 
+/** The overrides sit on the implementations' fields, not on the interface's. */
+const Shape = new GraphQLInterfaceType({
+  name: 'Shape',
+  fields: () => ({ id: { type: GraphQLID }, heavy: { type: GraphQLString }, parts: { type: new GraphQLList(Node) } }),
+});
+const shapeType = (name: string, heavy: Record<string, unknown>, parts: Record<string, unknown>) =>
+  new GraphQLObjectType({
+    name,
+    interfaces: [Shape],
+    fields: () => ({
+      id: { type: GraphQLID },
+      heavy: { type: GraphQLString, extensions: heavy },
+      parts: { type: new GraphQLList(Node), extensions: parts },
+    }),
+  });
+
 const schema = new GraphQLSchema({
+  types: [shapeType('Square', { cost: 500 }, { listSize: 49 }), shapeType('Circle', {}, { listSize: 9 })],
   query: new GraphQLObjectType({
     name: 'Query',
     fields: {
       label: { type: GraphQLString, resolve: () => 'label' },
+      tags: { type: new GraphQLList(GraphQLString), args: { first: { type: GraphQLInt } } },
+      matrix: { type: new GraphQLList(new GraphQLList(Node)), args: { first: { type: GraphQLInt } } },
+      grid: {
+        type: new GraphQLNonNull(new GraphQLList(new GraphQLNonNull(new GraphQLList(GraphQLString)))),
+        args: { first: { type: GraphQLInt } },
+        extensions: { listSize: 3 },
+      },
+      taken: { type: new GraphQLList(Node), args: { take: { type: GraphQLInt } } },
+      shape: { type: Shape },
       node: { type: Node, resolve: () => ({ id: 'n' }) },
       nodes: { type: new GraphQLList(Node), resolve: items },
       page: {
@@ -113,7 +139,7 @@ describe('resolveGraphQLLimits', () => {
       maxCost: 5,
       defaultListSize: 2.5,
     });
-    expect(resolveGraphQLLimits({ defaultListSize: 0 }).defaultListSize).toBe(0);
+    expect(resolveGraphQLLimits({ defaultListSize: 1 }).defaultListSize).toBe(1);
   });
 
   // @behaviour GQL-LIMIT-022
@@ -128,9 +154,18 @@ describe('resolveGraphQLLimits', () => {
   });
 
   // @behaviour GQL-LIMIT-022
-  test.each([-1, Number.NaN, Number.POSITIVE_INFINITY, '10', null, false])('rejects defaultListSize %p', (size) => {
+  test.each([
+    0,
+    0.5,
+    -1,
+    Number.NaN,
+    Number.POSITIVE_INFINITY,
+    '10',
+    null,
+    false,
+  ])('rejects defaultListSize %p', (size) => {
     expect(() => resolveGraphQLLimits({ defaultListSize: size } as unknown as GraphQLLimits)).toThrow(
-      /limits\.defaultListSize must be a non-negative finite number/
+      new ConfigurationError('GraphQL limits.defaultListSize must be a finite number of at least 1')
     );
   });
 });
@@ -221,6 +256,40 @@ describe('analyzeOperationCost', () => {
     expect(costOf('mutation { label }').cost).toBe(0); // no mutation type: nothing to count
   });
 
+  // @behaviour GQL-LIMIT-016 GQL-LIMIT-019
+  test('each item of a list counts at least 1', () => {
+    expect(costOf('{ nodes { __typename } }').cost).toBe(1 + 10);
+    expect(costOf('{ tags }').cost).toBe(1 + 10);
+    expect(costOf('{ tags(first: 5) }').cost).toBe(1 + 5);
+    expect(costOf('{ page(first: 0) { __typename } }').cost).toBe(1);
+    for (const text of [
+      '{ page(first: 1000000000) { __typename } }',
+      // 1 + 99 + 9900 = 10000 when an item that selects only `__typename` counted 0.
+      '{ page(first: 99) { page(first: 100) { page(first: 1000000000) { __typename } } } }',
+      '{ tags(first: 1000000000) }',
+    ]) {
+      expect(costOf(text, {}, { maxCost: 10_000 }).cost).toBe(10_001);
+    }
+  });
+
+  // @behaviour GQL-LIMIT-016
+  test("each inner list of a list of lists multiplies by the field's listSize, else defaultListSize", () => {
+    expect(costOf('{ matrix(first: 3) { id } }').cost).toBe(1 + 3 * 10);
+    expect(costOf('{ matrix { id } }').cost).toBe(1 + 10 * 10);
+    // `[[String]!]!` with `listSize: 3`.
+    expect(costOf('{ grid(first: 2) }').cost).toBe(1 + 2 * 3);
+    expect(costOf('{ grid }').cost).toBe(1 + 3 * 3);
+  });
+
+  // @behaviour GQL-LIMIT-020
+  test("a field selected on an interface uses the largest override among its implementations' fields", () => {
+    expect(costOf('{ shape { heavy } }').cost).toBe(1 + 500);
+    expect(costOf('{ shape { parts { id } } }').cost).toBe(1 + 1 + 49);
+    expect(costOf('{ shape { id } }').cost).toBe(2);
+    // On an implementation, its own field's overrides apply.
+    expect(costOf('{ shape { ... on Circle { heavy parts { id } } } }').cost).toBe(1 + 1 + 1 + 9);
+  });
+
   // @behaviour GQL-LIMIT-016
   test('saturates at maxCost + 1', () => {
     expect(costOf('{ page(first: 2147483647) { page(first: 2147483647) { id } } }', {}, { maxCost: 100 })).toEqual({
@@ -238,6 +307,7 @@ describe('analyzeOperationCost', () => {
     expect(costOf('query ($n: Int) { page(first: $n) { id } }', { n: null }).cost).toBe(11);
     expect(costOf('{ page(first: -3) { id } }').cost).toBe(11);
     expect(costOf('{ ratio(first: 2.5) { id } }').cost).toBe(4); // rounded up
+    expect(costOf('{ taken(take: 1000) { id } }').cost).toBe(11); // only first, last and limit size a list
     // A variable used only by another argument does not make the cost depend on the request.
     expect(costOf('query ($t: String) { filtered(term: $t, first: 5) { id } }', { t: 'x' })).toEqual({
       cost: 6,
@@ -268,7 +338,9 @@ describe('analyzeOperationCost', () => {
       (next: string) => `a: children { ...${next} } b: children { ...${next} }`,
       (next: string) => `...${next} ...${next}`,
     ]) {
-      const document = parse(diamond(60, spread)); // 2^60 paths
+      // 2^22 paths: without the per-fragment memo the walk visits each of them, which takes seconds
+      // (over the bound, so the test fails rather than hangs); with it, 22 fragments are costed once.
+      const document = parse(diamond(22, spread));
       const operation = operationOf(document);
       const started = performance.now();
       const result = analyzeOperationCost(schema, document, operation, { maxCost: 10_000, graphql: gql });

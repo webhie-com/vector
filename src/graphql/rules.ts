@@ -5,7 +5,9 @@ import type {
   FragmentDefinitionNode,
   GraphQLError,
   GraphQLField,
+  GraphQLInterfaceType,
   GraphQLNamedType,
+  GraphQLObjectType,
   GraphQLSchema,
   OperationDefinitionNode,
   SelectionSetNode,
@@ -91,7 +93,7 @@ function isNonNegativeFinite(value: unknown): value is number {
  *
  * `false` or `0` disables any optional limit (`depth`, `tokens`, `aliases`,
  * `directives`, `selections`, `maxCost`, `executionMs`). `bodyBytes` must always be a
- * positive finite number, and `defaultListSize` a non-negative finite number.
+ * positive finite number, and `defaultListSize` a finite number of at least 1.
  */
 export function resolveGraphQLLimits(limits?: GraphQLLimits): ResolvedGraphQLLimits {
   const rawBodyBytes = limits?.bodyBytes;
@@ -107,8 +109,8 @@ export function resolveGraphQLLimits(limits?: GraphQLLimits): ResolvedGraphQLLim
   const rawExecutionMs = resolveOptionalLimit('executionMs', limits?.executionMs, false);
 
   const defaultListSize = limits?.defaultListSize === undefined ? DEFAULT_LIST_SIZE : limits.defaultListSize;
-  if (!isNonNegativeFinite(defaultListSize)) {
-    throw new ConfigurationError('GraphQL limits.defaultListSize must be a non-negative finite number');
+  if (!isNonNegativeFinite(defaultListSize) || defaultListSize < 1) {
+    throw new ConfigurationError('GraphQL limits.defaultListSize must be a finite number of at least 1');
   }
 
   return {
@@ -1241,8 +1243,11 @@ const INVALID_VARIABLES = Symbol('invalid variables');
  * field config or by `createSchema()` from `cost` / `listSize`. Invalid values are rejected when
  * the endpoint is created (`assertValidCostOverrides`) and ignored here.
  */
-function costOverride(field: GraphQLField<unknown, unknown>, key: (typeof COST_OVERRIDES)[number]): number | undefined {
-  const value = field.extensions?.[key];
+function costOverride(
+  field: GraphQLField<unknown, unknown> | undefined,
+  key: (typeof COST_OVERRIDES)[number]
+): number | undefined {
+  const value = field?.extensions?.[key];
   return isNonNegativeFinite(value) ? value : undefined;
 }
 
@@ -1315,10 +1320,29 @@ function coercedVariables(walk: CostWalk): unknown {
 }
 
 /**
- * A list field's size: its largest `first`, `last` or `limit` argument that is a number of at
- * least 0 (rounded up), else its `listSize` override, else `defaultListSize`.
+ * A field's `cost` or `listSize` override. A field selected on an interface takes the largest of
+ * the interface field's and its implementations' overrides, as any of them may run.
  */
-function listSize(walk: CostWalk, field: GraphQLField<unknown, unknown>, node: FieldNode): number {
+function fieldOverride(
+  walk: CostWalk,
+  parentType: GraphQLObjectType | GraphQLInterfaceType,
+  field: GraphQLField<unknown, unknown>,
+  key: (typeof COST_OVERRIDES)[number]
+): number | undefined {
+  let value = costOverride(field, key);
+  if (walk.gql.isInterfaceType(parentType)) {
+    for (const type of walk.schema.getPossibleTypes(parentType)) {
+      const own = costOverride(type.getFields()[field.name], key);
+      if (own !== undefined && (value === undefined || own > value)) {
+        value = own;
+      }
+    }
+  }
+  return value;
+}
+
+/** A list field's largest `first`, `last` or `limit` argument that is a number of at least 0, rounded up. */
+function argumentListSize(walk: CostWalk, field: GraphQLField<unknown, unknown>, node: FieldNode): number | undefined {
   let size = -1;
   if (field.args.some((arg) => LIST_SIZE_ARGUMENTS.has(arg.name))) {
     for (const argument of node.arguments ?? []) {
@@ -1339,7 +1363,7 @@ function listSize(walk: CostWalk, field: GraphQLField<unknown, unknown>, node: F
       }
     }
   }
-  return size >= 0 ? size : (costOverride(field, 'listSize') ?? walk.defaultListSize);
+  return size >= 0 ? size : undefined;
 }
 
 function fieldCost(walk: CostWalk, node: FieldNode, parentType: GraphQLNamedType | undefined): number {
@@ -1348,20 +1372,28 @@ function fieldCost(walk: CostWalk, node: FieldNode, parentType: GraphQLNamedType
     return 0;
   }
   const { gql } = walk;
-  const field =
-    parentType !== undefined && (gql.isObjectType(parentType) || gql.isInterfaceType(parentType))
-      ? parentType.getFields()[node.name.value]
-      : undefined;
+  if (parentType === undefined || !(gql.isObjectType(parentType) || gql.isInterfaceType(parentType))) {
+    return 0; // Fields on a type without fields fail validation before the cost is computed.
+  }
+  const field = parentType.getFields()[node.name.value];
   if (field === undefined) {
     return 0; // Unknown fields fail validation before the cost is computed.
   }
-  const own = costOverride(field, 'cost') ?? 1;
-  if (node.selectionSet === undefined) {
-    return own;
+  const own = fieldOverride(walk, parentType, field, 'cost') ?? 1;
+  const children =
+    node.selectionSet === undefined ? 0 : selectionSetCost(walk, node.selectionSet, gql.getNamedType(field.type));
+  const type = gql.getNullableType(field.type);
+  if (!gql.isListType(type)) {
+    return satAdd(own, children, walk.cap);
   }
-  const children = selectionSetCost(walk, node.selectionSet, gql.getNamedType(field.type));
-  const size = gql.isListType(gql.getNullableType(field.type)) ? listSize(walk, field, node) : 1;
-  return satAdd(own, satMul(size, children, walk.cap), walk.cap);
+  // The list's items: its sizing argument, else `listSize`, times `listSize` again for each inner list.
+  const fallback = fieldOverride(walk, parentType, field, 'listSize') ?? walk.defaultListSize;
+  let items = argumentListSize(walk, field, node) ?? fallback;
+  for (let inner = gql.getNullableType(type.ofType); gql.isListType(inner); inner = gql.getNullableType(inner.ofType)) {
+    items = satMul(items, fallback, walk.cap);
+  }
+  // Each item counts at least 1, also when it selects only `__typename` or is a scalar.
+  return satAdd(own, satMul(items, Math.max(children, 1), walk.cap), walk.cap);
 }
 
 function fragmentCost(walk: CostWalk, name: string): number {
@@ -1405,8 +1437,9 @@ function selectionSetCost(
 /**
  * Estimates the cost of `operation` in a validated `document`: each field costs 1 (or its
  * `cost` override), multiplied by the list sizes of the list fields it is nested in (see
- * `listSize`). Fragments count where they are spread, each named fragment is costed once
- * (so diamonds stay linear), and introspection is free. Saturates at `maxCost + 1`.
+ * `fieldCost`), and each list item counts at least 1. Fragments count where they are spread,
+ * each named fragment is costed once (so diamonds stay linear), and introspection is free.
+ * Saturates at `maxCost + 1`.
  */
 export function analyzeOperationCost(
   schema: GraphQLSchema,

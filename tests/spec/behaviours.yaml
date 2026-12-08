@@ -3891,7 +3891,7 @@ behaviours:
     status: active
   - id: GQL-LIMIT-009
     area: graphql
-    statement: "`resolveGraphQLLimits()` returns the documented defaults, and `false` or `0` disables any of `depth`, `tokens`, `aliases`, `directives`, `selections` and `executionMs`."
+    statement: "`resolveGraphQLLimits()` returns the documented defaults, and `false` or `0` disables any of `depth`, `tokens`, `aliases`, `directives`, `selections`, `maxCost` and `executionMs`."
     source:
       - "docs/graphql.md:220"
       - "type vector-framework/graphql#resolveGraphQLLimits"
@@ -3942,7 +3942,7 @@ behaviours:
     status: active
   - id: GQL-LIMIT-016
     area: graphql
-    statement: "Each field costs 1 multiplied by the list sizes of the list fields it is nested in, aliased fields count separately, a field that is not a list does not multiply its children, and a list of scalars costs 1: an operation that costs exactly `maxCost` executes and one that costs more is rejected, also when the multipliers would overflow a number."
+    statement: "Each field costs 1 multiplied by the list sizes of the list fields it is nested in, aliased fields count separately, a field that is not a list does not multiply its children, each item of a list counts at least 1 (so a list of scalars, or a list whose items select only `__typename` or fields that cost 0, costs its size), and each inner list of a list of lists (`[[T]]`) multiplies by the field's `listSize`, otherwise `defaultListSize`: an operation that costs exactly `maxCost` executes and one that costs more is rejected, also when the multipliers would overflow a number."
     source:
       - "docs/graphql.md:226"
       - "docs/graphql.md:224"
@@ -3950,7 +3950,7 @@ behaviours:
     status: active
   - id: GQL-LIMIT-017
     area: graphql
-    statement: "A list field's size is the largest of its `first`, `last` and `limit` arguments that is a number of at least 0, given as a literal, a variable, a variable's default or the argument's default; otherwise the field's `listSize`, otherwise `limits.defaultListSize` (default 10). A negative, `null` or missing value falls back the same way."
+    statement: "A list field's size is the largest of its `first`, `last` and `limit` arguments that is a number of at least 0, given as a literal, a variable, a variable's default or the argument's default; otherwise the field's `listSize`, otherwise `limits.defaultListSize` (default 10). A negative, `null` or missing value falls back the same way, and no other argument (such as `take`) sizes a list."
     source:
       - "docs/graphql.md:218"
       - "docs/graphql.md:227"
@@ -3958,19 +3958,19 @@ behaviours:
     status: active
   - id: GQL-LIMIT-018
     area: graphql
-    statement: "Fragments count where they are spread: named, inline and repeated fragments, and fragments on different members of a union or interface, are added together. A diamond of fragments spread many times is costed in linear time (the check takes under 50 ms), and cyclic fragments are rejected without hanging and without running a resolver."
+    statement: "Fragments count where they are spread: named, inline and repeated fragments, and fragments on different members of a union or interface, are added together, and fields under `@include(if: false)` or `@skip(if: true)` still count. A diamond of fragments spread many times is costed in linear time (the check takes under 50 ms), and cyclic fragments are rejected without hanging and without running a resolver."
     source: "docs/graphql.md:228"
     layers: [unit, integration]
     status: active
   - id: GQL-LIMIT-019
     area: graphql
-    statement: "`__typename` and the `__schema`/`__type` subtrees add no cost, so the standard introspection query passes the default cost limit when introspection is enabled."
+    statement: "`__typename` and the `__schema`/`__type` subtrees add no cost of their own, so the standard introspection query passes the default cost limit when introspection is enabled; a list whose items select only `__typename` still counts 1 per item."
     source: "docs/graphql.md:229"
     layers: [unit, integration]
     status: active
   - id: GQL-LIMIT-020
     area: graphql
-    statement: "A field's `cost` replaces its own cost of 1 (its children still count) and its `listSize` replaces `defaultListSize`, whether set on `query()`, `mutation()` and `object()` field definitions or as `extensions: { cost, listSize }` on a `graphql-js` field; a value that is not a non-negative finite number throws a `ConfigurationError` when the endpoint is created."
+    statement: "A field's `cost` replaces its own cost of 1 (its children still count) and its `listSize` replaces `defaultListSize`, whether set on `query()`, `mutation()` and `object()` field definitions or as `extensions: { cost, listSize }` on a `graphql-js` field; a field selected on an interface uses the largest `cost` and `listSize` among the interface field and the same field on each implementation; a value that is not a non-negative finite number throws a `ConfigurationError` when the endpoint is created."
     source: "docs/graphql.md:230"
     layers: [unit, integration]
     status: active
@@ -3984,7 +3984,7 @@ behaviours:
     status: active
   - id: GQL-LIMIT-022
     area: graphql
-    statement: "`resolveGraphQLLimits()` returns `maxCost: 10000` and `defaultListSize: 10` by default, resolves `maxCost: false` or `0` to `false`, and throws a `ConfigurationError` for a `maxCost` or `defaultListSize` that is not a non-negative finite number."
+    statement: "`resolveGraphQLLimits()` returns `maxCost: 10000` and `defaultListSize: 10` by default, resolves `maxCost: false` or `0` to `false`, and throws a `ConfigurationError` for a `maxCost` that is not a non-negative finite number or a `defaultListSize` that is not a finite number of at least 1."
     source:
       - "docs/graphql.md:217"
       - "docs/graphql.md:218"

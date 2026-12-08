@@ -2,9 +2,9 @@
 // Before the fix, a short query of nested list fields that passed the depth, alias and selection limits
 // (they count selections, not response size) ran every resolver: 42 bytes produced a 62.6 MB response.
 // Documented contract (docs/graphql.md, "Query Limits" and "Query Cost"): after validation the selected
-// operation is costed (each field 1, times the list sizes of the list fields it is nested in; a list's
-// size is its largest `first`/`last`/`limit` argument, else the field's `listSize`, else
-// `limits.defaultListSize`, default 10) and rejected above `limits.maxCost` (default 10000) with
+// operation is costed (each field 1, times the list sizes of the list fields it is nested in, each list
+// item at least 1; a list's size is its largest `first`/`last`/`limit` argument, else the field's
+// `listSize`, else `limits.defaultListSize`, default 10) and rejected above `limits.maxCost` (default 10000) with
 // `COST_LIMIT_EXCEEDED` and the status of a validation error, before any resolver or `context` factory
 // runs. The CI graphql@16 job runs this file too.
 import { describe, expect, test } from 'bun:test';
@@ -97,8 +97,31 @@ const Post = new GraphQLObjectType({
 });
 const SearchResult = new GraphQLUnionType({ name: 'SearchResult', types: [Node, Post], resolveType: () => 'Node' });
 
+/** The overrides sit on the implementations' fields, not on the interface's. */
+const Shape = new GraphQLInterfaceType({
+  name: 'Shape',
+  fields: () => ({ id: { type: GraphQLID }, heavy: { type: GraphQLString }, parts: { type: listOfType(Node) } }),
+});
+const shapeFields = (heavy: Record<string, unknown>, parts: Record<string, unknown>) => () => ({
+  id: { type: GraphQLID, resolve: (shape: { id: string }) => shape.id },
+  heavy: { type: GraphQLString, resolve: leaf('heavy'), extensions: heavy },
+  parts: { type: listOfType(Node), resolve: two, extensions: parts },
+});
+const Square = new GraphQLObjectType({
+  name: 'Square',
+  interfaces: [Shape],
+  isTypeOf: () => true,
+  fields: shapeFields({ cost: 99 }, { listSize: 49 }),
+});
+const Circle = new GraphQLObjectType({
+  name: 'Circle',
+  interfaces: [Shape],
+  isTypeOf: () => false,
+  fields: shapeFields({}, { listSize: 9 }),
+});
+
 const schema = new GraphQLSchema({
-  types: [Post],
+  types: [Post, Square, Circle],
   query: new GraphQLObjectType({
     name: 'Query',
     fields: {
@@ -118,6 +141,15 @@ const schema = new GraphQLSchema({
       connection: { type: Connection, args: { first: { type: GraphQLInt } }, resolve: one },
       search: { type: listOfType(SearchResult), args: { limit: { type: GraphQLInt } }, resolve: sized },
       feed: { type: listOfType(Feedable), resolve: two },
+      shape: { type: Shape, resolve: one },
+      matrix: { type: listOfType(listOfType(Node)), args: listArgs, resolve: leaf([[{ id: '1' }]]) },
+      grid: {
+        type: listOfType(listOfType(GraphQLString)),
+        args: { first: { type: GraphQLInt } },
+        resolve: leaf([['a']]),
+        extensions: { listSize: 3 },
+      },
+      taken: { type: listOfType(Node), args: { take: { type: GraphQLInt } }, resolve: two },
     },
   }),
   mutation: new GraphQLObjectType({
@@ -222,6 +254,23 @@ describe.each(ENGINES)('$engine', ({ compiledExecution }) => {
     // The same shape nested 3 deep costs 1 + 10 + 100 + 1000 and runs.
     expectExecuted(await post(app, nestedLists(3)));
     expect(calls.resolvers).toBeGreaterThan(before.resolvers);
+  });
+
+  // @behaviour GQL-LIMIT-015 GQL-LIMIT-016 GQL-LIMIT-019
+  test('a list whose items select only __typename or scalars still multiplies, under the default config', async () => {
+    await using app = await costApp({ compiledExecution });
+    for (const query of [
+      '{ page(first: 1000000000) { __typename } }',
+      // 1 + 99 * (1 + 100 * (1 + 1e9 items)) with no floor per item was 1 + 99 + 9900 = 10000 (accepted).
+      '{ page(first: 99) { page(first: 100) { page(first: 1000000000) { __typename } } } }',
+      '{ tags(first: 1000000000) }',
+    ]) {
+      const before = snapshot();
+      expectCostRejection(await post(app, query), before);
+    }
+    // 1 + 9999 items.
+    expectExecuted(await post(app, '{ page(first: 9999) { __typename } }'));
+    expectExecuted(await post(app, '{ tags(first: 9999) }'));
   });
 
   // @behaviour GQL-LIMIT-015
@@ -485,10 +534,36 @@ const BOUNDARY_CASES: readonly BoundaryCase[] = [
     reject: '{ connection(first: 1000) { edges { node { id } } } ping }',
   },
   {
-    label: 'a list of scalars costs 1',
-    limits: { maxCost: 1 },
-    accept: '{ tags(first: 1000000) }',
-    reject: '{ tags(first: 1000000) ping }',
+    label: 'each item of a list of scalars counts 1',
+    accept: '{ tags(first: 99) }',
+    reject: '{ tags(first: 100) }',
+  },
+  {
+    label: 'each item of a list that selects only __typename counts 1',
+    accept: '{ page(first: 99) { __typename } }',
+    reject: '{ page(first: 100) { __typename } }',
+  },
+  {
+    label: 'each item of a list whose fields cost 0 counts 1',
+    accept: '{ page(first: 99) { free } }',
+    reject: '{ page(first: 100) { free } }',
+  },
+  {
+    label: 'a list of lists multiplies by defaultListSize for the inner list',
+    limits: { maxCost: 100, defaultListSize: 11 },
+    accept: '{ matrix(first: 9) { id } }',
+    reject: '{ matrix(first: 10) { id } }',
+  },
+  {
+    label: "a list of lists of scalars multiplies by the field's listSize for the inner list",
+    accept: '{ grid(first: 33) }',
+    reject: '{ grid(first: 34) }',
+  },
+  {
+    label: 'other arguments do not size a list',
+    limits: { maxCost: 100, defaultListSize: 99 },
+    accept: '{ taken(take: 1000000) { id } }',
+    reject: '{ taken(take: 1) { id } ping }',
   },
   {
     label: 'aliases count separately',
@@ -528,6 +603,11 @@ const BOUNDARY_CASES: readonly BoundaryCase[] = [
     reject: '{ search(limit: 12) { ... on Node { id a: id b: id c: id d: id } ... on Post { id a: id b: id c: id } } }',
   },
   {
+    label: 'fields under @include(if: false) and @skip(if: true) still count',
+    accept: '{ page(first: 49) { id } other: page(first: 49) @include(if: false) { id } }',
+    reject: '{ page(first: 49) { id } other: page(first: 50) @skip(if: true) { id } }',
+  },
+  {
     label: 'fragments on interface implementations',
     limits: { maxCost: 111 },
     accept: '{ feed { id ... on Post { comments(limit: 9) { id } } } }',
@@ -549,10 +629,20 @@ const BOUNDARY_CASES: readonly BoundaryCase[] = [
     accept: '{ bounded { id } }',
     reject: '{ bounded(first: 100) { id } }',
   },
+  {
+    label: "a field selected on an interface uses the largest cost among its implementations' fields",
+    accept: '{ shape { heavy } }',
+    reject: '{ shape { heavy } ping }',
+  },
+  {
+    label: "a field selected on an interface uses the largest listSize among its implementations' fields",
+    accept: '{ shape { parts { id other: id } } }',
+    reject: '{ shape { parts { id other: id } } ping }',
+  },
 ];
 
 describe.each(ENGINES)('$engine: cost at the limit runs, over it is rejected', ({ compiledExecution }) => {
-  // @behaviour GQL-LIMIT-016 GQL-LIMIT-017 GQL-LIMIT-018 GQL-LIMIT-020
+  // @behaviour GQL-LIMIT-016 GQL-LIMIT-017 GQL-LIMIT-018 GQL-LIMIT-019 GQL-LIMIT-020
   test.each(BOUNDARY_CASES)('$label', async ({ limits, accept, reject, acceptVariables, rejectVariables }) => {
     await using app = await costApp({ compiledExecution, limits: limits ?? { maxCost: 100 } });
     expectExecuted(await post(app, accept, acceptVariables));
