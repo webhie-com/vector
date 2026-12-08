@@ -258,7 +258,7 @@ test('...', async () => {
 `vectorProject({ files, link })` is for commands that run to completion: `--help`, `generate`,
 `build`, a usage error. It writes the files into a temp project (its `dir` has symlinks resolved,
 so it matches paths the CLI prints on macOS), with each package named in `link` (say
-`['graphql']`) symlinked from this repo's `node_modules`. Its `vector(args, { env })` runs the
+`['graphql']`) symlinked from this repo's `node_modules`. Its `vector(args)` runs the
 built CLI there and resolves with `{ code, stdout, stderr, output }` once it exits (`output` is
 stdout then stderr with ANSI codes stripped). Each run has its own process group, killed after
 90 s or if the test runner is interrupted. `remove()` (or `await using`) kills any run still going

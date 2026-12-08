@@ -379,16 +379,10 @@ const RUN_TIMEOUT_MS = 90_000;
  * test runner exits is killed with its children (the `bun build` that `vector build` started, say).
  * The group's id is in `groups` while it runs.
  */
-async function runToCompletion(
-  argv: string[],
-  cwd: string,
-  env?: Record<string, string>,
-  groups?: Set<number>
-): Promise<RunResult> {
+async function runToCompletion(argv: string[], cwd: string, groups?: Set<number>): Promise<RunResult> {
   killGroupsWhenRunnerExits();
   const proc = Bun.spawn(argv, {
     cwd,
-    env: env ? { ...process.env, ...env } : undefined,
     detached: true,
     stdin: 'ignore',
     stdout: 'pipe',
@@ -423,7 +417,7 @@ export interface VectorProject extends AsyncDisposable {
    */
   readonly dir: string;
   /** Run the built `vector` CLI with `args` in the project and wait for it to exit. */
-  vector(args: string[], options?: { env?: Record<string, string> }): Promise<RunResult>;
+  vector(args: string[]): Promise<RunResult>;
   /** Kill any run still going, then remove the project. Idempotent. */
   remove(): Promise<void>;
 }
@@ -447,7 +441,7 @@ export async function vectorProject({ files = {}, link }: VectorProjectOptions =
   track(remove);
   return {
     dir,
-    vector: (args, { env } = {}) => runToCompletion([process.execPath, CLI_PATH, ...args], dir, env, runs),
+    vector: (args) => runToCompletion([process.execPath, CLI_PATH, ...args], dir, runs),
     remove,
     [Symbol.asyncDispose]: remove,
   };
