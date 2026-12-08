@@ -60,7 +60,7 @@ const OPENAPI_30_SCHEMA_KEYWORDS = new Set([
   'xml',
   'externalDocs',
 ]);
-const LITERAL_VALUE_KEYWORDS = new Set(['default', 'example', 'examples', 'enum', 'const']);
+const LITERAL_VALUE_KEYWORDS = new Set(['default', 'example', 'enum']);
 const NON_SCHEMA_OBJECT_KEYWORDS = new Set(['required', 'discriminator', 'xml', 'externalDocs']);
 const ROOT_NODE_ID = Symbol('root');
 type LocalNodeId = string | typeof ROOT_NODE_ID;

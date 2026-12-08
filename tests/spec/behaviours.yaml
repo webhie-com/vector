@@ -2609,7 +2609,7 @@ behaviours:
     status: active
   - id: OAS-062
     area: openapi
-    statement: "With `target: \"openapi-3.0\"`, every schema keeps only OpenAPI 3.0.3 Schema Object fields and `x-` extensions, so the document validates as OpenAPI 3.0.3: any other JSON Schema keyword (e.g. `contentEncoding` from zod `z.base64url()`/`z.file()`, `dependentRequired`, `patternProperties`, `$comment`, nested `$defs`, or an unknown future keyword) is dropped at any depth (properties, items, `allOf`/`anyOf`/`oneOf`, `not`, `additionalProperties`, lifted `$defs` components, parameters) with one warning per keyword and route; `draft-2020-12` and `draft-07` documents keep those keywords."
+    statement: "With `target: \"openapi-3.0\"`, every schema keeps only OpenAPI 3.0.3 Schema Object fields and `x-` extensions, so those keywords never make the document fail OpenAPI 3.0.3 validation: any other JSON Schema keyword (e.g. `contentEncoding` from zod `z.base64url()`/`z.file()`, `dependentRequired`, `patternProperties`, `$comment`, nested `$defs`, or an unknown future keyword) is dropped at any depth (properties, items, `allOf`/`anyOf`/`oneOf`, `not`, `additionalProperties`, lifted `$defs` components, parameters) with one warning per keyword and route; `draft-2020-12` and `draft-07` documents keep those keywords."
     source: "docs/openapi.md:215"
     layers: [unit, integration]
     status: active
