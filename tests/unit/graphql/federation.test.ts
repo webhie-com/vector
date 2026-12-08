@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'bun:test';
+import { describe, expect, it, test } from 'bun:test';
 import {
   buildSchema,
   DirectiveLocation,
@@ -15,6 +15,8 @@ import {
   createGraphQLHandler,
   createSchema,
   defineLoaders,
+  type FederationKeyDef,
+  type FederationOptions,
   gqlId,
   listOf,
   object,
@@ -648,6 +650,7 @@ describe('custom directives, printSchemaWithDirectives, and Apollo Federation v2
       keys: 'id',
       schema: z.object({ id: gqlId(z.string()) }),
       directives: [{ name: 'custom' }],
+      resolveReference: ({ ref }) => ({ id: String(ref.id) }),
     });
 
     const schema = createSchema({
@@ -765,5 +768,117 @@ describe('custom directives, printSchemaWithDirectives, and Apollo Federation v2
     // Original frozen object was never mutated
     expect(Object.isFrozen(sharedFrozen)).toBe(true);
     expect('__typename' in sharedFrozen).toBe(false);
+  });
+});
+
+// VEC-97 (audit GQLS-4): a resolvable entity that is not `external` and has no `resolveReference` used to
+// build, and then every `_entities` request for it failed with INTERNAL_SERVER_ERROR. `createSchema()` now
+// rejects it at build time, naming the type (docs/graphql.md, "Apollo Federation v2", Entity keys).
+describe('VEC-97: resolvable entities need resolveReference at build time', () => {
+  const ProductSchema = z.object({ id: gqlId(z.string()), sku: z.string() });
+
+  const RESOLVABLE_KEYS: readonly { label: string; keys: FederationKeyDef | readonly FederationKeyDef[] }[] = [
+    { label: "keys: 'id'", keys: 'id' },
+    { label: "keys: 'id sku' (composite)", keys: 'id sku' },
+    { label: 'keys: { fields, resolvable: true }', keys: { fields: 'id', resolvable: true } },
+    { label: 'one resolvable key among non-resolvable ones', keys: [{ fields: 'sku', resolvable: false }, 'id'] },
+  ];
+  const FEDERATION: readonly { label: string; federation: true | FederationOptions }[] = [
+    { label: 'federation: true', federation: true },
+    { label: "version '2.0'", federation: { version: '2.0' } },
+    { label: "version '2.3'", federation: { version: '2.3' } },
+  ];
+  const cases = RESOLVABLE_KEYS.flatMap((k) =>
+    FEDERATION.map((f) => ({ ...k, ...f, label: `${k.label}, ${f.label}` }))
+  );
+
+  function buildError(build: () => unknown): ConfigurationError {
+    try {
+      build();
+    } catch (error) {
+      expect(error).toBeInstanceOf(ConfigurationError);
+      return error as ConfigurationError;
+    }
+    throw new Error('expected createSchema() to throw');
+  }
+
+  // @behaviour GQL-FED-014
+  test.each(cases)('throws naming the type for $label', ({ keys, federation }) => {
+    const Product = object({ name: 'Product', schema: ProductSchema, keys });
+
+    const error = buildError(() => createSchema({ federation, objects: [Product] }));
+
+    expect(error.message).toContain('"Product"');
+    expect(error.message).toContain('resolveReference');
+  });
+
+  // @behaviour GQL-FED-014
+  test('throws for an entity reached only through a field, not listed in objects', () => {
+    const Review = object({ name: 'Review', schema: z.object({ id: gqlId(z.string()) }), keys: 'id' });
+
+    const error = buildError(() =>
+      createSchema({
+        federation: true,
+        query: { latestReview: query({ output: Review, handler: () => ({ id: 'r1' }) }) },
+      })
+    );
+
+    expect(error.message).toContain('"Review"');
+    expect(error.message).toContain('resolveReference');
+  });
+
+  // @behaviour GQL-FED-014
+  test('external entities, non-resolvable entities, entities with resolveReference and non-federated schemas still build', async () => {
+    const UserStub = object({
+      name: 'User',
+      external: true,
+      keys: 'id',
+      externalFields: ['id'],
+      fieldTypes: { id: 'ID' },
+    });
+    const BrandRef = object({
+      name: 'Brand',
+      schema: z.object({ id: gqlId(z.string()) }),
+      keys: [{ fields: 'id', resolvable: false }],
+    });
+    const Product = object({
+      name: 'Product',
+      schema: ProductSchema,
+      keys: 'id',
+      resolveReference: ({ ref }) => ({ id: String(ref.id), sku: `SKU-${String(ref.id)}` }),
+    });
+
+    for (const { federation } of FEDERATION) {
+      const schema = createSchema({ federation, objects: [UserStub, BrandRef, Product] });
+
+      const entityUnion = schema.getType('_Entity') as Parameters<typeof schema.getPossibleTypes>[0];
+      expect(schema.getPossibleTypes(entityUnion).map((t) => t.name)).toEqual(['User', 'Product']);
+      const res = await postGraphQL(createGraphQLHandler({ schema }), {
+        query: `query($reps: [_Any!]!) { _entities(representations: $reps) {
+          __typename ... on User { id } ... on Product { id sku } } }`,
+        variables: {
+          reps: [
+            { __typename: 'User', id: 'u1' },
+            { __typename: 'Product', id: 'p1' },
+          ],
+        },
+      });
+      expect(res.json).toEqual({
+        data: {
+          _entities: [
+            { __typename: 'User', id: 'u1' },
+            { __typename: 'Product', id: 'p1', sku: 'SKU-p1' },
+          ],
+        },
+      });
+    }
+
+    // Without federation, `keys` make nothing resolvable, so no resolveReference is needed.
+    const Plain = object({ name: 'Product', schema: ProductSchema, keys: 'id' });
+    const plain = createSchema({
+      objects: [Plain],
+      query: { ping: query({ output: z.string(), handler: () => 'pong' }) },
+    });
+    expect(plain.getType('_Entity')).toBeUndefined();
   });
 });
