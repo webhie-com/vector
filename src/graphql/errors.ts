@@ -141,11 +141,8 @@ function formatUnknownErrorValue(value: unknown): string {
       return '[Object]';
     }
   }
-  try {
-    return String(value);
-  } catch {
-    return typeof value;
-  }
+  // A primitive (string, number, boolean, bigint or symbol): String() never throws for one.
+  return String(value);
 }
 
 function isNonErrorUndefinedArtifact(value: unknown): boolean {

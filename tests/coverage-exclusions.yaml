@@ -116,13 +116,6 @@ exclusions:
       operationName returns "Unknown operation named". The final `!operation` check is
       defensive.
     layers: [unit]
-  - file: src/graphql/errors.ts
-    lines: ["146-147"]
-    reason: >-
-      stringifyThrown has already handled null, undefined and objects, so the remaining value is
-      a primitive (string, number, boolean, bigint or symbol). String() of a primitive never
-      throws (String(symbol) is allowed), so the catch cannot run.
-    layers: [unit]
   - file: src/graphql/rules.ts
     lines: ["480-481"]
     reason: >-
