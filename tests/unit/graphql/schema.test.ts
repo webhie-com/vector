@@ -594,7 +594,8 @@ describe('createSchema — code-first Standard JSON Schema compiler', () => {
     const sdl = printSchema(schema);
     expect(sdl).toContain('type Address');
     expect(sdl).toContain('input AddressInput');
-    expect(sdl).toContain('searchByAddress(address: AddressInput!, limit: Int = 25, role: Role): String!');
+    // `limit` is an unbounded `z.number().int()`, so it maps to Float (VEC-97).
+    expect(sdl).toContain('searchByAddress(address: AddressInput!, limit: Float = 25, role: Role): String!');
     expect(sdl).toContain('union Pet = Cat | Dog');
     expect(sdl).toContain('union PetExplicit = Cat | Dog');
     expect(sdl).toContain('enum TicketStatus');

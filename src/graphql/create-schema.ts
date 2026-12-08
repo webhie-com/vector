@@ -23,6 +23,7 @@ import type {
 import { ConfigurationError } from '../errors';
 import { isPlainObject, type JsonSchema, stableStringify } from '../openapi/schema-normalize';
 import type { DefaultVectorTypes, StandardSchemaV1 } from '../types';
+import { logger } from '../utils/logger';
 import { GRAPHQL_LOADERS_SYMBOL, type LoaderDefinitionSetLike } from './context';
 import {
   type DefaultGraphQLSchemaContext,
@@ -41,6 +42,7 @@ import {
   type ObjectFieldDef,
   type QueryDef,
 } from './define';
+import { resolveDevFlag } from './env';
 import { GRAPHQL_NO_INFO_SYMBOL } from './executor';
 import {
   buildFederationArtifacts,
@@ -71,6 +73,9 @@ const FINGERPRINT_IGNORED_KEYS = new Set<string>([
 ]);
 const DEFS_PREFIXES = ['#/$defs/', '#/definitions/'] as const;
 const DEFAULT_DEPRECATION_REASON = 'No longer supported';
+// GraphQL `Int` is a signed 32-bit integer.
+const GRAPHQL_INT_MIN = -(2 ** 31);
+const GRAPHQL_INT_MAX = 2 ** 31 - 1;
 
 export interface CreateSchemaOptions<
   TLoaders = unknown,
@@ -559,6 +564,18 @@ function isEmptyUnconstrainedSchema(node: JsonSchema): boolean {
   );
 }
 
+/**
+ * True when the declared bounds of an integer schema keep every allowed value within GraphQL `Int`.
+ * A side with no bound, or with a bound past the 32-bit range, does not fit: `z.number().int()`
+ * declares +-2^53 (`Number.MAX_SAFE_INTEGER`).
+ */
+function fitsGraphQLInt(node: JsonSchema): boolean {
+  const bound = (value: unknown, fallback: number) => (typeof value === 'number' ? value : fallback);
+  const lowest = Math.max(bound(node.minimum, -Infinity), bound(node.exclusiveMinimum, -Infinity) + 1);
+  const highest = Math.min(bound(node.maximum, Infinity), bound(node.exclusiveMaximum, Infinity) - 1);
+  return lowest >= GRAPHQL_INT_MIN && highest <= GRAPHQL_INT_MAX;
+}
+
 function createBuiltInJsonScalar(gql: GraphQLPeerModule): GraphQLScalarType {
   return new gql.GraphQLScalarType({
     name: 'JSON',
@@ -588,6 +605,8 @@ class SchemaCompiler {
 
   private readonly customDirectives: GraphQLDirective[] = [];
   private readonly directiveNames = new Set<string>();
+  /** Locations of integer schemas mapped to `Float` because they do not fit `Int`, warned about after the build. */
+  private readonly floatIntegerLocations: string[] = [];
 
   constructor(gql: GraphQLPeerModule, options: CreateSchemaOptions<unknown, unknown>) {
     this.gql = gql;
@@ -793,6 +812,12 @@ class SchemaCompiler {
     }
 
     const isResolvableEntity = this.federationOpts.enabled && normalizedKeys.some((key) => key.resolvable);
+    if (isResolvableEntity && def.external !== true && typeof def.resolveReference !== 'function') {
+      throw new ConfigurationError(
+        `[createSchema] object "${name}": a resolvable Federation entity must define resolveReference. ` +
+          'Add resolveReference, set external: true for an entity owned by another subgraph, or mark its keys resolvable: false.'
+      );
+    }
 
     const recordHolder: { current: RegisteredObjectRecord | null } = { current: null };
 
@@ -1499,7 +1524,7 @@ class SchemaCompiler {
         return this.gql.GraphQLBoolean;
       }
       if (typeof c === 'number') {
-        return Number.isInteger(c) ? this.gql.GraphQLInt : this.gql.GraphQLFloat;
+        return Number.isInteger(c) ? this.compileInteger({ minimum: c, maximum: c }, location) : this.gql.GraphQLFloat;
       }
       throw new ConfigurationError(
         `[createSchema] ${location}: literal const value (${JSON.stringify(c)}) cannot be represented in GraphQL.`
@@ -1517,7 +1542,7 @@ class SchemaCompiler {
         }
         return this.gql.GraphQLString;
       case 'integer':
-        return this.gql.GraphQLInt;
+        return this.compileInteger(node, location);
       case 'number':
         return this.gql.GraphQLFloat;
       case 'boolean':
@@ -1525,6 +1550,15 @@ class SchemaCompiler {
       default:
         return null;
     }
+  }
+
+  /** `Int` when the integer schema fits 32 bits, otherwise `Float` (exact up to +-2^53) with a build warning. */
+  private compileInteger(node: JsonSchema, location: string): GraphQLScalarType {
+    if (fitsGraphQLInt(node)) {
+      return this.gql.GraphQLInt;
+    }
+    this.floatIntegerLocations.push(location);
+    return this.gql.GraphQLFloat;
   }
 
   private compileJsonSchemaOutput(
@@ -2161,7 +2195,6 @@ class SchemaCompiler {
           resolvableEntities.push({
             name: rec.name,
             objectType: rec.objectType,
-            external: rec.def.external === true,
             resolveReference: rec.def.resolveReference as
               | ((params: { ref: Record<string, unknown> & { readonly __typename: string }; ctx: unknown }) => unknown)
               | undefined,
@@ -2276,6 +2309,17 @@ class SchemaCompiler {
         configurable: true,
         writable: false,
       });
+    }
+
+    // Development only, like the other `'development'`-gated GraphQL defaults. There is no request
+    // context at build time, so this resolves to `NODE_ENV === 'development'`.
+    if (resolveDevFlag('development')) {
+      for (const location of this.floatIntegerLocations) {
+        logger.warn(
+          `[createSchema] ${location}: integer schema allows values outside the 32-bit GraphQL Int range (${GRAPHQL_INT_MIN}..${GRAPHQL_INT_MAX}), so it maps to Float. ` +
+            'Declare minimum/maximum within that range (e.g. z.int32()) to get Int, or choose the type with gqlScalar().'
+        );
+      }
     }
 
     return schema;

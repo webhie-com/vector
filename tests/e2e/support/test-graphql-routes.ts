@@ -145,9 +145,10 @@ export const fixtureSchema = createSchema<FixtureLoaders, FixtureContext>({
   mutation: {
     add: mutation({
       schema: {
+        // 32-bit bounds keep the arguments `Int!` (an unbounded integer maps to `Float`).
         input: z.object({
-          a: z.number().int(),
-          b: z.number().int(),
+          a: z.int32(),
+          b: z.int32(),
         }),
         output: z.number().int(),
       },

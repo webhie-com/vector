@@ -86,7 +86,6 @@ export interface NormalizedFederationKey {
 export interface FederationEntityEntry {
   readonly name: string;
   readonly objectType: GraphQLObjectType;
-  readonly external: boolean;
   readonly resolveReference?: (params: { ref: EntityReference; ctx: unknown }) => unknown;
 }
 
@@ -541,15 +540,9 @@ export function buildFederationArtifacts(
 
         let resolved: unknown;
         try {
-          if (entry.resolveReference) {
-            resolved = entry.resolveReference({ ref, ctx });
-          } else if (entry.external) {
-            resolved = ref;
-          } else {
-            throw new gql.GraphQLError(`Entity "${typeName}" does not define resolveReference.`, {
-              extensions: { code: 'INTERNAL_SERVER_ERROR' },
-            });
-          }
+          // Only an `external` stub may omit resolveReference (createSchema() rejects any other entity
+          // without one); it resolves to the representation itself.
+          resolved = entry.resolveReference ? entry.resolveReference({ ref, ctx }) : ref;
         } catch (error) {
           results[i] = error instanceof Error ? error : Promise.reject(error);
           continue;
