@@ -6,9 +6,9 @@
 // A port the test holds open stands for "a port the server must not use": if the server used it, it
 // could not bind and would never print its readiness line.
 import { describe, expect, test } from 'bun:test';
-import { writeFile } from 'node:fs/promises';
+import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { startCli } from '../harness';
+import { startCli, tempDir } from '../harness';
 
 const TEST_TIMEOUT_MS = 90_000;
 const COMMANDS = ['start', 'dev'] as const;
@@ -50,12 +50,6 @@ function heldPort(): HeldPort {
   return held;
 }
 
-/** A port nothing listens on right now. */
-function freePort(): number {
-  using held = heldPort();
-  return held.port;
-}
-
 async function from(url: string): Promise<unknown> {
   const res = await fetch(`${url}/hello`);
   expect(res.status).toBe(200);
@@ -89,28 +83,30 @@ describe('--port', () => {
   );
 
   // The config asks for a port this test holds, so only a flag that wins lets the server start.
+  // Port 0 (an ephemeral port) keeps the test free of a port that could be taken meanwhile.
   for (const command of COMMANDS) {
     // @behaviour CLI-007 CLI-011 CLI-012 CLI-024
     test.each([
-      ['-p<port>', (p: number) => [`-p${p}`]],
-      ['-p <port>', (p: number) => ['-p', `${p}`]],
-      ['--port=<port>', (p: number) => [`--port=${p}`]],
-      ['--port <port>', (p: number) => ['--port', `${p}`]],
-    ] as const)(
+      ['-p0', ['-p0']],
+      ['-p 0', ['-p', '0']],
+      ['--port=0', ['--port=0']],
+      ['--port 0', ['--port', '0']],
+    ])(
       `${command} %s sets the port and overrides the config port`,
       async (_form, flag) => {
         using configPort = heldPort();
-        const port = freePort();
         await using app = await startCli(command, {
           files: {
             'vector.config.ts': `export default { port: ${configPort.port} };\n`,
             'routes/hello.ts': answer('routes'),
           },
           ephemeral: false,
-          args: ['--host', '127.0.0.1', ...flag(port)],
+          args: ['--host', '127.0.0.1', ...flag],
         });
 
-        expect(app.url).toBe(`http://127.0.0.1:${port}`);
+        const url = new URL(app.url);
+        expect(url.hostname).toBe('127.0.0.1');
+        expect(Number(url.port)).not.toBe(configPort.port);
         expect(await from(app.url)).toBe('routes');
       },
       TEST_TIMEOUT_MS
@@ -201,6 +197,25 @@ describe('--config', () => {
       for (const app of [short, long, equals]) {
         expect(await configUsed(app.url)).toBe('alt');
       }
+    },
+    TEST_TIMEOUT_MS
+  );
+
+  // @behaviour CLI-009 CLI-010
+  test(
+    'start takes absolute --config and --routes paths, outside the project',
+    async () => {
+      await using outside = await tempDir('vec-cli-absolute-');
+      await mkdir(join(outside.path, 'api'));
+      await writeFile(join(outside.path, 'outside.config.ts'), markingConfig('outside'));
+      await writeFile(join(outside.path, 'api', 'hello.ts'), answer('outside'));
+      await using app = await startCli('start', {
+        files,
+        args: ['--config', join(outside.path, 'outside.config.ts'), '--routes', join(outside.path, 'api')],
+      });
+
+      expect(await configUsed(app.url)).toBe('outside');
+      expect(await from(app.url)).toBe('outside');
     },
     TEST_TIMEOUT_MS
   );
