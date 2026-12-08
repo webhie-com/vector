@@ -74,14 +74,28 @@ const route = (overrides: Partial<RouteOptions> = {}): RouteOptions =>
   ({ method: 'GET', path: '/r/:id', cache: 60, ...overrides }) as RouteOptions;
 
 describe('route cache keys (property)', () => {
+  // @behaviour CACHE-023 CACHE-030 CACHE-033 CACHE-039
   it('default keys: two requests share an entry exactly when path, sorted query and identity match', () => {
     const request = fc.record({
       path: pathname,
       query: queryPairs,
       user: authUser,
     });
+    // The second request is the first one, the first with another user or its query pairs rotated, or
+    // an unrelated one, so both "same entry" and "separate entries" come up in most runs.
+    const pair = fc
+      .tuple(request, fc.constantFrom('same', 'user', 'query order', 'unrelated'), request, fc.nat())
+      .map(([one, change, other, turn]): [typeof one, typeof one] => {
+        if (change === 'same') return [one, { ...one }];
+        if (change === 'user') return [one, { ...one, user: other.user }];
+        if (change === 'query order') {
+          const at = one.query.length === 0 ? 0 : turn % one.query.length;
+          return [one, { ...one, query: [...one.query.slice(at), ...one.query.slice(0, at)] }];
+        }
+        return [one, other];
+      });
     fc.assert(
-      fc.property(request, request, fc.boolean(), (one, two, auth) => {
+      fc.property(pair, fc.boolean(), ([one, two], auth) => {
         const keyOf = (r: typeof one) => {
           const search = new URLSearchParams(r.query).toString();
           return buildRouteCacheKey(
@@ -99,14 +113,49 @@ describe('route cache keys (property)', () => {
 
         const [keyOne, keyTwo] = [keyOf(one), keyOf(two)];
         expect(keyOne === null).toBe(modelOf(one) === null);
+        expect(keyTwo === null).toBe(modelOf(two) === null);
         if (keyOne !== null && keyTwo !== null) {
-          expect(keyOne === keyTwo).toBe(modelOf(one) === modelOf(two));
+          expect({ one, two, shared: keyOne === keyTwo }).toEqual({ one, two, shared: modelOf(one) === modelOf(two) });
         }
       }),
       params
     );
   });
 
+  // @behaviour CACHE-030 CACHE-033 CACHE-039
+  it('identity: id, else sub, else userId (a missing or null claim falls through); an unusable winner bypasses', () => {
+    const ABSENT = Symbol('absent');
+    const claim = fc.oneof(
+      fc.constant<unknown>(ABSENT),
+      fc.constantFrom<unknown>(undefined, null),
+      claimValue,
+      unusableClaim
+    );
+    fc.assert(
+      fc.property(claim, claim, claim, (id, sub, userId) => {
+        const user = Object.fromEntries(
+          Object.entries({ id, sub, userId }).filter(([, value]) => value !== ABSENT)
+        ) as Record<string, unknown>;
+        const keyOf = (u: unknown) => buildRouteCacheKey(route(), ctx(u), new Request('http://localhost/r/1'), deps());
+        const winner = user.id ?? user.sub ?? user.userId;
+        const identity = modelIdentity(user, false);
+        const key = keyOf(user);
+        expect({ user, bypass: key === null }).toEqual({ user, bypass: identity === null });
+        if (identity === null) return;
+        // The same entry as a user with only the winning claim, and not one that only has a losing one.
+        expect({ user, sameAsWinner: key === keyOf({ id: winner }) }).toEqual({ user, sameAsWinner: true });
+        for (const loser of [user.sub, user.userId]) {
+          if (loser === undefined || loser === null || String(loser) === String(winner)) continue;
+          const loserKey = keyOf({ id: loser });
+          if (loserKey !== null)
+            expect({ user, loser, sameAsLoser: key === loserKey }).toEqual({ user, loser, sameAsLoser: false });
+        }
+      }),
+      params
+    );
+  });
+
+  // @behaviour CACHE-023
   it('a query that only reorders different names keeps the key; reordering values of one name does not', () => {
     fc.assert(
       fc.property(queryPairs, fc.boolean(), (pairs, swap) => {
@@ -126,6 +175,7 @@ describe('route cache keys (property)', () => {
     );
   });
 
+  // @behaviour CACHE-024 CACHE-026
   it('string keys ignore the query, accept params in any order, and stay apart per route path and param values', () => {
     const paramValues = fc.record({ id: fc.constantFrom('1', '2', 'a:b'), slug: fc.constantFrom('x', 'y', '"') });
     fc.assert(
@@ -165,6 +215,7 @@ describe('route cache keys (property)', () => {
     );
   });
 
+  // @behaviour CACHE-027 CACHE-037 CACHE-038
   it('function keys: a non-empty string or finite number keys the entry with the identity; anything else bypasses', () => {
     const validResult = fc.oneof(
       fc.string({ minLength: 1, maxLength: 8 }),
@@ -213,6 +264,7 @@ describe('route cache keys (property)', () => {
     );
   });
 
+  // @behaviour CACHE-035
   it('shared: true drops the identity, so every authUser (even one without an identity) gets the same key', () => {
     fc.assert(
       fc.property(authUser, authUser, fc.boolean(), (one, two, auth) => {
@@ -231,6 +283,7 @@ describe('route cache keys (property)', () => {
     );
   });
 
+  // @behaviour CACHE-005
   it('methods: only GET and HEAD are cached without a function key, and HEAD shares the GET entry', () => {
     const method = fc.constantFrom('GET', 'HEAD', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS');
     fc.assert(
