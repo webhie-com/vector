@@ -145,3 +145,11 @@ _Security fix: route cache isolation (VEC-89)._
 Note: routes that set `Vary` on their responses, and routes without `auth` whose middleware sets an `authUser` without an identity, now run the handler on every request.
 
 Note: if you use a persistent `cache` handler (e.g. Redis), flush the route cache when you upgrade. Entries stored before the upgrade are served until they expire, including an `anonymous` entry filled by a user without an identity, a stored `Vary` response, and a string-key entry filled by a version-tagged checkpoint request. Keys for users with an identity changed (`user:` prefix), so their old entries are no longer read.
+
+_Security fix: GraphQL coercion errors (VEC-99)._
+
+- With GraphQL error masking on (`maskErrors`, by default outside development), coercion errors no longer show internal values or foreign error text. Previously they bypassed masking.
+  - A resolver value that a built-in scalar or enum cannot serialize now gives `"Internal server error"` with `extensions.code: "INTERNAL_SERVER_ERROR"` and the field `path`. graphql-js's message embedded the value, e.g. `String cannot represent value: { passwordHash: "..." }`. The original is logged with `console.error`.
+  - A variable or argument rejected by a throw other than a `GraphQLError` or `APIError`, such as a custom scalar's `parseValue`/`parseLiteral` failing with `ECONNREFUSED 10.0.0.5:5432`, now reads `Variable "$name" got invalid value.` or `Argument "name" has invalid value.` without the thrown text. The status code is unchanged.
+  - A `GraphQLError` thrown on purpose keeps its message, graphql-js's own messages about the client's input (an unknown enum value, a string for an `Int`) are unchanged, and development or `maskErrors: false` still shows the full messages.
+  - A custom scalar that rejects input by throwing a plain `Error` or `TypeError` (for example from `new URL(value)`) now gives clients the generic message in production. Throw a `GraphQLError` to keep a specific message.

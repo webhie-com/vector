@@ -3959,6 +3959,22 @@ behaviours:
     source: "type vector-framework/graphql#stripStackFromExtensions"
     layers: [unit]
     status: active
+  - id: GQL-ERR-009
+    area: graphql
+    statement: "With masking on, a resolver value that a built-in scalar or enum cannot serialize gives `\"Internal server error\"` with `extensions.code = INTERNAL_SERVER_ERROR` and the field `path`, and the response contains no part of the value; with masking off (development or `maskErrors: false`) the graphql-js message showing the value is kept."
+    source:
+      - "docs/graphql.md:702"
+      - "docs/graphql.md:192"
+    layers: [unit, integration]
+    status: active
+  - id: GQL-ERR-010
+    area: graphql
+    statement: "With masking on, a variable or argument rejected by a throw other than a `GraphQLError` or `APIError` (for example a custom scalar's `parseValue`/`parseLiteral` throwing an `Error`) gets the message `Variable \"$name\" got invalid value.` or `Argument \"name\" has invalid value.` without the thrown text; a `GraphQLError` thrown by the scalar keeps its message, and with masking off the full message is kept."
+    source:
+      - "docs/graphql.md:703"
+      - "docs/graphql.md:192"
+    layers: [unit, integration]
+    status: active
   - id: GQL-SCHEMA-001
     area: graphql
     statement: "`createSchema({ query, mutation, objects })` returns a valid `GraphQLSchema` with the defined root fields and object types."

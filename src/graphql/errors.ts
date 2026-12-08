@@ -1,4 +1,4 @@
-import type { GraphQLError } from 'graphql';
+import type { ASTNode, DocumentNode, GraphQLError } from 'graphql';
 import { isVectorError } from '../errors';
 import type { DefaultVectorTypes, VectorTypes } from '../types';
 import { resolveMaskErrors } from './env';
@@ -6,6 +6,11 @@ import { type GraphQLPeerModule, requireGraphqlPeer } from './require-peer';
 import type { GraphQLHandlerContext } from './types';
 
 const MASKED_ERROR_MESSAGE = 'Unexpected error.';
+const MASKED_OUTPUT_COERCION_MESSAGE = 'Internal server error';
+
+// graphql-js's built-in scalars and enums (graphql 16 and 17) reject a value they cannot serialize
+// with a GraphQLError that embeds it: `String cannot represent value: { passwordHash: "..." }`.
+const OUTPUT_COERCION_ERROR = /^(?:String|Int|Float|Boolean|ID|Enum "\w+") cannot represent /;
 
 export interface GraphQLErrorMappingOptions<TTypes extends VectorTypes = DefaultVectorTypes> {
   maskErrors?: boolean | 'development';
@@ -237,6 +242,12 @@ export async function toGraphQLError<TTypes extends VectorTypes = DefaultVectorT
   // 1. Pure GraphQLError with no foreign originalError: preserve outer message/locations/path/extensions
   //    while always stripping stack / exception.stacktrace even when maskErrors is false.
   if (isPureGraphQLError && isGraphQLErrorInstance(underlying, GraphQLErrorCtor)) {
+    // A built-in scalar or enum that could not serialize a resolver value: the message embeds the value.
+    if (shouldMask && base?.path !== undefined && OUTPUT_COERCION_ERROR.test(underlying.message)) {
+      console.error('GraphQL resolver error:', underlying);
+      const extensions = { code: 'INTERNAL_SERVER_ERROR' };
+      return buildMappedGraphQLError(GraphQLErrorCtor, MASKED_OUTPUT_COERCION_MESSAGE, base, extensions);
+    }
     const outerMessage = isGraphQLErrorInstance(thrown, GraphQLErrorCtor) ? thrown.message : underlying.message;
     const baseExtensions = base?.extensions && Object.keys(base.extensions).length > 0 ? base.extensions : undefined;
     const rawExtensions = baseExtensions ?? underlying.extensions;
@@ -305,4 +316,58 @@ export async function toGraphQLError<TTypes extends VectorTypes = DefaultVectorT
     extensions,
     underlying instanceof Error ? underlying : undefined
   );
+}
+
+/**
+ * Returns the generic message that replaces a variable or argument coercion error when masking is on,
+ * or `undefined` when the error keeps its message.
+ *
+ * graphql-js embeds the text of a throw that is not a GraphQLError in these errors, for example a
+ * custom scalar's `parseValue`/`parseLiteral` failing with `ECONNREFUSED 10.0.0.5:5432`. An error whose
+ * cause is a GraphQLError or an APIError `Response` was thrown on purpose and keeps its message.
+ *
+ * Variable errors point at their variable definition. Validation errors point at the rejected literal,
+ * so `document` is needed to find the argument (or variable default value) around it.
+ */
+export function maskedInputCoercionMessage(
+  error: GraphQLError,
+  document: DocumentNode | undefined,
+  gql: GraphQLPeerModule
+): string | undefined {
+  const { isPureGraphQLError, underlying } = unwrapError(error, undefined, gql.GraphQLError);
+  const node = error.nodes?.[0];
+  if (isPureGraphQLError || underlying instanceof Response || node === undefined) {
+    return undefined;
+  }
+  const owner = node.kind === 'VariableDefinition' ? node : document && findInputOwner(document, node, gql);
+  if (owner?.kind === 'VariableDefinition') {
+    return `Variable "$${owner.variable.name.value}" got invalid value.`;
+  }
+  return owner?.kind === 'Argument' ? `Argument "${owner.name.value}" has invalid value.` : undefined;
+}
+
+/** The nearest argument or variable definition around `node` in `document`. */
+function findInputOwner(document: DocumentNode, node: ASTNode, gql: GraphQLPeerModule): ASTNode | undefined {
+  let owner: ASTNode | undefined;
+  gql.visit(document, {
+    enter(current, _key, parent, _path, ancestors) {
+      if (current !== node) {
+        return undefined;
+      }
+      // `ancestors` stops above `parent`.
+      const lineage = [...ancestors, parent];
+      for (let i = lineage.length - 1; i >= 0 && owner === undefined; i -= 1) {
+        const ancestor = lineage[i];
+        if (
+          ancestor &&
+          'kind' in ancestor &&
+          (ancestor.kind === 'Argument' || ancestor.kind === 'VariableDefinition')
+        ) {
+          owner = ancestor;
+        }
+      }
+      return gql.BREAK;
+    },
+  });
+  return owner;
 }

@@ -434,6 +434,55 @@ describe('toGraphQLError', () => {
       errorSpy.mockRestore();
     }
   });
+
+  // @behaviour GQL-ERR-009
+  it('masks a built-in scalar or enum serialization error on a field path when masking is on', async () => {
+    const errorSpy = spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const Color = new GraphQLEnumType({ name: 'Color', values: { RED: { value: 'internal-red' } } });
+      const serializers: Array<[string, () => unknown]> = [
+        ['String', () => GraphQLString.serialize({ passwordHash: 'scrypt$secret' })],
+        ['Int', () => GraphQLInt.serialize('scrypt$secret')],
+        ['Int (32-bit)', () => GraphQLInt.serialize(2 ** 40)],
+        ['Float', () => gql.GraphQLFloat.serialize({ passwordHash: 'scrypt$secret' })],
+        ['Boolean', () => gql.GraphQLBoolean.serialize('scrypt$secret')],
+        ['ID', () => gql.GraphQLID.serialize({ passwordHash: 'scrypt$secret' })],
+        ['enum', () => Color.serialize('scrypt$secret')],
+      ];
+      for (const [label, serialize] of serializers) {
+        let rejected: unknown;
+        try {
+          serialize();
+        } catch (error) {
+          rejected = error;
+        }
+        expect({ label, rejected }).toEqual({ label, rejected: expect.any(GraphQLError) });
+        const located = gql.locatedError(rejected, [], ['viewer', 'field']);
+
+        const masked = await toGraphQLError(located, { maskErrors: true });
+        expect({ label, message: masked.message, path: masked.path, extensions: masked.extensions }).toEqual({
+          label,
+          message: 'Internal server error',
+          path: ['viewer', 'field'],
+          extensions: { code: 'INTERNAL_SERVER_ERROR' },
+        });
+
+        const unmasked = await toGraphQLError(located, { maskErrors: false });
+        expect({ label, message: unmasked.message }).toEqual({ label, message: (rejected as Error).message });
+
+        // Without a field path it is not an execution error (input coercion reuses these messages).
+        const pathless = await toGraphQLError(rejected, { maskErrors: true });
+        expect({ label, message: pathless.message }).toEqual({ label, message: (rejected as Error).message });
+      }
+      expect(errorSpy).toHaveBeenCalledTimes(serializers.length);
+
+      // A GraphQLError thrown on purpose by a resolver keeps its message.
+      const deliberate = gql.locatedError(new GraphQLError('Not allowed'), [], ['field']);
+      expect((await toGraphQLError(deliberate, { maskErrors: true })).message).toBe('Not allowed');
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
 });
 
 describe('createGraphQLHandler error mapping integration', () => {
@@ -729,7 +778,8 @@ describe('createGraphQLHandler error mapping integration', () => {
     }
   });
 
-  it('preserves custom scalar validation/variable errors and variable coercion prefixes under maskErrors: true', async () => {
+  // @behaviour GQL-ERR-010
+  it('preserves validation/variable errors and coercion prefixes, and masks custom scalar throws, under maskErrors: true', async () => {
     const UrlScalar = new GraphQLScalarType({
       name: 'Url',
       serialize: (v) => String(v),
@@ -824,24 +874,23 @@ describe('createGraphQLHandler error mapping integration', () => {
         expect(undefVarBody.errors[0]?.message).not.toBe('Unexpected error.');
         expect(undefVarBody.errors[0]?.extensions).toBeUndefined();
 
-        // 3. Custom scalar throwing TypeError in parseLiteral -> HTTP 400, client validation msg
+        // 3. Custom scalar throwing TypeError in parseLiteral -> HTTP 400, generic argument msg without
+        //    the TypeError text (VEC-99)
         const urlLitRes = await postGql({ query: '{ url(u: "not-a-url") }' });
         expect(urlLitRes.status).toBe(400);
         const urlLitBody = (await urlLitRes.json()) as { errors: Array<{ message: string; extensions?: unknown }> };
-        expect(urlLitBody.errors[0]?.message).toContain('Url');
-        expect(urlLitBody.errors[0]?.message).not.toBe('Unexpected error.');
+        expect(urlLitBody.errors[0]?.message).toBe('Argument "u" has invalid value.');
         expect(urlLitBody.errors[0]?.extensions).toBeUndefined();
 
-        // 4. Custom scalar throwing TypeError in parseValue -> HTTP 400, client variable msg
+        // 4. Custom scalar throwing TypeError in parseValue -> HTTP 400, generic variable msg without
+        //    the TypeError text (VEC-99)
         const urlVarRes = await postGql({
           query: 'query ($u: Url) { url(u: $u) }',
           variables: { u: 'not-a-url' },
         });
         expect(urlVarRes.status).toBe(400);
         const urlVarBody = (await urlVarRes.json()) as { errors: Array<{ message: string; extensions?: unknown }> };
-        expect(urlVarBody.errors[0]?.message).toContain('Variable "$u"');
-        expect(urlVarBody.errors[0]?.message).toContain('Url');
-        expect(urlVarBody.errors[0]?.message).not.toBe('Unexpected error.');
+        expect(urlVarBody.errors[0]?.message).toBe('Variable "$u" got invalid value.');
         expect(urlVarBody.errors[0]?.extensions).toBeUndefined();
 
         // 5. Missing required variable -> HTTP 400 with full Variable "$id" prefix
