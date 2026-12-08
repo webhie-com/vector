@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'bun:test';
 import { existsSync } from 'node:fs';
-import { mkdir, readFile, writeFile } from 'node:fs/promises';
+import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { parseBuildCliArgs, runBuildCli, runGenerateCli } from '../../../src/cli/generate-build';
 import { main } from '../../../src/cli/main';
@@ -254,8 +254,6 @@ describe('static-config-extract', () => {
       `export default { checkpoint: { enabled: false, enabled: true } };`,
       `export default { checkpoint: { ...base, enabled: true } };`,
       `const ckpt = { storageDir: './ckpts' }; export default { checkpoint: ckpt };`,
-      `export const checkpoint = { enabled: true };`,
-      `export const checkpoint: CheckpointConfig = { storageDir: './ckpts' };`,
     ]) {
       const meta = extractStaticConfigMetadata(src);
       expect(meta.checkpointEnabled, src).toBe(true);
@@ -275,8 +273,6 @@ describe('static-config-extract', () => {
       `export default { checkpoint: { ...base, enabled: false } };`,
       `export default { ...base, checkpoint: { enabled: false } };`,
       `const ckpt = { enabled: false }; export default { checkpoint: ckpt };`,
-      `export const checkpoint = { enabled: false };`,
-      `export const port = 3000;`,
     ]) {
       const meta = extractStaticConfigMetadata(src);
       expect(meta.checkpointEnabled, src).toBe(false);
@@ -305,6 +301,33 @@ describe('static-config-extract', () => {
     }
   });
 
+  // VEC-90: only the default export is the config, as in `ConfigLoader`. When there is no static
+  // default-exported object, everything is dynamic, so `generate`/`build` import the config and
+  // `ConfigLoader` rejects it ("must default-export a config object").
+  it('does not read ES named exports as the config: without a default-exported object everything is dynamic', () => {
+    for (const src of [
+      `export const routesDir = './api';`,
+      `export const checkpoint = { enabled: true };`,
+      `export const checkpoint = { enabled: false };`,
+      `export const port = 3000;`,
+      `export const config = { routesDir: './api', checkpoint: { enabled: false } };`,
+      `export const routesDir = './api';\nexport default null;`,
+      `export { default as helper } from './helper';`,
+      `export { default as checkpoint } from './ckpt';`,
+      `export const checkpoint = { enabled: false }; checkpoint.enabled = true;`,
+      '',
+    ]) {
+      expect(extractStaticConfigMetadata(src), src).toEqual({
+        routesDir: undefined,
+        routesDirDynamic: true,
+        routeExcludePatterns: undefined,
+        routeExcludePatternsDynamic: true,
+        checkpointEnabled: undefined,
+        checkpointDynamic: true,
+      });
+    }
+  });
+
   it('handles export-default re-exports, inline object type annotations with semicolons, CJS property exports, computed keys/getters, and mutated config variables', () => {
     // 1. `export { default } from ...` and `export { config as default }`
     for (const src of [
@@ -322,37 +345,26 @@ describe('static-config-extract', () => {
         checkpointDynamic: true,
       });
     }
-    // `export { default as helper }` does NOT re-export default or checkpoint.
-    expect(extractStaticConfigMetadata(`export { default as helper } from './helper';`)).toEqual({
-      routesDir: undefined,
-      routesDirDynamic: false,
-      routeExcludePatterns: undefined,
-      routeExcludePatternsDynamic: false,
-      checkpointEnabled: false,
-      checkpointDynamic: false,
-    });
-    expect(extractStaticConfigMetadata(`export { default as checkpoint } from './ckpt';`)).toMatchObject({
-      checkpointEnabled: undefined,
-      checkpointDynamic: true,
-    });
 
-    // 2. Named exports with inline object type annotations containing `;`
+    // 2. Config variables with inline object type annotations containing `;`
     expect(
       extractStaticConfigMetadata(
-        `export const checkpoint: { enabled: boolean; storageDir?: string } = { enabled: true };`
+        `const ckpt: { enabled: boolean; storageDir?: string } = { enabled: true }; export default { checkpoint: ckpt };`
       )
     ).toMatchObject({ checkpointEnabled: true, checkpointDynamic: false });
     expect(
       extractStaticConfigMetadata(
-        `export const checkpoint: { enabled: boolean; storageDir?: string } = { enabled: false };`
+        `const ckpt: { enabled: boolean; storageDir?: string } = { enabled: false }; export default { checkpoint: ckpt };`
       )
     ).toMatchObject({ checkpointEnabled: false, checkpointDynamic: false });
     expect(
       extractStaticConfigMetadata(
-        `export const checkpoint: Record<string, { enabled?: boolean; storageDir?: string; }> = { storageDir: './ckpts' };`
+        `const cfg: { routesDir: string; checkpoint?: { enabled: boolean } } = { routesDir: './typed' }; export default cfg;`
       )
-    ).toMatchObject({ checkpointEnabled: true, checkpointDynamic: false });
-    expect(extractStaticConfigMetadata(`export let checkpoint: { enabled: boolean; };`)).toMatchObject({
+    ).toMatchObject({ routesDir: './typed', routesDirDynamic: false, checkpointEnabled: false });
+    expect(
+      extractStaticConfigMetadata(`let ckpt: { enabled: boolean; }; export default { checkpoint: ckpt };`)
+    ).toMatchObject({
       checkpointEnabled: undefined,
       checkpointDynamic: true,
     });
@@ -465,9 +477,6 @@ describe('static-config-extract', () => {
       extractStaticConfigMetadata(
         `const ckpt = { enabled: false }; ckpt.enabled = true; export default { checkpoint: ckpt };`
       )
-    ).toMatchObject({ checkpointEnabled: undefined, checkpointDynamic: true });
-    expect(
-      extractStaticConfigMetadata(`export const checkpoint = { enabled: false }; checkpoint.enabled = true;`)
     ).toMatchObject({ checkpointEnabled: undefined, checkpointDynamic: true });
     // Read-only usage of a bound config variable still extracts statically.
     expect(
@@ -642,7 +651,10 @@ describe('vector generate CLI', () => {
       log: (m) => errLogs.push(m),
     });
     expect(failCode).toBe(1);
-    expect(errLogs.some((m) => m.includes('Failed to evaluate dynamic config'))).toBe(true);
+    // The error names the config file and the cause, and points at the flags that skip the import.
+    expect(errLogs).toContain(
+      `Error: Failed to load config from ${join(root, 'broken-dyn.config.mjs')}: DATABASE_URL missing (fix the config error, or pass --routes <dir> explicitly)`
+    );
 
     // Following the error message's recovery hint (`--routes` + `--exclude`) bypasses dynamic evaluation cleanly.
     await writeFile(
@@ -657,6 +669,46 @@ describe('vector generate CLI', () => {
     const recoveredContent = await readFile(join(root, '.vector', 'routes.generated.ts'), 'utf8');
     expect(recoveredContent).toContain('dyn-routes/a');
     expect(recoveredContent).not.toContain('b.skip');
+  });
+
+  // VEC-90: named exports are not a config, so generate/build fail at build time instead of producing
+  // an artifact that refuses to start.
+  it('fails generate and build for a config without a default-exported object, naming the file', async () => {
+    const root = await makeTempDir('vec-cli-gen-no-default-');
+    try {
+      await mkdir(join(root, 'routes'), { recursive: true });
+      await writeFile(join(root, 'routes', 'a.ts'), `export default () => 'a';\n`);
+      await writeFile(
+        join(root, 'vector.config.mjs'),
+        `export const routesDir = './routes';\nexport const port = 3000;\n`
+      );
+      const expected = `Error: Config file ${join(root, 'vector.config.mjs')} must default-export a config object`;
+
+      const generateLogs: string[] = [];
+      const generateCode = await runGenerateCli(['--config', 'vector.config.mjs'], {
+        cwd: root,
+        log: (m) => generateLogs.push(m),
+      });
+      const buildLogs: string[] = [];
+      let builds = 0;
+      const buildCode = await runBuildCli(['--config', 'vector.config.mjs'], {
+        cwd: root,
+        log: (m) => buildLogs.push(m),
+        spawn: () => {
+          builds += 1;
+          return { exitCode: 0 };
+        },
+      });
+
+      expect(generateCode).toBe(1);
+      expect(generateLogs.some((m) => m.startsWith(expected))).toBe(true);
+      expect(buildCode).toBe(1);
+      expect(buildLogs.some((m) => m.startsWith(expected))).toBe(true);
+      expect(builds).toBe(0);
+      expect(existsSync(join(root, '.vector', 'routes.generated.ts'))).toBe(false);
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
   });
 });
 
@@ -828,7 +880,7 @@ describe('vector build CLI', () => {
         log: (m) => errLogs.push(m),
       })
     ).toBe(1);
-    expect(errLogs.some((m) => m.includes('Config file not found'))).toBe(true);
+    expect(errLogs).toContain(`Error: Config file not found: ${join(root, 'does-not-exist.config.ts')}`);
 
     const buildErrLogs: string[] = [];
     expect(
@@ -838,6 +890,6 @@ describe('vector build CLI', () => {
         spawn: () => ({ exitCode: 0 }),
       })
     ).toBe(1);
-    expect(buildErrLogs.some((m) => m.includes('Config file not found'))).toBe(true);
+    expect(buildErrLogs).toContain(`Error: Config file not found: ${join(root, 'does-not-exist.config.ts')}`);
   });
 });

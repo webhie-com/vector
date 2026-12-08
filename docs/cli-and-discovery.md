@@ -19,6 +19,7 @@ bun vector --help
 - `start` sets `NODE_ENV=production`.
 - `dev` enables file watching by default (`-w`/`--watch` defaults to `true`; use `--no-watch` to disable reloads). `start` never watches files, even with `-w`.
 - `dev` without a `cors` entry in `vector.config.ts` injects dev CORS defaults (`origin: "*"` with `credentials: false`); `start` never injects CORS (responses carry no `Access-Control-*` headers).
+- A config that fails to load stops `dev` and `start` instead of running on defaults: a config that throws at import (or has a syntax error) fails with `Failed to load config from <path>: <cause>`, a config that does not default-export an object fails with `Config file <path> must default-export a config object`, and a `--config` path that does not exist fails with `Config file not found: <path>`. `start` and `dev --no-watch` exit `1` without binding the port; `dev` with watching prints the error, serves nothing, and starts the server on the next file change that fixes it. With no `--config` and no `vector.config.ts`, both start on the built-in defaults and log one info line saying so. See [Config Loading Failures](./configuration.md#config-loading-failures).
 
 Additional CLI subcommands:
 
@@ -26,6 +27,7 @@ Additional CLI subcommands:
 - `build` runs `generate` and compiles a standalone binary via `bun build --compile` (or `--no-compile` for a JS bundle; run `bun vector build --help` for options).
 - `compile` runs `generate` and compiles a standalone executable using Bun's AOT compiler (`bun compile` / `bun build --compile --aot`) when supported, or falls back to `bun build --compile` on stable Bun. Supports `-o`/`--outfile <path>`, `--out <path>`, `--entry-out <path>`, `--config <path>`, `--routes <dir>`, `--exclude <glob>`, `--aot`/`--no-aot`, `--record-order` (AOT order profiling via `--aot-record-order`), `--order <file>` (mapped to `--bytecode --format esm --bytecode-order <file>` on stable Bun), `--explain[=<val>]`, and extra forwarded Bun compile flags (run `bun vector compile --help` for options).
 - `checkpoint` (**experimental**) manages frozen, header-routed route snapshots (`publish`, `list`, `activate`, deprecated `rollback`, `remove`). Every subcommand requires `--experimental` or `experimental: { checkpoints: true }` in `vector.config.ts` — see [Checkpoints](./checkpoints.md#cli-reference).
+- `generate`, `build` and `compile` exit `1` with `Config file not found: <path>` when `--config` names a missing file. They read `routesDir` and `routeExcludePatterns` from the default-exported config object without running the config, and import it only when they cannot (a value computed at runtime, or no default-exported object literal); a config that then fails to load fails the command with `Failed to load config from <path>: <cause>`, or `Config file <path> must default-export a config object` (pass `--routes` / `--exclude` to skip the import). When that import is skipped, the entry they generate throws `Config file <path> must default-export a config object` when it starts if the config has no default-exported object.
 
 ### Flags
 
@@ -36,7 +38,7 @@ Every option accepted by `parseCliArgs` (`src/cli/option-resolution.ts`):
 | `--port <port>` | `-p`  | string  | `3000`                | dev/start  | TCP port for `Bun.serve`                                     |
 | `--host <host>` | `-H`  | string  | `localhost`           | dev/start  | Hostname/interface to bind                                   |
 | `--routes <dir>`| `-r`  | string  | `./routes`            | dev/start  | Route discovery directory                                    |
-| `--config <path>`| `-c` | string  | auto-discovered config | dev/start | Path to `vector.config.ts`                                   |
+| `--config <path>`| `-c` | string  | auto-discovered config | dev/start | Config file to load; a missing file fails startup            |
 | `--watch`       | `-w`  | boolean | `true`                | dev        | `--no-watch` disables the dev supervisor; `start` never watches |
 | `--cors`        | —     | boolean | (none; see below)     | dev/start  | Dev injects `origin: "*"` defaults only when config omits `cors` |
 | `--no-cors`     | —     | boolean | —                     | dev/start  | Disables CORS, overriding any `cors` entry in the config file |
@@ -85,7 +87,7 @@ process.on("SIGTERM", async () => {
 });
 ```
 
-- `startVector()` uses the same config loader behavior as CLI.
+- `startVector()` uses the same config loader behavior as CLI, and rejects when the config fails to load (see [Config Loading Failures](./configuration.md#config-loading-failures)).
 - It intentionally does not include file watching or hot reload.
 - Use `app.stop()` for immediate stop (for your own reload tooling).
 

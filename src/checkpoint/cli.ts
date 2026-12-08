@@ -47,15 +47,19 @@ export async function runCheckpointCli(argv: string[], deps: CheckpointCliDeps =
   const subcommand = args[0];
   const wantsHelp = args.includes('-h') || args.includes('--help');
 
-  if (
-    subcommand !== undefined &&
-    CHECKPOINT_COMMANDS.has(subcommand) &&
-    !wantsHelp &&
-    !optedInByFlag &&
-    !(await configOptsIntoCheckpoints())
-  ) {
-    log(`Error: ${CHECKPOINTS_OPT_IN_REQUIRED}, or pass --experimental.`, 'error');
-    return 1;
+  if (subcommand !== undefined && CHECKPOINT_COMMANDS.has(subcommand) && !wantsHelp && !optedInByFlag) {
+    let optedIn: boolean;
+    try {
+      optedIn = await configOptsIntoCheckpoints();
+    } catch (error) {
+      // A config that fails to load is reported as such, not as a missing opt-in (VEC-90).
+      log(`Error: ${error instanceof Error ? error.message : String(error)}`, 'error');
+      return 1;
+    }
+    if (!optedIn) {
+      log(`Error: ${CHECKPOINTS_OPT_IN_REQUIRED}, or pass --experimental.`, 'error');
+      return 1;
+    }
   }
 
   switch (subcommand) {

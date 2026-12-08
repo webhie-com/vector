@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'bun:test';
+import { afterEach, describe, expect, it, jest } from 'bun:test';
 import { runDevSupervisor, type SupervisorChild, type SupervisorDeps } from '../../../src/cli/dev-supervisor';
 import { type LogSink, setLogSink } from '../../../src/utils/logger';
 
@@ -224,6 +224,29 @@ describe('dev supervisor', () => {
     triggerChange(watchers);
 
     await pollUntil(() => children.length === 2);
+  });
+
+  // A child that exits on its own (e.g. a config that fails to load, VEC-90) must not be restarted
+  // on a timer: restarting would print the same error again and again until a file changes.
+  it('starts no new child after a self-exit, however long it waits without a file change', async () => {
+    jest.useFakeTimers();
+    try {
+      const { deps, children } = createDeps();
+
+      await runDevSupervisor(deps);
+      expect(children).toHaveLength(1);
+      const first = children[0]!;
+
+      first.resolveExit(1);
+      // The supervisor's exit handler runs first; anything it schedules is a fake timer.
+      await first.exited;
+      jest.advanceTimersByTime(10_000);
+      await Promise.resolve();
+
+      expect(children).toHaveLength(1);
+    } finally {
+      jest.useRealTimers();
+    }
   });
 
   it('coalesces changes during a restart into a single follow-up reload', async () => {

@@ -291,6 +291,8 @@ export class RouteGenerator {
         vectorImport,
         checkpointImport,
         configImportSpecifier,
+        // Project-relative, so the generated file stays the same on every machine.
+        configLabel: relative(cwd, configPathCandidate).split(sep).join('/'),
         routesImportSpecifier,
       });
       await fs.writeFile(entryOutputPath, entrySource, 'utf-8');
@@ -344,9 +346,10 @@ export class RouteGenerator {
     vectorImport: string;
     checkpointImport: string | null;
     configImportSpecifier: string | null;
+    configLabel: string;
     routesImportSpecifier: string;
   }): string {
-    const { vectorImport, checkpointImport, configImportSpecifier, routesImportSpecifier } = params;
+    const { vectorImport, checkpointImport, configImportSpecifier, configLabel, routesImportSpecifier } = params;
     const vectorTypeImports = configImportSpecifier
       ? [
           '  type DefaultVectorTypes,',
@@ -385,12 +388,11 @@ export class RouteGenerator {
     lines.push(`import { routes } from ${JSON.stringify(routesImportSpecifier)};`, '');
 
     if (configImportSpecifier) {
+      // Fail closed with the same checks and messages as `ConfigLoader.load()` (VEC-90): without a
+      // config object the app would run with no auth or middleware.
+      const notAConfig = `Config file ${configLabel} must default-export a config object`;
       lines.push(
-        'type RawUserConfig = typeof userConfigModule extends { default: infer D }',
-        '  ? D extends null | undefined',
-        '    ? typeof userConfigModule',
-        '    : D',
-        '  : typeof userConfigModule;',
+        'type RawUserConfig = typeof userConfigModule extends { default: infer D } ? D : unknown;',
         '',
         'type InferConfigTypes<TConfig> = TConfig extends VectorConfigSchema<infer T>',
         '  ? T',
@@ -402,8 +404,13 @@ export class RouteGenerator {
         '  ? InferConfigTypes<RawUserConfig>',
         '  : DefaultVectorTypes;',
         '',
-        'const rawUserConfig: unknown =',
-        "  'default' in userConfigModule && userConfigModule.default ? userConfigModule.default : userConfigModule;",
+        'const rawUserConfig: unknown = (userConfigModule as { default?: unknown }).default;',
+        "if (rawUserConfig === null || typeof rawUserConfig !== 'object' || Array.isArray(rawUserConfig)) {",
+        `  throw new Error(${JSON.stringify(notAConfig)});`,
+        '}',
+        "if (typeof (rawUserConfig as { then?: unknown }).then === 'function') {",
+        `  throw new Error(${JSON.stringify(`${notAConfig}, not a Promise: await it at the top level (export default await ...)`)});`,
+        '}',
         'const staticConfig = rawUserConfig as StartVectorConfigInput<CompiledVectorTypes>;',
         ''
       );

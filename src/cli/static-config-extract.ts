@@ -1057,8 +1057,8 @@ function extractFromObjectLiteral(
 
 /**
  * Extracts config metadata from an exported value expression (`export default <expr>` or
- * `module.exports = <expr>`). Returns `null` only for `null`/`undefined` (so `export default null`
- * falls through to named exports, matching `ConfigLoader`).
+ * `module.exports = <expr>`). Returns `null` only for `null`/`undefined`, which are not a config
+ * object: the caller then reports the config as dynamic (see the end of `extractStaticConfigMetadata`).
  */
 function extractFromExportedExpression(
   tokens: readonly StaticConfigToken[],
@@ -1093,6 +1093,10 @@ function extractFromExportedExpression(
  * from a config file's source without executing user code. Scopes inspection to
  * the exported config object (depth-1 properties only) so nested objects, helper
  * code, and TypeScript `interface`/`type` declarations never produce false matches.
+ *
+ * Like `ConfigLoader`, only the default export is the config (Bun gives CommonJS modules one), so
+ * ES named exports are never read. A config without a static default-exported object is reported
+ * as dynamic: `generate`/`build` then import it, and `ConfigLoader` decides (VEC-90).
  */
 export function extractStaticConfigMetadata(source: string): StaticConfigExtractionResult {
   const tokens = tokenizeConfigSource(source);
@@ -1107,6 +1111,7 @@ export function extractStaticConfigMetadata(source: string): StaticConfigExtract
   let namedExcludesDynamic = false;
   let namedCheckpointEnabled: boolean | undefined = false;
   let namedCheckpointDynamic = false;
+  let sawCommonJsExport = false;
 
   const applyNamedPropertyAssignment = (propTok: StaticConfigToken | undefined, valueStart: number): void => {
     if (isPropertyKey(propTok, 'routesDir')) {
@@ -1188,6 +1193,7 @@ export function extractStaticConfigMetadata(source: string): StaticConfigExtract
       if (isPunct(tokens[i + 3], '=')) {
         const extracted = extractFromExportedExpression(tokens, i + 4);
         if (extracted !== null) {
+          sawCommonJsExport = true;
           namedRoutesDir = extracted.routesDir;
           namedRoutesDirDynamic = extracted.routesDirDynamic;
           namedExcludes = extracted.routeExcludePatterns;
@@ -1198,12 +1204,14 @@ export function extractStaticConfigMetadata(source: string): StaticConfigExtract
         continue;
       }
       if (isPunct(tokens[i + 3], '.') && isPunct(tokens[i + 5], '=')) {
+        sawCommonJsExport = true;
         applyNamedPropertyAssignment(tokens[i + 4], i + 6);
         continue;
       }
       if (isPunct(tokens[i + 3], '[')) {
         const closeBracket = findMatchingClose(tokens, i + 3);
         if (closeBracket !== -1 && isPunct(tokens[closeBracket + 1], '=')) {
+          sawCommonJsExport = true;
           const keyTok = tokens[i + 4];
           if (closeBracket === i + 5 && keyTok?.kind === 'string' && !keyTok.interpolated) {
             applyNamedPropertyAssignment(keyTok, closeBracket + 2);
@@ -1218,12 +1226,14 @@ export function extractStaticConfigMetadata(source: string): StaticConfigExtract
     // Handle CommonJS `exports.<key> = ...` / `exports[<key>] = ...`
     if (isIdent(tok, 'exports') && !isPunct(tokens[i - 1], '.')) {
       if (isPunct(tokens[i + 1], '.') && isPunct(tokens[i + 3], '=')) {
+        sawCommonJsExport = true;
         applyNamedPropertyAssignment(tokens[i + 2], i + 4);
         continue;
       }
       if (isPunct(tokens[i + 1], '[')) {
         const closeBracket = findMatchingClose(tokens, i + 1);
         if (closeBracket !== -1 && isPunct(tokens[closeBracket + 1], '=')) {
+          sawCommonJsExport = true;
           const keyTok = tokens[i + 2];
           if (closeBracket === i + 3 && keyTok?.kind === 'string' && !keyTok.interpolated) {
             applyNamedPropertyAssignment(keyTok, closeBracket + 2);
@@ -1234,70 +1244,17 @@ export function extractStaticConfigMetadata(source: string): StaticConfigExtract
         }
       }
     }
+  }
 
-    // Handle `export * from '...'` conservatively
-    if (isIdent(tok, 'export') && isPunct(tokens[i + 1], '*')) {
-      markAllDynamic();
-      continue;
-    }
-
-    // Handle `export { ... }` re-exports / deferred named exports conservatively
-    if (isIdent(tok, 'export') && isPunct(tokens[i + 1], '{')) {
-      const closeExportBrace = findMatchingClose(tokens, i + 1);
-      if (closeExportBrace !== -1) {
-        for (let k = i + 2; k < closeExportBrace; k += 1) {
-          const item = tokens[k];
-          if (isPropertyKey(item, 'default') && !isIdent(tokens[k + 1], 'as')) {
-            // `export { default } from './base'` or `export { config as default }`
-            return {
-              routesDirDynamic: true,
-              routeExcludePatternsDynamic: true,
-              checkpointEnabled: undefined,
-              checkpointDynamic: true,
-            };
-          }
-          if (isPropertyKey(item, 'routesDir')) {
-            namedRoutesDir = undefined;
-            namedRoutesDirDynamic = true;
-          } else if (isPropertyKey(item, 'routeExcludePatterns')) {
-            namedExcludes = undefined;
-            namedExcludesDynamic = true;
-          } else if (isPropertyKey(item, 'checkpoint')) {
-            namedCheckpointEnabled = undefined;
-            namedCheckpointDynamic = true;
-          }
-        }
-      }
-      continue;
-    }
-
-    // Handle top-level named exports (`export const routesDir = './api';`)
-    if (
-      isIdent(tok, 'export') &&
-      tokens[i + 1]?.kind === 'ident' &&
-      (tokens[i + 1]?.value === 'const' || tokens[i + 1]?.value === 'let' || tokens[i + 1]?.value === 'var')
-    ) {
-      const declNameIndex = i + 2;
-      const nameTok = tokens[declNameIndex];
-      const eqIndex = findDeclarationEqualsIndex(tokens, i + 3);
-      const isMutated =
-        nameTok?.kind === 'ident' && isVariableMutatedOrReassigned(tokens, nameTok.value, declNameIndex);
-      if (eqIndex === -1 || isMutated) {
-        if (isIdent(nameTok, 'routesDir')) {
-          namedRoutesDir = undefined;
-          namedRoutesDirDynamic = true;
-        } else if (isIdent(nameTok, 'routeExcludePatterns')) {
-          namedExcludes = undefined;
-          namedExcludesDynamic = true;
-        } else if (isIdent(nameTok, 'checkpoint')) {
-          namedCheckpointEnabled = undefined;
-          namedCheckpointDynamic = true;
-        }
-        continue;
-      }
-
-      applyNamedPropertyAssignment(nameTok, eqIndex + 1);
-    }
+  if (!sawCommonJsExport) {
+    // No default-exported object we could read (no default export, `export default null`, or a
+    // re-exported default): leave it to `ConfigLoader`, which rejects anything but a config object.
+    return {
+      routesDirDynamic: true,
+      routeExcludePatternsDynamic: true,
+      checkpointEnabled: undefined,
+      checkpointDynamic: true,
+    };
   }
 
   return {

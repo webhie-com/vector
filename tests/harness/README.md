@@ -15,7 +15,7 @@ import { authenticate, routerMatrix, startApp, users } from '../harness'; // adj
 | `users`, `user(id)`, `authenticate` | Distinct authenticated identities |
 | `acceptNeverReply()`, `refuseConnections()`, `closeMidResponse()` | Misbehaving Redis servers or upstreams |
 | `fakeRedis()`, `tcpProxy(target)` | A working Redis, and taking it (or a live one) down and back up |
-| `startCli(command, { files })` | The built `vector` CLI in a temp project (e2e only) |
+| `startCli(command, { files, args, env, waitForReady })` | The built `vector` CLI in a temp project (e2e only) |
 
 The harness's own tests are in this directory (`bun run test` runs them) and in
 `tests/e2e/harness-cli.e2e.test.ts`.
@@ -165,6 +165,27 @@ link.up(); // and starts again
 with the CLI's output. `nextReady()` waits the same way for the next such line, e.g. after a
 `vector dev` reload. Project files can `import { route } from 'vector-framework'`, which resolves
 to this repo's built package.
+
+- **`args`** are appended after `--host 127.0.0.1 --port 0`; a repeated option wins, so
+  `['--port', '4123']` replaces the ephemeral port. Use it for `--config`, `--no-watch` and the like.
+- **`env`** sets variables for the CLI on top of the test process's `process.env`. Without it the
+  CLI inherits the environment `bun test` was started with (`Bun.spawn` ignores later changes to
+  `process.env`). Set `VECTOR_LOG_LEVEL` explicitly when a test asserts on Vector's log lines: the
+  `bun test` preload sets it to `silent` in `process.env`.
+- **`waitForReady: false`** resolves as soon as the CLI is spawned, for a CLI that should not become
+  ready yet (say, `vector dev` with a broken config). Follow it with `output` and `nextReady()`;
+  `url` is `''` until the first readiness line.
+- **`output`** is everything the CLI has printed so far, stdout and stderr in arrival order, with
+  ANSI codes stripped.
+
+A CLI that exits without becoming ready (with the default `waitForReady`) rejects with its exit
+code and output, so a startup failure is asserted on the rejection:
+
+```ts
+await expect(startCli('start', { args: ['--config', './missing.ts'] })).rejects.toThrow(
+  /exited \(1\)[\s\S]*Config file not found/,
+);
+```
 
 Each CLI runs in its own process group. `stop()` sends `SIGTERM` and then kills whatever is left
 of the group, including a `vector dev` child, so nothing outlives the test. If the test runner
