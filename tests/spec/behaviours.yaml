@@ -3935,7 +3935,7 @@ behaviours:
     status: active
   - id: GQL-ERR-005
     area: graphql
-    statement: "A thrown pure `GraphQLError` keeps its message and `extensions`."
+    statement: "A thrown pure `GraphQLError` keeps its message and `extensions`, except under GQL-ERR-009: with masking on, a resolver `GraphQLError` whose message starts like a graphql-js value-rejection error (e.g. `String cannot represent value: `) is masked as one."
     source: "docs/graphql.md:702"
     layers: [unit, integration]
     status: active
@@ -3958,6 +3958,22 @@ behaviours:
     statement: "`stripStackFromExtensions(ext)` returns a shallow copy without `stack` and `exception.stacktrace` and does not mutate its input."
     source: "type vector-framework/graphql#stripStackFromExtensions"
     layers: [unit]
+    status: active
+  - id: GQL-ERR-009
+    area: graphql
+    statement: "With masking on, a resolver value that its field's type rejects with a message embedding it (a built-in scalar or enum that cannot serialize it, an `isTypeOf` that rejects it, a `resolveType` that returns no type name, or one the schema lacks, for it) gives `\"Internal server error\"` with `extensions.code = INTERNAL_SERVER_ERROR` and the field `path`, the response contains no part of the value, and the original is logged; with masking off (development or `maskErrors: false`) the message showing the value is kept."
+    source:
+      - "docs/graphql.md:702"
+      - "docs/graphql.md:192"
+    layers: [unit, integration]
+    status: active
+  - id: GQL-ERR-010
+    area: graphql
+    statement: "With masking on, a variable or argument rejected by a throw other than a `GraphQLError` (for example a custom scalar's `parseValue`/`parseLiteral` throwing an `Error`) gets the message `Variable \"$name\" got invalid value.` or `Argument \"name\" has invalid value.` with neither the thrown text nor its `extensions`, also when the validation result is cached, and the original is logged; a `GraphQLError` thrown by the scalar keeps its message, and with masking off the full message is kept."
+    source:
+      - "docs/graphql.md:703"
+      - "docs/graphql.md:192"
+    layers: [unit, integration]
     status: active
   - id: GQL-SCHEMA-001
     area: graphql

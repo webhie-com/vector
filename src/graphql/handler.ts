@@ -8,8 +8,8 @@ import type {
 } from 'graphql';
 import type { DefaultVectorTypes, VectorContext, VectorTypes } from '../types';
 import { buildGraphQLResolverContext, resolveSchemaLoaderDefs } from './context';
-import { resolveDevFlag } from './env';
-import { stripStackFromExtensions, toGraphQLError } from './errors';
+import { resolveDevFlag, resolveMaskErrors } from './env';
+import { maskedInputCoercionMessage, stripStackFromExtensions, toGraphQLError } from './errors';
 import {
   type CompiledOperationPlan,
   compileOperationPlan,
@@ -638,6 +638,7 @@ function stripSuggestionsFromErrors(
           source: err.source,
           positions: err.positions,
           path: err.path,
+          originalError: err.originalError,
           extensions: stripStackFromExtensions(err.extensions),
         })
       );
@@ -786,28 +787,40 @@ export function createGraphQLHandler<TExtra = Record<string, never>, TTypes exte
   const preValidate = options.preValidate;
   const maskErrorsOption = options.maskErrors ?? 'development';
   const formatError = options.formatError;
+  // Masked messages for literal coercion errors, found while the document is at hand so that a
+  // cached validation error can still be masked (VEC-99).
+  const maskedLiteralMessages = new WeakMap<GraphQLError, string>();
 
-  const sanitizeProtocolError = (error: GraphQLError, hideSuggestions: boolean): GraphQLError =>
-    new GraphQLError(hideSuggestions ? stripSuggestionText(error.message) : error.message, {
-      nodes: error.nodes,
-      source: error.source,
-      positions: error.positions,
-      path: error.path,
+  const sanitizeProtocolError = (error: GraphQLError, hideSuggestions: boolean, mask: boolean): GraphQLError => {
+    const location = { nodes: error.nodes, source: error.source, positions: error.positions, path: error.path };
+    const masked = mask
+      ? (maskedLiteralMessages.get(error) ?? maskedInputCoercionMessage(error, undefined, gql))
+      : undefined;
+    if (masked !== undefined) {
+      // The foreign text is in the message, and graphql-js copies the throw's `extensions` too: log
+      // the original, send neither.
+      console.error('GraphQL input coercion error:', error);
+      return new GraphQLError(masked, location);
+    }
+    return new GraphQLError(hideSuggestions ? stripSuggestionText(error.message) : error.message, {
+      ...location,
       extensions: stripStackFromExtensions(error.extensions),
     });
+  };
 
   const formatProtocolErrors = (
     errors: readonly GraphQLError[],
     ctx: GraphQLHandlerContext<TTypes>,
     hideSuggestions = false
   ): readonly (GraphQLError | GraphQLFormattedError)[] => {
+    const mask = resolveMaskErrors(maskErrorsOption, ctx);
     const formatted: Array<GraphQLError | GraphQLFormattedError> = [];
     for (let i = 0; i < errors.length; i += 1) {
       const err = errors[i];
       if (!err) {
         continue;
       }
-      const sanitized = sanitizeProtocolError(err, hideSuggestions);
+      const sanitized = sanitizeProtocolError(err, hideSuggestions, mask);
       formatted.push(formatError ? formatError(sanitized, ctx as VectorContext<TTypes>) : sanitized);
     }
     return formatted;
@@ -1116,6 +1129,12 @@ export function createGraphQLHandler<TExtra = Record<string, never>, TTypes exte
       }
 
       if (validationErrors.length > 0) {
+        for (const error of validationErrors) {
+          const masked = maskedInputCoercionMessage(error, document, gql);
+          if (masked !== undefined) {
+            maskedLiteralMessages.set(error, masked);
+          }
+        }
         if (cacheable) {
           pipeline.errorCache.set(query, validationErrors);
         }
