@@ -1,8 +1,9 @@
 // Property tests for `defineLoaders` over random key and result shapes: keys of mixed types
 // (strings, numbers including 0 / -0 / NaN, booleans, distinct but equal-looking objects), loads
-// spread over several ticks through `load()` and `loadMany()`, and batch functions that return
-// values, `null`, `undefined`, too few or too many results, or fail (sync throw, rejection,
-// non-array). A model of the documented contract predicts every batch call and every result.
+// spread over several ticks through `load()` and `loadMany()`, and batch functions that return a
+// value, `null` or `undefined` per key, or fail (sync throw, rejection). A model of the documented
+// contract (GQL-LOADER-001..006, docs/graphql.md) predicts every batch call and every result.
+// Batch results of the wrong length or type are not documented, so they are not generated.
 import { describe, expect, test } from 'bun:test';
 import * as fc from 'fast-check';
 import { defineLoaders } from '../../src/graphql';
@@ -14,7 +15,7 @@ const objectKeyB = { id: 1 }; // equal-looking, but a different key
 const KEY_POOL: readonly unknown[] = ['a', 'b', '', '0', 0, -0, 1, Number.NaN, true, false, objectKeyA, objectKeyB];
 
 type Shape = 'value' | 'null' | 'undefined';
-type Outcome = 'ok' | 'short' | 'long' | 'throw' | 'reject' | 'non-array';
+type Outcome = 'ok' | 'throw' | 'reject';
 
 const tickArb = fc.record({
   loads: fc.array(fc.nat({ max: KEY_POOL.length - 1 }), { maxLength: 6 }),
@@ -41,7 +42,7 @@ describe('defineLoaders over random key and result shapes', () => {
           minLength: KEY_POOL.length,
           maxLength: KEY_POOL.length,
         }),
-        fc.array(fc.constantFrom<Outcome>('ok', 'ok', 'short', 'long', 'throw', 'reject', 'non-array'), {
+        fc.array(fc.constantFrom<Outcome>('ok', 'ok', 'throw', 'reject'), {
           minLength: 1,
           maxLength: 5,
         }),
@@ -58,14 +59,12 @@ describe('defineLoaders over random key and result shapes', () => {
               const outcome = outcomes[batch % outcomes.length];
               if (outcome === 'throw') throw failure;
               if (outcome === 'reject') return Promise.reject(failure);
-              if (outcome === 'non-array') return Promise.resolve({ not: 'an array' } as unknown as unknown[]);
-              const results: unknown[] = keys.map((key) => {
-                const shape = shapeOf(key);
-                return shape === 'value' ? valueOf(key, batch) : shape === 'null' ? null : undefined;
-              });
-              if (outcome === 'short') results.pop();
-              if (outcome === 'long') results.push('extra', 'results');
-              return Promise.resolve(results);
+              return Promise.resolve(
+                keys.map((key) => {
+                  const shape = shapeOf(key);
+                  return shape === 'value' ? valueOf(key, batch) : shape === 'null' ? null : undefined;
+                })
+              );
             },
           });
           const loaders = set.create();
@@ -105,19 +104,14 @@ describe('defineLoaders over random key and result shapes', () => {
               expect(calls[batch]?.length).toBe(batchKeys.length);
               expect(calls[batch]?.every((key, i) => Object.is(key, batchKeys[i]))).toBe(true);
               const outcome = outcomes[batch % outcomes.length];
-              batchKeys.forEach((key, i) => {
-                let settled: Settled;
-                if (outcome === 'throw' || outcome === 'reject') {
-                  settled = { ok: false, error: failure };
-                } else if (outcome === 'non-array') {
-                  settled = { ok: false, error: expect.any(TypeError) };
-                } else if (outcome === 'short' && i === batchKeys.length - 1) {
-                  settled = { ok: true, value: null };
-                } else {
-                  settled = { ok: true, value: shapeOf(key) === 'value' ? valueOf(key, batch) : null };
-                }
-                batchResults.set(key, settled);
-              });
+              for (const key of batchKeys) {
+                batchResults.set(
+                  key,
+                  outcome === 'ok'
+                    ? { ok: true, value: shapeOf(key) === 'value' ? valueOf(key, batch) : null }
+                    : { ok: false, error: failure }
+                );
+              }
             } else {
               expect(calls.length).toBe(expectedCalls);
             }
