@@ -187,6 +187,7 @@ export class VectorServer<TTypes extends VectorTypes = DefaultVectorTypes> {
       if (!this.server || !this.server.port) {
         throw new Error(`Failed to start server on ${hostname}:${port} - server object is invalid`);
       }
+      this.router.setServer(this.server);
 
       // Routes added or cleared after startup must reach Bun's native table too, or a stale native
       // route could shadow a newer, more specific one.
@@ -291,6 +292,9 @@ export class VectorServer<TTypes extends VectorTypes = DefaultVectorTypes> {
       // `Bun.serve().stop()` resolves once in-flight requests have drained;
       // return the promise so `Vector.shutdown()` can await it before hooks.
       const drain = server.stop();
+      // Requests still draining keep their `ctx.clientIp`.
+      const release = () => this.router.releaseServer(server);
+      void Promise.resolve(drain).then(release, release);
       this.server = null;
       this.openapi.invalidateOpenAPICaches();
       logger.debug('Server stopped');

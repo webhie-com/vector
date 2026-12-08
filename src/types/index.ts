@@ -120,6 +120,12 @@ export type VectorContext<TTypes extends VectorTypes = DefaultVectorTypes, TVali
   content?: unknown;
   /** Request-scoped cache helper backed by the router's `CacheManager` (omitted in checkpoint children). */
   readonly cache?: VectorContextCacheFn;
+  /**
+   * The client's IP address: the address of the connection the request arrived on (Bun's
+   * `server.requestIP()`), read on first access. `null` when the server cannot tell, e.g. in a
+   * checkpoint child. Forwarding headers such as `X-Forwarded-For` are never read.
+   */
+  readonly clientIp?: string | null;
   [key: string]: any;
 } & ([TValidatedInput] extends [never]
   ? { validatedInput: never }
@@ -552,8 +558,20 @@ export type RouteHandler<TTypes extends VectorTypes = DefaultVectorTypes, TValid
   context: VectorContext<TTypes, TValidatedInput>
 ) => Promise<unknown> | unknown;
 
+/** What the matched route requires, passed to the auth handler as its second argument. */
+export interface AuthRouteInfo {
+  /** The route's `AuthKind` (also one promoted from `defaults.route.auth`); `undefined` for plain `auth: true`. */
+  readonly kind: AuthKind | undefined;
+  /** The route's registered method, upper-case (`GET` for a `HEAD` request a `GET` route answers). */
+  readonly method: string;
+  /** The route's registered path pattern (`/users/:id`), not the request path. */
+  readonly path: string;
+}
+
 export type ProtectedHandler<TTypes extends VectorTypes = DefaultVectorTypes> = (
-  context: VectorContext<TTypes>
+  context: VectorContext<TTypes>,
+  /** Always passed by Vector; optional so existing one-argument calls keep compiling. */
+  route?: AuthRouteInfo
 ) => Promise<GetAuthType<TTypes>> | GetAuthType<TTypes>;
 
 export type CacheHandler = (key: string, factory: () => Promise<any>, ttl: number) => Promise<any>;

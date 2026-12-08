@@ -12,6 +12,7 @@ import { isVectorError } from '../errors';
 import { APIError, createResponse } from '../http';
 import type { MiddlewareManager } from '../middleware/manager';
 import {
+  type AuthRouteInfo,
   type CheckpointGatewayLike,
   type DefaultVectorTypes,
   type RouteHandler,
@@ -24,7 +25,12 @@ import { buildRouteRegex } from '../utils/path';
 import { assertContentLengthWithinLimit, createBoundedRequest, hasBodyLimit } from '../utils/request-input';
 import { parseUrl } from '../utils/url-parse';
 import { buildCheckpointContextPayload, getRequestedCheckpointVersion } from './checkpoint-bridge';
-import { type VectorContextCacheRuntime, VectorRequestContext, type VectorRequestContextOptions } from './context';
+import {
+  type ClientIpRuntime,
+  type VectorContextCacheRuntime,
+  VectorRequestContext,
+  type VectorRequestContextOptions,
+} from './context';
 import { applyCors, type CorsRuntimeState } from './cors-runtime';
 import { validateInputSchema } from './input-validation';
 import {
@@ -57,6 +63,8 @@ export interface RequestHandlerDeps<TTypes extends VectorTypes = DefaultVectorTy
   routeCacheDeps: RouteCacheDeps<TTypes>;
   /** Shared immutable runtime backing `ctx.cache(key, factory, ttl)` (zero allocation per request). */
   contextCacheRuntime: VectorContextCacheRuntime;
+  /** Shared resolver backing `ctx.clientIp` (zero allocation per request). */
+  clientIpRuntime: ClientIpRuntime;
 }
 
 /**
@@ -109,20 +117,21 @@ async function finalizeUnmatchedWithMiddleware<TTypes extends VectorTypes = Defa
 
 /**
  * Runs the global `finally` middleware for a response with no matched route (404; VEC-15 will
- * reuse for 405), then applies CORS. Context is minimal (`createContext(request, {})`): no
+ * reuse for 405), then applies CORS. Context is minimal (only `ctx.clientIp` is wired): no
  * params/query/cookies parsing, no `authUser`, no route `metadata`.
  */
 export function finalizeUnmatched<TTypes extends VectorTypes = DefaultVectorTypes>(
   middlewareManager: MiddlewareManager<TTypes>,
   response: Response,
   request: Request,
-  corsState: CorsRuntimeState
+  corsState: CorsRuntimeState,
+  clientIpRuntime?: ClientIpRuntime
 ): Response | Promise<Response> {
   const stripped = stripBodyForHead(response, request.method);
   if (!middlewareManager.hasFinally()) {
     return applyCorsSafe(stripped, request, corsState);
   }
-  const context = createContext(request as unknown as VectorRequest<TTypes>, {});
+  const context = createContext(request as unknown as VectorRequest<TTypes>, { clientIpRuntime });
   return finalizeUnmatchedWithMiddleware(middlewareManager, stripped, request, context, corsState);
 }
 
@@ -354,6 +363,12 @@ export function createRequestHandler<TTypes extends VectorTypes = DefaultVectorT
   const routeMethod = options.method.toUpperCase();
   const isExposed = options.expose !== false;
   const needsAuth = Boolean(options.auth);
+  // What the auth handler is told about this route (VEC-104), built once per registration.
+  const authRoute: AuthRouteInfo = Object.freeze({
+    kind: typeof options.auth === 'string' ? options.auth : undefined,
+    method: routeMethod,
+    path: routePath,
+  });
   const hasSchemaValidation = Boolean(options.schema?.input) && options.validate !== false;
   const canHaveBody = routeMethod !== 'GET' && routeMethod !== 'HEAD';
   const isRawRequest = options.rawRequest === true;
@@ -391,6 +406,7 @@ export function createRequestHandler<TTypes extends VectorTypes = DefaultVectorT
       query,
       cookies,
       cacheRuntime: deps.contextCacheRuntime,
+      clientIpRuntime: deps.clientIpRuntime,
       development: deps.getDevelopmentMode(),
     });
 
@@ -410,7 +426,7 @@ export function createRequestHandler<TTypes extends VectorTypes = DefaultVectorT
 
       if (needsAuth) {
         try {
-          await deps.authManager.authenticate(context);
+          await deps.authManager.authenticate(context, authRoute);
         } catch (error) {
           // VEC-14: auth failures run `finally` too; `context.authUser` stays unset.
           if (error instanceof Response) {
@@ -574,6 +590,7 @@ export function createRequestHandler<TTypes extends VectorTypes = DefaultVectorT
       query: getRequestQuery(request),
       cookies: getRequestCookies(request),
       cacheRuntime: deps.contextCacheRuntime,
+      clientIpRuntime: deps.clientIpRuntime,
       development: deps.getDevelopmentMode(),
     });
 

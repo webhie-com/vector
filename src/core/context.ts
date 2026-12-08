@@ -14,12 +14,18 @@ export interface VectorContextCacheRuntime {
   get<T>(request: Request, key: string, factory: () => Promise<T>, ttl: number): Promise<T>;
 }
 
+/** Shared resolver behind `ctx.clientIp`: the address of the connection `request` arrived on, or `null`. */
+export interface ClientIpRuntime {
+  resolve(request: Request): string | null;
+}
+
 export interface VectorRequestContextOptions<TTypes extends VectorTypes = DefaultVectorTypes> {
   metadata?: GetMetadataType<TTypes>;
   params?: Record<string, string>;
   query?: Record<string, string | string[]>;
   cookies?: Record<string, string>;
   cacheRuntime?: VectorContextCacheRuntime;
+  clientIpRuntime?: ClientIpRuntime;
   development?: boolean;
 }
 
@@ -122,6 +128,10 @@ export class VectorRequestContext<TTypes extends VectorTypes = DefaultVectorType
   readonly #cacheRuntime: VectorContextCacheRuntime | undefined;
   #boundCache: VectorContextCacheFn | undefined;
   readonly #development: boolean | undefined;
+  readonly #clientIpRuntime: ClientIpRuntime | undefined;
+  /** The request as received: a bounded body may replace `request` later, but the server only knows this one. */
+  readonly #receivedRequest: Request;
+  #clientIp: string | null | undefined;
 
   constructor(request: VectorRequest<TTypes, TValidatedInput>, options?: VectorRequestContextOptions<TTypes>) {
     this.request = request;
@@ -136,6 +146,9 @@ export class VectorRequestContext<TTypes extends VectorTypes = DefaultVectorType
     this.validatedInput = undefined as InferValidatedInputValue<TValidatedInput>;
     this.#cacheRuntime = options?.cacheRuntime;
     this.#development = options?.development;
+    this.#clientIpRuntime = options?.clientIpRuntime;
+    this.#receivedRequest = request;
+    this.#clientIp = undefined;
   }
 
   /** `true` once `setContent()` parsed a body, so a parsed `undefined` ≠ "unparsed". */
@@ -165,6 +178,17 @@ export class VectorRequestContext<TTypes extends VectorTypes = DefaultVectorType
       this.#boundCache = bound;
     }
     return bound;
+  }
+
+  /**
+   * Non-enumerable prototype getter for the client's IP address (`server.requestIP()`), resolved on
+   * first read; `null` when the server cannot tell (no server, or a checkpoint child).
+   */
+  get clientIp(): string | null {
+    if (this.#clientIp === undefined) {
+      this.#clientIp = this.#clientIpRuntime?.resolve(this.#receivedRequest) ?? null;
+    }
+    return this.#clientIp;
   }
 
   /** Non-enumerable cross-bundle symbol exposing explicit router `development` mode. */
