@@ -23,10 +23,9 @@ export interface WithTempDirOptions {
  */
 export function withTempDir(prefix = 'vec-', { scope = 'all' }: WithTempDirOptions = {}): Promise<string> {
   const dir = makeTempDir(prefix);
-  const cleanup = () =>
-    dir.then((path) => {
-      rm(path, { recursive: true, force: true });
-    });
+  // Return the removal so the hook waits for it: an un-awaited `rm` in the last test file can
+  // still be running when `bun test` exits, leaving the directory behind.
+  const cleanup = () => dir.then((path) => rm(path, { recursive: true, force: true }));
   if (scope === 'each') {
     afterEach(cleanup);
   } else {
