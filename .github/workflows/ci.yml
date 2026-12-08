@@ -407,11 +407,11 @@ jobs:
     if: always()
 
     steps:
-      # Passes only if every needed job succeeded. Any other result fails it, including
-      # `skipped` (a job whose needs did not succeed) and `abandoned` (a job no runner
-      # picked up, such as a queued macOS leg), which a failure/cancelled check let through.
-      # No needed job is skipped by design: all of them run on both push and pull_request,
-      # and paths-ignore skips the whole workflow.
+      # Passes only if every needed job's result is `success`. Any other result fails it,
+      # including `skipped` (a job whose own needs did not succeed), which a failure/cancelled
+      # check let through. Checking for success also catches results outside the documented
+      # success/failure/cancelled/skipped. No needed job is skipped by design: all of them run
+      # on both push and pull_request, and paths-ignore skips the whole workflow.
       - name: Check status
         env:
           NEEDS: ${{ toJSON(needs) }}
