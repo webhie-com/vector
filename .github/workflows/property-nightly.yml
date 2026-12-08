@@ -2,8 +2,9 @@ name: Property tests (nightly)
 
 # PR CI runs the fast-check property suites with the fixed seed set in tests/setup.ts.
 # This job runs them nightly with a random seed and more runs, to find inputs the fixed
-# seed never generates: tests/property plus every unit or integration file that uses fast-check. A failure prints its seed: reproduce it locally with
-# `FC_SEED=<seed> FC_NUM_RUNS=<runs> bun test ./tests/property`.
+# seed never generates: tests/property plus every unit or integration file that uses
+# fast-check. A failure prints its seed: rerun the failing file with that seed, e.g.
+# `FC_SEED=<seed> FC_NUM_RUNS=<runs> bun test <failing file>`.
 
 on:
   workflow_dispatch:
