@@ -388,6 +388,9 @@ export class RouteGenerator {
     lines.push(`import { routes } from ${JSON.stringify(routesImportSpecifier)};`, '');
 
     if (configImportSpecifier) {
+      // Fail closed with the same checks and messages as `ConfigLoader.load()` (VEC-90): without a
+      // config object the app would run with no auth or middleware.
+      const notAConfig = `Config file ${configLabel} must default-export a config object`;
       lines.push(
         'type RawUserConfig = typeof userConfigModule extends { default: infer D } ? D : unknown;',
         '',
@@ -401,10 +404,12 @@ export class RouteGenerator {
         '  ? InferConfigTypes<RawUserConfig>',
         '  : DefaultVectorTypes;',
         '',
-        // Fail closed like `vector start` (VEC-90): no config object means no auth or middleware.
         'const rawUserConfig: unknown = (userConfigModule as { default?: unknown }).default;',
         "if (rawUserConfig === null || typeof rawUserConfig !== 'object' || Array.isArray(rawUserConfig)) {",
-        `  throw new Error(${JSON.stringify(`Config file ${configLabel} must default-export a config object`)});`,
+        `  throw new Error(${JSON.stringify(notAConfig)});`,
+        '}',
+        "if (typeof (rawUserConfig as { then?: unknown }).then === 'function') {",
+        `  throw new Error(${JSON.stringify(`${notAConfig}, not a Promise: await it at the top level (export default await ...)`)});`,
         '}',
         'const staticConfig = rawUserConfig as StartVectorConfigInput<CompiledVectorTypes>;',
         ''

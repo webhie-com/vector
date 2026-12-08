@@ -301,6 +301,39 @@ describe('ConfigLoader error paths', () => {
     expect(config.routesDir).toBe('./routes');
   });
 
+  const thenables: { name: string; source: string }[] = [
+    { name: 'a Promise', source: 'export default Promise.resolve({ port: 8080 });\n' },
+    { name: 'an async function call', source: 'export default (async () => ({ port: 8080 }))();\n' },
+    { name: 'a thenable object', source: 'export default { then(resolve) { resolve({ port: 8080 }); } };\n' },
+  ];
+
+  for (const { name, source } of thenables) {
+    it(`config file whose default export is ${name}: rejects with a top-level await hint`, async () => {
+      const tempPath = join(process.cwd(), `.tmp.vector.config.thenable.${Date.now()}.${Math.random()}.mjs`);
+      tempFiles.push(tempPath);
+      await Bun.write(tempPath, source);
+
+      await expect(new ConfigLoader(tempPath).load()).rejects.toThrow(
+        new Error(
+          `Config file ${tempPath} must default-export a config object, not a Promise: await it at the top level (export default await ...)`
+        )
+      );
+    });
+  }
+
+  it('CommonJS config (module.exports = {...}): loads it as the user config', async () => {
+    const tempPath = join(process.cwd(), `.tmp.vector.config.commonjs.${Date.now()}.cjs`);
+    tempFiles.push(tempPath);
+    await Bun.write(tempPath, "module.exports = { port: 4321, routesDir: './cjs-routes' };\n");
+
+    const loader = new ConfigLoader(tempPath);
+    const config = await loader.load();
+
+    expect(loader.getConfigSource()).toBe('user');
+    expect(config.port).toBe(4321);
+    expect(config.routesDir).toBe('./cjs-routes');
+  });
+
   it('rejects empty or whitespace port strings instead of coercing them to 0', async () => {
     for (const rawPort of ['', '   ', '3000abc']) {
       const tempPath = join(process.cwd(), `.tmp.vector.config.bad-port.${Date.now()}.${Math.random()}.mjs`);

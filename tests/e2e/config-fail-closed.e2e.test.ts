@@ -43,10 +43,19 @@ const BROKEN_CONFIGS = [
   { name: 'has a syntax error', source: 'export default { port: ;\n', cause: '\\S.*' },
 ];
 
-/** Config files that load but do not default-export a config object. */
-const NOT_AN_OBJECT = { name: 'default-exports a number', source: 'export default 42;\n' };
-const ONLY_NAMED_EXPORTS = { name: 'has only named exports', source: 'export const config = { after: [] };\n' };
-const NO_CONFIG_OBJECT = [NOT_AN_OBJECT, ONLY_NAMED_EXPORTS];
+/**
+ * Config files that load but do not default-export a config object. `detail` is the pattern that
+ * follows "must default-export a config object" in the error.
+ */
+const NO_CONFIG_OBJECT = [
+  { name: 'default-exports a number', source: 'export default 42;\n', detail: '' },
+  { name: 'has only named exports', source: 'export const config = { after: [] };\n', detail: '' },
+  {
+    name: 'default-exports a Promise',
+    source: 'export default Promise.resolve({ after: [] });\n',
+    detail: escapeRegExp(', not a Promise: await it at the top level (export default await ...)'),
+  },
+];
 
 const COMMANDS = [
   { name: 'start', command: 'start' as const, args: [] as string[] },
@@ -63,8 +72,8 @@ function loadFailure(pathPattern: string, causePattern: string): RegExp {
 }
 
 /** The error for a config file that loads but does not default-export a config object. */
-function noConfigObject(pathPattern: string): RegExp {
-  return new RegExp(`Config file ${pathPattern} must default-export a config object`);
+function noConfigObject(pathPattern: string, detail: string): RegExp {
+  return new RegExp(`Config file ${pathPattern} must default-export a config object${detail}`);
 }
 
 /** The error line the CLI prints for a `--config` file that does not exist. */
@@ -239,7 +248,9 @@ describe('vector start / vector dev --no-watch with a config that cannot be load
           const report = await startupFailure(attempt);
 
           expect(report).toMatch(/exited \(1\) before a new readiness line/);
-          expect(report).toMatch(new RegExp(`^Error: ${noConfigObject('/\\S+/vector\\.config\\.ts').source}$`, 'm'));
+          expect(report).toMatch(
+            new RegExp(`^Error: ${noConfigObject('/\\S+/vector\\.config\\.ts', config.detail).source}$`, 'm')
+          );
           expect(report).not.toContain('Listening on');
           expect(bound).toBe(false);
         },
@@ -316,8 +327,9 @@ describe('vector dev (watching) with a config that cannot be loaded', () => {
         await writeFile(join(cli.dir, scenario.configFile), WORKING_CONFIG);
         const url = await firstReady;
 
-        // The supervisor waited for the change instead of restarting the broken config in a loop:
-        // the error appears exactly once before the server started.
+        // The error is reported once before the server starts. This cannot catch a supervisor that
+        // restarts on a timer (the fix lands before a restarted child could print); the unit test
+        // in tests/unit/cli/dev-supervisor.test.ts covers that.
         const beforeReady = cli.output.slice(0, cli.output.indexOf('Listening on'));
         expect(beforeReady.match(new RegExp(expectedError.source, 'gm'))).toHaveLength(1);
         expect(url).toBe(`http://127.0.0.1:${port}`);
@@ -457,54 +469,61 @@ describe('vector generate --entry / vector build with a config that has no defau
       output: 'dist/server.js',
     },
   ];
+  // `--routes` and `--exclude` tell the command everything it would read from the config, so it
+  // does not import the config (docs/cli-and-discovery.md).
+  const SKIP_CONFIG_IMPORT = ['--routes', './routes', '--exclude', '*.skip.ts'];
 
   for (const build of BUILDS) {
-    // A default export that is not an object literal leaves `routesDir` unknown without running the
-    // config, so the command imports it and fails there with the loader's error.
-    // @behaviour CFG-LOAD-014
-    test(
-      `${build.name}: a config that ${NOT_AN_OBJECT.name} fails the command, naming the config file`,
-      async () => {
-        const files = { 'vector.config.ts': NOT_AN_OBJECT.source, 'routes/hello.ts': helloRoute };
-        await inProject(
-          files,
-          async (dir) => {
-            const generated = await run(dir, [process.execPath, CLI_PATH, ...build.args]);
+    for (const config of NO_CONFIG_OBJECT) {
+      // Without a static default-exported object the command imports the config, and fails there.
+      // @behaviour CFG-LOAD-014
+      test(
+        `${build.name}: a config that ${config.name} fails the command, naming the config file`,
+        async () => {
+          const files = { 'vector.config.ts': config.source, 'routes/hello.ts': helloRoute };
+          await inProject(
+            files,
+            async (dir) => {
+              const generated = await run(dir, [process.execPath, CLI_PATH, ...build.args]);
 
-            expect(generated.code).toBe(1);
-            expect(generated.output).toMatch(
-              new RegExp(`^Error: ${noConfigObject(escapeRegExp(join(dir, 'vector.config.ts'))).source}`, 'm')
-            );
-            expect(existsSync(join(dir, build.output))).toBe(false);
-          },
-          { linkFramework: true }
-        );
-      },
-      TEST_TIMEOUT_MS
-    );
+              expect(generated.code).toBe(1);
+              expect(generated.output).toMatch(
+                new RegExp(
+                  `^Error: ${noConfigObject(escapeRegExp(join(dir, 'vector.config.ts')), config.detail).source}`,
+                  'm'
+                )
+              );
+              expect(existsSync(join(dir, build.output))).toBe(false);
+            },
+            { linkFramework: true }
+          );
+        },
+        TEST_TIMEOUT_MS
+      );
 
-    // Without a default export there is nothing to read, so the generated entry has to catch it.
-    // @behaviour CFG-LOAD-014
-    test(
-      `${build.name}: with a config that ${ONLY_NAMED_EXPORTS.name}, the output exits 1 at startup naming the config file`,
-      async () => {
-        const files = { 'vector.config.ts': ONLY_NAMED_EXPORTS.source, 'routes/hello.ts': helloRoute };
-        await inProject(
-          files,
-          async (dir) => {
-            const generated = await run(dir, [process.execPath, CLI_PATH, ...build.args]);
-            expect(generated.code).toBe(0);
+      // When the import is skipped, the generated entry checks the default export when it starts.
+      // @behaviour CFG-LOAD-014
+      test(
+        `${build.name} --routes --exclude: with a config that ${config.name}, the output exits 1 at startup naming the config file`,
+        async () => {
+          const files = { 'vector.config.ts': config.source, 'routes/hello.ts': helloRoute };
+          await inProject(
+            files,
+            async (dir) => {
+              const generated = await run(dir, [process.execPath, CLI_PATH, ...build.args, ...SKIP_CONFIG_IMPORT]);
+              expect(generated.code).toBe(0);
 
-            const started = await run(dir, [process.execPath, build.output]);
+              const started = await run(dir, [process.execPath, build.output]);
 
-            expect(started.code).toBe(1);
-            expect(started.output).toMatch(noConfigObject(escapeRegExp('vector.config.ts')));
-            expect(started.output).not.toContain('Listening on');
-          },
-          { linkFramework: true }
-        );
-      },
-      TEST_TIMEOUT_MS
-    );
+              expect(started.code).toBe(1);
+              expect(started.output).toMatch(noConfigObject(escapeRegExp('vector.config.ts'), config.detail));
+              expect(started.output).not.toContain('Listening on');
+            },
+            { linkFramework: true }
+          );
+        },
+        TEST_TIMEOUT_MS
+      );
+    }
   }
 });

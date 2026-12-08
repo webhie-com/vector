@@ -97,9 +97,21 @@ describe('startVector() with a configPath that cannot be loaded', () => {
     });
   }
 
+  // `detail` is what follows "must default-export a config object" in the error.
   const NO_CONFIG_OBJECT = [
-    { name: 'default-exports a number', file: 'number.config.ts', source: 'export default 42;\n' },
-    { name: 'has only named exports', file: 'named.config.ts', source: 'export const config = { after: [] };\n' },
+    { name: 'default-exports a number', file: 'number.config.ts', source: 'export default 42;\n', detail: '' },
+    {
+      name: 'has only named exports',
+      file: 'named.config.ts',
+      source: 'export const config = { after: [] };\n',
+      detail: '',
+    },
+    {
+      name: 'default-exports a Promise',
+      file: 'promise.config.ts',
+      source: 'export default Promise.resolve({ after: [] });\n',
+      detail: ', not a Promise: await it at the top level (export default await ...)',
+    },
   ];
   for (const config of NO_CONFIG_OBJECT) {
     // @behaviour CFG-LOAD-013
@@ -110,7 +122,7 @@ describe('startVector() with a configPath that cannot be loaded', () => {
 
       const error = await startupRejection(configPath, port);
 
-      expect(error.message).toBe(`Config file ${configPath} must default-export a config object`);
+      expect(error.message).toBe(`Config file ${configPath} must default-export a config object${config.detail}`);
       expect(await accepts(port)).toBe(false);
     });
   }

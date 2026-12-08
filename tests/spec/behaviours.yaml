@@ -450,7 +450,7 @@ behaviours:
     status: active
   - id: CFG-LOAD-012
     area: config
-    statement: "When the config file loads but does not default-export an object (e.g. `export default 42`, or only named exports), `vector start` and `vector dev --no-watch` print `Config file <path> must default-export a config object` and exit `1` without binding the port."
+    statement: "When the config file loads but does not default-export an object (e.g. `export default 42`, only named exports, or a Promise, which adds a top-level `await` hint), `vector start` and `vector dev --no-watch` print `Config file <path> must default-export a config object` and exit `1` without binding the port."
     source:
       - "docs/configuration.md:198"
       - "docs/configuration.md:200"
@@ -460,7 +460,7 @@ behaviours:
     status: active
   - id: CFG-LOAD-013
     area: config
-    statement: "`startVector()` rejects with `Config file <path> must default-export a config object` when the file named by `configPath` loads but does not default-export an object."
+    statement: "`startVector()` rejects with `Config file <path> must default-export a config object` when the file named by `configPath` loads but does not default-export an object (for a Promise, followed by a top-level `await` hint)."
     source:
       - "docs/configuration.md:198"
       - "docs/configuration.md:200"
@@ -469,7 +469,7 @@ behaviours:
     status: active
   - id: CFG-LOAD-014
     area: config
-    statement: "With a config that does not default-export an object, `vector generate --entry` and `vector build` fail closed: when they import the config (its default export is not an object literal) they exit `1` with `Config file <path> must default-export a config object`; otherwise the entry they generate exits with that error, naming the project-relative path, when it starts, and serves nothing."
+    statement: "With a config that does not default-export an object, `vector generate --entry` and `vector build` exit `1` with `Config file <path> must default-export a config object`; when `--routes` and `--exclude` skip importing the config, the entry they generate exits with that error, naming the project-relative path, when it starts, and serves nothing."
     source:
       - "docs/configuration.md:201"
       - "docs/cli-and-discovery.md:30"

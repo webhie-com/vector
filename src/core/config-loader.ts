@@ -52,8 +52,12 @@ export class ConfigLoader<TTypes extends VectorTypes = DefaultVectorTypes> {
       throw new Error(`Failed to load config from ${this.configPath}: ${cause}`, { cause: error });
     }
     const exported: unknown = userConfig.default;
+    const notAConfig = `Config file ${this.configPath} must default-export a config object`;
     if (exported === null || typeof exported !== 'object' || Array.isArray(exported)) {
-      throw new Error(`Config file ${this.configPath} must default-export a config object`);
+      throw new Error(notAConfig);
+    }
+    if (typeof (exported as { then?: unknown }).then === 'function') {
+      throw new Error(`${notAConfig}, not a Promise: await it at the top level (export default await ...)`);
     }
     this.config = exported as VectorConfigSchema<TTypes>;
     this.configSource = 'user';
