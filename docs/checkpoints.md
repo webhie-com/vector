@@ -379,7 +379,7 @@ Each child spawn receives a random 256-bit hex secret in `VECTOR_CHECKPOINT_SECR
 ### Crash, Respawn, and Backoff Behavior
 
 - **Unexpected child exit (OOM, `SIGKILL`):** the parent removes the dead child from its running map, evicts its bundle integrity cache entry, unlinks its socket, and logs an error. The next request respawns the version automatically (preserving its active pin if set).
-- **Dead socket during forward (`ECONNREFUSED` / `ENOENT`):** the gateway invalidates only the dead `(version, pid)` so concurrent requests never kill a newly respawned healthy child. For `GET` and `HEAD`, the gateway respawns and retries once automatically. For non-idempotent methods (`POST`, `PUT`, `PATCH`, `DELETE`), it does **not** retry and returns `503` with `retry-after: 1`.
+- **Dead socket during forward (`ECONNREFUSED` / `ENOENT`, or `FailedToOpenSocket` on Bun 1.4.0):** the gateway invalidates only the dead `(version, pid)` so concurrent requests never kill a newly respawned healthy child. For `GET` and `HEAD`, the gateway respawns and retries once automatically. For non-idempotent methods (`POST`, `PUT`, `PATCH`, `DELETE`), it does **not** retry and returns `503` with `retry-after: 1`.
 - **Repeated spawn failures:** if a version fails to start (e.g., 10 s `READY` timeout, crash during boot, or bundle hash mismatch), `CheckpointResolver` applies per-version exponential backoff starting at `1 s` and capped at `60 s`, returning `503` + `retry-after: 1` while backing off.
 - **Child logs:** child stdout lines (other than IPC handshake frames) are forwarded to parent stdout prefixed with `[checkpoint <version>] `; stderr is inherited directly.
 

@@ -59,10 +59,14 @@ describe('CI, Dependabot, Docker, and tsconfig hygiene (VEC-83)', () => {
     expect(pipefailMatches.length).toBeGreaterThanOrEqual(2);
   });
 
-  test('ci.yml fixes engines-floor non-blocking semantics, guards temp-dir leaks, avoids duplicate test runs, and runs vector:test container', () => {
+  test('ci.yml makes the engines floor blocking, guards temp-dir leaks, avoids duplicate test runs, and runs vector:test container', () => {
     const content = readRepoFile('.github/workflows/ci.yml');
     expect(content).not.toContain('bun run test || exit 0');
-    expect(content).toContain('continue-on-error: true');
+    // VEC-131: a failure on the engines.bun floor fails `status`.
+    const floorJob = content.slice(content.indexOf('  engines-floor:'), content.indexOf('  test:'));
+    expect(floorJob).toContain('bun run test');
+    expect(floorJob).not.toContain('continue-on-error');
+    expect(content).toContain('needs: [lint, engines-floor, test,');
     // VEC-131: the test and e2e jobs snapshot vec-* temp dirs before their test steps and check after.
     for (const [job, testStep] of [
       ['  test:', 'bun run test:coverage:unit'],

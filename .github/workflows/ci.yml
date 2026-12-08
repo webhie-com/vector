@@ -85,8 +85,8 @@ jobs:
 
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
-          # Non-blocking leg on the oldest Bun we claim to support
-          # (package.json engines.bun), read at runtime so the two never drift.
+          # The oldest Bun we claim to support (package.json engines.bun), read at
+          # runtime so the two never drift.
           bun-version: ${{ steps.floor.outputs.version }}
 
       - name: Cache Bun dependencies
@@ -100,13 +100,11 @@ jobs:
       - name: Install dependencies
         run: bun install --frozen-lockfile
 
-      # `continue-on-error: true` keeps the leg non-blocking: the step `outcome`
-      # genuinely records failure for observability, while the job result stays
-      # green so `status` (which needs every job to succeed) is not blocked by
-      # the engines floor.
+      # Blocking (VEC-131): `engines.bun` is a promise, so a failure on the floor
+      # fails `status`. Raise engines.bun (with a CHANGELOG note) rather than
+      # making this leg non-blocking again.
       - name: Run tests on engines floor
-        continue-on-error: true
-        run: bun run test
+        run: bun --version && bun run test
 
   test:
     name: Test (${{ matrix.os }})
