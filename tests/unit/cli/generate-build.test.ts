@@ -478,18 +478,17 @@ describe('static-config-extract', () => {
         `const ckpt = { enabled: false }; ckpt.enabled = true; export default { checkpoint: ckpt };`
       )
     ).toMatchObject({ checkpointEnabled: undefined, checkpointDynamic: true });
-    // Read-only usage of a bound config variable still extracts statically.
+    // VEC-101: any other use of the config variable, even passing a value read from it to a function,
+    // may change it, so the extractor does not trust the literal (the command imports the config).
     expect(
       extractStaticConfigMetadata(
         `const cfg = { port: 3000, routesDir: './ok' }; console.log(cfg.port); export default cfg;`
       )
     ).toEqual({
-      routesDir: './ok',
-      routesDirDynamic: false,
-      routeExcludePatterns: undefined,
-      routeExcludePatternsDynamic: false,
-      checkpointEnabled: false,
-      checkpointDynamic: false,
+      routesDirDynamic: true,
+      routeExcludePatternsDynamic: true,
+      checkpointEnabled: undefined,
+      checkpointDynamic: true,
     });
   });
 
@@ -656,19 +655,30 @@ describe('vector generate CLI', () => {
       `Error: Failed to load config from ${join(root, 'broken-dyn.config.mjs')}: DATABASE_URL missing (fix the config error, or pass --routes <dir> explicitly)`
     );
 
-    // Following the error message's recovery hint (`--routes` + `--exclude`) bypasses dynamic evaluation cleanly.
+    // Following the error message's recovery hint (`--routes`) bypasses dynamic evaluation cleanly.
+    const recoverCode = await runGenerateCli(['--config', 'broken-dyn.config.mjs', '--routes', './dyn-routes'], {
+      cwd: root,
+      log: () => {},
+    });
+    expect(recoverCode).toBe(0);
+    const recoveredContent = await readFile(join(root, '.vector', 'routes.generated.ts'), 'utf8');
+    expect(recoveredContent).toContain('dyn-routes/a');
+
+    // VEC-101: `--exclude` adds to the config's patterns, so it cannot stand in for them: a config whose
+    // patterns are not static is imported even with `--routes` and `--exclude`, and no flag is suggested.
     await writeFile(
       join(root, 'broken-factory.config.mjs'),
       `throw new Error('DATABASE_URL missing');\nexport default createConfig();\n`
     );
-    const recoverCode = await runGenerateCli(
+    const factoryLogs: string[] = [];
+    const factoryCode = await runGenerateCli(
       ['--config', 'broken-factory.config.mjs', '--routes', './dyn-routes', '--exclude', '*.skip.ts'],
-      { cwd: root, log: () => {} }
+      { cwd: root, log: (m) => factoryLogs.push(m) }
     );
-    expect(recoverCode).toBe(0);
-    const recoveredContent = await readFile(join(root, '.vector', 'routes.generated.ts'), 'utf8');
-    expect(recoveredContent).toContain('dyn-routes/a');
-    expect(recoveredContent).not.toContain('b.skip');
+    expect(factoryCode).toBe(1);
+    expect(factoryLogs).toContain(
+      `Error: Failed to load config from ${join(root, 'broken-factory.config.mjs')}: DATABASE_URL missing`
+    );
   });
 
   // VEC-90: named exports are not a config, so generate/build fail at build time instead of producing
