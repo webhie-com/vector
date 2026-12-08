@@ -29,12 +29,15 @@ const {
   GraphQLString,
   GraphQLUnionType,
 } = gql;
-// graphql-js 16 differs from 17 (which the compiled executor follows) where a non-null field fails
-// while a sibling is still pending: it waits for the sibling before failing the object, so it goes
-// on to execute later list items and reports their errors too. When a later item of a non-null
-// list then fails synchronously, 16 abandons the earlier item, whose rejection goes unhandled.
-// Under 16 those lists put their null item first, so no earlier item is abandoned, and errors are
-// compared by the response positions they null rather than one by one (see `comparable`).
+// The compiled executor reports errors as graphql-js 17 does. graphql-js 16 differs twice:
+// - When a synchronous non-null failure nulls an object, 16 still reports the errors of that
+//   object's async siblings that were already running; 17 and compiled execution drop them. Data
+//   is the same, so under 16 every compiled error must be one graphql-js reports, and both must
+//   null the same response positions (see `comparable` and docs/graphql.md).
+// - When a later item of a non-null list fails synchronously while an earlier item is pending,
+//   graphql-js 16 abandons the earlier item and leaks its rejection as an unhandled rejection (a
+//   graphql-js 16 bug, raised from its own execute.js). Under 16 those lists put their null item
+//   first, so no earlier item is pending when it fails.
 const graphql16 = gql.versionInfo.major < 17;
 
 interface ItemSource {
@@ -345,17 +348,19 @@ function landing(data: unknown, path: readonly (string | number)[] = []): string
 }
 
 // The spec leaves the order of the errors list open (graphql-js 16 and 17 order sibling errors
-// differently), so errors compare as a sorted list; everything else compares exactly, in order.
-// Under graphql-js 16 the errors are compared by the set of positions they null (see `graphql16`).
+// differently), so errors compare as a sorted list, along with the set of response positions they
+// null; everything else compares exactly, in order.
 function comparable({ body, ...rest }: Awaited<ReturnType<typeof run>>) {
   const { errors, ...others } = JSON.parse(body) as {
     data?: unknown;
     errors?: { path?: (string | number)[] }[];
   };
-  const errorKeys = graphql16
-    ? [...new Set(errors?.map((e) => landing(others.data, e.path)))]
-    : errors?.map((e) => JSON.stringify(e));
-  return { ...rest, body: JSON.stringify(others), errors: errorKeys?.sort() };
+  return {
+    ...rest,
+    body: JSON.stringify(others),
+    errors: errors?.map((e) => JSON.stringify(e)).sort(),
+    nulled: errors && [...new Set(errors.map((e) => landing(others.data, e.path)))].sort(),
+  };
 }
 
 describe('compiled execution matches graphql-js execute()', () => {
@@ -377,7 +382,21 @@ describe('compiled execution matches graphql-js execute()', () => {
           const variables = { flag, ...(id === undefined ? {} : { id }) };
           const compiled = await run(true, query, variables);
           const reference = await run(false, query, variables);
-          expect({ query, ...comparable(compiled) }).toEqual({ query, ...comparable(reference) });
+          const { errors: compiledErrors, ...actual } = comparable(compiled);
+          const { errors: referenceErrors, ...expected } = comparable(reference);
+          expect({ query, ...actual }).toEqual({ query, ...expected });
+          if (graphql16) {
+            // graphql-js 16 may report more errors (see `graphql16`), never different ones.
+            for (const error of compiledErrors ?? []) {
+              expect({ query, error, reported: referenceErrors?.includes(error) }).toEqual({
+                query,
+                error,
+                reported: true,
+              });
+            }
+          } else {
+            expect({ query, errors: compiledErrors }).toEqual({ query, errors: referenceErrors });
+          }
         }
       ),
       { numRuns }
