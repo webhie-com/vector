@@ -2,6 +2,7 @@
 // app would leave out (the config's `routeExcludePatterns`, however the config builds that list)
 // plus every `-e/--exclude` pattern ("Additional exclude glob pattern" in `--help`).
 import { afterAll, describe, expect, it } from 'bun:test';
+import { existsSync } from 'node:fs';
 import { mkdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { runBuildCli, runCompileCli, runGenerateCli } from '../../../src/cli/generate-build';
@@ -16,7 +17,7 @@ const STABLE_BUN: BunCompilerCapabilities = {
   aotOrderFlag: '--order',
 };
 
-const ROUTE_FILES = ['public', 'internal/admin', 'other', 'another', 'more/deep', 'last'];
+const ROUTE_FILES = ['public', 'internal/admin', 'other', 'another', 'more/deep', 'last', 'attached'];
 
 /**
  * Config files whose runtime `routeExcludePatterns` is `['internal/**']`, written in the ways a
@@ -69,6 +70,17 @@ const CONFIG_SHAPES: Array<{ name: string; file: string; source: string }> = [
     file: 'vector.config.cjs',
     source: `module.exports = { routeExcludePatterns: [] };\nmodule.exports.routeExcludePatterns.push('internal/**');`,
   },
+  {
+    name: 'CommonJS, changed through this',
+    file: 'vector.config.cjs',
+    source: `exports.routeExcludePatterns = [];\nthis.routeExcludePatterns.push('internal/**');`,
+  },
+  {
+    name: 'changed by eval',
+    file: 'vector.config.ts',
+    source: `const cfg = { routeExcludePatterns: [] as string[] };\neval("cfg.routeExcludePatterns.push('internal/**')");\nexport default cfg;`,
+  },
+  { name: 'JSON', file: 'vector.config.json', source: `{"routeExcludePatterns":["internal/**"]}` },
 ];
 
 /** `-e/--exclude` argument sets and the route files each one adds to the exclusions. */
@@ -77,8 +89,8 @@ const CLI_EXCLUDES: Array<{ name: string; args: string[]; excludes: string[] }> 
   { name: 'one -e', args: ['-e', 'other.ts'], excludes: ['other'] },
   {
     name: 'repeated -e in every form',
-    args: ['-e', 'other.ts', '-e=another.ts', '--exclude', 'more/**', '--exclude=last.ts'],
-    excludes: ['other', 'another', 'more/deep', 'last'],
+    args: ['-e', 'other.ts', '-e=another.ts', '--exclude', 'more/**', '--exclude=last.ts', '-eattached.ts'],
+    excludes: ['other', 'another', 'more/deep', 'last', 'attached'],
   },
 ];
 
@@ -107,6 +119,10 @@ function routeFiles(routesDir = 'routes'): Record<string, string> {
 async function manifestRoutes(path: string): Promise<string[]> {
   const manifest = await readFile(path, 'utf8');
   return [...manifest.matchAll(/defaultPath: "\/([^"]+)"/g)].map((match) => match[1] ?? '').sort();
+}
+
+function escapeRegExp(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 }
 
 function expectedRoutes(excluded: readonly string[]): string[] {
@@ -169,6 +185,67 @@ describe('build and compile: -e patterns are added to the config routeExcludePat
         expectedRoutes(['internal/admin', ...repeated.excludes])
       );
     });
+  }
+});
+
+describe('generate and build: a config file that cannot be read statically fails closed', () => {
+  /** Config files `ConfigLoader` refuses; `null` puts a directory at the config path. */
+  const UNREADABLE: Array<{ name: string; file: string; contents: string | null; error: (path: string) => RegExp }> = [
+    {
+      name: 'malformed JSON',
+      file: 'vector.config.json',
+      contents: `{"routeExcludePatterns":["internal/**"],}`,
+      error: (path) => new RegExp(`^Error: Failed to load config from ${escapeRegExp(path)}: JSON Parse error`),
+    },
+    {
+      name: 'JSON that is not an object',
+      file: 'vector.config.json',
+      contents: `["internal/**"]`,
+      error: (path) => new RegExp(`^Error: Config file ${escapeRegExp(path)} must default-export a config object$`),
+    },
+    {
+      name: 'a directory at the config path',
+      file: 'vector.config.ts',
+      contents: null,
+      error: (path) => new RegExp(`^Error: Failed to load config from ${escapeRegExp(path)}: `),
+    },
+  ];
+  const FLAGS = [[], ['--routes', 'routes', '-e', 'other.ts']];
+
+  for (const config of UNREADABLE) {
+    for (const flags of FLAGS) {
+      for (const [command, run] of [
+        ['generate', runGenerateCli],
+        ['build --no-compile', (argv: string[], deps: object) => runBuildCli(['--no-compile', ...argv], deps)],
+      ] as const) {
+        // @behaviour GEN-013
+        it(`${command} ${['--config', config.file, ...flags].join(' ')}: ${config.name} exits 1 and writes no manifest`, async () => {
+          const dir = await project(routeFiles());
+          if (config.contents === null) {
+            await mkdir(join(dir, config.file));
+          } else {
+            await writeFile(join(dir, config.file), config.contents);
+          }
+          const logs: string[] = [];
+          let spawned = false;
+
+          const code = await run(['--config', config.file, ...flags], {
+            cwd: dir,
+            log: (m: string) => logs.push(m),
+            spawn: () => {
+              spawned = true;
+              return { exitCode: 0 };
+            },
+            capabilities: STABLE_BUN,
+          });
+
+          expect(code, logs.join('\n')).toBe(1);
+          expect(logs.join('\n')).toMatch(config.error(join(dir, config.file)));
+          expect(spawned).toBe(false);
+          expect(existsSync(join(dir, '.vector'))).toBe(false);
+        });
+      }
+    }
   }
 });
 

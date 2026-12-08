@@ -36,7 +36,7 @@ Options:
       --vector-import <spec>  Import specifier for generated entrypoint (default: vector-framework/static)
   -h, --help                  Show this help and exit
 
-Option values follow the flag or an = (-e <glob>, -e=<glob>); a value starting with - needs the = form.
+Option values follow the flag or an =, or attach to a short flag (-e <glob>, -e=<glob>, -e<glob>); a value starting with - needs the = form.
 `;
 
 const BUILD_USAGE = `
@@ -61,7 +61,7 @@ Options:
       --vector-import <spec>  Import specifier for generated entrypoint (default: vector-framework/static)
   -h, --help                  Show this help and exit
 
-Option values follow the flag or an = (-e <glob>, -e=<glob>); a value starting with - needs the = form.
+Option values follow the flag or an =, or attach to a short flag (-e <glob>, -e=<glob>, -e<glob>); a value starting with - needs the = form.
 
 Extra flags (e.g. --external sharp, --asset ./public, --aot-allow-code-from-disk)
 are forwarded directly to \`bun build\`.
@@ -90,7 +90,7 @@ Options:
       --vector-import <spec>  Import specifier for generated entrypoint (default: vector-framework/static)
   -h, --help                  Show this help and exit
 
-Option values follow the flag or an = (-e <glob>, -e=<glob>); a value starting with - needs the = form.
+Option values follow the flag or an =, or attach to a short flag (-e <glob>, -e=<glob>, -e<glob>); a value starting with - needs the = form.
 
 Extra flags (e.g. --external sharp, --asset ./public, --minify, --target bun-linux-x64)
 are forwarded directly to Bun's compiler.
@@ -200,12 +200,9 @@ async function resolveRouteGenConfig(params: {
       // `--routes` only avoids the import when `routesDir` is the one value it was needed for.
       throw new Error(needsDynamicExcludes ? msg : `${msg} (fix the config error, or pass --routes <dir> explicitly)`);
     }
-    if (needsDynamicRoutesDir && loaded.routesDir) {
-      routesDir = loaded.routesDir;
-    }
-    if (needsDynamicExcludes && loaded.routeExcludePatterns) {
-      configExcludes = loaded.routeExcludePatterns;
-    }
+    // The loaded config is what `vector start` runs with, so both values come from it.
+    routesDir = cliRoutesDir ?? loaded.routesDir;
+    configExcludes = loaded.routeExcludePatterns;
   }
 
   const combinedExcludes = [...(configExcludes ?? []), ...(cliExcludePatterns ?? [])];
@@ -216,12 +213,24 @@ async function resolveRouteGenConfig(params: {
   };
 }
 
-/** `vector generate`'s short value options and their long names. */
-const GENERATE_SHORT_OPTIONS: Readonly<Record<string, string>> = { c: 'config', r: 'routes', o: 'out', e: 'exclude' };
+/** `vector generate`'s value options, each mapped to the long name `parseArgs` is given for its `=` form. */
+const GENERATE_VALUE_OPTIONS = new Map([
+  ['-c', '--config'],
+  ['--config', '--config'],
+  ['-r', '--routes'],
+  ['--routes', '--routes'],
+  ['-o', '--out'],
+  ['--out', '--out'],
+  ['-e', '--exclude'],
+  ['--exclude', '--exclude'],
+  ['--entry-out', '--entry-out'],
+  ['--vector-import', '--vector-import'],
+]);
 
 /**
  * Preprocesses optional `--entry [path]` so both bare `--entry` and `--entry ./path.ts`
- * (or `--entry=./path.ts`) work cleanly with strict `parseArgs`.
+ * (or `--entry=./path.ts`) work cleanly with strict `parseArgs`, and checks option values as
+ * `build` does (`readNextOptionValue`). Throws on a missing or empty value.
  */
 function preprocessGenerateArgs(argv: string[]): { normalizedArgs: string[]; entryOutputPath?: string } {
   const normalizedArgs: string[] = [];
@@ -229,6 +238,23 @@ function preprocessGenerateArgs(argv: string[]): { normalizedArgs: string[]; ent
 
   for (let i = 0; i < argv.length; i += 1) {
     const token = argv[i] ?? '';
+    if (token === '--') {
+      normalizedArgs.push(...argv.slice(i));
+      break;
+    }
+    if (GENERATE_VALUE_OPTIONS.has(token)) {
+      normalizedArgs.push(token, readNextOptionValue(argv, i, token));
+      i += 1;
+      continue;
+    }
+    const equalsIndex = token.indexOf('=');
+    const name = token.slice(0, equalsIndex);
+    const longName = equalsIndex === -1 ? undefined : GENERATE_VALUE_OPTIONS.get(name);
+    if (longName) {
+      // `parseArgs` reads `-e=x` as the value `=x`, so the `=` form is passed on under the long name.
+      normalizedArgs.push(`${longName}=${readEqualsOptionValue(token, `${name}=`, name)}`);
+      continue;
+    }
     if (token === '--entry') {
       const next = argv[i + 1];
       if (next && !next.startsWith('-')) {
@@ -244,10 +270,7 @@ function preprocessGenerateArgs(argv: string[]): { normalizedArgs: string[]; ent
       entryOutputPath = value.length > 0 ? value : '.vector/entry.generated.ts';
       continue;
     }
-    // `parseArgs` reads `-e=x` as the value `=x`; accept the `=` form for short options as `build` does.
-    const shortWithValue = /^-([croe])=/.exec(token);
-    const longName = shortWithValue ? GENERATE_SHORT_OPTIONS[shortWithValue[1] ?? ''] : undefined;
-    normalizedArgs.push(longName ? `--${longName}=${token.slice(3)}` : token);
+    normalizedArgs.push(token);
   }
 
   return { normalizedArgs, entryOutputPath };
@@ -256,7 +279,7 @@ function preprocessGenerateArgs(argv: string[]): { normalizedArgs: string[]; ent
 export async function runGenerateCli(argv: string[], deps: GenerateBuildCliDeps = {}): Promise<number> {
   const log = deps.log ?? defaultLog;
   const cwd = deps.cwd ? resolve(deps.cwd) : process.cwd();
-  const { normalizedArgs, entryOutputPath: preprocessedEntryPath } = preprocessGenerateArgs(argv);
+  let preprocessedEntryPath: string | undefined;
 
   let values: {
     config?: string;
@@ -270,8 +293,10 @@ export async function runGenerateCli(argv: string[], deps: GenerateBuildCliDeps 
   let positionals: string[];
 
   try {
+    const preprocessed = preprocessGenerateArgs(argv);
+    preprocessedEntryPath = preprocessed.entryOutputPath;
     ({ values, positionals } = parseArgs({
-      args: normalizedArgs,
+      args: preprocessed.normalizedArgs,
       options: {
         config: { type: 'string', short: 'c' },
         routes: { type: 'string', short: 'r' },
@@ -399,7 +424,10 @@ function parseBooleanOptionValue(raw: string, flagName: string): boolean {
   throw new Error(`Invalid boolean value for '${flagName}': '${raw}' (expected 'true' or 'false')`);
 }
 
-/** Finds the shared value option `token` names, as `<flag>` or `<flag>=<value>`. */
+/**
+ * Finds the shared value option `token` names, as `<flag>`, `<flag>=<value>`, or a short flag with its
+ * value attached (`-epublic.ts`), which is how `vector generate` (`parseArgs`) reads it too.
+ */
 function matchSharedValueOption(
   token: string
 ): { option: SharedValueOption; name: string; inlineValue?: string } | undefined {
@@ -410,6 +438,9 @@ function matchSharedValueOption(
       }
       if (token.startsWith(`${name}=`)) {
         return { option, name, inlineValue: readEqualsOptionValue(token, `${name}=`, name) };
+      }
+      if (name.length === 2 && token.startsWith(name)) {
+        return { option, name, inlineValue: token.slice(name.length) };
       }
     }
   }

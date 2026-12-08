@@ -37,6 +37,16 @@ export interface StaticConfigFileMetadata extends StaticConfigExtractionResult {
   resolvedPath: string;
 }
 
+/** Nothing could be read statically: `generate`/`build` import the config, and `ConfigLoader` decides (VEC-90). */
+function allDynamic(): StaticConfigExtractionResult {
+  return {
+    routesDirDynamic: true,
+    routeExcludePatternsDynamic: true,
+    checkpointEnabled: undefined,
+    checkpointDynamic: true,
+  };
+}
+
 const REGEX_PRECEDING_KEYWORDS = new Set([
   'return',
   'throw',
@@ -1117,6 +1127,21 @@ function commonJsExportsEnd(tokens: readonly StaticConfigToken[], index: number)
 }
 
 /**
+ * Whether a CommonJS config reaches its exports other than through `module.exports` / `exports`:
+ * `this` and `arguments[0]` are the exports object, `require` can load the module itself, and
+ * `module` can be read some other way (`module['exports']`, `const m = module`).
+ */
+function reachesCommonJsExportsIndirectly(tokens: readonly StaticConfigToken[]): boolean {
+  const moduleExports = new Set(
+    tokens.flatMap((tok, index) => (isIdent(tok, 'module') && commonJsExportsEnd(tokens, index) !== -1 ? [index] : []))
+  );
+  return (
+    isReferencedElsewhere(tokens, 'module', moduleExports) ||
+    ['this', 'arguments', 'require'].some((name) => isReferencedElsewhere(tokens, name))
+  );
+}
+
+/**
  * Extracts static `routesDir`, `routeExcludePatterns`, and `checkpoint` metadata
  * from a config file's source without executing user code. Scopes inspection to
  * the exported config object (depth-1 properties only) so nested objects, helper
@@ -1128,6 +1153,10 @@ function commonJsExportsEnd(tokens: readonly StaticConfigToken[], index: number)
  */
 export function extractStaticConfigMetadata(source: string): StaticConfigExtractionResult {
   const tokens = tokenizeConfigSource(source);
+  // A direct `eval` can run code that references the config without naming it in the source.
+  if (isReferencedElsewhere(tokens, 'eval')) {
+    return allDynamic();
+  }
 
   let braceDepth = 0;
   let parenDepth = 0;
@@ -1271,16 +1300,11 @@ export function extractStaticConfigMetadata(source: string): StaticConfigExtract
     }
   }
 
-  if (!sawCommonJsExport || commonJsExportsEscape) {
+  if (!sawCommonJsExport || commonJsExportsEscape || reachesCommonJsExportsIndirectly(tokens)) {
     // No default-exported object we could read (no default export, `export default null`, a
     // re-exported default, or CommonJS exports used beyond plain assignments): leave it to
     // `ConfigLoader`, which rejects anything but a config object.
-    return {
-      routesDirDynamic: true,
-      routeExcludePatternsDynamic: true,
-      checkpointEnabled: undefined,
-      checkpointDynamic: true,
-    };
+    return allDynamic();
   }
 
   return {
@@ -1332,38 +1356,32 @@ export function readStaticConfigMetadata(configPath?: string, cwd: string = proc
     };
   }
 
+  // A file that cannot be read or parsed, a JSON config that is not an object, or a JSON value of the
+  // wrong type is left to `ConfigLoader`, which loads it as `vector start` does or fails (VEC-101).
   try {
     const source = readFileSync(resolvedPath, 'utf8');
     if (resolvedPath.toLowerCase().endsWith('.json')) {
       const parsed = JSON.parse(source) as unknown;
-      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) {
-        const obj = parsed as Record<string, unknown>;
-        const routesDir = typeof obj.routesDir === 'string' && obj.routesDir.length > 0 ? obj.routesDir : undefined;
-        const routeExcludePatterns =
-          Array.isArray(obj.routeExcludePatterns) && obj.routeExcludePatterns.every((item) => typeof item === 'string')
-            ? (obj.routeExcludePatterns as string[])
-            : undefined;
-        const rawCheckpoint = obj.checkpoint;
-        const checkpointEnabled =
-          Boolean(rawCheckpoint && typeof rawCheckpoint === 'object' && !Array.isArray(rawCheckpoint)) &&
-          (rawCheckpoint as Record<string, unknown>).enabled !== false;
-        return {
-          exists: true,
-          resolvedPath,
-          routesDir,
-          routesDirDynamic: false,
-          routeExcludePatterns,
-          routeExcludePatternsDynamic: false,
-          checkpointEnabled,
-          checkpointDynamic: false,
-        };
+      if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+        return { exists: true, resolvedPath, ...allDynamic() };
       }
+      const obj = parsed as Record<string, unknown>;
+      const routesDirKnown = obj.routesDir === undefined || typeof obj.routesDir === 'string';
+      const excludesKnown =
+        obj.routeExcludePatterns === undefined ||
+        (Array.isArray(obj.routeExcludePatterns) && obj.routeExcludePatterns.every((item) => typeof item === 'string'));
+      const rawCheckpoint = obj.checkpoint;
+      const checkpointEnabled =
+        Boolean(rawCheckpoint && typeof rawCheckpoint === 'object' && !Array.isArray(rawCheckpoint)) &&
+        (rawCheckpoint as Record<string, unknown>).enabled !== false;
       return {
         exists: true,
         resolvedPath,
-        routesDirDynamic: false,
-        routeExcludePatternsDynamic: false,
-        checkpointEnabled: false,
+        routesDir: routesDirKnown && obj.routesDir ? (obj.routesDir as string) : undefined,
+        routesDirDynamic: !routesDirKnown,
+        routeExcludePatterns: excludesKnown ? (obj.routeExcludePatterns as string[] | undefined) : undefined,
+        routeExcludePatternsDynamic: !excludesKnown,
+        checkpointEnabled,
         checkpointDynamic: false,
       };
     }
@@ -1375,13 +1393,6 @@ export function readStaticConfigMetadata(configPath?: string, cwd: string = proc
       ...extracted,
     };
   } catch {
-    return {
-      exists: true,
-      resolvedPath,
-      routesDirDynamic: false,
-      routeExcludePatternsDynamic: false,
-      checkpointEnabled: undefined,
-      checkpointDynamic: true,
-    };
+    return { exists: true, resolvedPath, ...allDynamic() };
   }
 }

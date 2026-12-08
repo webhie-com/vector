@@ -241,7 +241,7 @@ behaviours:
     statement: "With `reusePort` unset (default `false`), starting a second server on a port already in use fails with an error containing `Port N is already in use`."
     source:
       - "docs/configuration.md:14"
-      - "CHANGELOG.md:57"
+      - "CHANGELOG.md:64"
     layers: [integration]
     status: active
   - id: CFG-SERVER-005
@@ -267,7 +267,7 @@ behaviours:
     source:
       - "docs/configuration.md:206"
       - "docs/routing.md:268"
-      - "CHANGELOG.md:87"
+      - "CHANGELOG.md:94"
     layers: [integration]
     status: active
   - id: CFG-DEV-002
@@ -347,7 +347,7 @@ behaviours:
   - id: CFG-DEFAULTS-007
     area: config
     statement: "`defaults.route` values apply to every registered route, including routes registered before the server starts (e.g. passed via `startVector({ routes })`)."
-    source: "CHANGELOG.md:70"
+    source: "CHANGELOG.md:77"
     layers: [integration]
     status: active
   - id: CFG-DEFAULTS-008
@@ -474,7 +474,7 @@ behaviours:
       - "docs/configuration.md:201"
       - "docs/cli-and-discovery.md:30"
       - "CHANGELOG.md:17"
-      - "CHANGELOG.md:164"
+      - "CHANGELOG.md:46"
     layers: [e2e]
     status: active
   - id: CFG-TYPES-001
@@ -723,19 +723,19 @@ behaviours:
   - id: RESP-005
     area: response
     statement: "Returning a plain object from a route with a non-JSON `responseContentType` (e.g. `text/plain`) yields a `500` instead of the body `[object Object]`."
-    source: "CHANGELOG.md:71"
+    source: "CHANGELOG.md:78"
     layers: [integration]
     status: active
   - id: RESP-006
     area: response
     statement: "Returning a plain object from a route with `rawResponse: true` yields a `500` instead of the body `[object Object]`."
-    source: "CHANGELOG.md:71"
+    source: "CHANGELOG.md:78"
     layers: [integration]
     status: active
   - id: RESP-007
     area: response
     statement: "A thrown `APIError` on a route with a non-JSON `responseContentType` still has a JSON-serialized, readable body."
-    source: "CHANGELOG.md:71"
+    source: "CHANGELOG.md:78"
     layers: [integration]
     status: active
   - id: RESP-008
@@ -817,7 +817,7 @@ behaviours:
     statement: "Static path segments match literally: a route `/a+b` serves `/a+b` and does not serve `/aab`."
     source:
       - "docs/routing.md:163"
-      - "CHANGELOG.md:55"
+      - "CHANGELOG.md:62"
     layers: [integration]
     status: active
   - id: MATCH-002
@@ -830,7 +830,7 @@ behaviours:
     area: routing
     statement: "A `.` in a static segment matches only a literal dot (`/a.b` does not serve `/axb`)."
     source:
-      - "CHANGELOG.md:55"
+      - "CHANGELOG.md:62"
       - "docs/routing.md:163"
     layers: [integration]
     status: active
@@ -879,7 +879,7 @@ behaviours:
   - id: MATCH-011
     area: routing
     statement: "When two routes are equally specific, the winner is chosen by code-point order of their paths, independent of the runtime locale."
-    source: "CHANGELOG.md:72"
+    source: "CHANGELOG.md:79"
     layers: [integration]
     status: active
     question: "The full route-specificity ordering rules (static vs param vs wildcard) are not documented."
@@ -943,7 +943,7 @@ behaviours:
   - id: METHOD-007
     area: routing
     statement: "`after` middleware and CORS headers apply to `405` responses and to implicit `OPTIONS` `204` responses."
-    source: "CHANGELOG.md:56"
+    source: "CHANGELOG.md:63"
     layers: [integration]
     status: active
 
@@ -983,7 +983,7 @@ behaviours:
     statement: "`?constructor=a&toString=b&__proto__=c` yields exactly those three own string properties on `ctx.query`, and `Object.getPrototypeOf(ctx.query) === Object.prototype`."
     source:
       - "docs/routing.md:154"
-      - "CHANGELOG.md:107"
+      - "CHANGELOG.md:114"
     layers: [integration]
     status: active
   - id: CTX-006
@@ -1003,7 +1003,7 @@ behaviours:
     statement: "Cookies named `__proto__` or `constructor` become plain own properties of `ctx.cookies` and never touch its prototype."
     source:
       - "docs/routing.md:158"
-      - "CHANGELOG.md:107"
+      - "CHANGELOG.md:114"
     layers: [integration]
     status: active
   - id: CTX-009
@@ -1094,7 +1094,7 @@ behaviours:
     statement: "`+json` structured suffixes (`application/vnd.api+json`, `application/problem+json`, `application/merge-patch+json`) are parsed as JSON."
     source:
       - "docs/routing.md:202"
-      - "CHANGELOG.md:105"
+      - "CHANGELOG.md:112"
     layers: [integration]
     status: active
   - id: BODY-003
@@ -1110,7 +1110,7 @@ behaviours:
     statement: "An empty JSON body gives `ctx.content === undefined` (not a `400`)."
     source:
       - "docs/routing.md:195"
-      - "CHANGELOG.md:104"
+      - "CHANGELOG.md:111"
     layers: [integration]
     status: active
   - id: BODY-005
@@ -1126,7 +1126,7 @@ behaviours:
     statement: "An `application/x-www-form-urlencoded` body becomes an object whose repeated fields are arrays (`a=1&a=2` gives `{ a: [\"1\", \"2\"] }`)."
     source:
       - "docs/routing.md:196"
-      - "CHANGELOG.md:110"
+      - "CHANGELOG.md:117"
     layers: [integration]
     status: active
   - id: BODY-007
@@ -1152,7 +1152,7 @@ behaviours:
     statement: "A body of any other type (e.g. `application/octet-stream`, `image/*`) is not read: `ctx.content` is `undefined` and the handler can read the original bytes from `ctx.request` unchanged."
     source:
       - "docs/routing.md:199"
-      - "CHANGELOG.md:105"
+      - "CHANGELOG.md:112"
     layers: [integration]
     status: active
   - id: BODY-011
@@ -1176,7 +1176,7 @@ behaviours:
     statement: "For a streaming request with `schema.input`, in every other case (including success without the body) the body is read and validated, so an optional `body` schema still receives `ctx.validatedInput.body` and `ctx.content`."
     source:
       - "docs/routing.md:203"
-      - "CHANGELOG.md:106"
+      - "CHANGELOG.md:113"
     layers: [integration]
     status: active
   - id: LIMIT-001
@@ -1207,7 +1207,7 @@ behaviours:
   - id: LIMIT-004
     area: request-body
     statement: "Chunked bodies exceeding `maxRequestBodySize` are rejected with `413`."
-    source: "CHANGELOG.md:109"
+    source: "CHANGELOG.md:116"
     layers: [integration]
     status: active
   - id: LIMIT-005
@@ -1291,7 +1291,7 @@ behaviours:
     statement: "An error carrying the `Symbol.for('vector-framework.error')` brand from another bundle copy maps like a local `VectorError` (no `instanceof` needed)."
     source:
       - "docs/routing.md:262"
-      - "CHANGELOG.md:89"
+      - "CHANGELOG.md:96"
     layers: [integration]
     status: active
   - id: ERR-009
@@ -1349,7 +1349,7 @@ behaviours:
     source:
       - "docs/routing.md:274"
       - "docs/configuration.md:220"
-      - "CHANGELOG.md:91"
+      - "CHANGELOG.md:98"
     layers: [integration]
     status: active
   - id: AUTH-006
@@ -1493,7 +1493,7 @@ behaviours:
   - id: MW-014
     area: middleware
     statement: "An `after` middleware returning `undefined` (or any non-`Response`) keeps the current response and logs one `console.warn` per middleware."
-    source: "CHANGELOG.md:68"
+    source: "CHANGELOG.md:75"
     layers: [integration]
     status: active
   - id: MW-015
@@ -1510,7 +1510,7 @@ behaviours:
     statement: "`cors: true` sends `Access-Control-Allow-Origin: *` and no `Access-Control-Allow-Credentials` header."
     source:
       - "docs/configuration.md:50"
-      - "CHANGELOG.md:95"
+      - "CHANGELOG.md:102"
     layers: [integration]
     status: active
   - id: CORS-002
@@ -1535,21 +1535,21 @@ behaviours:
     source:
       - "docs/configuration.md:53"
       - "docs/graphql.md:711"
-      - "CHANGELOG.md:94"
+      - "CHANGELOG.md:101"
     layers: [integration]
     status: active
   - id: CORS-005
     area: cors
     statement: "With an explicit `origin` list, a request whose `Origin` is in the list gets `Access-Control-Allow-Origin: <that origin>` and `Vary: Origin`, plus `Access-Control-Allow-Credentials: true` when `credentials: true`."
     source:
-      - "CHANGELOG.md:98"
+      - "CHANGELOG.md:105"
       - "docs/configuration.md:353"
     layers: [integration]
     status: active
   - id: CORS-006
     area: cors
     statement: "With an explicit `origin` list, a request whose `Origin` is not in the list gets no `Access-Control-Allow-Origin` header."
-    source: "CHANGELOG.md:98"
+    source: "CHANGELOG.md:105"
     layers: [integration]
     status: active
     question: "Behaviour for disallowed origins (omit only ACAO vs omit all CORS headers) is not spelled out."
@@ -1558,7 +1558,7 @@ behaviours:
     statement: "With an origin predicate, an `Origin` for which the predicate returns `true` is reflected; one for which it returns `false` is not."
     source:
       - "docs/configuration.md:58"
-      - "CHANGELOG.md:98"
+      - "CHANGELOG.md:105"
     layers: [integration]
     status: active
   - id: CORS-008
@@ -1579,7 +1579,7 @@ behaviours:
     statement: "With CORS enabled, an `OPTIONS` request missing `Origin` or `Access-Control-Request-Method` follows the router rules (`204` + `Allow` on known paths, `404` on unknown paths)."
     source:
       - "docs/routing.md:186"
-      - "CHANGELOG.md:56"
+      - "CHANGELOG.md:63"
     layers: [integration]
     status: active
   - id: CORS-011
@@ -1661,7 +1661,7 @@ behaviours:
     statement: "`cache` on a non-`GET`/`HEAD` route without a function `key` is ignored (handler runs every time) and a one-time `[vector] cache ignored for ...` warning is logged at registration."
     source:
       - "docs/routing.md:216"
-      - "CHANGELOG.md:118"
+      - "CHANGELOG.md:125"
     layers: [integration]
     status: active
   - id: CACHE-006
@@ -1669,7 +1669,7 @@ behaviours:
     statement: "Every cache hit is a new `Response`: mutating one response's headers in `after` does not change the next hit."
     source:
       - "docs/routing.md:221"
-      - "CHANGELOG.md:61"
+      - "CHANGELOG.md:68"
     layers: [integration]
     status: active
   - id: CACHE-007
@@ -1677,7 +1677,7 @@ behaviours:
     statement: "A cache hit reproduces the stored status, status text, headers and body (e.g. a `201` with `x-a: 1`)."
     source:
       - "docs/routing.md:221"
-      - "CHANGELOG.md:60"
+      - "CHANGELOG.md:67"
     layers: [integration]
     status: active
   - id: CACHE-008
@@ -1685,7 +1685,7 @@ behaviours:
     statement: "Binary response bodies survive the cache byte-for-byte."
     source:
       - "docs/routing.md:235"
-      - "CHANGELOG.md:60"
+      - "CHANGELOG.md:67"
     layers: [integration]
     status: active
   - id: CACHE-009
@@ -1700,7 +1700,7 @@ behaviours:
     source:
       - "docs/routing.md:225"
       - "docs/routing.md:248"
-      - "CHANGELOG.md:121"
+      - "CHANGELOG.md:128"
     layers: [integration]
     status: active
   - id: CACHE-011
@@ -1708,7 +1708,7 @@ behaviours:
     statement: "Responses carrying `Set-Cookie` are never stored: the handler runs for every request and each client receives its own cookie."
     source:
       - "docs/routing.md:226"
-      - "CHANGELOG.md:122"
+      - "CHANGELOG.md:129"
     layers: [integration]
     status: active
   - id: CACHE-012
@@ -1798,7 +1798,7 @@ behaviours:
     statement: "A string `key` is a namespace of method, route path, the key, sorted path params and identity; the query string is not part of it."
     source:
       - "docs/routing.md:246"
-      - "CHANGELOG.md:116"
+      - "CHANGELOG.md:123"
     layers: [integration]
     status: active
   - id: CACHE-025
@@ -1830,7 +1830,7 @@ behaviours:
     statement: "A request failing body parsing or `schema.input` validation gets its error response even when a cached entry exists for its key (e.g. `?page=abc` with a string key)."
     source:
       - "docs/routing.md:248"
-      - "CHANGELOG.md:121"
+      - "CHANGELOG.md:128"
     layers: [integration]
     status: active
   - id: CACHE-030
@@ -1860,8 +1860,8 @@ behaviours:
     statement: "Requests without an `authUser` (`null` or `undefined`), such as those to a route without auth, share one `anonymous` entry, which no user shares: a user whose `id`, `sub`, `userId` or `cacheIdentity` result is the string `anonymous` gets their own entry."
     source:
       - "docs/routing.md:254"
-      - "CHANGELOG.md:146"
-      - "CHANGELOG.md:149"
+      - "CHANGELOG.md:153"
+      - "CHANGELOG.md:156"
     layers: [integration]
     status: active
   - id: CACHE-034
@@ -1869,7 +1869,7 @@ behaviours:
     statement: "On an `auth` route with no derivable identity (and `shared` not `true`), every request runs the handler and a warning is logged once per route."
     source:
       - "docs/routing.md:255"
-      - "CHANGELOG.md:117"
+      - "CHANGELOG.md:124"
     layers: [integration]
     status: active
   - id: CACHE-035
@@ -1906,8 +1906,8 @@ behaviours:
     source:
       - "docs/routing.md:253"
       - "docs/routing.md:255"
-      - "CHANGELOG.md:146"
-      - "CHANGELOG.md:149"
+      - "CHANGELOG.md:153"
+      - "CHANGELOG.md:156"
     layers: [integration]
     status: active
   - id: CACHE-040
@@ -1915,7 +1915,7 @@ behaviours:
     statement: "A response whose `Vary` contains `*` or names any header other than `Accept-Encoding` (case-insensitive, e.g. `Cookie`, `Authorization`, `Accept-Language`) is returned to the caller but not stored: the next identical request runs the handler again."
     source:
       - "docs/routing.md:227"
-      - "CHANGELOG.md:147"
+      - "CHANGELOG.md:154"
     layers: [integration]
     status: active
   - id: CACHE-041
@@ -1923,7 +1923,7 @@ behaviours:
     statement: "A response whose `Vary` names only `Accept-Encoding` is still cached, and so is one whose `Vary` is added after the cache (the `Vary: Origin` from CORS, or `Vary` set in `after` middleware)."
     source:
       - "docs/routing.md:227"
-      - "CHANGELOG.md:147"
+      - "CHANGELOG.md:154"
     layers: [integration]
     status: active
   - id: MEMCACHE-001
@@ -1953,7 +1953,7 @@ behaviours:
     statement: "Values are `structuredClone`d on store and read: mutating a value returned by `ctx.cache` does not change the next read."
     source:
       - "docs/routing.md:239"
-      - "CHANGELOG.md:61"
+      - "CHANGELOG.md:68"
     layers: [integration]
     status: active
     question: "docs/routing.md:239 says `cacheManager.get`, which is not a public API; `ctx.cache` is assumed to be the observable path."
@@ -2201,13 +2201,13 @@ behaviours:
   - id: VALID-014
     area: validation
     statement: "A validator returning a present but empty `issues` array is a failure (`422` with `issues: []`)."
-    source: "CHANGELOG.md:67"
+    source: "CHANGELOG.md:74"
     layers: [integration]
     status: active
   - id: VALID-015
     area: validation
     statement: "A validator result without an `issues` property is a success."
-    source: "CHANGELOG.md:67"
+    source: "CHANGELOG.md:74"
     layers: [integration]
     status: active
   - id: VALID-016
@@ -2260,7 +2260,7 @@ behaviours:
     source:
       - "docs/configuration.md:69"
       - "docs/configuration.md:213"
-      - "CHANGELOG.md:90"
+      - "CHANGELOG.md:97"
     layers: [integration]
     status: active
   - id: OAS-005
@@ -2293,7 +2293,7 @@ behaviours:
     statement: "With `target: \"draft-07\"`, the document is OpenAPI `3.1.0` with `jsonSchemaDialect: \"http://json-schema.org/draft-07/schema#\"`."
     source:
       - "docs/openapi.md:38"
-      - "CHANGELOG.md:51"
+      - "CHANGELOG.md:58"
     layers: [integration]
     status: active
   - id: OAS-009
@@ -2382,7 +2382,7 @@ behaviours:
     statement: "Generated `operationId`s are unique: colliding ids (e.g. `GET /a-b` and `GET /a_b`) get stable `_2`, `_3` suffixes in registration order."
     source:
       - "docs/openapi.md:209"
-      - "CHANGELOG.md:51"
+      - "CHANGELOG.md:58"
     layers: [integration]
     status: active
   - id: OAS-021
@@ -2402,7 +2402,7 @@ behaviours:
     statement: "Response keys accept numeric statuses, `1XX`–`5XX` ranges (with standard range descriptions) and `default` (described as `Default response`, not `OK`)."
     source:
       - "docs/openapi.md:205"
-      - "CHANGELOG.md:51"
+      - "CHANGELOG.md:58"
     layers: [integration]
     status: active
   - id: OAS-024
@@ -2418,7 +2418,7 @@ behaviours:
     statement: "`:name+` becomes `{name}` and `*` becomes `{wildcard}` (a second `*` becomes `{wildcard2}`)."
     source:
       - "docs/openapi.md:206"
-      - "CHANGELOG.md:51"
+      - "CHANGELOG.md:58"
     layers: [integration]
     status: active
   - id: OAS-026
@@ -2440,7 +2440,7 @@ behaviours:
     statement: "`schema.input` with a non-object root (`anyOf`, `oneOf`, `allOf`, root `$ref`) is resolved and merged before splitting into `params`, `query`, `headers` and `cookies`."
     source:
       - "docs/openapi.md:208"
-      - "CHANGELOG.md:51"
+      - "CHANGELOG.md:58"
     layers: [integration]
     status: active
   - id: OAS-029
@@ -2772,7 +2772,7 @@ behaviours:
     statement: "The deprecated `handleError()` returns the same response as `mapErrorToResponse()` for the same input."
     source:
       - "type vector-framework/errors#handleError"
-      - "CHANGELOG.md:89"
+      - "CHANGELOG.md:96"
     layers: [unit]
     status: active
 
@@ -2817,7 +2817,7 @@ behaviours:
     statement: "A helper's `contentType` argument sets the response `Content-Type` while the body stays JSON-serialized."
     source:
       - "type vector-framework#APIError"
-      - "CHANGELOG.md:71"
+      - "CHANGELOG.md:78"
     layers: [unit]
     status: active
 
@@ -3089,7 +3089,7 @@ behaviours:
     statement: "`vector dev` without a `cors` entry answers with `Access-Control-Allow-Origin: *` and never sends `Access-Control-Allow-Credentials: true`."
     source:
       - "docs/cli-and-discovery.md:21"
-      - "CHANGELOG.md:97"
+      - "CHANGELOG.md:104"
     layers: [e2e]
     status: active
   - id: CLI-020
@@ -3121,7 +3121,7 @@ behaviours:
     source:
       - "docs/cli-and-discovery.md:21"
       - "docs/cli-and-discovery.md:61"
-      - "CHANGELOG.md:97"
+      - "CHANGELOG.md:104"
     layers: [e2e]
     status: active
   - id: CLI-024
@@ -3228,14 +3228,14 @@ behaviours:
     source:
       - "docs/configuration.md:24"
       - "docs/configuration.md:26"
-      - "CHANGELOG.md:58"
+      - "CHANGELOG.md:65"
     layers: [integration]
     status: active
   - id: DISC-008
     area: route-discovery
     statement: "In development (`strictRouteLoading` defaulting to `false`), each failing route file is logged and the server starts with the routes that loaded."
     source:
-      - "CHANGELOG.md:58"
+      - "CHANGELOG.md:65"
       - "docs/configuration.md:332"
     layers: [integration]
     status: active
@@ -3323,24 +3323,34 @@ behaviours:
       - "cli: vector build --help"
       - "cli: vector compile --help"
       - "docs/cli-and-discovery.md:30"
-      - "CHANGELOG.md:160"
+      - "CHANGELOG.md:173"
     layers: [unit, e2e]
     status: active
   - id: GEN-011
     area: static-build
-    statement: "`generate`, `build` and `compile` leave out of the manifest every file the config's runtime `routeExcludePatterns` excludes, and scan its runtime `routesDir`, also when the config changes them after defining them (`cfg.routeExcludePatterns.push(...)`, through an alias, or in a function the config object is passed to), sets them through a computed or escaped key, or writes them with string escapes (`\\xHH`, `\\uHHHH` and `\\u{H+}` decode as in JavaScript)."
+    statement: "`generate`, `build` and `compile` leave out of the manifest every file the config's runtime `routeExcludePatterns` excludes, and scan its runtime `routesDir`, also when the config changes them after defining them (`cfg.routeExcludePatterns.push(...)`, through an alias, in a function the config object is passed to, by `eval`, or in CommonJS through `this`, `arguments`, `require` or `module`), sets them through a computed or escaped key, or writes them with string escapes (`\\xHH`, `\\uHHHH` and `\\u{H+}` decode as in JavaScript)."
     source:
       - "docs/cli-and-discovery.md:30"
-      - "CHANGELOG.md:161"
-      - "CHANGELOG.md:162"
+      - "CHANGELOG.md:174"
+      - "CHANGELOG.md:176"
     layers: [unit, e2e]
     status: active
   - id: GEN-012
     area: static-build
-    statement: "`vector generate` accepts `-c=<path>`, `-r=<dir>`, `-o=<path>` and `-e=<glob>` as the long `=` forms (`-e=secret.ts` excludes `secret.ts`)."
+    statement: "`vector generate` accepts `-c=<path>`, `-r=<dir>`, `-o=<path>` and `-e=<glob>` as the long `=` forms (`-e=secret.ts` excludes `secret.ts`) and a value attached to a short flag (`-esecret.ts`); a missing or empty value, or a separate value that starts with `-`, exits `2` naming the option."
     source:
       - "docs/cli-and-discovery.md:27"
-      - "CHANGELOG.md:163"
+      - "CHANGELOG.md:177"
+      - "CHANGELOG.md:48"
+    layers: [unit, e2e]
+    status: active
+  - id: GEN-013
+    area: static-build
+    statement: "`generate`, `build` and `compile` import a config they cannot read statically (a malformed JSON config, JSON that is not an object or has a `routesDir` or `routeExcludePatterns` of the wrong type, or a config path that cannot be read), so such a config fails the command with `Failed to load config from <path>: <cause>` or `Config file <path> must default-export a config object`, with or without `--routes` and `--exclude`, and nothing is generated or built."
+    source:
+      - "docs/cli-and-discovery.md:30"
+      - "docs/configuration.md:201"
+      - "CHANGELOG.md:175"
     layers: [unit, e2e]
     status: active
   - id: BUILD-001
@@ -3410,12 +3420,13 @@ behaviours:
     status: active
   - id: BUILD-011
     area: static-build
-    statement: "`vector build` and `vector compile` read the same options the same way: `-c`/`--config`, `-r`/`--routes`, `-o`/`--outfile`, `--out`/`--routes-out`, `--entry`, `--entry-out`, repeatable `-e`/`--exclude` and `--vector-import`, each as `<flag> <value>` or `<flag>=<value>`. A missing or empty value, or a separate value that starts with `-` (`--config --routes api`), exits `2` naming the option."
+    statement: "`vector build` and `vector compile` read the same options the same way: `-c`/`--config`, `-r`/`--routes`, `-o`/`--outfile`, `--out`/`--routes-out`, `--entry`, `--entry-out`, repeatable `-e`/`--exclude` and `--vector-import`, each as `<flag> <value>` or `<flag>=<value>`, and the short flags also with the value attached (`-esecret.ts`), which is never passed to Bun. A missing or empty value, or a separate value that starts with `-` (`--config --routes api`), exits `2` naming the option."
     source:
       - "cli: vector build --help"
       - "cli: vector compile --help"
       - "docs/cli-and-discovery.md:27"
-      - "CHANGELOG.md:163"
+      - "CHANGELOG.md:177"
+      - "CHANGELOG.md:48"
     layers: [unit, e2e]
     status: active
   - id: COMPILE-001
@@ -4775,14 +4786,14 @@ behaviours:
       - "docs/checkpoints.md:117"
       - "docs/checkpoints.md:82"
       - "docs/routing.md:249"
-      - "CHANGELOG.md:119"
-      - "CHANGELOG.md:148"
+      - "CHANGELOG.md:126"
+      - "CHANGELOG.md:155"
     layers: [integration]
     status: experimental
   - id: CKPT-CACHE-004
     area: checkpoints
     statement: "Checkpoint gateway `503` responses are never cached; once the version is available, a later request within the TTL gets the cached `200`."
-    source: "CHANGELOG.md:122"
+    source: "CHANGELOG.md:129"
     layers: [integration]
     status: experimental
   - id: CKPT-CLI-001
@@ -4943,7 +4954,7 @@ behaviours:
     statement: "Every checkpoint subcommand rejects an invalid version string with exit `1` and touches nothing outside the storage directory (e.g. `--version ../escaped`)."
     source:
       - "docs/checkpoints.md:216"
-      - "CHANGELOG.md:123"
+      - "CHANGELOG.md:130"
     layers: [e2e]
     status: experimental
   - id: CKPT-CLI-023
@@ -5127,7 +5138,7 @@ behaviours:
     statement: "Before spawning, the entrypoint's size and SHA-256 are checked against the manifest; on mismatch no child is spawned (`Checkpoint bundle hash mismatch for <version>`) and the request gets `503`."
     source:
       - "docs/checkpoints.md:311"
-      - "CHANGELOG.md:124"
+      - "CHANGELOG.md:131"
     layers: [integration]
     status: experimental
   - id: CKPT-STORE-003
@@ -5275,7 +5286,7 @@ behaviours:
     statement: "Client-supplied `x-vector-checkpoint-auth`, `x-vector-checkpoint-context` and `x-vector-checkpoint-context-frame` headers are stripped before forwarding, so a forged context never reaches the child."
     source:
       - "docs/checkpoints.md:369"
-      - "CHANGELOG.md:125"
+      - "CHANGELOG.md:132"
     layers: [integration]
     status: experimental
   - id: CKPT-AUTH-002

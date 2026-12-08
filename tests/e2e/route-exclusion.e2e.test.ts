@@ -185,8 +185,17 @@ describe('vector build and vector compile accept the same option forms', () => {
     'api/internal/admin.ts': routeFile('/internal/admin'),
     'api/secret.ts': routeFile('/secret'),
     'api/other.ts': routeFile('/other'),
+    'api/attached.ts': routeFile('/attached'),
   };
-  const shared = ['-c=config/app.config.ts', '-r=api', '--out=gen/routes.ts', '-e=secret.ts', '-e', 'other.ts'];
+  const shared = [
+    '-c=config/app.config.ts',
+    '-r=api',
+    '--out=gen/routes.ts',
+    '-e=secret.ts',
+    '-e',
+    'other.ts',
+    '-eattached.ts',
+  ];
   const BUILDS = [
     {
       name: 'build --no-compile',
@@ -205,7 +214,7 @@ describe('vector build and vector compile accept the same option forms', () => {
   for (const build of BUILDS) {
     // @behaviour BUILD-011 GEN-010
     test(
-      `${build.name} -c= -r= -o= --out= -e= -e: the artifact serves only the routes left in`,
+      `${build.name} -c= -r= -o= --out= -e= -e -e<glob>: the artifact serves only the routes left in`,
       async () => {
         await inProject(files, async (dir) => {
           await vector(dir, build.args);
@@ -219,6 +228,7 @@ describe('vector build and vector compile accept the same option forms', () => {
             '/internal/admin',
             '/secret',
             '/other',
+            '/attached',
             '/decoy',
           ]);
 
@@ -227,6 +237,7 @@ describe('vector build and vector compile accept the same option forms', () => {
             '/internal/admin': 404,
             '/secret': 404,
             '/other': 404,
+            '/attached': 404,
             '/decoy': 404,
           });
         });
@@ -245,6 +256,40 @@ describe('vector build and vector compile accept the same option forms', () => {
 
           expect(result.code).toBe(2);
           expect(result.output).toMatch(/^Error: Option '--config' requires a non-empty value$/m);
+          expect(existsSync(join(dir, '.vector'))).toBe(false);
+          expect(existsSync(join(dir, 'dist'))).toBe(false);
+        });
+      },
+      TEST_TIMEOUT_MS
+    );
+  }
+});
+
+describe('a config file the CLI cannot read is imported, so the command fails closed', () => {
+  // A JSON config with a trailing comma: before the fix the CLI treated it as having no
+  // `routeExcludePatterns`, built anyway, and shipped `/internal/admin`.
+  const files = {
+    'vector.config.json': `{"routeExcludePatterns":["internal/**"],}`,
+    'src/api.ts': `import '../.vector/routes.generated';\n`,
+    'routes/public.ts': routeFile('/public'),
+    'routes/internal/admin.ts': routeFile('/internal/admin'),
+  };
+
+  for (const args of [
+    ['build', '--no-compile', '--config', 'vector.config.json', '--entry', './src/api.ts'],
+    ['generate', '--config', 'vector.config.json'],
+  ]) {
+    // @behaviour GEN-013
+    test(
+      `vector ${args.join(' ')} with malformed JSON exits 1 and writes nothing`,
+      async () => {
+        await inProject(files, async (dir) => {
+          const result = await run(dir, [process.execPath, CLI_PATH, ...args]);
+
+          expect(result.code, result.output).toBe(1);
+          expect(result.output).toContain(
+            `Error: Failed to load config from ${join(dir, 'vector.config.json')}: JSON Parse error`
+          );
           expect(existsSync(join(dir, '.vector'))).toBe(false);
           expect(existsSync(join(dir, 'dist'))).toBe(false);
         });

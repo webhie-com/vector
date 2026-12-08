@@ -2,8 +2,14 @@
 // config source without running it (docs/cli-and-discovery.md). A value the source does not pin
 // down must be reported as dynamic, so the command imports the config instead of shipping routes
 // the running app would exclude.
-import { describe, expect, it } from 'bun:test';
-import { extractStaticConfigMetadata } from '../../../src/cli/static-config-extract';
+import { afterAll, describe, expect, it } from 'bun:test';
+import { mkdir, rm, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import * as fc from 'fast-check';
+import { extractStaticConfigMetadata, readStaticConfigMetadata } from '../../../src/cli/static-config-extract';
+import { makeTempDir } from '../../helpers/tmp';
+
+const numRuns = Number(process.env.FC_NUM_RUNS ?? 100);
 
 const DYNAMIC_EXCLUDES = { routeExcludePatterns: undefined, routeExcludePatternsDynamic: true };
 const DYNAMIC_ROUTES_DIR = { routesDir: undefined, routesDirDynamic: true };
@@ -141,6 +147,42 @@ describe('static config extraction: a config variable used anywhere but its expo
       expectReads(source, DYNAMIC_EXCLUDES);
     }
   });
+
+  // @behaviour GEN-011
+  it('CommonJS: this, arguments, require, or module other than module.exports reach the exports', () => {
+    const untouched = `exports.routeExcludePatterns = ['a'];`;
+    expectReads(untouched, { routeExcludePatterns: ['a'], routeExcludePatternsDynamic: false });
+
+    for (const statements of [
+      `this.routeExcludePatterns.push('internal/**');`,
+      `arguments[0].routeExcludePatterns.push('internal/**');`,
+      `require('./vector.config.cjs').routeExcludePatterns.push('internal/**');`,
+      `require.cache[__filename].exports.routeExcludePatterns.push('internal/**');`,
+      `module['exports'].routeExcludePatterns.push('internal/**');`,
+      `const m = module;\nm.exports.routeExcludePatterns.push('internal/**');`,
+      `const note = \`\${this.routeExcludePatterns.push('internal/**')}\`;`,
+    ]) {
+      expectReads(`${untouched}\n${statements}`, ALL_DYNAMIC);
+    }
+  });
+
+  // @behaviour GEN-011
+  it('eval anywhere in the file makes every value dynamic', () => {
+    for (const source of [
+      `const cfg = { routeExcludePatterns: ['a'] };\neval("cfg.routeExcludePatterns.push('internal/**')");\nexport default cfg;`,
+      `export default { routeExcludePatterns: ['a'] };\nconst run = eval;\nrun('0');`,
+      `export default { routeExcludePatterns: ['a'] };\nconst note = \`\${eval('0')}\`;`,
+      `module.exports = { routeExcludePatterns: ['a'] };\neval('0');`,
+    ]) {
+      expectReads(source, ALL_DYNAMIC);
+    }
+
+    // A property or key named `eval` is not the global function.
+    expectReads(`const tools = { eval: 0 };\nexport default { routeExcludePatterns: ['a'], note: tools.eval };`, {
+      routeExcludePatterns: ['a'],
+      routeExcludePatternsDynamic: false,
+    });
+  });
 });
 
 describe('static config extraction: computed and escaped keys are dynamic', () => {
@@ -265,6 +307,115 @@ describe('static config extraction: string escapes', () => {
       expectReads(excludes, DYNAMIC_EXCLUDES);
       const routesDir = `export default { routesDir: './${escaped}' };`;
       expectReads(routesDir, DYNAMIC_ROUTES_DIR);
+    }
+  });
+
+  // @behaviour GEN-011
+  it('property: every escape form of a code point decodes to the string JSON gives for it', () => {
+    const hex = (value: number, width: number, upper: boolean): string => {
+      const digits = value.toString(16).padStart(width, '0');
+      return upper ? digits.toUpperCase() : digits;
+    };
+    fc.assert(
+      fc.property(
+        fc.oneof(
+          fc.integer({ min: 0, max: 0x10ffff }),
+          fc.constantFrom(0, 0x7f, 0xff, 0x100, 0xd800, 0xdbff, 0xdc00, 0xdfff, 0xffff, 0x10000, 0x10ffff)
+        ),
+        fc.boolean(),
+        fc.constantFrom("'", '"', '`'),
+        (codePoint, upper, quote) => {
+          const units = String.fromCodePoint(codePoint);
+          // JSON spells every code point as `\uHHHH` (a surrogate pair above U+FFFF).
+          const utf16Form = [...Array(units.length).keys()]
+            .map((index) => `\\u${hex(units.charCodeAt(index), 4, upper)}`)
+            .join('');
+          const expected = JSON.parse(`"${utf16Form}"`) as string;
+          const forms = [utf16Form, `\\u{${hex(codePoint, 1, upper)}}`, `\\u{${hex(codePoint, 6, upper)}}`];
+          if (codePoint <= 0xff) {
+            forms.push(`\\x${hex(codePoint, 2, upper)}`);
+          }
+          for (const form of forms) {
+            expectReads(`export default { routesDir: ${quote}./${form}.d${quote} };`, {
+              routesDir: `./${expected}.d`,
+              routesDirDynamic: false,
+            });
+          }
+        }
+      ),
+      { numRuns }
+    );
+  });
+});
+
+describe('readStaticConfigMetadata: a config file it cannot read is left to ConfigLoader', () => {
+  const dirs: string[] = [];
+  afterAll(async () => {
+    await Promise.all(dirs.map((dir) => rm(dir, { recursive: true, force: true })));
+  });
+
+  async function metadataOf(file: string, contents: string | null): Promise<Record<string, unknown>> {
+    const dir = await makeTempDir('vec-static-config-');
+    dirs.push(dir);
+    if (contents === null) {
+      await mkdir(join(dir, file));
+    } else {
+      await writeFile(join(dir, file), contents);
+    }
+    const { exists, resolvedPath, ...meta } = readStaticConfigMetadata(file, dir);
+    expect({ exists, resolvedPath }).toEqual({ exists: true, resolvedPath: join(dir, file) });
+    return { ...ALL_STATIC_FIELDS, ...meta };
+  }
+
+  /** Every field, so a missing key and an `undefined` one compare equal. */
+  const ALL_STATIC_FIELDS = {
+    routesDir: undefined,
+    routeExcludePatterns: undefined,
+    checkpointEnabled: undefined,
+  };
+
+  it('control: a JSON object with string and string-array values is read statically', async () => {
+    expect(
+      await metadataOf('vector.config.json', `{"routesDir":"./api","routeExcludePatterns":["internal/**"]}`)
+    ).toEqual({
+      routesDir: './api',
+      routesDirDynamic: false,
+      routeExcludePatterns: ['internal/**'],
+      routeExcludePatternsDynamic: false,
+      checkpointEnabled: false,
+      checkpointDynamic: false,
+    });
+  });
+
+  // @behaviour GEN-013
+  it('malformed JSON, JSON that is not an object, and a directory at the config path are all dynamic', async () => {
+    for (const [file, contents] of [
+      ['vector.config.json', `{"routeExcludePatterns":["internal/**"],}`],
+      ['vector.config.json', `{"routeExcludePatterns":["internal/**"]`],
+      ['vector.config.json', ''],
+      ['vector.config.json', `["internal/**"]`],
+      ['vector.config.json', `"internal/**"`],
+      ['vector.config.json', 'null'],
+      ['vector.config.json', '42'],
+      ['vector.config.ts', null],
+      ['vector.config.json', null],
+    ] as const) {
+      expect(await metadataOf(file, contents), `${file}: ${contents}`).toEqual(ALL_DYNAMIC);
+    }
+  });
+
+  // @behaviour GEN-013
+  it('a JSON value of the wrong type is dynamic', async () => {
+    for (const contents of [
+      `{"routeExcludePatterns":"internal/**"}`,
+      `{"routeExcludePatterns":["internal/**", 1]}`,
+      `{"routeExcludePatterns":null}`,
+      `{"routeExcludePatterns":{"0":"internal/**"}}`,
+    ]) {
+      expect(await metadataOf('vector.config.json', contents), contents).toMatchObject(DYNAMIC_EXCLUDES);
+    }
+    for (const contents of [`{"routesDir":5}`, `{"routesDir":null}`, `{"routesDir":["./api"]}`]) {
+      expect(await metadataOf('vector.config.json', contents), contents).toMatchObject(DYNAMIC_ROUTES_DIR);
     }
   });
 });

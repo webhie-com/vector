@@ -10,6 +10,7 @@ import {
   parseCompileCliArgs,
   runBuildCli,
   runCompileCli,
+  runGenerateCli,
 } from '../../../src/cli/generate-build';
 import type { BunCompilerCapabilities } from '../../../src/utils/bun-compiler';
 import { makeTempDir } from '../../helpers/tmp';
@@ -86,13 +87,24 @@ describe('vector build and vector compile share one option parser', () => {
         it(`${command}: ${name}=<value> accepts a value that starts with -`, () => {
           expect(argsOf(parse([`${name}=-dashed`]))[option.field]).toEqual(parsedValue(option.field, '-dashed'));
         });
+
+        if (name.length === 2) {
+          // @behaviour BUILD-011
+          it(`${command}: ${name}<value> (attached) sets ${option.field} instead of reaching Bun`, () => {
+            for (const value of [option.value, '-dashed']) {
+              const args = argsOf(parse([`${name}${value}`]));
+              expect(args[option.field], `${name}${value}`).toEqual(parsedValue(option.field, value));
+              expect(args.forwardedFlags, `${name}${value}`).toEqual([]);
+            }
+          });
+        }
       }
     }
 
     // @behaviour BUILD-011
     it(`${command}: -e/--exclude is repeatable in every form`, () => {
-      const args = argsOf(parse(['-e', 'a.ts', '-e=b.ts', '--exclude', 'c/**', '--exclude=d.ts']));
-      expect(args.exclude).toEqual(['a.ts', 'b.ts', 'c/**', 'd.ts']);
+      const args = argsOf(parse(['-e', 'a.ts', '-e=b.ts', '--exclude', 'c/**', '--exclude=d.ts', '-ee.ts']));
+      expect(args.exclude).toEqual(['a.ts', 'b.ts', 'c/**', 'd.ts', 'e.ts']);
     });
   }
 
@@ -156,6 +168,50 @@ describe('vector build and vector compile share one option parser', () => {
         expect(logs.join('\n')).toContain(`Usage: vector ${command}`);
         expect(spawned).toBe(0);
         expect(existsSync(dir) && (await readdir(dir))).toEqual([]);
+      } finally {
+        await rm(dir, { recursive: true, force: true });
+      }
+    });
+  }
+});
+
+describe('vector generate checks option values by the same rules', () => {
+  const GENERATE_VALUE_OPTIONS = [
+    '-c',
+    '--config',
+    '-r',
+    '--routes',
+    '-o',
+    '--out',
+    '-e',
+    '--exclude',
+    '--entry-out',
+    '--vector-import',
+  ];
+
+  for (const name of GENERATE_VALUE_OPTIONS) {
+    // @behaviour GEN-012
+    it(`generate: ${name} without a value, with an empty value, or followed by another flag exits 2`, async () => {
+      const dir = await makeTempDir('vec-generate-flag-value-');
+      try {
+        for (const argv of [
+          [name],
+          [name, ''],
+          [`${name}=`],
+          [name, '--routes', 'api'],
+          [name, '-r', 'api'],
+          [name, '-'],
+        ]) {
+          const logs: string[] = [];
+          const code = await runGenerateCli(argv, { cwd: dir, log: (message) => logs.push(message) });
+          expect({ argv, code, error: logs[0] }).toEqual({
+            argv,
+            code: 2,
+            error: `Error: Option '${name}' requires a non-empty value`,
+          });
+          expect(logs.join('\n')).toContain('Usage: vector generate');
+        }
+        expect(await readdir(dir)).toEqual([]);
       } finally {
         await rm(dir, { recursive: true, force: true });
       }
