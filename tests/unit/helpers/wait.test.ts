@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'bun:test';
-import { waitFor } from './wait';
+import { waitFor } from '../../helpers/wait';
 
 describe('waitFor', () => {
   it('resolves when the condition flips within the timeout', async () => {
