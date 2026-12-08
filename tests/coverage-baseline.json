@@ -2,7 +2,7 @@
   "integration": {
     "tiers": {
       "critical": { "lines": 59.93 },
-      "runtime": { "lines": 55.24 },
+      "runtime": { "lines": 55.47 },
       "experimental": { "lines": 76.02 }
     },
     "files": {
@@ -60,7 +60,7 @@
       "src/graphql/env.ts": { "lines": 78.26 },
       "src/graphql/errors.ts": { "lines": 44.06 },
       "src/graphql/executor.ts": { "lines": 59.17 },
-      "src/graphql/explorer.ts": { "lines": 50.1 },
+      "src/graphql/explorer.ts": { "lines": 55.67 },
       "src/graphql/federation.ts": { "lines": 66.76 },
       "src/graphql/handler.ts": { "lines": 60.02 },
       "src/graphql/index.ts": { "lines": 100 },
@@ -97,7 +97,7 @@
   "unit": {
     "tiers": {
       "critical": { "lines": 84.39, "functions": 83.39 },
-      "runtime": { "lines": 74.72, "functions": 93.55 },
+      "runtime": { "lines": 75.08, "functions": 93.89 },
       "build": { "lines": 87.88, "functions": 89.51 },
       "experimental": { "lines": 59.34, "functions": 64.73 }
     },
@@ -167,7 +167,7 @@
       "src/graphql/env.ts": { "lines": 100, "functions": 100 },
       "src/graphql/errors.ts": { "lines": 96.53, "functions": 100 },
       "src/graphql/executor.ts": { "lines": 90.95, "functions": 90.24 },
-      "src/graphql/explorer.ts": { "lines": 77.94, "functions": 85.29 },
+      "src/graphql/explorer.ts": { "lines": 88.66, "functions": 94.12 },
       "src/graphql/federation.ts": { "lines": 94.69, "functions": 87.93 },
       "src/graphql/handler.ts": { "lines": 94.07, "functions": 92.45 },
       "src/graphql/index.ts": { "lines": 100, "functions": 100 },

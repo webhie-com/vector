@@ -393,7 +393,7 @@ export function evaluateLayer(input: {
   const { layer, config, coverage, baseline } = input;
   const gates = config.layers[layer];
   if (!gates) throw new Error(`unknown layer "${layer}" (known: ${Object.keys(config.layers).join(', ')})`);
-  const update = `run \`bun run coverage:gate ${layer} --update-baseline --runs=5\``;
+  const update = `run \`bun run coverage:gate ${layer} --update-baseline --runs=10\``;
   const failures: string[] = [];
   const notes: string[] = [];
   const snapshot: LayerBaseline = { tiers: {}, files: {} };
@@ -560,6 +560,10 @@ export function runGate(
     return fail(`usage: coverage-gate <${Object.keys(config.layers).join('|')}> [--update-baseline] [--runs=N]`);
   }
 
+  if (existsSync(join(root, 'dist'))) {
+    // CI gates without a build; a built dist/ makes src/graphql/explorer.ts serve prebuilt assets.
+    log('[coverage-gate] note: dist/ exists and lowers some coverage; CI runs without it. Remove it before updating.');
+  }
   const failures = unmatchedGlobs(config, srcFiles(root)).map((message) => `[config] ${message}`);
   const parsed = parseExclusions(readYaml(paths.exclusions), config);
   failures.push(...parsed.errors.map((message) => `[exclusion] ${message}`));
@@ -610,7 +614,7 @@ export function runGate(
     const snapshot = minBaseline(results.map((result) => result.snapshot));
     writeFileSync(paths.baseline, formatBaseline({ ...baselines, [layer]: snapshot }));
     log(`\n[coverage-gate] wrote the ${layer} baseline (lowest of ${runs} run(s)) to tests/coverage-baseline.json.`);
-    if (runs < 5) log('  Coverage can vary between runs: generate baselines with --runs=5 (see CONTRIBUTING.md).');
+    if (runs < 10) log('  Coverage can vary between runs: generate baselines with --runs=10 (see CONTRIBUTING.md).');
     return 0;
   }
   // Only increases seen in every run are worth mentioning; a one-off rise is noise.
@@ -619,7 +623,7 @@ export function runGate(
     log(`\n[coverage-gate] above the baseline (not a failure):`);
     for (const note of notes) log(`  + ${note}`);
     log('  Coverage can vary between runs, so do not lock in a rise seen once. To raise the floor,');
-    log(`  regenerate it from several runs: bun run coverage:gate ${layer} --update-baseline --runs=5`);
+    log(`  regenerate it from several runs: bun run coverage:gate ${layer} --update-baseline --runs=10`);
   }
   log(`\n[coverage-gate] ${layer}: OK${runs > 1 ? ` (${runs} runs)` : ''}`);
   return 0;

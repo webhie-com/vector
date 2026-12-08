@@ -23,7 +23,7 @@ Thank you for your interest in contributing to `vector-framework`!
 | `bun run test` | Run the unit test suite (`bun test ./tests/*.test.ts`). |
 | `bun run test:coverage` | Run the unit and integration layers with coverage (`test:coverage:unit` + `test:coverage:integration`). |
 | `bun run test:coverage:<layer>` | Run one layer (`unit` = `tests/unit` + `tests/property`, `integration`, `e2e`) with coverage, writing lcov to `coverage/<layer>/lcov.info`. `e2e` needs `bun run build` first. |
-| `bun run coverage:gate <layer>` | Enforce the risk-based coverage gate for a layer's lcov (see [Coverage gate](#coverage-gate)). `--runs=N` re-runs the layer's tests N times and gates every run; `--update-baseline --runs=5` rewrites that layer's baseline from the lowest value of 5 runs. |
+| `bun run coverage:gate <layer>` | Enforce the risk-based coverage gate for a layer's lcov (see [Coverage gate](#coverage-gate)). `--runs=N` re-runs the layer's tests N times and gates every run; `--update-baseline --runs=10` rewrites that layer's baseline from the lowest value of 10 runs. |
 | `bun run test:e2e` | Run the end-to-end suite (sequential, `--max-concurrency 1`). |
 | `bun run test:all` | `test` + `build` + `test:e2e`. |
 | `bun run lint` | Lint the repository with oxlint using [`.oxlintrc.json`](.oxlintrc.json). `--max-warnings` equals the current warning count (21) and only ever goes down, towards 0. |
@@ -61,9 +61,9 @@ CI runs the unit and integration gates on every PR.
 
 Some covered lines depend on timing or on the machine: a concurrency race, or whether a temp directory already exists. A baseline taken from one run can then fail the next run, with every test green. So:
 
-- **A baseline is the lowest of several runs.** Regenerate a layer with `bun run coverage:gate <layer> --update-baseline --runs=5`. It runs `test:coverage:<layer>` five times and keeps the lowest value per file and tier. Don't hand-edit the JSON.
+- **A baseline is the lowest of several runs.** Regenerate a layer with `bun run coverage:gate <layer> --update-baseline --runs=10`. It runs `test:coverage:<layer>` ten times and keeps the lowest value per file and tier. Five runs are not enough for integration. A checkpoint lock race (`removeStaleLock` in `src/checkpoint/artifacts/materializer.ts`) skips a line in some runs: 3 of 12 local runs, but none of 15 others. If the sampled runs miss a low value you have seen in a real run, you may lower that entry by hand, and say so in the PR. Never raise an entry by hand.
 - **Never lock in a rise seen once.** The gate lists coverage above the baseline only when every run agrees, and that list is not a failure. Raise the floor only by regenerating from several runs, in the PR that added the tests.
-- **Prefer a CI-like environment.** Use a fresh checkout without `REDIS_URL` set: CI's integration gate runs without Redis, and the live Redis tests run in their own job. Coverage can be higher on CI than locally. For example, `src/checkpoint/process-manager.ts` covers its missing-socket-directory path only on fresh runners. A local minimum is therefore a safe floor for CI.
+- **Prefer a CI-like environment.** CI's gates run on a checkout without a built `dist/` and without `REDIS_URL` set (the live Redis tests run in their own job). Match that: run `rm -rf dist` first and don't set `REDIS_URL`. A built `dist/` lowers coverage: `src/graphql/explorer.ts` then serves the prebuilt assets, and the gate prints a note when `dist/` exists. Some paths only run on fresh machines. For example, `src/checkpoint/process-manager.ts` covers its missing-socket-directory path on CI runners but not on a machine that has run the tests before. A local minimum is lower than CI, which makes it a safe floor.
 
 Commit the baseline diff for review.
 

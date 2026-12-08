@@ -200,7 +200,7 @@ describe('evaluateLayer: ratchet mode', () => {
   test('fails without a baseline for the layer', () => {
     const result = evaluateLayer({ layer: 'unit', config, coverage: lcov(record('src/core/a.ts', [1])) });
     expect(result.failures).toEqual([
-      'no baseline for layer "unit": run `bun run coverage:gate unit --update-baseline --runs=5`',
+      'no baseline for layer "unit": run `bun run coverage:gate unit --update-baseline --runs=10`',
     ]);
   });
 
@@ -208,7 +208,7 @@ describe('evaluateLayer: ratchet mode', () => {
     const coverage = lcov(record('src/core/a.ts', [1]));
     const result = evaluateLayer({ layer: 'unit', config, coverage, baseline: { tiers: {}, files: {} } });
     expect(result.failures).toEqual([
-      '[ratchet] no baseline for the runtime tier: run `bun run coverage:gate unit --update-baseline --runs=5`',
+      '[ratchet] no baseline for the runtime tier: run `bun run coverage:gate unit --update-baseline --runs=10`',
     ]);
   });
 
