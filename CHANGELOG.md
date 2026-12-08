@@ -67,7 +67,7 @@ _Expected outcome changes for small core fixes (VEC-17)._
 
 _Release workflow (VEC-103)._
 
-- Prereleases no longer publish to the npm `latest` dist-tag. `release.yml` publishes `1.4.0-rc.1` with `--tag rc` (the first prerelease identifier, or `next` for a numeric one such as `1.4.0-0`) and marks its GitHub Release as a prerelease, so `npm install vector-framework` keeps resolving to the last stable version. Stable versions still publish to `latest`. The workflow now fails in its first step when dispatched from any ref other than `main`.
+- Prereleases no longer publish to the npm `latest` dist-tag. `release.yml` publishes `1.4.0-rc.1` with `--tag rc` (the first prerelease identifier, or `next` when npm would read that identifier as a version range, such as `0` in `1.4.0-0`) and marks its GitHub Release as a prerelease, so `npm install vector-framework` keeps resolving to the last stable version. Stable versions still publish to `latest`. The workflow now fails in its first step when dispatched from any ref other than `main`.
 
 ### Security
 

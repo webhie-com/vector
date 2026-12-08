@@ -19,10 +19,18 @@ describe('releaseChannel (VEC-103)', () => {
     ['1.4.0-next.3', 'next', true],
     ['1.4.0-pre-release.2', 'pre-release', true],
     ['1.4.0-rc1', 'rc1', true],
-    // A numeric first identifier names no channel (and npm rejects range-like tags).
+    // npm rejects a dist-tag that parses as a semver range, so these go to `next`.
     ['1.4.0-0', 'next', true],
     ['1.4.0-0.3.7', 'next', true],
     ['2.0.0-1+build', 'next', true],
+    ['1.4.0-v1', 'next', true],
+    ['1.4.0-vv2.1', 'next', true],
+    ['1.4.0-x.1', 'next', true],
+    ['1.4.0-X', 'next', true],
+    ['1.4.0-vx', 'next', true],
+    // Not ranges: `v` alone and identifiers that only start with x are valid tags.
+    ['1.4.0-v', 'v', true],
+    ['1.4.0-xyz.1', 'xyz', true],
   ])('%s publishes to %s (prerelease: %p)', (version, distTag, prerelease) => {
     expect(releaseChannel(version)).toEqual({ distTag, prerelease });
   });
@@ -43,6 +51,9 @@ describe('releaseChannel (VEC-103)', () => {
     '1.4.0-01',
     '1.4.0+',
     '1.4.0-rc.1\nlatest',
+    // `*` and `=` are not allowed in semver identifiers, so these never reach the tag choice.
+    '1.4.0-*',
+    '1.4.0-=1',
   ])('rejects invalid version %p', (version) => {
     expect(() => releaseChannel(version)).toThrow('Invalid semver version');
   });
@@ -59,7 +70,7 @@ describe('release-channel CLI', () => {
     expect(run('1.4.0')).toMatchObject({ exitCode: 0, stdout: 'dist_tag=latest\nprerelease=false\n' });
   });
 
-  test('fails without writing outputs for an invalid version or missing argument', () => {
+  test('fails without writing outputs for an invalid version or a wrong argument count', () => {
     const invalid = run('1.4');
     expect(invalid.exitCode).toBe(1);
     expect(invalid.stdout).toBe('');
@@ -68,5 +79,10 @@ describe('release-channel CLI', () => {
     const missing = run();
     expect(missing.exitCode).toBe(2);
     expect(missing.stdout).toBe('');
+
+    const extra = run('1.4.0', 'latest');
+    expect(extra.exitCode).toBe(2);
+    expect(extra.stdout).toBe('');
+    expect(extra.stderr).toContain('Usage: bun run scripts/release-channel.ts <version>');
   });
 });

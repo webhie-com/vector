@@ -9,6 +9,7 @@
 // The semver.org regex: group 4 is the prerelease, group 5 the build metadata.
 const SEMVER =
   /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-((?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*)(?:\.(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*))*))?(?:\+([0-9a-zA-Z-]+(?:\.[0-9a-zA-Z-]+)*))?$/;
+const RANGE_LIKE = /^[vV]*(?:\d|[xX]$)/;
 
 export interface ReleaseChannel {
   distTag: string;
@@ -28,9 +29,11 @@ export function releaseChannel(version: string): ReleaseChannel {
   }
 
   const id = prereleasePart.split('.')[0] ?? '';
-  // A numeric identifier (`1.4.0-0`) names no channel, and npm rejects a dist-tag that
-  // parses as a semver range, so it publishes to `next`.
-  if (/^\d+$/.test(id)) {
+  // npm refuses a dist-tag that `semver.validRange` accepts (`0`, `12`, `v1`, `x`), so the
+  // publish would fail after verify. Such identifiers publish to `next`: anything that,
+  // after any leading `v`/`V`, starts with a digit or is exactly `x`/`X`. The rule also
+  // catches some tags npm would accept (`1a`, `V1`), but no range gets through.
+  if (RANGE_LIKE.test(id)) {
     return { distTag: 'next', prerelease: true };
   }
   if (id === 'latest') {

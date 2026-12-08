@@ -114,7 +114,11 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     needs: verify
-    # Protected environment gates the publish (approval, allowlist).
+    # The repo has no `npm` environment yet, so GitHub creates an unprotected
+    # one on first use and nothing beyond verify gates this job today. It should
+    # be configured as a protected environment: deployment limited to the `main`
+    # branch, a required reviewer, and NPM_TOKEN stored there as an environment
+    # secret instead of a repository secret.
     environment: npm
     permissions:
       contents: read
@@ -193,4 +197,5 @@ jobs:
           name: Release v${{ github.event.inputs.version }}
           generate_release_notes: true
           draft: false
-          prerelease: ${{ needs.verify.outputs.prerelease == 'true' }}
+          # Fails closed: only an explicit 'false' makes a full release.
+          prerelease: ${{ needs.verify.outputs.prerelease != 'false' }}

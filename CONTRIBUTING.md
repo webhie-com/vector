@@ -126,9 +126,9 @@ Do not create version headings (`## 1.4.0`) — maintainers cut releases from `#
 `npm publish` from laptops is unsupported — the `release.yml` workflow is the gate (verify → publish → tag + GitHub Release; see its `workflow_dispatch` inputs).
 
 - Dispatch it from `main`. A run from any other branch or a tag fails in its first step, before anything is built or published.
-- The `version` input must equal the `package.json` version, and it decides where the release goes ([`scripts/release-channel.ts`](scripts/release-channel.ts)):
+- The `version` input must equal the `package.json` version. The workflow's input check rejects build metadata (`1.4.0+build.5`). The version decides where the release goes ([`scripts/release-channel.ts`](scripts/release-channel.ts)):
   - A stable version (`1.4.0`) publishes to the npm `latest` dist-tag and creates a normal GitHub Release.
-  - A prerelease publishes to the dist-tag named by its first prerelease identifier (`1.4.0-rc.1` → `rc`, `1.4.0-beta` → `beta`) and creates a GitHub prerelease. A numeric identifier (`1.4.0-0`) publishes to `next`, and `1.4.0-latest` is rejected. Users opt in with `npm install vector-framework@rc`; `latest` keeps pointing at the last stable version.
+  - A prerelease publishes to the dist-tag named by its first prerelease identifier (`1.4.0-rc.1` → `rc`, `1.4.0-beta` → `beta`) and creates a GitHub prerelease. An identifier npm would read as a version range (`1.4.0-0`, `1.4.0-v1`, `1.4.0-x.1`) publishes to `next` instead, and `1.4.0-latest` is rejected. Users opt in with `npm install vector-framework@rc`; `latest` keeps pointing at the last stable version.
 
 ## Reporting bugs and requesting features
 
