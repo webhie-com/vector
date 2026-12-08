@@ -4,10 +4,14 @@ export {
   type BuiltBinary,
   buildBinary,
   type CliApp,
+  type RunResult,
   type StartBinaryOptions,
   type StartCliOptions,
   startBinary,
   startCli,
+  type VectorProject,
+  type VectorProjectOptions,
+  vectorProject,
 } from './cli';
 export {
   acceptNeverReply,
