@@ -204,9 +204,29 @@ describe('evaluateLayer: target mode', () => {
         layer: 'unit',
         config: pendingConfig,
         coverage: lcov(record('src/auth/protected.ts', [1, 0]), record('src/checkpoint/gateway.ts', [1])),
-        baseline: { tiers: {}, files: {} },
+        baseline: { tiers: {}, files: { 'src/checkpoint/gateway.ts': { lines: 100 } } },
       });
       expect(result.failures).toEqual(['[target] critical tier lines 50% < target 100%']);
+    });
+
+    test('a pending file without a baseline floor fails, so a new file cannot join a pending glob untested', () => {
+      const result = evaluateLayer({
+        layer: 'unit',
+        config: pendingConfig,
+        coverage: lcov(record('src/auth/protected.ts', [1]), record('src/checkpoint/gateway.ts', [0, 0], [1, 0])),
+        baseline: { tiers: {}, files: {} },
+      });
+      expect(result.failures).toEqual([
+        '[ratchet] src/checkpoint/gateway.ts is pending in the critical tier but has no baseline floor: ' +
+          'run `bun run coverage:gate unit --update-baseline --runs=10`',
+      ]);
+      // Updating the baseline (no baseline passed) records its floor instead of failing.
+      const update = evaluateLayer({
+        layer: 'unit',
+        config: pendingConfig,
+        coverage: lcov(record('src/auth/protected.ts', [1]), record('src/checkpoint/gateway.ts', [0, 0], [1, 0])),
+      });
+      expect(update.snapshot.files['src/checkpoint/gateway.ts']).toEqual({ lines: 0, functions: 0 });
     });
 
     test('a pending glob that matches no file of the tier fails, so a finished one is removed', () => {
@@ -218,7 +238,7 @@ describe('evaluateLayer: target mode', () => {
         layer: 'unit',
         config: stale,
         coverage: lcov(record('src/auth/protected.ts', [1]), record('src/graphql/handler.ts', [1])),
-        baseline: { tiers: {}, files: {} },
+        baseline: { tiers: {}, files: { 'src/auth/protected.ts': { lines: 100 } } },
       });
       expect(result.failures).toEqual([
         '[config] critical tier: pending "src/graphql/**" matches no critical file; remove it',

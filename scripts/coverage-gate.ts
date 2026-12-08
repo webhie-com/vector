@@ -11,7 +11,7 @@ import ts from 'typescript';
  * - tests/critical-modules.yaml: risk tiers, per-layer targets and the mode of each tier
  *   (`ratchet`: no per-file or tier decrease from the baseline; `target`: tier at or above
  *   its target, and still no per-file decrease, except the files its `pending` globs list,
- *   which only keep the per-file ratchet; `off`: reported only).
+ *   which only keep the per-file ratchet and so must have a baseline floor; `off`: reported only).
  * - tests/coverage-exclusions.yaml: reasoned line/function exclusions; stale ones fail.
  * - tests/coverage-baseline.json: the per-file and tier floor, rewritten by `--update-baseline`.
  *
@@ -438,8 +438,16 @@ export function evaluateLayer(input: {
         failures.push(`[config] ${tier} tier: pending "${gate.pending?.[i]}" matches no ${tier} file; remove it`);
       }
     }
-    // Pending files keep the per-file ratchet below but stay out of the tier's target.
+    // Pending files keep the per-file ratchet below but stay out of the tier's target. A pending file
+    // without a floor (a new one) would be gated by nothing, so it needs a baseline entry first.
     const measured = files.filter((file) => !pendingGlobs.some((glob) => glob.match(file)));
+    if (baseline && gate.mode === 'target') {
+      for (const file of files) {
+        if (!measured.includes(file) && !baseline.files[file]) {
+          failures.push(`[ratchet] ${file} is pending in the ${tier} tier but has no baseline floor: ${updateHint}`);
+        }
+      }
+    }
     const current = measure(measured.map((file) => coverage.get(file) as FileCoverage));
     const metrics = gatedMetrics(gate);
     const summary: TierSummary = {
