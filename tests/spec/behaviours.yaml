@@ -1968,6 +1968,14 @@ behaviours:
       - "type vector-framework/cache/redis#RedisCacheOptions.client"
     layers: [unit]
     status: active
+  - id: REDIS-018
+    area: redis-cache
+    statement: "With none of `client`, `url` or `options`, the adapter starts on `Bun.redis`, sends its probes through its own new `RedisClient`, and never closes `Bun.redis`."
+    source:
+      - "docs/performance.md:45"
+      - "type vector-framework/cache/redis#RedisCacheOptions.retryAfterMs"
+    layers: [unit]
+    status: active
 
   # --- validation ---
   - id: VALID-001

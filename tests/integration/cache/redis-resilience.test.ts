@@ -8,7 +8,10 @@ import { createResponse, route } from '../../../src/index';
 import { acceptNeverReply, closeMidResponse, fakeRedis, refuseConnections, startApp, tcpProxy } from '../../harness';
 import { waitFor } from '../../helpers/wait';
 
-/** Generous next to the default 250 ms command timeout; a blocked request takes 10 s or more. */
+/**
+ * Generous next to the default 250 ms command timeout. Before VEC-92 these requests waited for
+ * Bun's client to give up: about 31 s for a stopped Redis.
+ */
 const CEILING_MS = 2_000;
 
 /** A cached route whose handler counts its runs, on a real server using `options` for Redis. */

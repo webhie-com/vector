@@ -483,4 +483,33 @@ describe('createRedisCache: command timeout and circuit breaker', () => {
     await handler.close();
     expect(client.closes).toBe(0);
   });
+
+  // @behaviour REDIS-018
+  it('without client, url or options: starts on Bun.redis, probes through its own client, and never closes Bun.redis', async () => {
+    const shared = scriptedClient(connectionClosed);
+    const bun = Bun as unknown as { redis: RedisClient };
+    const original = bun.redis;
+    bun.redis = shared.asRedis();
+    const errors: unknown[] = [];
+    const handler = createRedisCache({ retryAfterMs: 100, onError: (error) => errors.push(error) });
+    try {
+      await handler('k', async () => envelope, 60);
+      expect(shared.commands).toEqual(['GET k']);
+
+      // The probe goes to a client the adapter created (where it connects doesn't matter here): it
+      // is a command, since it reports its own error, but Bun.redis never sees it.
+      jest.advanceTimersByTime(100);
+      const probe = handler('k', async () => envelope, 60);
+      jest.advanceTimersByTime(250);
+      expect(await probe).toEqual(envelope);
+      expect(errors).toHaveLength(2);
+      expect(String(errors[1])).toContain('timed out after 250 ms');
+      expect(shared.commands).toEqual(['GET k']);
+      expect(shared.closes).toBe(0);
+    } finally {
+      await handler.close(); // closes the adapter's own client
+      bun.redis = original;
+    }
+    expect(shared.closes).toBe(0);
+  });
 });
