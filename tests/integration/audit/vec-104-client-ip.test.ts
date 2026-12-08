@@ -136,7 +136,7 @@ describe('VEC-104: ctx.clientIp is the address the request came from', () => {
   });
 
   // @behaviour CTX-019
-  test('a request still running on a stopped server keeps it after a new server starts', async () => {
+  test('a request still running on a stopped server keeps it while newer servers start and stop', async () => {
     const started = Promise.withResolvers<void>();
     const release = Promise.withResolvers<void>();
     const slow = route({ method: 'GET', path: '/slow', expose: true }, async (ctx) => {
@@ -152,6 +152,7 @@ describe('VEC-104: ctx.clientIp is the address the request came from', () => {
       await started.promise;
       first.stop(); // does not wait for the request to finish
       second = await startVector({ routes: [slow], config });
+      await second.shutdown();
 
       release.resolve();
       expect(await (await pending).json()).toEqual({ ip: CLIENT_IP });
@@ -159,7 +160,7 @@ describe('VEC-104: ctx.clientIp is the address the request came from', () => {
       release.resolve();
       first.server.stop(true);
       await second?.server.stop(true);
-      await (second ?? first).shutdown();
+      await first.shutdown();
     }
   });
 });
