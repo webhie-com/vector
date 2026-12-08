@@ -453,7 +453,7 @@ describe('toGraphQLError', () => {
     }
   });
 
-  // @behaviour GQL-ERR-009
+  // @behaviour GQL-ERR-005 GQL-ERR-009
   it('masks a built-in scalar or enum serialization error on a field path when masking is on', async () => {
     const errorSpy = spyOn(console, 'error').mockImplementation(() => {});
     try {
@@ -495,7 +495,7 @@ describe('toGraphQLError', () => {
       expect(errorSpy).toHaveBeenCalledTimes(serializers.length);
 
       // graphql-js result-type checks embed the value too: an `isTypeOf` that rejects it, and a
-      // `resolveType` that returns no type name for it.
+      // `resolveType` that returns no type name for it, or a name the schema lacks.
       const Strict = new GraphQLObjectType({
         name: 'Strict',
         isTypeOf: () => false,
@@ -506,23 +506,30 @@ describe('toGraphQLError', () => {
         types: [Strict],
         resolveType: () => 7 as unknown as string,
       });
+      const Lost = new gql.GraphQLUnionType({
+        name: 'Lost',
+        types: [Strict],
+        resolveType: () => 'Missing',
+      });
       const resultSchema = new GraphQLSchema({
         query: new GraphQLObjectType({
           name: 'Query',
           fields: {
             strict: { type: Strict, resolve: () => ({ passwordHash: 'scrypt$secret' }) },
             shape: { type: Shape, resolve: () => ({ passwordHash: 'scrypt$secret' }) },
+            lost: { type: Lost, resolve: () => ({ passwordHash: 'scrypt$secret' }) },
           },
         }),
       });
       const result = await gql.execute({
         schema: resultSchema,
-        document: parse('{ strict { name } shape { ... on Strict { name } } }'),
+        document: parse('{ strict { name } shape { ... on Strict { name } } lost { ... on Strict { name } } }'),
       });
       const resultErrors = 'errors' in result ? (result.errors ?? []) : [];
       expect(resultErrors.map((error) => error.message)).toEqual([
         expect.stringContaining('scrypt$secret'),
         expect.stringContaining('scrypt$secret'),
+        expect.stringContaining('was resolved to a type "Missing"'),
       ]);
       for (const error of resultErrors) {
         const masked = await toGraphQLError(error, { maskErrors: true });
@@ -533,9 +540,12 @@ describe('toGraphQLError', () => {
         });
       }
 
-      // A GraphQLError thrown on purpose by a resolver keeps its message.
-      const deliberate = gql.locatedError(new GraphQLError('Not allowed'), [], ['field']);
-      expect((await toGraphQLError(deliberate, { maskErrors: true })).message).toBe('Not allowed');
+      // A GraphQLError thrown on purpose by a resolver keeps its message, also one that only contains a
+      // value-rejection message without starting like one (GQL-ERR-005).
+      for (const message of ['Not allowed', 'Note: String cannot represent value: x']) {
+        const deliberate = gql.locatedError(new GraphQLError(message), [], ['field']);
+        expect((await toGraphQLError(deliberate, { maskErrors: true })).message).toBe(message);
+      }
     } finally {
       errorSpy.mockRestore();
     }

@@ -212,6 +212,21 @@ describe('POST bodies', () => {
     expect(cancelled).toBe(1);
   });
 
+  // @behaviour GQL-LIMIT-006
+  it('accepts a streamed body of exactly bodyBytes and answers 413 to one byte more, without a Content-Length', async () => {
+    const bodyBytes = 64;
+    const handler = createGraphQLHandler({ schema: buildSchema(), limits: { bodyBytes } });
+    const json = JSON.stringify({ query: '{ hello }' });
+    for (const size of [bodyBytes, bodyBytes + 1]) {
+      // Trailing spaces keep the JSON valid; three chunks so the size is counted across reads.
+      const bytes = new TextEncoder().encode(json.padEnd(size, ' '));
+      const third = Math.floor(size / 3);
+      const chunks = [bytes.slice(0, third), bytes.slice(third, 2 * third), bytes.slice(2 * third)];
+      const response = await handler({ request: streamedPost(chunks) });
+      expect({ size, status: response.status }).toEqual({ size, status: size <= bodyBytes ? 200 : 413 });
+    }
+  });
+
   // @behaviour GQL-HANDLER-001
   it('answers a document nested too deeply for the parser with a GraphQL error, not a crash', async () => {
     const handler = createGraphQLHandler({ schema: buildSchema(), limits: { tokens: false, bodyBytes: 10_000_000 } });
