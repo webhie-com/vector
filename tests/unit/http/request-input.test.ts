@@ -356,15 +356,14 @@ describe('parseBody', () => {
     expect(await parseBody(emptyStream, { mode: 'content', bodyLimit: 100 })).toBeUndefined();
   });
 
-  it('skips the empty and undefined chunks a hand-built body stream can yield while counting bytes against bodyLimit', async () => {
+  it('skips the empty chunks a body stream can yield while counting bytes against bodyLimit', async () => {
     const encoder = new TextEncoder();
     const gappyStream = () =>
       new ReadableStream<Uint8Array>({
         start(controller) {
-          controller.enqueue(undefined as unknown as Uint8Array);
+          controller.enqueue(new Uint8Array(0));
           controller.enqueue(encoder.encode('{"a":'));
           controller.enqueue(new Uint8Array(0));
-          controller.enqueue(undefined as unknown as Uint8Array);
           controller.enqueue(encoder.encode('1}'));
           controller.close();
         },

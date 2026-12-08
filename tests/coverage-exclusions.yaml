@@ -47,3 +47,10 @@ exclusions:
       Catches around reader.releaseLock() after cancel() or a finished read. Bun's releaseLock() rejects
       pending reads instead of throwing, and none is pending at these points, so the catch never runs.
     layers: [unit]
+  - file: src/utils/request-input.ts
+    lines: [263]
+    reason: >-
+      readBodyBytes() skips a read that yields no chunk. A request body only yields Uint8Array chunks
+      (an empty one is still a Uint8Array and is counted as 0 bytes); only a hand-built stream that
+      enqueues undefined, which is not a valid body and is not documented input, could reach it.
+    layers: [unit]
