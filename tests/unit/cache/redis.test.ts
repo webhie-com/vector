@@ -1,5 +1,5 @@
-import { afterEach, beforeEach, describe, expect, it, jest } from 'bun:test';
-import type { RedisClient } from 'bun';
+import { afterEach, beforeEach, describe, expect, it, jest, spyOn } from 'bun:test';
+import { RedisClient } from 'bun';
 import { type CachedResponseEnvelope, UncacheableResult } from '../../../src/cache/envelope';
 import { createRedisCache } from '../../../src/cache/redis';
 import type { CacheHandler } from '../../../src/types';
@@ -459,6 +459,132 @@ describe('createRedisCache: command timeout and circuit breaker', () => {
     await expectCommandsAfter(0, sent + 1); // a new failure opens it for retryAfterMs again, not 30 s
     await expectCommandsAfter(999, sent + 1);
     await expectCommandsAfter(1, sent + 2);
+  });
+
+  // @behaviour REDIS-015
+  it('keeps a retryAfterMs above 30 s for every wait: it neither doubles nor drops to 30 s', async () => {
+    const client = scriptedClient(connectionClosed);
+    const handler = createRedisCache({ client: client.asRedis(), retryAfterMs: 45_000, onError: () => {} });
+    const lookup = () => handler('k', async () => envelope, 60);
+
+    await lookup();
+    for (let probes = 1; probes <= 3; probes += 1) {
+      jest.advanceTimersByTime(44_999);
+      await lookup();
+      expect(client.commands).toHaveLength(probes); // still open
+      jest.advanceTimersByTime(1);
+      await lookup();
+      expect(client.commands).toHaveLength(probes + 1); // the probe, which fails again
+    }
+  });
+
+  // @behaviour REDIS-014
+  it.each([
+    { label: 'answers', reply: healthy },
+    { label: 'fails', reply: connectionClosed },
+  ])('clears its timeout as soon as a command $label: no timer is left behind', async ({ reply }) => {
+    const client = scriptedClient(reply);
+    const handler = createRedisCache({ client: client.asRedis(), onError: () => {} });
+    const timersBefore = jest.getTimerCount();
+
+    expect(await handler('k', async () => envelope, 60)).toEqual(envelope);
+    expect(client.commands.length).toBeGreaterThan(0);
+    expect(jest.getTimerCount()).toBe(timersBefore);
+  });
+
+  // @behaviour REDIS-015
+  it('a successful probe closes the circuit: concurrent lookups all reach Redis again', async () => {
+    const client = scriptedClient(connectionClosed);
+    const handler = createRedisCache({ client: client.asRedis(), retryAfterMs: 100, onError: () => {} });
+    const lookup = (key: string) => handler(key, async () => envelope, 60);
+
+    await lookup('a'); // fails and opens the circuit
+    client.reply = healthy;
+    jest.advanceTimersByTime(100);
+    await lookup('probe'); // succeeds
+    client.commands.length = 0;
+
+    await Promise.all(['b', 'c', 'd', 'e', 'f'].map(lookup));
+    expect(client.commands.filter((command) => command.startsWith('GET'))).toEqual([
+      'GET b',
+      'GET c',
+      'GET d',
+      'GET e',
+      'GET f',
+    ]);
+  });
+
+  // @behaviour REDIS-015
+  it('concurrent failures in one outage open the circuit once: the probe comes after retryAfterMs, not a doubled wait', async () => {
+    const client = scriptedClient(hang);
+    const errors: unknown[] = [];
+    const handler = createRedisCache({ client: client.asRedis(), onError: (error) => errors.push(error) });
+    const lookup = (key: string) => handler(key, async () => envelope, 60);
+
+    const inFlight = ['a', 'b', 'c', 'd', 'e'].map(lookup);
+    jest.advanceTimersByTime(250); // all five time out together
+    await Promise.all(inFlight);
+    expect(errors).toHaveLength(5);
+    expect(client.commands).toHaveLength(5);
+
+    client.reply = healthy;
+    jest.advanceTimersByTime(999); // the default retryAfterMs is 1000 ms
+    await lookup('k');
+    expect(client.commands).toHaveLength(5);
+    jest.advanceTimersByTime(1);
+    await lookup('k');
+    expect(client.commands.slice(5)).toEqual(['GET k', 'SET k']);
+  });
+
+  // @behaviour REDIS-016
+  it('closes the client it created when it replaces it for the probe', async () => {
+    const lost = () =>
+      Promise.reject(Object.assign(new Error('Connection closed'), { code: 'ERR_REDIS_CONNECTION_CLOSED' }));
+    const get = spyOn(RedisClient.prototype, 'get').mockImplementation(lost);
+    const close = spyOn(RedisClient.prototype, 'close');
+    const handler = createRedisCache({ url: 'redis://127.0.0.1:1', retryAfterMs: 100, onError: () => {} });
+    try {
+      await handler('k', async () => envelope, 60);
+      expect(get).toHaveBeenCalledTimes(1);
+      expect(close).toHaveBeenCalledTimes(0);
+
+      jest.advanceTimersByTime(100);
+      await handler('k', async () => envelope, 60); // the probe
+      expect(get).toHaveBeenCalledTimes(2);
+      expect(close).toHaveBeenCalledTimes(1);
+      const [failed, replacement] = get.mock.contexts;
+      expect(close.mock.contexts[0]).toBe(failed); // the client that failed was closed...
+      expect(replacement).not.toBe(failed); // ...and the probe went to a new one
+    } finally {
+      await handler.close();
+      get.mockRestore();
+      close.mockRestore();
+    }
+  });
+
+  // @behaviour REDIS-019
+  it.each([
+    'commandTimeoutMs',
+    'retryAfterMs',
+  ] as const)('throws a RangeError for a %s that is not a usable number of milliseconds', (name) => {
+    const client = scriptedClient(healthy).asRedis();
+    const invalid: unknown[] = [
+      0,
+      -1,
+      Number.NaN,
+      Number.POSITIVE_INFINITY,
+      Number.NEGATIVE_INFINITY,
+      2 ** 31,
+      '250',
+      null,
+    ];
+    for (const value of invalid) {
+      expect(() => createRedisCache({ client, [name]: value as number })).toThrow(RangeError);
+      expect(() => createRedisCache({ client, [name]: value as number })).toThrow(`createRedisCache: ${name} must be`);
+    }
+    for (const value of [undefined, 1, 0.5, 2 ** 31 - 1]) {
+      expect(() => createRedisCache({ client, [name]: value })).not.toThrow();
+    }
   });
 
   // @behaviour REDIS-017

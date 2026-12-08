@@ -250,14 +250,17 @@ one `factory()` call, and fails open: any Redis error invokes `factory()` and se
 response (reported via `onError`) instead of crashing the request. Nothing is stored when the
 factory throws `UncacheableResult` (non-2xx, `Set-Cookie`, `no-store`/`private`).
 
-A hung or unreachable Redis never holds up a request for long:
+Redis outages are bounded and recover on their own:
 
-- `commandTimeoutMs` (default `250`) caps every Redis command. A slower command counts as a
+- `commandTimeoutMs` (default `250`) caps each Redis command. A slower command counts as a
   failure.
-- After a failure, Redis is skipped entirely for `retryAfterMs` (default `1000`). Then a single
-  command probes it, and each failed probe doubles the wait, up to 30 seconds.
+- Any Redis error (a timeout, a lost connection, or a reply such as `WRONGTYPE`) skips Redis
+  entirely for `retryAfterMs` (default `1000`). Then a single command probes it, and each failed
+  probe doubles the wait, capped at 30 seconds.
 - Before each probe, a client the adapter created is closed and replaced, so caching resumes on
   its own once Redis is back. A supplied `client` is never closed or replaced.
+- Both options must be greater than 0 and at most 2 147 483 647 ms, or `createRedisCache()` throws
+  a `RangeError`.
 
 See [Distributed caching](./performance.md#distributed-caching-with-bunredis) for the details.
 

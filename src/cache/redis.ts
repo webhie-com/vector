@@ -23,16 +23,23 @@ export interface RedisCacheOptions {
   /** Invoked with any Redis error when the adapter fails open; never on factory errors. */
   onError?: (error: unknown) => void;
   /**
-   * Milliseconds a Redis command may take before it counts as a failure (default `250`): the
-   * request is served by `factory()`, the timeout error goes to `onError`, and the circuit opens.
+   * Cap on each Redis command, in milliseconds (default `250`). A command that takes longer counts
+   * as a failure: the request is served by `factory()`, the timeout error goes to `onError`, and
+   * the circuit opens. A cache miss can send two commands (`GET`, then `SET`), each capped.
+   * Must be greater than 0 and at most 2 147 483 647; otherwise `createRedisCache()` throws a
+   * `RangeError`.
    */
   commandTimeoutMs?: number;
   /**
-   * Milliseconds Redis is skipped after a failure (default `1000`): lookups go straight to
-   * `factory()` and writes are dropped. Then a single command probes Redis; each failed probe
-   * doubles the wait, up to 30 000 ms, and a successful one closes the circuit. Before each probe,
-   * a client the adapter created is closed and replaced with a new one; without `client`, `url`
-   * or `options`, the adapter moves from `Bun.redis` (left open) to its own `new RedisClient()`.
+   * Milliseconds Redis is skipped after a failure (default `1000`). Any Redis error opens the
+   * circuit: a timeout, a lost connection, or an error reply such as `WRONGTYPE` or `OOM`. While it
+   * is open, lookups go straight to `factory()` and writes are dropped. Then a single command
+   * probes Redis: success closes the circuit, and each failed probe doubles the wait, capped at
+   * 30 000 ms (a `retryAfterMs` above 30 000 is used for every wait and never doubles). Before each
+   * probe, a client the adapter created is closed and replaced with a new one; without `client`,
+   * `url` or `options`, the adapter moves from `Bun.redis` (left open) to its own
+   * `new RedisClient()`. Must be greater than 0 and at most 2 147 483 647; otherwise
+   * `createRedisCache()` throws a `RangeError`.
    */
   retryAfterMs?: number;
 }
@@ -52,6 +59,21 @@ interface InflightEntry {
 const DEFAULT_COMMAND_TIMEOUT_MS = 250;
 const DEFAULT_RETRY_AFTER_MS = 1000;
 const MAX_RETRY_AFTER_MS = 30_000;
+/** The largest delay `setTimeout` honours; Bun turns anything else (0, NaN, Infinity, ...) into 1 ms. */
+const MAX_TIMER_MS = 2_147_483_647;
+
+/** Returns `value` (or `fallback` when unset) after checking it is a usable number of milliseconds. */
+function milliseconds(name: string, value: number | undefined, fallback: number): number {
+  if (value === undefined) {
+    return fallback;
+  }
+  if (typeof value !== 'number' || !(value > 0 && value <= MAX_TIMER_MS)) {
+    throw new RangeError(
+      `createRedisCache: ${name} must be a number of milliseconds greater than 0 and at most ${MAX_TIMER_MS} (got ${String(value)})`
+    );
+  }
+  return value;
+}
 
 /** What a command resolves to, instead of calling Redis, while the circuit is open. */
 const SKIPPED = Symbol('skipped');
@@ -76,9 +98,9 @@ function cloneInflightValue<T>(value: T): T {
  * coalesced into one `factory()` call, and any Redis error fails open: `factory()` is
  * invoked and the fresh value served, with the error reported to `onError`.
  *
- * Redis can never hold up a request for longer than `commandTimeoutMs`: a slow command counts
- * as a failure, and after any failure a circuit breaker skips Redis for `retryAfterMs` before
- * probing it again (see `RedisCacheOptions`).
+ * Each Redis command is capped at `commandTimeoutMs`: a slower command counts as a failure, and
+ * after any failure a circuit breaker skips Redis for `retryAfterMs` before probing it again
+ * (see `RedisCacheOptions`).
  *
  * No Redis connection is created at import time: the default `Bun.redis` client (or a
  * `new RedisClient(url, options)`) is instantiated on first use, so the module
@@ -88,8 +110,8 @@ function cloneInflightValue<T>(value: T): T {
 export function createRedisCache(options: RedisCacheOptions = {}): RedisCacheHandler {
   const keyPrefix = options.keyPrefix ?? '';
   const onError = options.onError;
-  const commandTimeoutMs = options.commandTimeoutMs ?? DEFAULT_COMMAND_TIMEOUT_MS;
-  const retryAfterMs = options.retryAfterMs ?? DEFAULT_RETRY_AFTER_MS;
+  const commandTimeoutMs = milliseconds('commandTimeoutMs', options.commandTimeoutMs, DEFAULT_COMMAND_TIMEOUT_MS);
+  const retryAfterMs = milliseconds('retryAfterMs', options.retryAfterMs, DEFAULT_RETRY_AFTER_MS);
   const maxRetryAfterMs = Math.max(retryAfterMs, MAX_RETRY_AFTER_MS);
   const inflight = new Map<string, InflightEntry>();
 
