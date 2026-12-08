@@ -3970,7 +3970,7 @@ behaviours:
     status: active
   - id: GQL-LIMIT-020
     area: graphql
-    statement: "A field's `cost` replaces its own cost of 1 (its children still count) and its `listSize` replaces `defaultListSize`, whether set on `query()`, `mutation()` and `object()` field definitions or as `extensions: { cost, listSize }` on a `graphql-js` field; a field selected on an interface uses the largest `cost` and `listSize` among the interface field and the same field on each implementation; a value that is not a non-negative finite number throws a `ConfigurationError` when the endpoint is created."
+    statement: "A field's `cost` replaces its own cost of 1 (its children still count) and its `listSize` replaces `defaultListSize`, whether set on `query()`, `mutation()` and `object()` field definitions or as `extensions: { cost, listSize }` on a `graphql-js` field; a field selected on an interface uses the largest `cost` and `listSize` among the interface field and the same field on each implementation; a field's `listSize` of 0 makes that list and everything under it free when the request gives no sizing argument; a value that is not a non-negative finite number throws a `ConfigurationError` when the endpoint is created."
     source: "docs/graphql.md:230"
     layers: [unit, integration]
     status: active

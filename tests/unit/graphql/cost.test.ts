@@ -3,7 +3,7 @@
 // (`analyzeOperationCost`), and `createGraphQLHandler` rejecting a costly operation before any
 // resolver runs. The HTTP contract is tested through a real server in
 // tests/integration/graphql/cost-limit.test.ts.
-import { describe, expect, test } from 'bun:test';
+import { describe, expect, spyOn, test } from 'bun:test';
 import type { DocumentNode, OperationDefinitionNode } from 'graphql';
 import { z } from 'zod';
 import { ConfigurationError } from '../../../src/errors';
@@ -79,6 +79,7 @@ const schema = new GraphQLSchema({
         extensions: { listSize: 3 },
       },
       taken: { type: new GraphQLList(Node), args: { take: { type: GraphQLInt } } },
+      empty: { type: new GraphQLList(Node), args: { first: { type: GraphQLInt } }, extensions: { listSize: 0 } },
       shape: { type: Shape },
       node: { type: Node, resolve: () => ({ id: 'n' }) },
       nodes: { type: new GraphQLList(Node), resolve: items },
@@ -288,6 +289,41 @@ describe('analyzeOperationCost', () => {
     expect(costOf('{ shape { id } }').cost).toBe(2);
     // On an implementation, its own field's overrides apply.
     expect(costOf('{ shape { ... on Circle { heavy parts { id } } } }').cost).toBe(1 + 1 + 1 + 9);
+  });
+
+  // @behaviour GQL-LIMIT-020
+  test('the implementations of an interface are scanned once per schema and field, not on every request', () => {
+    const Item = new GraphQLInterfaceType({
+      name: 'Item',
+      fields: { id: { type: GraphQLID }, weight: { type: GraphQLInt } },
+    });
+    const implementations = Array.from(
+      { length: 50 },
+      (_, i) =>
+        new GraphQLObjectType({
+          name: `Item${i}`,
+          interfaces: [Item],
+          fields: { id: { type: GraphQLID }, weight: { type: GraphQLInt, extensions: { cost: i } } },
+        })
+    );
+    const items = new GraphQLSchema({
+      types: implementations,
+      query: new GraphQLObjectType({ name: 'Query', fields: { item: { type: Item } } }),
+    });
+    const scans = spyOn(items, 'getPossibleTypes');
+    const document = parse('{ item { id weight } other: item { weight } }');
+    for (let request = 0; request < 3; request += 1) {
+      const result = analyzeOperationCost(items, document, operationOf(document), { maxCost: 10_000, graphql: gql });
+      expect(result.cost).toBe(1 + 1 + 49 + (1 + 49));
+    }
+    // One scan for `id` and one for `weight`, in the first request only.
+    expect(scans).toHaveBeenCalledTimes(2);
+  });
+
+  // @behaviour GQL-LIMIT-020
+  test("a field's listSize of 0 makes that list and everything under it free, unless the request sizes it", () => {
+    expect(costOf('{ empty { id children { id children { id } } } }').cost).toBe(1);
+    expect(costOf('{ empty(first: 2) { id } }').cost).toBe(1 + 2);
   });
 
   // @behaviour GQL-LIMIT-016

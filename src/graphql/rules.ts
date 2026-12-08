@@ -1319,9 +1319,15 @@ function coercedVariables(walk: CostWalk): unknown {
   return walk.variables === INVALID_VARIABLES ? undefined : walk.variables;
 }
 
+type CostOverrides = Partial<Record<(typeof COST_OVERRIDES)[number], number>>;
+
+/** Per schema, each interface field's largest overrides among itself and its implementations. */
+const interfaceOverrides = new WeakMap<GraphQLSchema, Map<GraphQLField<unknown, unknown>, CostOverrides>>();
+
 /**
  * A field's `cost` or `listSize` override. A field selected on an interface takes the largest of
- * the interface field's and its implementations' overrides, as any of them may run.
+ * the interface field's and its implementations' overrides, as any of them may run; that scan
+ * runs once per schema and field, not on every request.
  */
 function fieldOverride(
   walk: CostWalk,
@@ -1329,16 +1335,29 @@ function fieldOverride(
   field: GraphQLField<unknown, unknown>,
   key: (typeof COST_OVERRIDES)[number]
 ): number | undefined {
-  let value = costOverride(field, key);
-  if (walk.gql.isInterfaceType(parentType)) {
-    for (const type of walk.schema.getPossibleTypes(parentType)) {
-      const own = costOverride(type.getFields()[field.name], key);
-      if (own !== undefined && (value === undefined || own > value)) {
-        value = own;
+  if (!walk.gql.isInterfaceType(parentType)) {
+    return costOverride(field, key);
+  }
+  let fields = interfaceOverrides.get(walk.schema);
+  if (fields === undefined) {
+    fields = new Map();
+    interfaceOverrides.set(walk.schema, fields);
+  }
+  let overrides = fields.get(field);
+  if (overrides === undefined) {
+    overrides = {};
+    const candidates = [field, ...walk.schema.getPossibleTypes(parentType).map((type) => type.getFields()[field.name])];
+    for (const name of COST_OVERRIDES) {
+      for (const candidate of candidates) {
+        const value = costOverride(candidate, name);
+        if (value !== undefined && value > (overrides[name] ?? -1)) {
+          overrides[name] = value;
+        }
       }
     }
+    fields.set(field, overrides);
   }
-  return value;
+  return overrides[key];
 }
 
 /** A list field's largest `first`, `last` or `limit` argument that is a number of at least 0, rounded up. */
