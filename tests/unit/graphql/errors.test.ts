@@ -568,6 +568,16 @@ describe('toGraphQLError: non-Error throws and foreign GraphQLErrors', () => {
         ['string', 'raw secret', 'raw secret'],
         ['plain object', { secret: true }, '[object Object]'],
         ['null-prototype object', Object.create(null), '[Object: null prototype]'],
+        ['function', Object.assign(() => {}, { toString: () => 'fn text' }), 'fn text'],
+        [
+          'function whose toString throws',
+          Object.assign(() => {}, {
+            toString() {
+              throw new Error('no string');
+            },
+          }),
+          'function',
+        ],
       ];
       for (const [label, value, unmasked] of cases) {
         errorSpy.mockClear();
