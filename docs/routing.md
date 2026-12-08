@@ -272,4 +272,10 @@ If auth fails, a `401` response is returned.
 Auth-failure `401` responses run route `after` middleware (with `context.authUser` unset).
 Outside development the body message is `"Unauthorized"`; the handler's own message is only exposed in development.
 
+The auth handler's return value decides the outcome by its truthiness:
+
+- A truthy value (a user object, a non-empty string, a non-zero number, or `true`) authenticates the request and becomes `context.authUser`.
+- A falsy value (`false`, `0`, `-0`, `0n`, `''`, `NaN`, `null` or `undefined`) fails authentication with `401`, and the route handler does not run. A check such as `(ctx) => ctx.request.headers.get("x-api-key") === API_KEY` therefore denies requests without the right key.
+- Throwing (or rejecting) fails authentication with `401` too. A thrown `Response` (such as `APIError.forbidden(...)`) is returned as-is, and thrown `vector-framework/errors` classes keep their status codes (see [Error Handling](#error-handling)).
+
 `AuthKind` also controls OpenAPI `securitySchemes` generation for the route.

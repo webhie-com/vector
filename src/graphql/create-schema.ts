@@ -1134,7 +1134,8 @@ class SchemaCompiler {
       const gql = this.gql;
       const authed: GraphQLFieldResolver<unknown, unknown> = (parent, args, ctx, info) => {
         const authUser = ctx !== null && typeof ctx === 'object' ? (ctx as { authUser?: unknown }).authUser : undefined;
-        if (authUser === undefined || authUser === null) {
+        // VEC-91: same rule as route auth, so a falsy `ctx.authUser` (e.g. `false` from a before middleware) is unauthenticated.
+        if (!authUser) {
           throw new gql.GraphQLError('Authentication required', {
             extensions: {
               code: 'UNAUTHENTICATED',

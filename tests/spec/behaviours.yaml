@@ -1261,19 +1261,19 @@ behaviours:
     statement: "An auth handler returning `undefined` or `null` denies the request with `401`."
     source:
       - "docs/routing.md:271"
+      - "docs/routing.md:278"
       - "docs/configuration.md:443"
     layers: [integration]
     status: active
-    question: "Docs only show throwing to deny; a nullish result is assumed to count as a failure."
   - id: AUTH-008
     area: auth
     statement: "An auth handler returning `false` (or another falsy value such as `0` or `''`) denies the request with `401`."
     source:
       - "docs/routing.md:271"
+      - "docs/routing.md:278"
       - "docs/configuration.md:443"
     layers: [integration]
-    status: "known-bug: VEC-91"
-    question: "VEC-91 decides that every falsy result is a `401`, while truthy values such as `true` stay accepted."
+    status: active
   - id: EXPOSE-001
     area: auth
     statement: "A route with `expose: false` returns `403 Forbidden` and its handler never runs."
