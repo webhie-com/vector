@@ -137,9 +137,14 @@ jobs:
       - name: Install dependencies
         run: bun install --frozen-lockfile
 
-      - name: Run test suite with coverage
+      # VEC-113: each layer writes its own lcov to coverage/<layer>.
+      - name: Run unit tests with coverage
         if: matrix.os == 'ubuntu-latest'
-        run: bun run test:coverage
+        run: bun run test:coverage:unit
+
+      - name: Run integration tests with coverage
+        if: matrix.os == 'ubuntu-latest'
+        run: bun run test:coverage:integration
 
       - name: Run test suite
         if: matrix.os != 'ubuntu-latest'
@@ -147,17 +152,73 @@ jobs:
 
       - name: Check every src file is covered
         # VEC-41: blocking gate — every non type-only `src/**/*.ts` must appear
-        # as an SF: record in coverage/lcov.info.
+        # as an SF: record in coverage/unit/lcov.info.
         if: matrix.os == 'ubuntu-latest'
         run: bun run scripts/check-coverage-files.ts
 
-      - name: Upload coverage artifact
+      # VEC-113: risk-tier gates. Each tier's mode (ratchet: no per-file or tier
+      # decrease from tests/coverage-baseline.json; target: tier at or above its
+      # VEC-109 target, still no per-file decrease) lives in tests/critical-modules.yaml.
+      - name: Unit coverage gate
         if: matrix.os == 'ubuntu-latest'
+        run: bun run coverage:gate unit
+
+      - name: Integration coverage gate
+        # Runs even when the unit gate failed, so both results are visible.
+        if: matrix.os == 'ubuntu-latest' && !cancelled()
+        run: bun run coverage:gate integration
+
+      - name: Upload coverage artifact
+        # Also on failure, so a gate failure can be inspected.
+        if: matrix.os == 'ubuntu-latest' && !cancelled()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: coverage
-          path: coverage/lcov.info
+          path: |
+            coverage/unit/lcov.info
+            coverage/integration/lcov.info
           retention-days: 7
+
+  test-redis:
+    name: Test (live Redis)
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    services:
+      redis:
+        # redis:7, digest-pinned like the SHA-pinned actions.
+        image: redis:7@sha256:6b645a37f49b0546582468706b32e71a8b7fbb5ba4583d0f9e27a8004716b738
+        ports:
+          - 6379:6379
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 3s
+          --health-retries 10
+    env:
+      # The live Redis tests are skipped unless REDIS_URL is set.
+      REDIS_URL: redis://localhost:6379
+
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version-file: .bun-version
+
+      - name: Cache Bun dependencies
+        uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: ~/.bun/install/cache
+          key: ${{ runner.os }}-bun-${{ hashFiles('bun.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-bun-
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Run live Redis tests
+        run: bun test ./tests/integration/cache
 
   test-graphql-v16:
     name: Test (graphql@16.12.0)
@@ -337,7 +398,7 @@ jobs:
     name: CI Status
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    needs: [lint, engines-floor, test, test-graphql-v16, e2e, docker, build]
+    needs: [lint, engines-floor, test, test-redis, test-graphql-v16, e2e, docker, build]
     if: always()
 
     steps:

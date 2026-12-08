@@ -1,22 +1,19 @@
 [test]
-# Bun 1.4.5 evaluates coverageThreshold PER FILE (oven-sh/bun#49598), not on the
-# "All files" aggregate the VEC-36 ticket assumed. VEC-41 re-measured the
-# per-file floors: functions 40.00% (src/openapi/ui/docs.ts, the browser docs
-# entry registered in lcov via a DOM-stub import — see tests/module-registration
-# .ts) and lines 1.36% (same file: unit tests can only reach its top level).
-# "Newly measured level minus ~2 points" therefore raises functions 0.35 -> 0.38
-# while the per-file lines floor clamps to ~0 (1.36% - 2 < 0) — it cannot be
-# raised until oven-sh/bun#49598 lands and thresholds evaluate on the
-# aggregate (91.06% lines / ~90% functions measured by VEC-41).
-coverageThreshold = { lines = 0.01, functions = 0.38 }
+# No coverageThreshold here: Bun 1.4.5 evaluates it PER FILE (oven-sh/bun#49598),
+# which pinned the floor at lines 0.01 and left the gate effectively off, and
+# every per-layer run (unit / integration / e2e) would trip it on files that
+# layer does not target. Coverage is gated by scripts/coverage-gate.ts instead
+# (VEC-113): per risk tier and per layer, with ratchet baselines in
+# tests/coverage-baseline.json. See tests/critical-modules.yaml.
 coverageSkipTestFiles = true
 # Ignore test scratch files: tests write generated .tmp.vector.* configs/entry
 # points to the repo root, and VEC-38's makeTempDir helpers generate route/config
 # files under /tmp/vec-* (and route-scanner tests under /tmp/vector-scanner-*);
-# Bun 1.4.5 counts them as 0%-covered source files, which fails the per-file
-# coverageThreshold (oven-sh/bun#49598) for any value above 0. Real src/**
-# files are never ignored.
+# Bun 1.4.5 counts them as 0%-covered source files. Real src/** files are never
+# ignored, and the coverage gate only reads src/** records.
 coveragePathIgnorePatterns = ["tests/**", "bench/**", ".tmp.vector.*", "**/vector-scanner-*/**", "**/tmp/vec-*/**", "**/T/vec-*/**"]
 coverageReporter = ["text", "lcov"]
-coverageDir = "coverage"
+# No coverageDir: Bun 1.4.5 lets a bunfig coverageDir override the CLI
+# --coverage-dir flag, and the per-layer scripts write to coverage/<layer>.
+# Bun's default directory is already "coverage".
 preload = ["./tests/setup.ts"]

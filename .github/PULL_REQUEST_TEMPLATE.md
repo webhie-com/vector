@@ -14,7 +14,7 @@ Closes #
 - [ ] `bun run lint` passes
 - [ ] `bun run format:check` passes
 - [ ] `bun run typecheck` passes
-- [ ] `bun run test:coverage` meets the thresholds in `bunfig.toml`
+- [ ] `bun run test:coverage` passes, and so do `bun run coverage:gate unit` and `bun run coverage:gate integration`
 - [ ] Manual verification steps (describe below, if applicable)
 
 ## Changelog

@@ -21,10 +21,12 @@ Thank you for your interest in contributing to `vector-framework`!
 | `bun run dev` | Start the dev server with route auto-discovery and reload. |
 | `bun run build` | Build the publishable `dist/` bundle (`build:lib` pipeline: clean, compile, bundle, assets, shims, dts, CLI, dist check). |
 | `bun run test` | Run the unit test suite (`bun test ./tests/*.test.ts`). |
-| `bun run test:coverage` | Run tests with coverage. Must meet the `coverageThreshold` floors configured in [`bunfig.toml`](bunfig.toml) (currently `lines = 0.60`, `functions = 0.35`). |
+| `bun run test:coverage` | Run the unit and integration layers with coverage (`test:coverage:unit` + `test:coverage:integration`). |
+| `bun run test:coverage:<layer>` | Run one layer (`unit` = `tests/unit` + `tests/property`; `integration` = `tests/integration` + the harness's own real-server tests in `tests/harness`; `e2e`) with coverage, writing lcov to `coverage/<layer>/lcov.info`. `e2e` needs `bun run build` first. |
+| `bun run coverage:gate <layer>` | Enforce the risk-based coverage gate for a layer's lcov (see [Coverage gate](#coverage-gate)). Without `--runs` it reads the existing lcov; `--runs=N` runs the layer's tests first and gates the result, N times (`--runs=1` is one fresh run); `--update-baseline --runs=10` rewrites that layer's baseline from the lowest value of 10 runs. |
 | `bun run test:e2e` | Run the end-to-end suite (sequential, `--max-concurrency 1`). |
 | `bun run test:all` | `test` + `build` + `test:e2e`. |
-| `bun run lint` | Lint the repository with oxlint using [`.oxlintrc.json`](.oxlintrc.json) (`--max-warnings 166`; the budget covers the remaining `no-explicit-any` warnings burned down in VEC-44). |
+| `bun run lint` | Lint the repository with oxlint using [`.oxlintrc.json`](.oxlintrc.json). `--max-warnings` equals the current warning count (21) and only ever goes down, towards 0. |
 | `bun run lint:fix` | Lint and auto-fix with oxlint. |
 | `bun run format` | Format all files with Biome (`biome format --write .`). |
 | `bun run format:fix` | Run Biome checks and apply auto-fixes (`biome check --write .`). |
@@ -41,6 +43,29 @@ Thank you for your interest in contributing to `vector-framework`!
 | `bun run bench:checkpoint` | Checkpoint raw-fetch benchmark. |
 | `bun run bench:io-schema` | I/O schema concurrency benchmark. |
 | `bun run bench:all` | Run `bench:load`, `bench:soak`, and `bench` in sequence. |
+
+## Coverage gate
+
+`scripts/coverage-gate.ts <layer>` replaces Bun's `coverageThreshold`, which Bun applies per file (oven-sh/bun#49598). It measures `src/**` only. Test code such as `tests/harness/` is never counted, because `bunfig.toml` ignores `tests/**`. Repo tooling under `scripts/` (for example `check-behaviour-coverage.ts`, or this gate itself) shows up in the unit lcov, but the gate skips it. It reads `coverage/<layer>/lcov.info` (lines and functions; Bun reports no branches) and three reviewed files:
+
+- [`tests/critical-modules.yaml`](tests/critical-modules.yaml) sorts `src/**` into risk tiers (`critical`, `runtime`, `build`, `experimental`). It also sets each layer's per-tier targets (from the VEC-109 epic) and each tier's mode:
+  - `ratchet` fails on any per-file or per-tier decrease from the baseline.
+  - `target` fails when the tier is below its target, and still fails on any per-file decrease, so a file can't regress while its tier stays above target. A tier moves from `ratchet` to `target` when its layer ticket is Done.
+  - `off` only reports the numbers.
+- [`tests/coverage-baseline.json`](tests/coverage-baseline.json) holds the per-file and per-tier floor.
+- [`tests/coverage-exclusions.yaml`](tests/coverage-exclusions.yaml) lists reasoned exclusions under one `exclusions:` key. Each entry needs a `file`, either `lines` or a `function`, and a `reason`; a reviewer approves each one. An exclusion fails the gate when it goes stale, meaning the code is now covered or the line or function no longer exists.
+
+CI runs the unit and integration gates on every PR.
+
+### Updating the baseline
+
+Some covered lines depend on timing or on the machine: a concurrency race, or whether a temp directory already exists. A baseline taken from one run can then fail the next run, with every test green. So:
+
+- **A baseline is the lowest of several runs.** Regenerate a layer with `bun run coverage:gate <layer> --update-baseline --runs=10`. It runs `test:coverage:<layer>` ten times and keeps the lowest value per file and tier. A run whose tests fail, such as a timing assertion under load, is skipped, and the summary says how many runs were used. Five runs are not enough for integration. A checkpoint lock race (`removeStaleLock` in `src/checkpoint/artifacts/materializer.ts`) skips a line in some runs: 3 of 12 local runs, but none of 15 others. If the sampled runs miss a low value you have seen in a real run, you may lower that entry by hand, and say so in the PR. Never raise an entry by hand.
+- **Never lock in a rise seen once.** The gate lists coverage above the baseline only when every run agrees, and that list is not a failure. Raise the floor only by regenerating from several runs, in the PR that added the tests.
+- **Prefer a CI-like environment.** CI's gates run on a checkout without a built `dist/` and without `REDIS_URL` set (the live Redis tests run in their own job). Match that: run `rm -rf dist` first and don't set `REDIS_URL`. A built `dist/` lowers coverage: `src/graphql/explorer.ts` then serves the prebuilt assets, and the gate prints a note when `dist/` exists. Some paths only run on fresh machines. For example, `src/checkpoint/process-manager.ts` covers its missing-socket-directory path on CI runners but not on a machine that has run the tests before. A local minimum is lower than CI, which makes it a safe floor.
+
+Commit the baseline diff for review.
 
 ## Commit conventions
 
@@ -76,7 +101,7 @@ Branches follow `<type>/<short-description>` in kebab-case, using the same Conve
   - `bun run lint`
   - `bun run format:check`
   - `bun run typecheck`
-  - `bun run test:coverage` — coverage must stay at or above the `coverageThreshold` configured in `bunfig.toml`
+  - `bun run test:coverage`, then `bun run coverage:gate unit` and `bun run coverage:gate integration` (see [Coverage gate](#coverage-gate))
 - **Docs with behavior changes:** update `README.md` and the relevant `docs/*.md` guide in the same PR whenever user-visible behavior changes (new config options, changed defaults, new error codes, etc.).
 
 ### Adding a CHANGELOG entry

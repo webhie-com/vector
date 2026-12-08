@@ -1,0 +1,23 @@
+# Reviewed coverage exclusions, applied by scripts/coverage-gate.ts (VEC-113).
+# A reviewer approves each entry (test authoring rules, VEC-110 rule 7): prefer
+# excluding a genuinely unreachable defensive branch over a test that mocks
+# Vector's internals to reach it.
+#
+# The file is a mapping with one key, `exclusions:`, holding a list. Each entry needs:
+#   file:      repo-relative path under src/
+#   lines:     a line number, a "start-end" range, or a list of either  -- or --
+#   function:  a function, method or function-valued const (`name` or `Class.name`);
+#              removes its lines and its function count
+#   reason:    why the code cannot or should not be reached at this layer
+# Optional:
+#   layers:    layers it applies to (default: every layer with a gated tier)
+#
+# An exclusion fails the gate when it is stale: its file, lines or function no
+# longer exist in the layer's lcov report, or the excluded code is now covered.
+#
+# Example:
+#   - file: src/core/server.ts
+#     lines: ["120-124"]
+#     reason: Bun.serve never rejects with a non-Error; defensive rethrow only.
+#     layers: [unit]
+exclusions: []
