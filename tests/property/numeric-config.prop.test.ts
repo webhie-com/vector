@@ -292,9 +292,9 @@ describe('route bodyLimit (property)', () => {
     );
   });
 
-  // New bug (to be ticketed): a negative or NaN `bodyLimit` silently means no limit at all; nothing
-  // documents that. Like the server options VEC-104 validates (`maxRequestBodySize`, `idleTimeout`),
-  // it should fail startup with a ConfigurationError. Rejecting it when the route is added also flips
+  // Known bug (VEC-123): a negative or NaN `bodyLimit` silently means no limit at all; nothing
+  // documents that. Like the server options VEC-104 validates (`maxRequestBodySize`, `idleTimeout`), it
+  // should fail startup with a ConfigurationError. Rejecting it when the route is added also flips
   // these tests.
   for (const bodyLimit of [-1, -0.5, -1024, Number.NaN, Number.NEGATIVE_INFINITY]) {
     test.failing(`bodyLimit ${bodyLimit} fails startup with a ConfigurationError`, async () => {
@@ -336,8 +336,8 @@ describe('cookie maxAge (property)', () => {
     );
   });
 
-  // New bug (found by this suite, to be ticketed): `${Math.trunc(maxAge)}` switches to exponent notation
-  // at 1e21, so `maxAge: 1e21` sends `Max-Age=1e+21`. That is not RFC 6265 delta-seconds; browsers drop the
+  // Known bug (VEC-123): `${Math.trunc(maxAge)}` switches to exponent notation at 1e21, so
+  // `maxAge: 1e21` sends `Max-Age=1e+21`. That is not RFC 6265 delta-seconds; browsers drop the
   // attribute and the cookie silently becomes a session cookie.
   // A fix may clamp the value or reject it with a TypeError (as invalid names and values are); either
   // flips this test.
@@ -360,10 +360,10 @@ describe('cookie maxAge (property)', () => {
 });
 
 describe('cors maxAge (property)', () => {
-  // New bug (found by this suite, to be ticketed): `cors.maxAge` is not validated, so NaN, ±Infinity,
-  // negative and fractional values are sent verbatim (`Access-Control-Max-Age: NaN`, `-5`, `1.5`). The
-  // Fetch standard defines the header as delta-seconds (a non-negative integer); browsers ignore any
-  // other value and fall back to their 5-second default, so the configured preflight caching is lost.
+  // Known bug (VEC-123): `cors.maxAge` is not validated, so NaN, ±Infinity, negative and fractional
+  // values are sent verbatim (`Access-Control-Max-Age: NaN`, `-5`, `1.5`). The Fetch standard defines
+  // the header as delta-seconds (a non-negative integer); browsers ignore any other value and fall back
+  // to their 5-second default, so the configured preflight caching is lost.
   // A fix may drop, round or reject the value at config time; each flips this test.
   test.failing('Access-Control-Max-Age is always a non-negative integer or absent, or the config is rejected', () => {
     fc.assert(

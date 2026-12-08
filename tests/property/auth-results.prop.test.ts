@@ -156,9 +156,9 @@ describe('auth handler results (property)', () => {
     );
   });
 
-  // New bug (found by review of this suite, to be ticketed): the message is built with String(error),
-  // which throws for a value without a usable toString, so the handler's TypeError ("No default value",
-  // "Cannot convert object to primitive value") escapes instead of an "Authentication failed" Error.
+  // Known bug (VEC-122): the message is built with String(error), which throws for a value without a
+  // usable toString, so the handler's TypeError ("No default value", "Cannot convert object to
+  // primitive value") escapes instead of an "Authentication failed" Error.
   test.failing('a thrown value String() cannot convert still becomes an "Authentication failed" Error', async () => {
     const unconvertible: unknown[] = [Object.create(null), { toString: null, valueOf: null }];
     for (const error of unconvertible) {

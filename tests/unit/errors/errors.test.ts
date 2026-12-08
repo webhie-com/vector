@@ -265,9 +265,9 @@ describe('mapErrorToResponse contract', () => {
     }
   });
 
-  // New bug (found in review, to be ticketed): in development the 500 message is String(error), which
-  // throws for a value without a usable toString, so mapErrorToResponse() itself throws instead of
-  // answering. Outside development the message is fixed and the response is built.
+  // Known bug (VEC-122): in development the 500 message is String(error), which throws for a value
+  // without a usable toString, so mapErrorToResponse() itself throws instead of answering. Outside
+  // development the message is fixed and the response is built.
   // @behaviour ERRMOD-008
   test.failing('answers 500 in development for a thrown value String() cannot convert', async () => {
     for (const error of [Object.create(null), { toString: null, valueOf: null }]) {
