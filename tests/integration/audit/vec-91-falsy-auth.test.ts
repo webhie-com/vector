@@ -90,7 +90,7 @@ async function snapshot(res: Response) {
 }
 
 describe('VEC-91: an auth handler result is checked for truthiness', () => {
-  // @behaviour AUTH-001 AUTH-008
+  // @behaviour AUTH-008 CTX-013
   test('original repro: auth: (ctx) => x-key === SECRET denies a request without the key', async () => {
     await using app = await protectedApp({
       auth: () => (ctx) => (ctx.request.headers.get('x-key') === SECRET) as never,
@@ -137,7 +137,7 @@ describe('VEC-91: an auth handler result is checked for truthiness', () => {
     expect(app.probe.seen).toEqual([]);
   });
 
-  // @behaviour AUTH-001
+  // @behaviour CTX-013
   test.each(withModes(TRUTHY))('a $mode auth handler returning $label is accepted and becomes ctx.authUser', async ({
     value,
     mode,
@@ -154,7 +154,7 @@ describe('VEC-91: an auth handler result is checked for truthiness', () => {
     expect(app.probe.seen[0]).toBe(value);
   });
 
-  // @behaviour AUTH-001 AUTH-007 AUTH-008
+  // @behaviour AUTH-007 AUTH-008 CTX-013
   test.each(
     routerMatrix('/secret')
   )('$name: falsy results get 401, truthy results reach the route', async (variant) => {
@@ -177,7 +177,7 @@ describe('VEC-91: an auth handler result is checked for truthiness', () => {
     expect(app.probe.seen).toEqual([user, true]);
   });
 
-  // @behaviour AUTH-001 AUTH-007 AUTH-008
+  // @behaviour AUTH-007 AUTH-008 CTX-013
   test('property: any auth result is answered 401 exactly when it is falsy', async () => {
     await using app = await protectedApp();
     // Arbitrary values (objects, arrays, strings, numbers, bigints, ...) plus every falsy value.

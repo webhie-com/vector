@@ -3869,7 +3869,7 @@ behaviours:
     status: active
   - id: GQL-AUTH-001
     area: graphql
-    statement: "A field with `auth: true` and no `ctx.authUser` fails with `extensions: { code: 'UNAUTHENTICATED', http: { status: 401 } }` without running input validation or async `.refine()` callbacks."
+    statement: "A field with `auth: true` and a missing or falsy `ctx.authUser` fails with `extensions: { code: 'UNAUTHENTICATED', http: { status: 401 } }` without running input validation or async `.refine()` callbacks."
     source: "docs/graphql.md:401"
     layers: [integration]
     status: active
