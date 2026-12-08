@@ -66,6 +66,12 @@ export interface CheckpointConfig {
   maxCheckpoints?: number;
   versionHeader?: string;
   idleTimeoutMs?: number;
+  /**
+   * Adds the requested checkpoint version to explicit string route cache keys
+   * (`cache: { ttl, key: '...' }`), so a version-tagged request never fills the entry that requests
+   * without the header read. Default: `true`. `false` shares one entry across versions and live
+   * traffic: any client sending a valid version header on a miss decides what everyone is served.
+   */
   cacheKeyOverride?: boolean;
   /**
    * Milliseconds allowed for a checkpoint child to return response headers before the

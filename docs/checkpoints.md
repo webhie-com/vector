@@ -79,7 +79,7 @@ The `checkpoint` block lives in `vector.config.ts` (see [Configuration](./config
 | `versionHeader` | `string` | `"x-vector-checkpoint-version"` | Request header name (lowercased/trimmed) used to select a checkpoint version. When omitted, `"x-vector-checkpoint"` is also accepted as a fallback alias. When explicitly configured, only the configured header is checked. |
 | `idleTimeoutMs` | `number` | `600000` (10 min) | Milliseconds of inactivity before an unpinned child is stopped (`SIGTERM`, then `SIGKILL` after 5 s). Deferred while requests or streams are in flight; set `<= 0` to disable idle shutdown. |
 | `forwardTimeoutMs` | `number` | `30000` (30 s) | Milliseconds to wait for response **headers** from the child before returning JSON `504` (`Checkpoint timed out`). Cleared once headers arrive so SSE and streaming responses flow indefinitely. Set `0` to disable. |
-| `cacheKeyOverride` | `boolean` | `false` | Controls whether explicit string route cache keys (`cache: { ttl, key: "..." }`) include the checkpoint version on version-tagged requests (details below). |
+| `cacheKeyOverride` | `boolean` | `true` | Adds the checkpoint version to explicit string route cache keys (`cache: { ttl, key: "..." }`) on version-tagged requests, so versions and requests without the header never share an entry. `false` shares the entry (details below). |
 | `compileMode` | `"js" \| "aot"` | `"js"` | Default compilation mode for `CheckpointManager.publish()`. `"js"` emits minified ESM `checkpoint.js`; `"aot"` compiles a native standalone executable (`checkpoint`) pinned to the build host's `platform` and `arch`. |
 
 ### Full checkpoint config example
@@ -113,8 +113,8 @@ Route cache isolation interacts with checkpoints differently depending on how `c
 
 - **Default keys (`cache: 60` or `cache: { ttl: 60 }`) and function keys (`cache: { ttl: 60, key: (ctx) => ... }`):** Vector **always** appends `:checkpoint=<version>` to the cache key on version-tagged requests, regardless of `cacheKeyOverride`.
 - **Explicit string keys (`cache: { ttl: 60, key: "catalog" }`):**
-  - With `cacheKeyOverride: false` (default), the checkpoint version is **not** included in the explicit string key parts, so versions share that cache entry.
-  - With `cacheKeyOverride: true`, Vector appends `"checkpoint=<version>"` to the cache key parts array for version-tagged requests. It **never replaces** the explicit key, so different routes using the same string key and different checkpoint versions cannot collide.
+  - With `cacheKeyOverride: false` (explicit opt-in), the checkpoint version is **not** included in the explicit string key parts, so all versions and requests without the version header share that cache entry. Whichever request misses first fills it, so any client that sends a valid version header can decide what header-less requests are served until the entry expires. Only use it for routes that return the same response in every version.
+  - With `cacheKeyOverride: true` (default), Vector appends `"checkpoint=<version>"` to the cache key parts array for version-tagged requests. It **never replaces** the explicit key, so different routes using the same string key and different checkpoint versions cannot collide, and a version-tagged request never fills the entry that requests without the header read.
 
 ## CLI Reference
 

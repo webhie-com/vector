@@ -1,4 +1,3 @@
-import { identifyCacheUser } from '../cache/manager';
 import {
   type CacheOptions,
   type CheckpointGatewayLike,
@@ -58,9 +57,9 @@ export function buildContextCacheKey(key: string, gateway: CheckpointGatewayLike
  * Builds the cache key for a route as `JSON.stringify([...parts])` so parts are encoded
  * unambiguously (never by joining raw values with ':'). Every key kind ends with the user
  * identity unless `cache.shared` is true. Returns `null` when the request must bypass the
- * cache: a non-GET/HEAD method without a function `cache.key`, an `auth` route without a
- * derivable identity, or a `cache.key` function that returned neither a non-empty string
- * nor a finite number (the last two also log a one-time warning per route).
+ * cache: a non-GET/HEAD method without a function `cache.key`, a request without a derivable
+ * identity (see `resolveRouteCacheIdentity`), or a `cache.key` function that returned neither a
+ * non-empty string nor a finite number (the last two also log a one-time warning per route).
  * `routing` is trusted only when its `pathname` is a string; otherwise the request URL is parsed.
  */
 export function buildRouteCacheKey<TTypes extends VectorTypes = DefaultVectorTypes>(
@@ -145,30 +144,49 @@ export function buildRouteCacheKey<TTypes extends VectorTypes = DefaultVectorTyp
   return applyCheckpointCacheNamespace(JSON.stringify(parts), deps.getCheckpointGateway(), request);
 }
 
+/**
+ * The identity part of a route cache key. A request whose identity (the `cacheIdentity` result, or
+ * `authUser.id ?? sub ?? userId`) is a non-empty string, a finite number or a bigint gets
+ * `user:<identity>`; the prefix keeps every identity apart from the `anonymous` marker, which only a
+ * request without an `authUser` (null or undefined) on a route without `auth` gets. Any other request
+ * (a set `authUser` without a usable identity, on any route) returns `null`: bypass the cache.
+ */
 export function resolveRouteCacheIdentity<TTypes extends VectorTypes>(
   options: RouteOptions<TTypes>,
   context: VectorContext<TTypes>,
   cacheIdentityResolver: ((authUser: GetAuthType<TTypes>) => string | null | undefined) | null
 ): string | null {
   const authUser = context.authUser;
-  if (cacheIdentityResolver) {
-    // Public `cacheIdentity` signature is `(authUser: GetAuthType<TTypes>)`; unauthenticated
-    // routes may reach it with `undefined` (same as before this type pass).
-    const customIdentity = cacheIdentityResolver(authUser as GetAuthType<TTypes>);
-    if (customIdentity !== null && customIdentity !== undefined) {
-      return String(customIdentity);
-    }
-  } else {
-    const derivedIdentity = identifyCacheUser(authUser);
-    if (derivedIdentity !== null) {
-      return derivedIdentity;
-    }
+  // Public `cacheIdentity` signature is `(authUser: GetAuthType<TTypes>)`; unauthenticated
+  // routes may reach it with `undefined`.
+  const identity: unknown = cacheIdentityResolver
+    ? cacheIdentityResolver(authUser as GetAuthType<TTypes>)
+    : defaultCacheIdentity(authUser);
+  if (isUsableIdentity(identity)) {
+    return `user:${identity}`;
   }
-
-  if (options.auth) {
+  if (options.auth || (authUser !== null && authUser !== undefined)) {
     return null;
   }
   return 'anonymous';
+}
+
+/** `authUser.id ?? authUser.sub ?? authUser.userId`, unconverted (`undefined` for a non-object). */
+function defaultCacheIdentity(authUser: unknown): unknown {
+  if (typeof authUser !== 'object' || authUser === null) {
+    return undefined;
+  }
+  const user = authUser as { id?: unknown; sub?: unknown; userId?: unknown };
+  return user.id ?? user.sub ?? user.userId;
+}
+
+/** Only these name one user; `''`, objects (`[object Object]`), booleans and `NaN` can put many users in one entry. */
+function isUsableIdentity(value: unknown): value is string | number | bigint {
+  return (
+    (typeof value === 'string' && value.length > 0) ||
+    (typeof value === 'number' && Number.isFinite(value)) ||
+    typeof value === 'bigint'
+  );
 }
 
 export function getSortedRouteCacheParams<TTypes extends VectorTypes>(
@@ -214,8 +232,10 @@ export function warnMissingCacheIdentityOnce(warnedRoutes: Set<string>, method: 
   }
   warnedRoutes.add(routeKey);
   console.warn(
-    `[vector] cache bypassed for ${routeKey}: auth route provided no identity (id, sub, or userId); ` +
-      'return one from the auth handler, configure cacheIdentity, or set cache.shared: true'
+    `[vector] cache bypassed for ${routeKey}: ctx.authUser has no identity ` +
+      '(id, sub, or userId as a non-empty string, a number or a bigint); ' +
+      'return one from the auth handler or middleware that sets it, configure cacheIdentity, ' +
+      'or set cache.shared: true if every user gets the same response'
   );
 }
 

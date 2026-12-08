@@ -137,7 +137,11 @@ export function isCachedResponseEnvelope(value: unknown): value is CachedRespons
   );
 }
 
-/** Only 2xx responses without `Set-Cookie` and without `cache-control: no-store`/`private` may be stored. */
+/**
+ * Only 2xx responses without `Set-Cookie`, without `cache-control: no-store`/`private`, and whose
+ * `Vary` names nothing but `Accept-Encoding` may be stored. Cache keys never include request headers,
+ * so a response that varies on one (`Vary: *`, `Accept-Language`, `Cookie`, ...) is not stored.
+ */
 export function isCacheableResponse(response: Response): boolean {
   if (response.status < 200 || response.status > 299) {
     return false;
@@ -150,6 +154,15 @@ export function isCacheableResponse(response: Response): boolean {
     const normalized = cacheControl.toLowerCase();
     if (normalized.includes('no-store') || normalized.includes('private')) {
       return false;
+    }
+  }
+  const vary = response.headers.get('vary');
+  if (vary) {
+    for (const field of vary.split(',')) {
+      const name = field.trim().toLowerCase();
+      if (name !== '' && name !== 'accept-encoding') {
+        return false;
+      }
     }
   }
   return true;

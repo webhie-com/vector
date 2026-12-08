@@ -143,7 +143,7 @@ interface VectorConfigSchema {
     maxCheckpoints?: number;
     versionHeader?: string; // default: x-vector-checkpoint-version
     idleTimeoutMs?: number; // default: 600000 (10 minutes)
-    cacheKeyOverride?: boolean; // default: false
+    cacheKeyOverride?: boolean; // default: true
     forwardTimeoutMs?: number; // default: 30000; 0 disables
     compileMode?: "js" | "aot"; // default: "js"
   };
