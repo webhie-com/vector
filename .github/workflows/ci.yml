@@ -164,7 +164,8 @@ jobs:
         run: bun run coverage:gate unit
 
       - name: Integration coverage gate
-        if: matrix.os == 'ubuntu-latest'
+        # Runs even when the unit gate failed, so both results are visible.
+        if: matrix.os == 'ubuntu-latest' && !cancelled()
         run: bun run coverage:gate integration
 
       - name: Upload coverage artifact

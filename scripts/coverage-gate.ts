@@ -5,13 +5,18 @@ import ts from 'typescript';
 /**
  * Risk-based coverage gate (VEC-113, epic VEC-109).
  *
- *   bun run scripts/coverage-gate.ts <layer> [--update-baseline]
+ *   bun run scripts/coverage-gate.ts <layer> [--update-baseline] [--runs=N]
  *
  * Reads coverage/<layer>/lcov.info plus three reviewed files:
  * - tests/critical-modules.yaml: risk tiers, per-layer targets and the mode of each tier
- *   (`ratchet`: no decrease from the baseline; `target`: at or above the target; `off`).
+ *   (`ratchet`: no per-file or tier decrease from the baseline; `target`: tier at or above
+ *   its target, and still no per-file decrease; `off`: reported only).
  * - tests/coverage-exclusions.yaml: reasoned line/function exclusions; stale ones fail.
- * - tests/coverage-baseline.json: the ratchet floor, rewritten by `--update-baseline`.
+ * - tests/coverage-baseline.json: the per-file and tier floor, rewritten by `--update-baseline`.
+ *
+ * `--runs=N` re-runs `bun run test:coverage:<layer>` N times and gates every run; with
+ * `--update-baseline` it writes the lowest value seen per file and tier, so one lucky run
+ * of a nondeterministic path never raises the floor.
  *
  * Bun's lcov has DA (line) records and FNF/FNH (function) counts only, so lines and
  * functions are the two gated metrics. Only `src/**` records are read.
@@ -81,7 +86,7 @@ export interface GateResult {
   failures: string[];
   notes: string[];
   tiers: TierSummary[];
-  /** Current numbers for every ratchet tier: what `--update-baseline` writes. */
+  /** Current numbers of every gated tier and its files: what `--update-baseline` writes. */
   snapshot: LayerBaseline;
 }
 
@@ -210,13 +215,15 @@ function parseLineSpec(value: unknown): number[] | undefined {
  * `layers` defaults to every layer with at least one gated tier.
  */
 export function parseExclusions(raw: unknown, config: GateConfig): { exclusions: Exclusion[]; errors: string[] } {
-  const entries = raw === null || raw === undefined ? [] : isRecord(raw) ? (raw.exclusions ?? []) : raw;
-  if (!Array.isArray(entries)) return { exclusions: [], errors: ['exclusions must be a list'] };
+  if (!isRecord(raw) || !Array.isArray(raw.exclusions)) {
+    return { exclusions: [], errors: ['tests/coverage-exclusions.yaml must be a mapping with an `exclusions:` list'] };
+  }
+  const entries: unknown[] = raw.exclusions;
   const knownLayers = Object.keys(config.layers);
   const gatedLayers = knownLayers.filter((layer) => TIERS.some((tier) => config.layers[layer]?.[tier].mode !== 'off'));
   const exclusions: Exclusion[] = [];
   const errors: string[] = [];
-  entries.forEach((entry: unknown, index) => {
+  entries.forEach((entry, index) => {
     const e = isRecord(entry) ? entry : {};
     const exclusion: Exclusion = {
       index,
@@ -372,9 +379,10 @@ function measure(files: FileCoverage[]): Record<Metric, number> {
 }
 
 /**
- * Evaluates one layer. Ratchet tiers fail on any tier or per-file decrease from the
- * baseline (and on baselined files that vanished from the report); target tiers fail
- * below their target; off tiers are reported only. Exclusions must already be applied.
+ * Evaluates one layer (exclusions already applied). Every gated tier keeps the per-file
+ * ratchet, so no file can regress while its tier stays above target; baselined files that
+ * vanished from the report fail too. Ratchet tiers also fail on a tier decrease, target
+ * tiers when the tier is below its target. Off tiers are reported only.
  */
 export function evaluateLayer(input: {
   layer: string;
@@ -385,15 +393,27 @@ export function evaluateLayer(input: {
   const { layer, config, coverage, baseline } = input;
   const gates = config.layers[layer];
   if (!gates) throw new Error(`unknown layer "${layer}" (known: ${Object.keys(config.layers).join(', ')})`);
+  const update = `run \`bun run coverage:gate ${layer} --update-baseline --runs=5\``;
   const failures: string[] = [];
   const notes: string[] = [];
   const snapshot: LayerBaseline = { tiers: {}, files: {} };
   const tiers: TierSummary[] = [];
   const byTier = new Map<Tier, string[]>(TIERS.map((tier) => [tier, []]));
   for (const file of [...coverage.keys()].sort()) byTier.get(tierOf(file, config))?.push(file);
-  if (baseline === undefined && TIERS.some((tier) => gates[tier].mode === 'ratchet')) {
-    failures.push(`no baseline for layer "${layer}": run \`bun run coverage:gate ${layer} --update-baseline\``);
+  if (baseline === undefined && TIERS.some((tier) => gates[tier].mode !== 'off')) {
+    failures.push(`no baseline for layer "${layer}": ${update}`);
   }
+  const pick = (values: Record<Metric, number>, metrics: Metric[]): Percentages =>
+    Object.fromEntries(metrics.map((metric) => [metric, values[metric]]));
+  const compare = (what: string, metrics: Metric[], now: Percentages, floor: Percentages | undefined): void => {
+    for (const metric of metrics) {
+      const was = floor?.[metric];
+      const is = now[metric];
+      if (was === undefined || is === undefined) continue;
+      if (is < was) failures.push(`[ratchet] ${what} ${metric} ${is}% < baseline ${was}%`);
+      else if (is > was) notes.push(`${what} ${metric} ${was}% -> ${is}%`);
+    }
+  };
 
   for (const tier of TIERS) {
     const gate = gates[tier];
@@ -402,57 +422,55 @@ export function evaluateLayer(input: {
     const metrics = gatedMetrics(gate);
     const summary: TierSummary = { tier, gate, files: files.length, current };
     tiers.push(summary);
+    if (gate.mode === 'off') continue;
 
+    for (const file of files) snapshot.files[file] = pick(measure([coverage.get(file) as FileCoverage]), metrics);
     if (gate.mode === 'target') {
       for (const metric of metrics) {
         if (current[metric] < (gate[metric] as number)) {
           failures.push(`[target] ${tier} tier ${metric} ${current[metric]}% < target ${gate[metric]}%`);
         }
       }
-      continue;
-    }
-    if (gate.mode !== 'ratchet') continue;
-
-    snapshot.tiers[tier] = Object.fromEntries(metrics.map((metric) => [metric, current[metric]]));
-    for (const file of files) {
-      const fileCurrent = measure([coverage.get(file) as FileCoverage]);
-      snapshot.files[file] = Object.fromEntries(metrics.map((metric) => [metric, fileCurrent[metric]]));
-    }
-    if (!baseline) continue;
-    summary.baseline = baseline.tiers[tier];
-    if (!summary.baseline) {
+    } else {
+      snapshot.tiers[tier] = pick(current, metrics);
+      summary.baseline = baseline?.tiers[tier];
       // A tier with no files has nothing to ratchet yet.
-      if (files.length > 0) {
-        failures.push(
-          `[ratchet] no baseline for the ${tier} tier: run \`bun run coverage:gate ${layer} --update-baseline\``
-        );
+      if (baseline && !summary.baseline && files.length > 0) {
+        failures.push(`[ratchet] no baseline for the ${tier} tier: ${update}`);
       }
-      continue;
+      compare(`${tier} tier`, metrics, current, summary.baseline);
     }
-    const compare = (what: string, now: Percentages, floor: Percentages | undefined): void => {
-      for (const metric of metrics) {
-        const was = floor?.[metric];
-        if (was === undefined) continue;
-        const is = now[metric] as number;
-        if (is < was) failures.push(`[ratchet] ${what} ${metric} ${is}% < baseline ${was}%`);
-        else if (is > was) notes.push(`${what} ${metric} ${was}% -> ${is}%`);
-      }
-    };
-    compare(`${tier} tier`, current, baseline.tiers[tier]);
-    for (const file of files) compare(file, snapshot.files[file] as Percentages, baseline.files[file]);
+    for (const file of files) compare(file, metrics, snapshot.files[file] as Percentages, baseline?.files[file]);
   }
 
-  if (baseline) {
-    for (const file of Object.keys(baseline.files)) {
-      if (!coverage.has(file)) {
-        failures.push(
-          `[ratchet] ${file} is in the baseline but missing from the ${layer} lcov report ` +
-            '(if it was deleted or renamed, update the baseline)'
-        );
-      }
+  for (const file of Object.keys(baseline?.files ?? {})) {
+    if (!coverage.has(file)) {
+      failures.push(
+        `[ratchet] ${file} is in the baseline but missing from the ${layer} lcov report ` +
+          '(if it was deleted or renamed, update the baseline)'
+      );
     }
   }
   return { failures, notes, tiers, snapshot };
+}
+
+/** Lowest value per file, tier and metric across several runs' snapshots. */
+export function minBaseline(runs: LayerBaseline[]): LayerBaseline {
+  const result: LayerBaseline = { tiers: {}, files: {} };
+  const merge = (into: Record<string, Percentages>, from: Partial<Record<string, Percentages>>): void => {
+    for (const [key, values = {}] of Object.entries(from)) {
+      const entry = (into[key] ??= {});
+      for (const metric of METRICS) {
+        const value = values[metric];
+        if (value !== undefined) entry[metric] = Math.min(entry[metric] ?? value, value);
+      }
+    }
+  };
+  for (const run of runs) {
+    merge(result.tiers, run.tiers);
+    merge(result.files, run.files);
+  }
+  return result;
 }
 
 /** Serialises the baseline with one line per file so reviews show per-file diffs. */
@@ -500,10 +518,27 @@ function formatTier(summary: TierSummary): string {
   return `${row}  ${cell('lines')} ${cell('functions')}`.trimEnd();
 }
 
-/** CLI entry point; returns the process exit code. */
-export function runGate(argv: string[], root: string = process.cwd(), log = console.log): number {
+/** Runs `bun run test:coverage:<layer>` (test output on stderr); true when it passed. */
+function runLayerTests(layer: string, root: string): boolean {
+  const proc = Bun.spawnSync(['bun', 'run', `test:coverage:${layer}`], {
+    cwd: root,
+    stdout: 'ignore',
+    stderr: 'inherit',
+  });
+  return proc.exitCode === 0;
+}
+
+/** CLI entry point; returns the process exit code. `runTests` is injectable for tests. */
+export function runGate(
+  argv: string[],
+  root: string = process.cwd(),
+  log: (line: string) => void = console.log,
+  runTests: (layer: string, root: string) => boolean = runLayerTests
+): number {
   const layer = argv.find((arg) => !arg.startsWith('--'));
   const update = argv.includes('--update-baseline');
+  const runsArg = argv.find((arg) => arg.startsWith('--runs='));
+  const runs = runsArg === undefined ? 1 : Number(runsArg.slice('--runs='.length));
   const paths = {
     lcov: join(root, 'coverage', layer ?? '', 'lcov.info'),
     config: join(root, 'tests', 'critical-modules.yaml'),
@@ -521,57 +556,72 @@ export function runGate(argv: string[], root: string = process.cwd(), log = cons
   } catch (error) {
     return fail(`tests/critical-modules.yaml: ${(error as Error).message}`);
   }
-  if (!layer || !config.layers[layer]) {
-    return fail(`usage: coverage-gate <${Object.keys(config.layers).join('|')}> [--update-baseline]`);
-  }
-  if (!existsSync(paths.lcov)) {
-    return fail(`missing ${relative(root, paths.lcov)}: run \`bun run test:coverage:${layer}\` first`);
+  if (!layer || !config.layers[layer] || !Number.isInteger(runs) || runs < 1) {
+    return fail(`usage: coverage-gate <${Object.keys(config.layers).join('|')}> [--update-baseline] [--runs=N]`);
   }
 
   const failures = unmatchedGlobs(config, srcFiles(root)).map((message) => `[config] ${message}`);
   const parsed = parseExclusions(readYaml(paths.exclusions), config);
   failures.push(...parsed.errors.map((message) => `[exclusion] ${message}`));
-  const raw = parseLcov(readFileSync(paths.lcov, 'utf8'), root);
   const readSource = (file: string): string | undefined => {
     const path = resolve(root, file);
     return existsSync(path) ? readFileSync(path, 'utf8') : undefined;
   };
-  const { resolved, stale } = resolveExclusions(parsed.exclusions, layer, raw, readSource);
-  failures.push(...stale.map((message) => `[stale exclusion] ${message}`));
-
   const baselines: Baseline = existsSync(paths.baseline) ? JSON.parse(readFileSync(paths.baseline, 'utf8')) : {};
-  const result = evaluateLayer({
-    layer,
-    config,
-    coverage: applyExclusions(raw, resolved),
-    baseline: update ? undefined : baselines[layer],
-  });
-  // `--update-baseline` replaces the ratchet floor, so only target failures still apply.
-  failures.push(...result.failures.filter((failure) => !update || failure.startsWith('[target]')));
+  const results: GateResult[] = [];
 
-  log(`[coverage-gate] ${layer}: ${relative(root, paths.lcov)} (${resolved.length} exclusion(s) applied)`);
-  log(`  ${'tier'.padEnd(13)} ${'mode'.padEnd(8)} files  ${'lines'.padEnd(30)} functions`);
-  for (const summary of result.tiers) log(formatTier(summary));
+  for (let run = 1; run <= runs; run += 1) {
+    const runLabel = runs > 1 ? `${layer} run ${run}/${runs}` : layer;
+    if (runs > 1 && !runTests(layer, root)) return fail(`${runLabel}: \`bun run test:coverage:${layer}\` failed`);
+    if (!existsSync(paths.lcov)) {
+      return fail(`missing ${relative(root, paths.lcov)}: run \`bun run test:coverage:${layer}\` first`);
+    }
+    const raw = parseLcov(readFileSync(paths.lcov, 'utf8'), root);
+    const { resolved, stale } = resolveExclusions(parsed.exclusions, layer, raw, readSource);
+    const result = evaluateLayer({
+      layer,
+      config,
+      coverage: applyExclusions(raw, resolved),
+      baseline: update ? undefined : baselines[layer],
+    });
+    results.push(result);
+    // `--update-baseline` replaces the floor, so only stale-exclusion and target failures still apply.
+    const runFailures = [
+      ...stale.map((message) => `[stale exclusion] ${message}`),
+      ...result.failures.filter((failure) => !update || failure.startsWith('[target]')),
+    ];
+    failures.push(...runFailures.map((failure) => (runs > 1 ? `run ${run}: ${failure}` : failure)));
+
+    log(`[coverage-gate] ${runLabel}: ${relative(root, paths.lcov)} (${resolved.length} exclusion(s) applied)`);
+    log(`  ${'tier'.padEnd(13)} ${'mode'.padEnd(8)} files  ${'lines'.padEnd(30)} functions`);
+    for (const summary of result.tiers) log(formatTier(summary));
+  }
 
   if (failures.length > 0) {
     log(`\n[coverage-gate] FAILED (${failures.length}):`);
     for (const failure of failures) log(`  - ${failure}`);
     return 1;
   }
-  if (update && Object.keys(result.snapshot.tiers).length === 0) {
-    log(`\n[coverage-gate] ${layer} has no ratchet tier; nothing to write to the baseline.`);
+  if (update && TIERS.every((tier) => config.layers[layer]?.[tier].mode === 'off')) {
+    log(`\n[coverage-gate] ${layer} has no gated tier; nothing to write to the baseline.`);
     return 0;
   }
   if (update) {
-    writeFileSync(paths.baseline, formatBaseline({ ...baselines, [layer]: result.snapshot }));
-    log(`\n[coverage-gate] wrote the ${layer} baseline to tests/coverage-baseline.json; review the diff.`);
+    const snapshot = minBaseline(results.map((result) => result.snapshot));
+    writeFileSync(paths.baseline, formatBaseline({ ...baselines, [layer]: snapshot }));
+    log(`\n[coverage-gate] wrote the ${layer} baseline (lowest of ${runs} run(s)) to tests/coverage-baseline.json.`);
+    if (runs < 5) log('  Coverage can vary between runs: generate baselines with --runs=5 (see CONTRIBUTING.md).');
     return 0;
   }
-  if (result.notes.length > 0) {
-    log(`\n[coverage-gate] coverage rose above the baseline; lock it in with \`--update-baseline\`:`);
-    for (const note of result.notes) log(`  + ${note}`);
+  // Only increases seen in every run are worth mentioning; a one-off rise is noise.
+  const notes = results.map((result) => result.notes).reduce((kept, next) => kept.filter((n) => next.includes(n)));
+  if (notes.length > 0) {
+    log(`\n[coverage-gate] above the baseline (not a failure):`);
+    for (const note of notes) log(`  + ${note}`);
+    log('  Coverage can vary between runs, so do not lock in a rise seen once. To raise the floor,');
+    log(`  regenerate it from several runs: bun run coverage:gate ${layer} --update-baseline --runs=5`);
   }
-  log(`\n[coverage-gate] ${layer}: OK`);
+  log(`\n[coverage-gate] ${layer}: OK${runs > 1 ? ` (${runs} runs)` : ''}`);
   return 0;
 }
 

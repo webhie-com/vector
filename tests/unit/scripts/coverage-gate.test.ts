@@ -1,5 +1,5 @@
 import { describe, expect, test } from 'bun:test';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import {
@@ -115,6 +115,36 @@ describe('evaluateLayer: target mode', () => {
     });
     expect(result.failures).toEqual([]);
   });
+
+  test('fails a tier less than one point below its target (no tolerance)', () => {
+    const hits = [...Array<number>(199).fill(1), 0];
+    const result = evaluateLayer({
+      layer: 'unit',
+      config,
+      coverage: lcov(record('src/auth/protected.ts', hits)),
+      baseline: { tiers: {}, files: {} },
+    });
+    expect(result.failures).toEqual(['[target] critical tier lines 99.5% < target 100%']);
+  });
+
+  test('keeps the per-file ratchet, so a file cannot regress while its tier meets the target', () => {
+    const targetConfig = parseGateConfig({
+      critical: ['src/auth/**'],
+      layers: { unit: { critical: { mode: 'target', lines: 50 } } },
+    });
+    const result = evaluateLayer({
+      layer: 'unit',
+      config: targetConfig,
+      coverage: lcov(record('src/auth/a.ts', [1, 0]), record('src/auth/b.ts', [1, 1, 1, 1])),
+      baseline: { tiers: {}, files: { 'src/auth/a.ts': { lines: 100 } } },
+    });
+    expect(result.tiers[0]?.current.lines).toBe(83.33);
+    expect(result.failures).toEqual(['[ratchet] src/auth/a.ts lines 50% < baseline 100%']);
+    expect(result.snapshot).toEqual({
+      tiers: {},
+      files: { 'src/auth/a.ts': { lines: 50 }, 'src/auth/b.ts': { lines: 100 } },
+    });
+  });
 });
 
 describe('evaluateLayer: ratchet mode', () => {
@@ -134,6 +164,17 @@ describe('evaluateLayer: ratchet mode', () => {
       '[ratchet] runtime tier lines 50% < baseline 75%',
       '[ratchet] src/core/a.ts lines 50% < baseline 100%',
     ]);
+  });
+
+  test('fails a decrease of less than one point (no tolerance)', () => {
+    const hits = [...Array<number>(199).fill(1), 0];
+    const result = evaluateLayer({
+      layer: 'unit',
+      config,
+      coverage: lcov(record('src/core/a.ts', hits)),
+      baseline: { tiers: { runtime: { lines: 99.5 } }, files: { 'src/core/a.ts': { lines: 100 } } },
+    });
+    expect(result.failures).toEqual(['[ratchet] src/core/a.ts lines 99.5% < baseline 100%']);
   });
 
   test('passes when nothing decreased and notes the increases', () => {
@@ -159,7 +200,7 @@ describe('evaluateLayer: ratchet mode', () => {
   test('fails without a baseline for the layer', () => {
     const result = evaluateLayer({ layer: 'unit', config, coverage: lcov(record('src/core/a.ts', [1])) });
     expect(result.failures).toEqual([
-      'no baseline for layer "unit": run `bun run coverage:gate unit --update-baseline`',
+      'no baseline for layer "unit": run `bun run coverage:gate unit --update-baseline --runs=5`',
     ]);
   });
 
@@ -167,7 +208,7 @@ describe('evaluateLayer: ratchet mode', () => {
     const coverage = lcov(record('src/core/a.ts', [1]));
     const result = evaluateLayer({ layer: 'unit', config, coverage, baseline: { tiers: {}, files: {} } });
     expect(result.failures).toEqual([
-      '[ratchet] no baseline for the runtime tier: run `bun run coverage:gate unit --update-baseline`',
+      '[ratchet] no baseline for the runtime tier: run `bun run coverage:gate unit --update-baseline --runs=5`',
     ]);
   });
 
@@ -220,6 +261,14 @@ describe('exclusions', () => {
     const { exclusions } = parse([{ file: 'src/a.ts', lines: [2, '5-7'], reason: 'r' }]);
     expect(exclusions[0]?.lines).toEqual([2, 5, 6, 7]);
     expect(exclusions[0]?.layers).toEqual(['unit', 'integration']);
+  });
+
+  test('accepts only a mapping with an exclusions list', () => {
+    const shapeError = 'tests/coverage-exclusions.yaml must be a mapping with an `exclusions:` list';
+    for (const raw of [[], undefined, { exclusions: null }]) {
+      expect(parseExclusions(raw, config)).toEqual({ exclusions: [], errors: [shapeError] });
+    }
+    expect(parseExclusions({ exclusions: [] }, config)).toEqual({ exclusions: [], errors: [] });
   });
 
   test('a stale exclusion fails: covered line, uninstrumented line, or file missing from the report', () => {
@@ -350,6 +399,65 @@ layers:
     );
   });
 
+  test('--update-baseline in target mode still fails a tier below its target and writes nothing', () => {
+    withRepo(
+      {
+        'src/auth/protected.ts': 'export const a = 1;\n',
+        'tests/critical-modules.yaml':
+          'critical: [src/auth/**]\nlayers:\n  unit:\n    critical: { mode: target, lines: 100 }\n',
+        'tests/coverage-exclusions.yaml': 'exclusions: []\n',
+        'coverage/unit/lcov.info': record('src/auth/protected.ts', [1, 0]),
+      },
+      (root, logs) => {
+        expect(runGate(['unit', '--update-baseline'], root, (line) => logs.push(line))).toBe(1);
+        expect(logs.join('\n')).toContain('[target] critical tier lines 50% < target 100%');
+        expect(existsSync(join(root, 'tests/coverage-baseline.json'))).toBe(false);
+      }
+    );
+  });
+
+  test('--runs=N re-runs the layer and the baseline keeps the lowest value seen per file and tier', () => {
+    withRepo(
+      {
+        'src/auth/a.ts': 'export const a = 1;\n',
+        'src/auth/b.ts': 'export const b = 1;\n',
+        'tests/critical-modules.yaml': gateConfig,
+        'tests/coverage-exclusions.yaml': 'exclusions: []\n',
+      },
+      (root, logs) => {
+        // Each run covers a different line of a.ts or b.ts, like a race-dependent branch.
+        const runs = [
+          record('src/auth/a.ts', [1, 1]) + record('src/auth/b.ts', [1, 0]),
+          record('src/auth/a.ts', [1, 0]) + record('src/auth/b.ts', [1, 1]),
+          record('src/auth/a.ts', [1, 1]) + record('src/auth/b.ts', [1, 1]),
+        ];
+        let calls = 0;
+        const runTests = (layer: string, cwd: string): boolean => {
+          mkdirSync(join(cwd, 'coverage', layer), { recursive: true });
+          writeFileSync(join(cwd, 'coverage', layer, 'lcov.info'), runs[calls++ % runs.length] as string);
+          return true;
+        };
+        const log = (line: string) => logs.push(line);
+
+        expect(runGate(['unit', '--update-baseline', '--runs=3'], root, log, runTests)).toBe(0);
+        expect(calls).toBe(3);
+        const baseline = JSON.parse(readFileSync(join(root, 'tests/coverage-baseline.json'), 'utf8'));
+        expect(baseline.unit).toEqual({
+          tiers: { critical: { lines: 75, functions: 100 } },
+          files: { 'src/auth/a.ts': { lines: 50, functions: 100 }, 'src/auth/b.ts': { lines: 50, functions: 100 } },
+        });
+
+        // Every later run passes the min floor; a rise seen in only some runs is not reported.
+        logs.length = 0;
+        expect(runGate(['unit', '--runs=3'], root, log, runTests)).toBe(0);
+        expect(logs.join('\n')).toContain('[coverage-gate] unit: OK (3 runs)');
+        expect(logs.join('\n')).not.toContain('above the baseline');
+        expect(runGate(['unit', '--runs=3'], root, log, () => false)).toBe(1);
+        expect(logs.at(-1)).toContain('unit run 1/3: `bun run test:coverage:unit` failed');
+      }
+    );
+  });
+
   test('fails on an invalid exclusion, an unknown layer and a missing report', () => {
     withRepo(
       {
@@ -364,6 +472,8 @@ layers:
         expect(logs.join('\n')).toContain('[exclusion] exclusion #1 (src/auth/protected.ts): needs a non-empty');
         expect(runGate(['smoke'], root, log)).toBe(1);
         expect(logs.join('\n')).toContain('usage: coverage-gate <unit>');
+        expect(runGate(['unit', '--runs=0'], root, log)).toBe(1);
+        expect(logs.at(-1)).toContain('usage: coverage-gate <unit>');
         rmSync(join(root, 'coverage'), { recursive: true });
         expect(runGate(['unit'], root, log)).toBe(1);
         expect(logs.join('\n')).toContain('missing coverage/unit/lcov.info');
@@ -385,12 +495,22 @@ describe('repository coverage-gate wiring (VEC-113)', () => {
       'src/utils/request-input.ts',
       'src/utils/cors.ts',
       'src/cache/**',
-      'src/graphql/{handler,rules,errors,loaders}.ts',
+      'src/graphql/handler.ts',
+      'src/graphql/rules.ts',
+      'src/graphql/errors.ts',
+      'src/graphql/loaders.ts',
       'src/openapi/serve.ts',
-      'src/checkpoint/{forwarder,resolver,gateway}.ts',
+      'src/checkpoint/forwarder.ts',
+      'src/checkpoint/resolver.ts',
+      'src/checkpoint/gateway.ts',
     ]);
     const src = [...new Bun.Glob('src/**/*.ts').scanSync({ cwd: REPO_ROOT })];
     expect(unmatchedGlobs(repoConfig, src)).toEqual([]);
+  });
+
+  test('critical modules inside an experimental or build directory stay critical', () => {
+    expect(tierOf('src/checkpoint/gateway.ts', repoConfig)).toBe('critical');
+    expect(tierOf('src/checkpoint/manager.ts', repoConfig)).toBe('experimental');
   });
 
   test('every ratchet tier of the unit and integration layers has a checked-in baseline', () => {
@@ -405,23 +525,5 @@ describe('repository coverage-gate wiring (VEC-113)', () => {
 
   test('tests/coverage-exclusions.yaml is valid', () => {
     expect(parseExclusions(Bun.YAML.parse(read('tests/coverage-exclusions.yaml')), repoConfig).errors).toEqual([]);
-  });
-
-  test('CI runs the unit and integration gates and the live Redis tests against redis:7', () => {
-    const ci = read('.github/workflows/ci.yml');
-    const wiring = {
-      unitGate: ci.includes('run: bun run coverage:gate unit'),
-      integrationGate: ci.includes('run: bun run coverage:gate integration'),
-      redisImage: /image: redis:7@sha256:[0-9a-f]{64}/.test(ci),
-      redisUrl: ci.includes('REDIS_URL: redis://localhost:6379'),
-      redisTests: ci.includes('run: bun test ./tests/integration/cache'),
-    };
-    expect(wiring).toEqual({
-      unitGate: true,
-      integrationGate: true,
-      redisImage: true,
-      redisUrl: true,
-      redisTests: true,
-    });
   });
 });

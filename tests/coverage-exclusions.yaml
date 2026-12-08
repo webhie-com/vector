@@ -3,7 +3,7 @@
 # excluding a genuinely unreachable defensive branch over a test that mocks
 # Vector's internals to reach it.
 #
-# Each entry needs:
+# The file is a mapping with one key, `exclusions:`, holding a list. Each entry needs:
 #   file:      repo-relative path under src/
 #   lines:     a line number, a "start-end" range, or a list of either  -- or --
 #   function:  a function, method or function-valued const (`name` or `Class.name`);

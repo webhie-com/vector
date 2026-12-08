@@ -3,7 +3,9 @@
 # removing a critical module, or switching a tier's mode) is a reviewed change.
 #
 # Tiers: a src/** file belongs to the first tier whose globs match, in the order
-# critical, experimental, build. Every other src/** file is `runtime`.
+# critical, experimental, build. Every other src/** file is `runtime`. List
+# single modules by path (no brace globs), so a renamed or deleted module fails
+# the gate as a [config] error instead of silently leaving its tier.
 
 # Critical modules (VEC-109): 100% unit lines/functions (reasoned exclusions
 # only), >= 95% integration lines, and gated on mutation score.
@@ -15,9 +17,14 @@ critical:
   - src/utils/request-input.ts
   - src/utils/cors.ts
   - src/cache/**
-  - src/graphql/{handler,rules,errors,loaders}.ts
+  - src/graphql/handler.ts
+  - src/graphql/rules.ts
+  - src/graphql/errors.ts
+  - src/graphql/loaders.ts
   - src/openapi/serve.ts
-  - src/checkpoint/{forwarder,resolver,gateway}.ts
+  - src/checkpoint/forwarder.ts
+  - src/checkpoint/resolver.ts
+  - src/checkpoint/gateway.ts
 
 # Experimental (checkpoints): the checkpoint feature outside the critical
 # forwarder/resolver/gateway, including its core glue and version validator.
@@ -35,8 +42,8 @@ build:
 # Gate per layer and tier. Targets are percentages; a tier gates only the
 # metrics it has a target for.
 #   ratchet  fail on any per-file or tier decrease from tests/coverage-baseline.json
-#   target   fail when the tier is below its target. Flip a tier from ratchet to
-#            target when its layer ticket is Done.
+#   target   fail when the tier is below its target, and still on any per-file
+#            decrease. Flip a tier from ratchet to target when its layer ticket is Done.
 #   off      report only (no target for this tier at this layer)
 # A tier left out of a layer is `off`.
 layers:
@@ -48,12 +55,8 @@ layers:
   integration:
     critical: { mode: ratchet, lines: 95 }
     runtime: { mode: ratchet, lines: 85 }
-    build: { mode: off }
     experimental: { mode: ratchet, lines: 80 }
+    # build: omitted, so off (VEC-109: no integration target for build/CLI/dev).
   # E2E is gated by the behaviour inventory (CLI, binaries, tarball, signals),
-  # not by line coverage; the gate only reports it.
-  e2e:
-    critical: { mode: off }
-    runtime: { mode: off }
-    build: { mode: off }
-    experimental: { mode: off }
+  # not by line coverage: every tier is omitted, so off, and the gate only reports it.
+  e2e: {}

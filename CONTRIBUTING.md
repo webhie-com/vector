@@ -23,7 +23,7 @@ Thank you for your interest in contributing to `vector-framework`!
 | `bun run test` | Run the unit test suite (`bun test ./tests/*.test.ts`). |
 | `bun run test:coverage` | Run the unit and integration layers with coverage (`test:coverage:unit` + `test:coverage:integration`). |
 | `bun run test:coverage:<layer>` | Run one layer (`unit` = `tests/unit` + `tests/property`, `integration`, `e2e`) with coverage, writing lcov to `coverage/<layer>/lcov.info`. `e2e` needs `bun run build` first. |
-| `bun run coverage:gate <layer>` | Enforce the risk-based coverage gate for a layer's lcov (see [Coverage gate](#coverage-gate)). Add `--update-baseline` to rewrite that layer's ratchet baseline. |
+| `bun run coverage:gate <layer>` | Enforce the risk-based coverage gate for a layer's lcov (see [Coverage gate](#coverage-gate)). `--runs=N` re-runs the layer's tests N times and gates every run; `--update-baseline --runs=5` rewrites that layer's baseline from the lowest value of 5 runs. |
 | `bun run test:e2e` | Run the end-to-end suite (sequential, `--max-concurrency 1`). |
 | `bun run test:all` | `test` + `build` + `test:e2e`. |
 | `bun run lint` | Lint the repository with oxlint using [`.oxlintrc.json`](.oxlintrc.json). `--max-warnings` equals the current warning count (21) and only ever goes down, towards 0. |
@@ -50,10 +50,22 @@ Thank you for your interest in contributing to `vector-framework`!
 
 - [`tests/critical-modules.yaml`](tests/critical-modules.yaml) sorts `src/**` into risk tiers (`critical`, `runtime`, `build`, `experimental`). It also sets each layer's per-tier targets (from the VEC-109 epic) and each tier's mode:
   - `ratchet` fails on any per-file or per-tier decrease from the baseline.
-  - `target` fails when the tier is below its target. A tier moves from `ratchet` to `target` when its layer ticket is Done.
+  - `target` fails when the tier is below its target, and still fails on any per-file decrease, so a file can't regress while its tier stays above target. A tier moves from `ratchet` to `target` when its layer ticket is Done.
   - `off` only reports the numbers.
-- [`tests/coverage-baseline.json`](tests/coverage-baseline.json) holds the ratchet floor. When coverage rises, or when a change legitimately lowers it, run `bun run test:coverage:<layer> && bun run coverage:gate <layer> --update-baseline` and commit the diff for review. Run it without `REDIS_URL` set, the same as CI: the live Redis tests run in their own CI job.
-- [`tests/coverage-exclusions.yaml`](tests/coverage-exclusions.yaml) lists reasoned exclusions. Each entry needs a `file`, either `lines` or a `function`, and a `reason`; a reviewer approves each one. An exclusion fails the gate when it goes stale, meaning the code is now covered or the line or function no longer exists.
+- [`tests/coverage-baseline.json`](tests/coverage-baseline.json) holds the per-file and per-tier floor.
+- [`tests/coverage-exclusions.yaml`](tests/coverage-exclusions.yaml) lists reasoned exclusions under one `exclusions:` key. Each entry needs a `file`, either `lines` or a `function`, and a `reason`; a reviewer approves each one. An exclusion fails the gate when it goes stale, meaning the code is now covered or the line or function no longer exists.
+
+CI runs the unit and integration gates on every PR.
+
+### Updating the baseline
+
+Some covered lines depend on timing or on the machine: a concurrency race, or whether a temp directory already exists. A baseline taken from one run can then fail the next run, with every test green. So:
+
+- **A baseline is the lowest of several runs.** Regenerate a layer with `bun run coverage:gate <layer> --update-baseline --runs=5`. It runs `test:coverage:<layer>` five times and keeps the lowest value per file and tier. Don't hand-edit the JSON.
+- **Never lock in a rise seen once.** The gate lists coverage above the baseline only when every run agrees, and that list is not a failure. Raise the floor only by regenerating from several runs, in the PR that added the tests.
+- **Prefer a CI-like environment.** Use a fresh checkout without `REDIS_URL` set: CI's integration gate runs without Redis, and the live Redis tests run in their own job. Coverage can be higher on CI than locally. For example, `src/checkpoint/process-manager.ts` covers its missing-socket-directory path only on fresh runners. A local minimum is therefore a safe floor for CI.
+
+Commit the baseline diff for review.
 
 CI runs the unit and integration gates on every PR.
 
