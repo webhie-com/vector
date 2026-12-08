@@ -11,6 +11,7 @@ import { CheckpointResolver } from '../../../src/checkpoint/resolver';
 import type { CheckpointManifest } from '../../../src/checkpoint/types';
 import { cleanupDir, createManifest, createTestCheckpoint } from '../../helpers/checkpoint';
 import { withTempDir } from '../../helpers/tmp';
+import { waitFor } from '../../helpers/wait';
 
 const TEST_STORAGE_DIR = await withTempDir('vec-test-process-mgr-regression-');
 const REAL_SPAWN = Bun.spawn;
@@ -150,10 +151,12 @@ describe('CheckpointProcessManager child-process regressions', () => {
     const spawned = await liveManager.spawn(manifest, TEST_STORAGE_DIR);
     childPids.push(spawned.pid);
 
-    const captured: string[] = [];
+    let prefixed = 0;
     const originalWrite = process.stdout.write.bind(process.stdout);
     (process.stdout as any).write = (chunk: any) => {
-      captured.push(String(chunk));
+      if (String(chunk).startsWith('[checkpoint flood] ')) {
+        prefixed += 1;
+      }
       return true;
     };
     try {
@@ -163,12 +166,15 @@ describe('CheckpointProcessManager child-process regressions', () => {
         expect(response.status).toBe(200);
         expect(Date.now() - started).toBeLessThan(1000);
       }
+      // The response and the child's log line travel on different pipes (socket vs stdout), so the
+      // last few lines can still be in flight when the last response arrives. Keep capturing until
+      // every line has been forwarded; a line the parent dropped never arrives and fails below.
+      await waitFor(() => prefixed >= 1000, { timeoutMs: 10_000 }).catch(() => {});
     } finally {
       (process.stdout as any).write = originalWrite;
     }
 
-    const prefixed = captured.filter((line) => line.startsWith('[checkpoint flood] '));
-    expect(prefixed.length).toBeGreaterThanOrEqual(1000);
+    expect(prefixed).toBe(1000);
   });
 
   it('detects kill -9 crash: isRunning false within 100 ms and next spawn respawns', async () => {
