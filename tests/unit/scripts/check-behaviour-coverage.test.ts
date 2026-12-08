@@ -13,6 +13,7 @@ import {
   main,
   parseSpec,
   SPEC_PATH,
+  validateSources,
 } from '../../../scripts/check-behaviour-coverage';
 
 // Tag text is assembled at runtime so this file never contains a real tag that the
@@ -34,11 +35,16 @@ const entry = (overrides: Record<string, unknown> = {}) => ({
 
 const specText = (entries: unknown[]) => JSON.stringify({ behaviours: entries });
 
-const behaviour = (id: string, layers: Behaviour['layers'], status = 'active'): Behaviour => ({
+const behaviour = (
+  id: string,
+  layers: Behaviour['layers'],
+  status = 'active',
+  source = ['docs/x.md:1']
+): Behaviour => ({
   id,
   area: 'area',
   statement: 's',
-  source: ['docs/x.md:1'],
+  source,
   layers,
   status,
 });
@@ -60,6 +66,12 @@ function makeRepo(files: Record<string, string>): string {
     writeFileSync(join(root, path), content);
   }
   return root;
+}
+
+function run(argv: string[], root: string): { code: number; out: string } {
+  const lines: string[] = [];
+  const code = main(argv, { root, log: (line) => lines.push(line) });
+  return { code, out: lines.join('\n') };
 }
 
 afterEach(() => {
@@ -129,21 +141,21 @@ describe('parseSpec', () => {
     expect(errors.join('\n')).toContain('unknown key "extra"');
   });
 
-  it('rejects empty layers, duplicate layers and non-mapping entries', () => {
+  it('rejects empty layers, duplicate layers, non-mapping entries and duplicate ids', () => {
     const { errors } = parseSpec(
-      specText([entry({ layers: [] }), entry({ id: 'AREA-002', layers: ['unit', 'unit'] }), 'oops'])
+      specText([
+        entry({ layers: [] }),
+        entry({ id: 'AREA-002', layers: ['unit', 'unit'] }),
+        'oops',
+        entry({ id: 'AREA-002' }),
+      ])
     );
     expect(errors).toEqual([
       'behaviours[0] (AREA-001): "layers" must be a non-empty list of unit | integration | e2e',
       'behaviours[1] (AREA-002): "layers" contains duplicates',
       'behaviours[2]: expected a mapping',
     ]);
-  });
-
-  it('rejects duplicate ids', () => {
-    const { behaviours, errors } = parseSpec(specText([entry(), entry()]));
-    expect(behaviours).toHaveLength(1);
-    expect(errors).toEqual(['behaviours[1] (AREA-001): duplicate id']);
+    expect(parseSpec(specText([entry(), entry()])).errors).toEqual(['behaviours[1] (AREA-001): duplicate id']);
   });
 
   it('reports invalid YAML and a missing top-level list instead of throwing', () => {
@@ -153,37 +165,68 @@ describe('parseSpec', () => {
   });
 });
 
+describe('validateSources', () => {
+  it('flags file:line sources that are missing, past the end or blank, and ignores other source kinds', () => {
+    const root = makeRepo({ 'docs/x.md': 'first\n\nthird' });
+    const behaviours = [
+      behaviour('A-001', ['unit'], 'active', ['docs/x.md:1', 'docs/x.md:3', 'cli: vector --help', 'package.json#bin']),
+      behaviour('A-002', ['unit'], 'active', ['docs/x.md:2', 'docs/x.md:9', 'docs/gone.md:1']),
+    ];
+    expect(validateSources(behaviours, root)).toEqual([
+      'A-002: docs/x.md:2 is blank or past the end',
+      'A-002: docs/x.md:9 is blank or past the end',
+      'A-002: docs/gone.md:1 does not exist',
+    ]);
+  });
+});
+
 describe('extractTags', () => {
-  it('reads one or more ids per tag line, separated by spaces or commas', () => {
-    const source = [
-      'import x;',
-      `  ${tag('CTX-001')}`,
-      'it("a", () => {});',
-      `${tag('CTX-002, CTX-003 CTX-004')}`,
-    ].join('\n');
-    expect(extractTags(source)).toEqual([
-      { id: 'CTX-001', line: 2 },
-      { id: 'CTX-002', line: 4 },
-      { id: 'CTX-003', line: 4 },
-      { id: 'CTX-004', line: 4 },
+  it('reads every spec-shaped ID on a tag line', () => {
+    const source = ['import x;', `  ${tag('CTX-001')}`, 'it("a", () => {});', tag('CTX-002 CTX-003, CTX-004')].join(
+      '\n'
+    );
+    expect(extractTags(source)).toEqual({
+      tags: [
+        { id: 'CTX-001', line: 2 },
+        { id: 'CTX-002', line: 4 },
+        { id: 'CTX-003', line: 4 },
+        { id: 'CTX-004', line: 4 },
+      ],
+      malformed: [],
+    });
+  });
+
+  it('reports non-ID tokens and empty tags as malformed, keeping the valid IDs', () => {
+    const { tags, malformed } = extractTags(`${tag('CTX-001 covers the happy path')}\n${tag('')}`);
+    expect(tags).toEqual([{ id: 'CTX-001', line: 1 }]);
+    expect(malformed.map((m) => [m.line, m.token])).toEqual([
+      [1, 'covers'],
+      [1, 'the'],
+      [1, 'happy'],
+      [1, 'path'],
+      [2, ''],
     ]);
   });
 
-  it('ignores lines without a tag and empty tags', () => {
-    expect(extractTags(`// behaviour CTX-001\n${tag('')}\n// ${AT}behaviours CTX-002`)).toEqual([]);
+  it('only recognises // line comments', () => {
+    expect(extractTags(`/* ${AT}behaviour CTX-001 */\n// behaviour CTX-002\n// ${AT}behaviours CTX-003`)).toEqual({
+      tags: [],
+      malformed: [],
+    });
   });
 });
 
 describe('layerForFile', () => {
-  it('maps tests/<layer>/ paths to their layer', () => {
+  it('maps each test directory to its layer', () => {
     expect(layerForFile('tests/unit/a.test.ts')).toBe('unit');
+    expect(layerForFile('tests/property/a.test.ts')).toBe('unit');
     expect(layerForFile('tests/integration/deep/b.test.ts')).toBe('integration');
     expect(layerForFile('tests\\e2e\\c.test.ts')).toBe('e2e');
+    expect(layerForFile('tests/contract/d.test.ts')).toBe('e2e');
   });
 
-  it('returns null for suites that are not a layer', () => {
-    expect(layerForFile('tests/property/a.test.ts')).toBeNull();
-    expect(layerForFile('tests/contract/a.test.ts')).toBeNull();
+  it('returns null outside the mapped directories', () => {
+    expect(layerForFile('tests/support/a.test.ts')).toBeNull();
     expect(layerForFile('src/unit/a.test.ts')).toBeNull();
   });
 });
@@ -196,103 +239,126 @@ describe('computeCoverage', () => {
     expect(result.unknown).toEqual([]);
   });
 
-  it('only requires coverage for active behaviours', () => {
+  it('does not require coverage for experimental or known-bug behaviours', () => {
     const behaviours = [behaviour('A-001', ['unit'], 'experimental'), behaviour('A-002', ['unit'], 'known-bug: VEC-1')];
     expect(computeCoverage(behaviours, []).missing).toEqual([]);
   });
 
-  it('does not count tags outside a layer directory, but still checks their ids', () => {
+  it('reports unknown IDs, and tags at a layer the entry does not list as off-layer', () => {
     const behaviours = [behaviour('A-001', ['unit'])];
     const result = computeCoverage(behaviours, [
-      tagAt('A-001', null, 'tests/property/p.test.ts'),
-      tagAt('Z-999', null, 'tests/property/p.test.ts'),
+      tagAt('A-001', 'unit'),
+      tagAt('A-001', 'e2e', 'tests/e2e/x.test.ts'),
+      tagAt('A-001', null, 'tests/support/s.test.ts'),
+      tagAt('Z-999', 'unit'),
     ]);
-    expect(result.missing).toEqual([{ id: 'A-001', missing: ['unit'] }]);
+    expect(result.missing).toEqual([]);
+    expect(result.offLayer.map((t) => t.file)).toEqual(['tests/e2e/x.test.ts']);
     expect(result.unknown.map((t) => t.id)).toEqual(['Z-999']);
   });
 });
 
 describe('formatReport', () => {
-  it('summarizes per-layer coverage, gaps and unknown tags', () => {
-    const behaviours = [behaviour('A-001', ['unit', 'e2e']), behaviour('A-002', ['unit'], 'experimental')];
-    const tags = [tagAt('A-001', 'unit'), tagAt('Z-999', 'unit', 'tests/unit/b.test.ts')];
-    const lines = formatReport(behaviours, tags, computeCoverage(behaviours, tags));
-    expect(lines).toEqual([
-      '[check-behaviour-coverage] 2 behaviours (1 active); 2 tags in 2 test files',
-      '[check-behaviour-coverage] active layer coverage: unit 1/1, integration 0/0, e2e 0/1',
-      '[check-behaviour-coverage] 1 active behaviours lack a tagged test:',
-      '  A-001: missing e2e',
-      '[check-behaviour-coverage] 1 tags reference unknown IDs:',
-      '  tests/unit/b.test.ts:1: Z-999',
-    ]);
+  const behaviours = [behaviour('A-001', ['unit', 'e2e']), behaviour('A-002', ['unit'], 'known-bug: VEC-7')];
+  const tags = [tagAt('A-001', 'unit'), tagAt('A-002', 'e2e', 'tests/e2e/b.test.ts')];
+  const input = { behaviours, tags, malformed: [], staleSources: [], result: computeCoverage(behaviours, tags) };
+
+  it('prints only the summary by default', () => {
+    const lines = formatReport(input);
+    expect(lines[0]).toContain('2 behaviours (1 active, 0 experimental, 1 known-bug); 2 tags in 2 test files');
+    expect(lines[1]).toContain('active layer coverage: unit 1/1, integration 0/0, e2e 0/1');
+    expect(lines[2]).toContain('1 active behaviours lack a tagged test');
+    expect(lines.join('\n')).not.toContain('A-001: e2e');
   });
 
-  it('prints an OK line when nothing is missing', () => {
-    const behaviours = [behaviour('A-001', ['unit'])];
-    const tags = [tagAt('A-001', 'unit')];
-    expect(formatReport(behaviours, tags, computeCoverage(behaviours, tags)).at(-1)).toContain('OK');
+  it('lists missing tests and off-layer warnings with verbose', () => {
+    const out = formatReport(input, true).join('\n');
+    expect(out).toContain('  A-001: e2e');
+    expect(out).toContain('  tests/e2e/b.test.ts:1: A-002 (e2e)');
   });
 });
 
 describe('collectTags and main', () => {
-  const spec = specText([entry({ id: 'A-001', layers: ['unit', 'integration'] })]);
+  const spec = specText([entry({ id: 'A-001', layers: ['unit', 'integration'], source: 'docs/x.md:1' })]);
+  const base = { [SPEC_PATH]: spec, 'docs/x.md': 'A documented promise.' };
 
   it('collects tags from test files only, with their layer', () => {
     const root = makeRepo({
       'tests/unit/a.test.ts': tag('A-001'),
       'tests/integration/nested/b.spec.ts': `\n${tag('A-001')}`,
-      'tests/property/c.test.ts': tag('A-001'),
+      'tests/contract/c.test.ts': `${tag('A-001 oops')}`,
       'tests/unit/helpers.ts': tag('NOT-001'),
       'tests/unit/node_modules/x.test.ts': tag('NOT-002'),
     });
-    const tags = collectTags(root).sort((a, b) => a.file.localeCompare(b.file));
-    expect(tags).toEqual([
+    const { tags, malformed } = collectTags(root);
+    expect(tags.sort((a, b) => a.file.localeCompare(b.file))).toEqual([
+      { id: 'A-001', line: 1, file: 'tests/contract/c.test.ts', layer: 'e2e' },
       { id: 'A-001', line: 2, file: 'tests/integration/nested/b.spec.ts', layer: 'integration' },
-      { id: 'A-001', line: 1, file: 'tests/property/c.test.ts', layer: null },
       { id: 'A-001', line: 1, file: 'tests/unit/a.test.ts', layer: 'unit' },
     ]);
+    expect(malformed).toEqual([{ file: 'tests/contract/c.test.ts', line: 1, token: 'oops' }]);
   });
 
   it('is report-only by default and fails on gaps with --strict', () => {
-    const root = makeRepo({ [SPEC_PATH]: spec, 'tests/unit/a.test.ts': tag('A-001') });
-    const lines: string[] = [];
-    expect(main([], { root, log: (line) => lines.push(line) })).toBe(0);
-    expect(lines).toContain('  A-001: missing integration');
-    expect(lines.at(-1)).toContain('report-only');
-    expect(main(['--strict'], { root, log: () => {} })).toBe(1);
+    const root = makeRepo({ ...base, 'tests/unit/a.test.ts': tag('A-001') });
+    const report = run([], root);
+    expect(report.code).toBe(0);
+    expect(report.out).toContain('report-only');
+    expect(run(['--strict'], root).code).toBe(1);
+    expect(run(['--verbose'], root).out).toContain('  A-001: integration');
   });
 
-  it('fails --strict on unknown tags and passes when fully covered', () => {
-    const covered = {
-      [SPEC_PATH]: spec,
+  it('passes --strict when covered, even with an off-layer warning', () => {
+    const root = makeRepo({
+      ...base,
       'tests/unit/a.test.ts': tag('A-001'),
+      'tests/property/p.test.ts': tag('A-001'),
       'tests/integration/b.test.ts': tag('A-001'),
-    };
-    expect(main(['--strict'], { root: makeRepo(covered), log: () => {} })).toBe(0);
-    const withUnknown = makeRepo({ ...covered, 'tests/e2e/c.test.ts': tag('GONE-001') });
-    expect(main(['--strict'], { root: withUnknown, log: () => {} })).toBe(1);
+      'tests/e2e/c.test.ts': tag('A-001'),
+    });
+    const report = run(['--strict'], root);
+    expect(report.code).toBe(0);
+    expect(report.out).toContain('1 off-layer tags (warning)');
+    expect(report.out).toContain('OK');
+  });
+
+  it.each([
+    ['an unknown ID', { 'tests/e2e/c.test.ts': tag('GONE-001') }, 'GONE-001'],
+    ['a malformed tag', { 'tests/e2e/c.test.ts': tag('A-001, see docs') }, '"see"'],
+    ['a stale source', { 'docs/x.md': '' }, 'A-001: docs/x.md:1 is blank or past the end'],
+  ])('lists %s and fails only under --strict', (_name, extra, detail) => {
+    const covered = { ...base, 'tests/unit/a.test.ts': tag('A-001'), 'tests/integration/b.test.ts': tag('A-001') };
+    const root = makeRepo({ ...covered, ...extra });
+    const report = run([], root);
+    expect(report.code).toBe(0);
+    expect(report.out).toContain(detail);
+    expect(run(['--strict'], root).code).toBe(1);
   });
 
   it('exits 1 when the spec is missing or invalid, even without --strict', () => {
-    const lines: string[] = [];
-    expect(main([], { root: makeRepo({ 'tests/unit/a.test.ts': '' }), log: (l) => lines.push(l) })).toBe(1);
-    expect(lines[0]).toContain('cannot read');
+    const missing = run([], makeRepo({ 'tests/unit/a.test.ts': '' }));
+    expect(missing.code).toBe(1);
+    expect(missing.out).toContain('cannot read');
     const invalid = makeRepo({ [SPEC_PATH]: specText([entry({ status: 'done' })]), 'tests/unit/a.test.ts': '' });
-    expect(main([], { root: invalid, log: () => {} })).toBe(1);
+    expect(run([], invalid).code).toBe(1);
   });
 
   it('prints usage for --help (exit 0) and unknown flags (exit 2)', () => {
-    const lines: string[] = [];
-    expect(main(['--help'], { log: (l) => lines.push(l) })).toBe(0);
-    expect(main(['--bogus'], { log: (l) => lines.push(l) })).toBe(2);
-    expect(lines.filter((l) => l.startsWith('Usage:'))).toHaveLength(2);
+    const root = makeRepo({});
+    const help = run(['--help'], root);
+    expect(help.code).toBe(0);
+    expect(help.out).toStartWith('Usage:');
+    const bogus = run(['--bogus'], root);
+    expect(bogus.code).toBe(2);
+    expect(bogus.out).toContain('Usage:');
   });
 });
 
 describe('committed spec', () => {
-  it('tests/spec/behaviours.yaml parses with no validation errors', async () => {
+  it('tests/spec/behaviours.yaml is valid and every file:line source exists', async () => {
     const { behaviours, errors } = parseSpec(await Bun.file(join(REPO_ROOT, SPEC_PATH)).text());
     expect(errors).toEqual([]);
     expect(behaviours.length).toBeGreaterThan(0);
+    expect(validateSources(behaviours, REPO_ROOT)).toEqual([]);
   });
 });

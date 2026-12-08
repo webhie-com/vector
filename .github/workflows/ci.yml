@@ -61,9 +61,11 @@ jobs:
         run: bun run docs:check
 
       - name: Behaviour coverage (report-only)
-        # VEC-111: lists active behaviours in tests/spec/behaviours.yaml without a
-        # `// @behaviour <ID>` tagged test at each required layer. Report-only until
-        # tests are tagged; a malformed spec still fails. Add --strict to enforce.
+        # VEC-111: summarizes active behaviours in tests/spec/behaviours.yaml without a
+        # `// @behaviour <ID>` tagged test at each required layer, plus unknown IDs,
+        # malformed tags and stale doc sources. Report-only until tests are tagged; a
+        # structurally invalid spec still fails. Add --strict to enforce, --verbose for
+        # the per-gap list.
         run: bun run check:behaviours
 
   engines-floor:

@@ -1,23 +1,40 @@
-import { readdirSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
 import { join, relative, resolve, sep } from 'node:path';
 
-// VEC-111: reads the blind behaviour spec (tests/spec/behaviours.yaml) and the
-// `// @behaviour <ID>` tags in test files, then reports
-//   - `active` behaviours with no tagged test at one of their required layers, and
-//   - tags that point at IDs the spec does not define.
-// Report-only by default; `--strict` exits 1 when either list is non-empty.
-// A malformed spec always exits 1. YAML is parsed with Bun's built-in `Bun.YAML`.
+// VEC-111: checks the blind behaviour spec (tests/spec/behaviours.yaml) against the
+// behaviour tags in test files. A tag is a `//` line comment listing spec IDs:
+//
+//   // @behaviour CACHE-001 CACHE-002
+//
+// Block comments are not recognised, and every token after `@behaviour` must be an ID.
+// A tag's layer comes from its directory (see LAYER_DIRS). The report covers:
+//   - active behaviours with no tagged test at one of their required layers,
+//   - tags naming IDs the spec does not define, and malformed tags,
+//   - `file:line` sources that no longer exist or point at a blank line,
+//   - tags at a layer the entry does not list (warning only).
+// Report-only by default; `--strict` exits 1 on anything but warnings. A structurally
+// invalid spec always exits 1. YAML is parsed with Bun's built-in `Bun.YAML`.
 
 export const LAYERS = ['unit', 'integration', 'e2e'] as const;
 export type Layer = (typeof LAYERS)[number];
 
+/** Test directory -> layer. Contract tests run against the packed tarball, so they count as e2e. */
+export const LAYER_DIRS: Readonly<Record<string, Layer>> = {
+  'tests/unit': 'unit',
+  'tests/property': 'unit',
+  'tests/integration': 'integration',
+  'tests/e2e': 'e2e',
+  'tests/contract': 'e2e',
+};
+
 export const SPEC_PATH = 'tests/spec/behaviours.yaml';
 const LOG_PREFIX = '[check-behaviour-coverage]';
-const USAGE = 'Usage: bun run scripts/check-behaviour-coverage.ts [--strict]';
+const USAGE = 'Usage: bun run scripts/check-behaviour-coverage.ts [--strict] [--verbose]';
 
 const ID_PATTERN = /^[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)*-\d{3}$/;
 const STATUS_PATTERN = /^(?:active|experimental|known-bug: VEC-\d+)$/;
 const TAG_PATTERN = /\/\/\s*@behaviour\b(.*)$/;
+const FILE_LINE_SOURCE = /^([\w./-]+\.\w+):(\d+)$/;
 const TEST_FILE_PATTERN = /[._](?:test|spec)\.[cm]?[jt]sx?$/;
 const ALLOWED_KEYS = new Set(['id', 'area', 'statement', 'source', 'layers', 'status', 'question']);
 
@@ -38,14 +55,16 @@ export interface BehaviourTag {
   layer: Layer | null;
 }
 
-export interface CoverageGap {
-  id: string;
-  missing: Layer[];
+export interface MalformedTag {
+  file: string;
+  line: number;
+  token: string;
 }
 
 export interface CoverageResult {
-  missing: CoverageGap[];
+  missing: { id: string; missing: Layer[] }[];
   unknown: BehaviourTag[];
+  offLayer: BehaviourTag[];
 }
 
 const isLayer = (value: unknown): value is Layer => LAYERS.includes(value as Layer);
@@ -131,22 +150,50 @@ export function parseSpec(text: string): { behaviours: Behaviour[]; errors: stri
   return { behaviours, errors };
 }
 
-/** Extracts `// @behaviour ID[, ID...]` tags (IDs separated by spaces and/or commas). */
-export function extractTags(source: string): { id: string; line: number }[] {
-  const tags: { id: string; line: number }[] = [];
-  source.split('\n').forEach((text, index) => {
-    const ids = TAG_PATTERN.exec(text)?.[1] ?? '';
-    for (const id of ids.split(/[\s,]+/)) {
-      if (id) tags.push({ id, line: index + 1 });
+/** Reports `file:line` sources whose file is missing or whose line is out of range or blank. */
+export function validateSources(behaviours: Behaviour[], root: string): string[] {
+  const problems: string[] = [];
+  const cache = new Map<string, string[] | null>();
+  for (const behaviour of behaviours) {
+    for (const source of behaviour.source) {
+      const match = FILE_LINE_SOURCE.exec(source);
+      if (!match) continue;
+      const [, file = '', line = ''] = match;
+      if (!cache.has(file)) {
+        const path = join(root, file);
+        cache.set(file, existsSync(path) ? readFileSync(path, 'utf8').split('\n') : null);
+      }
+      const text = cache.get(file)?.[Number(line) - 1];
+      if (text === undefined || text.trim() === '') {
+        problems.push(`${behaviour.id}: ${source} ${cache.get(file) ? 'is blank or past the end' : 'does not exist'}`);
+      }
     }
-  });
-  return tags;
+  }
+  return problems;
 }
 
-/** Maps a repo-relative test path to the layer its directory represents (`null` for other suites). */
+/** Extracts tags from `//` line comments. Every token after `@behaviour` must be a spec-shaped ID. */
+export function extractTags(source: string): { tags: { id: string; line: number }[]; malformed: MalformedTag[] } {
+  const tags: { id: string; line: number }[] = [];
+  const malformed: MalformedTag[] = [];
+  source.split('\n').forEach((text, index) => {
+    const match = TAG_PATTERN.exec(text);
+    if (!match) return;
+    const line = index + 1;
+    const tokens = (match[1] ?? '').split(/[\s,]+/).filter(Boolean);
+    if (tokens.length === 0) malformed.push({ file: '', line, token: '' });
+    for (const token of tokens) {
+      if (ID_PATTERN.test(token)) tags.push({ id: token, line });
+      else malformed.push({ file: '', line, token });
+    }
+  });
+  return { tags, malformed };
+}
+
+/** Maps a repo-relative test path to its layer via LAYER_DIRS (`null` outside those directories). */
 export function layerForFile(relPath: string): Layer | null {
-  const [top, layer] = relPath.split(/[\\/]/);
-  return top === 'tests' && isLayer(layer) ? layer : null;
+  const [top, dir] = relPath.split(/[\\/]/);
+  return LAYER_DIRS[`${top}/${dir}`] ?? null;
 }
 
 function walk(dir: string): string[] {
@@ -160,19 +207,22 @@ function walk(dir: string): string[] {
   return files;
 }
 
-/** Collects every tag from test files under `<root>/tests`. */
-export function collectTags(root: string): BehaviourTag[] {
+/** Collects tags and malformed tags from test files under `<root>/tests`. */
+export function collectTags(root: string): { tags: BehaviourTag[]; malformed: MalformedTag[] } {
   const tags: BehaviourTag[] = [];
+  const malformed: MalformedTag[] = [];
   for (const fullPath of walk(join(root, 'tests'))) {
     const file = relative(root, fullPath).split(sep).join('/');
     const layer = layerForFile(file);
-    for (const tag of extractTags(readFileSync(fullPath, 'utf8'))) tags.push({ ...tag, file, layer });
+    const found = extractTags(readFileSync(fullPath, 'utf8'));
+    for (const tag of found.tags) tags.push({ ...tag, file, layer });
+    for (const bad of found.malformed) malformed.push({ ...bad, file });
   }
-  return tags;
+  return { tags, malformed };
 }
 
 export function computeCoverage(behaviours: Behaviour[], tags: BehaviourTag[]): CoverageResult {
-  const known = new Set(behaviours.map((b) => b.id));
+  const byId = new Map(behaviours.map((b) => [b.id, b]));
   const covered = new Map<string, Set<Layer>>();
   for (const tag of tags) {
     if (!tag.layer) continue;
@@ -181,40 +231,68 @@ export function computeCoverage(behaviours: Behaviour[], tags: BehaviourTag[]): 
     covered.set(tag.id, layers);
   }
 
-  const missing: CoverageGap[] = [];
+  const missing: CoverageResult['missing'] = [];
   for (const behaviour of behaviours) {
     if (behaviour.status !== 'active') continue;
     const gaps = behaviour.layers.filter((layer) => !covered.get(behaviour.id)?.has(layer));
     if (gaps.length > 0) missing.push({ id: behaviour.id, missing: gaps });
   }
-  return { missing, unknown: tags.filter((tag) => !known.has(tag.id)) };
+  return {
+    missing,
+    unknown: tags.filter((tag) => !byId.has(tag.id)),
+    offLayer: tags.filter((tag) => tag.layer !== null && byId.get(tag.id)?.layers.includes(tag.layer) === false),
+  };
 }
 
-export function formatReport(behaviours: Behaviour[], tags: BehaviourTag[], result: CoverageResult): string[] {
-  const active = behaviours.filter((b) => b.status === 'active');
-  const files = new Set(tags.map((t) => t.file)).size;
-  const lines = [
-    `${LOG_PREFIX} ${behaviours.length} behaviours (${active.length} active); ${tags.length} tags in ${files} test files`,
-  ];
+export interface ReportInput {
+  behaviours: Behaviour[];
+  tags: BehaviourTag[];
+  malformed: MalformedTag[];
+  staleSources: string[];
+  result: CoverageResult;
+}
 
+/** Summary lines; errors are always listed, gaps and off-layer warnings only when `verbose`. */
+export function formatReport(input: ReportInput, verbose = false): string[] {
+  const { behaviours, tags, malformed, staleSources, result } = input;
+  const active = behaviours.filter((b) => b.status === 'active');
+  const count = (prefix: string) => behaviours.filter((b) => b.status.startsWith(prefix)).length;
+  const files = new Set(tags.map((t) => t.file)).size;
   const gapsById = new Map(result.missing.map((gap) => [gap.id, gap.missing]));
   const perLayer = LAYERS.map((layer) => {
     const required = active.filter((b) => b.layers.includes(layer));
     const done = required.filter((b) => !gapsById.get(b.id)?.includes(layer)).length;
     return `${layer} ${done}/${required.length}`;
   });
-  lines.push(`${LOG_PREFIX} active layer coverage: ${perLayer.join(', ')}`);
 
-  if (result.missing.length > 0) {
-    lines.push(`${LOG_PREFIX} ${result.missing.length} active behaviours lack a tagged test:`);
-    for (const gap of result.missing) lines.push(`  ${gap.id}: missing ${gap.missing.join(', ')}`);
-  }
-  if (result.unknown.length > 0) {
-    lines.push(`${LOG_PREFIX} ${result.unknown.length} tags reference unknown IDs:`);
-    for (const tag of result.unknown) lines.push(`  ${tag.file}:${tag.line}: ${tag.id}`);
-  }
-  if (result.missing.length === 0 && result.unknown.length === 0) {
-    lines.push(`${LOG_PREFIX} OK: every active behaviour is tagged at each required layer`);
+  const lines = [
+    `${LOG_PREFIX} ${behaviours.length} behaviours (${active.length} active, ${count('experimental')} experimental, ${count('known-bug')} known-bug); ${tags.length} tags in ${files} test files`,
+    `${LOG_PREFIX} active layer coverage: ${perLayer.join(', ')}`,
+    `${LOG_PREFIX} ${result.missing.length} active behaviours lack a tagged test; ${result.unknown.length} unknown IDs; ${malformed.length} malformed tags; ${staleSources.length} stale sources; ${result.offLayer.length} off-layer tags (warning)`,
+  ];
+  const section = (title: string, items: string[]) => {
+    if (items.length > 0) lines.push(`${LOG_PREFIX} ${title}:`, ...items.map((item) => `  ${item}`));
+  };
+  section(
+    'unknown IDs',
+    result.unknown.map((t) => `${t.file}:${t.line}: ${t.id}`)
+  );
+  section(
+    'malformed tags (only spec IDs may follow @behaviour)',
+    malformed.map((m) => `${m.file}:${m.line}: "${m.token}"`)
+  );
+  section('stale sources', staleSources);
+  if (verbose) {
+    section(
+      'missing tests',
+      result.missing.map((gap) => `${gap.id}: ${gap.missing.join(', ')}`)
+    );
+    section(
+      'warning: tags at a layer the entry does not list',
+      result.offLayer.map((t) => `${t.file}:${t.line}: ${t.id} (${t.layer})`)
+    );
+  } else if (result.missing.length > 0 || result.offLayer.length > 0) {
+    lines.push(`${LOG_PREFIX} pass --verbose to list missing tests and off-layer tags`);
   }
   return lines;
 }
@@ -233,13 +311,12 @@ export function main(argv: string[], options: MainOptions = {}): number {
     log(USAGE);
     return 0;
   }
-  const unknownArgs = argv.filter((arg) => arg !== '--strict');
+  const unknownArgs = argv.filter((arg) => arg !== '--strict' && arg !== '--verbose');
   if (unknownArgs.length > 0) {
     log(`${LOG_PREFIX} unknown argument(s): ${unknownArgs.join(' ')}`);
     log(USAGE);
     return 2;
   }
-  const strict = argv.includes('--strict');
 
   let text: string;
   try {
@@ -255,13 +332,22 @@ export function main(argv: string[], options: MainOptions = {}): number {
     return 1;
   }
 
-  const tags = collectTags(root);
+  const { tags, malformed } = collectTags(root);
+  const staleSources = validateSources(behaviours, root);
   const result = computeCoverage(behaviours, tags);
-  for (const line of formatReport(behaviours, tags, result)) log(line);
+  for (const line of formatReport({ behaviours, tags, malformed, staleSources, result }, argv.includes('--verbose'))) {
+    log(line);
+  }
 
-  const failed = result.missing.length > 0 || result.unknown.length > 0;
-  if (failed && !strict) log(`${LOG_PREFIX} report-only (pass --strict to fail on gaps)`);
-  return failed && strict ? 1 : 0;
+  const failed =
+    result.missing.length > 0 || result.unknown.length > 0 || malformed.length > 0 || staleSources.length > 0;
+  if (!failed) {
+    log(`${LOG_PREFIX} OK`);
+    return 0;
+  }
+  if (argv.includes('--strict')) return 1;
+  log(`${LOG_PREFIX} report-only (pass --strict to fail on these)`);
+  return 0;
 }
 
 if (import.meta.main) {
