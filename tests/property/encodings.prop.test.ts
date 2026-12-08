@@ -25,6 +25,9 @@ const text = fc.oneof(
     .map((chars) => chars.join(''))
 );
 
+/** Names that would mutate or shadow Object.prototype if stored with plain assignment. */
+const prototypeName = fc.constantFrom('__proto__', 'constructor', 'prototype', 'toString', 'hasOwnProperty');
+
 /** A path segment value: `.` and `..` are dot segments the URL parser resolves before routing. */
 const segmentValue = text.filter((value) => value.length > 0 && value !== '.' && value !== '..');
 
@@ -76,7 +79,7 @@ describe('path params (property)', () => {
 });
 
 describe('query strings (property)', () => {
-  const pairs = fc.array(fc.tuple(text, text), { maxLength: 8 });
+  const pairs = fc.array(fc.tuple(fc.oneof(text, prototypeName), text), { maxLength: 8 });
 
   /** What every name should hold: its values in request order, a string when there is one. */
   function expected(list: [string, string][]): Record<string, string | string[]> {
@@ -116,7 +119,7 @@ describe('query strings (property)', () => {
 
 describe('cookies (property)', () => {
   // RFC 6265 token names (no `=`), and values without `;`, which separates pairs.
-  const name = fc.stringMatching(/^[A-Za-z0-9!#$&'*+\-.^_`|~]{1,10}$/);
+  const name = fc.oneof(fc.stringMatching(/^[A-Za-z0-9!#$&'*+\-.^_`|~]{1,10}$/), prototypeName);
   const value = fc
     .array(fc.constantFrom('%', '2', '0', 'C', '+', '=', 'a', 'é', '"', ' ', '\\', ','), { maxLength: 12 })
     .map((chars) => chars.join(''));

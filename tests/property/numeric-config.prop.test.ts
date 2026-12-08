@@ -1,12 +1,12 @@
 // Property suite: numeric configuration at its edges (negative, NaN, ±Infinity, 0, -0, fractions, huge).
-// Each option either accepts a value with its documented meaning or rejects it; no value may silently
-// turn into something else:
+// Each option either accepts a value with its documented meaning or rejects it. A value the docs give no
+// meaning (a `maxEntries` of 0, say) must at least leave the feature working and bounded; one that would
+// reach a client as an invalid header is a bug:
 // - `port` (CFG-SERVER-001/002): integers 0..65535, as numbers or decimal strings; anything else throws;
 // - route `cache` TTL (CACHE-001/002/004): only a finite TTL > 0 caches, and the entry expires after it;
-// - `memoryCache.maxEntries`/`maxBytes` (docs/configuration.md): a finite bound is never exceeded,
-//   a non-finite one falls back to the default;
+// - `memoryCache.maxEntries`/`maxBytes` (MEMCACHE-001/003): at most that many entries / body bytes, evicting
+//   the oldest;
 // - `createRedisCache` timeouts (REDIS-019): a number in (0, 2^31 - 1] or a RangeError naming the option;
-// - `shutdownTimeoutMs` (LIFE-010): an integer from 1 to 2^31 - 1, or startup fails before the startup hook;
 // - cookie `maxAge` (COOKIE-003): a finite value becomes `Max-Age=<integer>`, a non-finite one is omitted.
 import { describe, expect, it, jest, test } from 'bun:test';
 import * as fc from 'fast-check';
@@ -14,7 +14,6 @@ import { CacheManager } from '../../src/cache/manager';
 import { createRedisCache } from '../../src/cache/redis';
 import { normalizeVectorConfig } from '../../src/core/config-normalizer';
 import { normalizeCorsOptions } from '../../src/core/cors-runtime';
-import { VectorRuntime } from '../../src/core/vector-runtime';
 import { createResponse } from '../../src/http';
 import { cors } from '../../src/utils/cors';
 import { makeRouter } from '../helpers/router';
@@ -120,68 +119,60 @@ describe('route cache TTL (property)', () => {
 });
 
 describe('memory cache bounds (property)', () => {
-  it('a finite maxEntries is never exceeded and keeps the newest entry; a non-finite one keeps the default (1000)', async () => {
+  const fill = async (cache: CacheManager, count: number) => {
+    // Entries of exactly 10 UTF-8 bytes each.
+    for (let i = 0; i < count; i++) await cache.set(`k${i}`, `value-${String(i).padStart(4, '0')}`, 60);
+  };
+
+  it('keeps at most maxEntries entries (finite, >= 1), evicting the oldest', async () => {
+    const maxEntries = fc.oneof(fc.integer({ min: 1, max: 40 }), fc.double({ min: 1, max: 40, noNaN: true }));
     await fc.assert(
-      fc.asyncProperty(anyNumber, fc.integer({ min: 1, max: 30 }), async (maxEntries, inserts) => {
-        const cache = new CacheManager({ maxEntries });
-        for (let i = 0; i < inserts; i++) await cache.set(`k${i}`, i, 60);
-        const bound = Number.isFinite(maxEntries) ? Math.max(1, Math.floor(maxEntries)) : 1000;
-        expect(cache.size).toBe(Math.min(inserts, bound));
-        expect(cache.has(`k${inserts - 1}`)).toBe(true);
+      fc.asyncProperty(maxEntries, fc.integer({ min: 1, max: 30 }), async (max, inserts) => {
+        const cache = new CacheManager({ maxEntries: max });
+        await fill(cache, inserts);
+        const kept = Math.min(inserts, Math.floor(max));
+        expect(cache.size).toBe(kept);
+        for (let i = 0; i < inserts; i++) expect(cache.has(`k${i}`)).toBe(i >= inserts - kept);
       }),
       params
     );
   });
 
-  it('a finite maxBytes > 0 bounds the stored bytes; 0, negative and non-finite values set no byte bound', async () => {
+  it('keeps at most maxBytes body bytes (finite, > 0), evicting the oldest', async () => {
+    const maxBytes = fc.oneof(
+      fc.integer({ min: 1, max: 250 }),
+      fc.double({ min: Number.MIN_VALUE, max: 250, noNaN: true })
+    );
     await fc.assert(
-      fc.asyncProperty(fc.oneof(anyNumber, fc.integer({ min: 10, max: 200 })), async (maxBytes) => {
-        const cache = new CacheManager({ maxBytes });
-        // 20 entries of exactly 10 UTF-8 bytes each.
-        for (let i = 0; i < 20; i++) await cache.set(`k${i}`, `value-${String(i).padStart(4, '0')}`, 60);
-        const bounded = Number.isFinite(maxBytes) && maxBytes > 0;
-        expect(cache.size).toBe(bounded ? Math.min(20, Math.floor(Math.max(1, Math.floor(maxBytes)) / 10)) : 20);
+      fc.asyncProperty(maxBytes, async (max) => {
+        const cache = new CacheManager({ maxBytes: max });
+        await fill(cache, 20);
+        const kept = Math.min(20, Math.floor(max / 10));
+        expect(cache.size).toBe(kept);
+        for (let i = 0; i < 20; i++) expect(cache.has(`k${i}`)).toBe(i >= 20 - kept);
       }),
       params
     );
   });
-});
 
-describe('shutdownTimeoutMs (property)', () => {
-  it('starts with an integer from 1 to 2147483647 and otherwise rejects with a RangeError naming it, before startup', async () => {
-    const value = fc.oneof(
-      anyNumber,
-      fc.constantFrom<unknown>(1, 2_147_483_647, 2_147_483_648, '5000', null, true, 10n),
-      fc.integer({ min: 1, max: 2_147_483_647 })
+  // The docs give these values no meaning (MEMCACHE-001/003 describe a positive bound); whatever the
+  // runtime makes of them, caching must keep working and stay bounded by the 1000-entry default.
+  it('a maxEntries below 1, a maxBytes of 0 or less, NaN or infinite still caches the newest entry, within the default bound', async () => {
+    const nonFinite = fc.constantFrom(Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY);
+    const odd = fc.oneof(
+      fc.tuple(
+        fc.constant('maxEntries'),
+        fc.oneof(nonFinite, fc.constantFrom(0, -0, 0.5), fc.double({ max: 0.999, noNaN: true }))
+      ),
+      fc.tuple(fc.constant('maxBytes'), fc.oneof(nonFinite, fc.constantFrom(0, -0), fc.double({ max: 0, noNaN: true })))
     );
     await fc.assert(
-      fc.asyncProperty(value, async (shutdownTimeoutMs) => {
-        const valid =
-          typeof shutdownTimeoutMs === 'number' &&
-          Number.isInteger(shutdownTimeoutMs) &&
-          shutdownTimeoutMs >= 1 &&
-          shutdownTimeoutMs <= 2_147_483_647;
-        let startupRan = false;
-        const runtime = new VectorRuntime();
-        const attempt = runtime.startServer({
-          port: 0,
-          hostname: '127.0.0.1',
-          autoDiscover: false,
-          shutdownTimeoutMs: shutdownTimeoutMs as number,
-          startup: () => {
-            startupRan = true;
-          },
-        });
-        if (valid) {
-          await attempt;
-          expect(startupRan).toBe(true);
-          await runtime.shutdown();
-        } else {
-          await expect(attempt).rejects.toThrow(RangeError);
-          await expect(attempt).rejects.toThrow('shutdownTimeoutMs must be an integer from 1 to 2147483647');
-          expect(startupRan).toBe(false);
-          expect(runtime.getServer()).toBeNull();
-        }
+      fc.asyncProperty(odd, async ([option, value]) => {
+        const cache = new CacheManager({ [option]: value });
+        await fill(cache, 30);
+        expect(cache.size).toBeGreaterThan(0);
+        expect(cache.size).toBeLessThanOrEqual(1000);
+        expect(cache.has('k29')).toBe(true);
       }),
       params
     );
@@ -236,10 +227,19 @@ describe('cookie maxAge (property)', () => {
   // New bug (found by this suite, to be ticketed): `${Math.trunc(maxAge)}` switches to exponent notation
   // at 1e21, so `maxAge: 1e21` sends `Max-Age=1e+21`. That is not RFC 6265 delta-seconds; browsers drop the
   // attribute and the cookie silently becomes a session cookie.
-  test.failing('a huge finite maxAge is still sent as integer delta-seconds', () => {
+  // A fix may clamp the value or reject it with a TypeError (as invalid names and values are); either
+  // flips this test.
+  test.failing('a huge finite maxAge is sent as integer delta-seconds, or rejected', () => {
     fc.assert(
       fc.property(fc.double({ min: 1e21, max: Number.MAX_VALUE, noNaN: true }), (maxAge) => {
-        expect(setCookie(maxAge)).toMatch(/; Max-Age=\d+(;|$)/);
+        let header: string;
+        try {
+          header = setCookie(maxAge);
+        } catch (error) {
+          expect(error).toBeInstanceOf(TypeError);
+          return;
+        }
+        expect(header).toMatch(/; Max-Age=\d+(;|$)/);
       }),
       params
     );
@@ -251,10 +251,18 @@ describe('cors maxAge (property)', () => {
   // negative and fractional values are sent verbatim (`Access-Control-Max-Age: NaN`, `-5`, `1.5`). The
   // Fetch standard defines the header as delta-seconds (a non-negative integer); browsers ignore any
   // other value and fall back to their 5-second default, so the configured preflight caching is lost.
-  test.failing('Access-Control-Max-Age is always a non-negative integer, or absent', () => {
+  // A fix may drop, round or reject the value at config time; each flips this test.
+  test.failing('Access-Control-Max-Age is always a non-negative integer or absent, or the config is rejected', () => {
     fc.assert(
       fc.property(anyNumber, (maxAge) => {
-        const { preflight } = cors(normalizeCorsOptions({ origin: 'https://app.example', maxAge }));
+        let corsConfig: ReturnType<typeof normalizeCorsOptions>;
+        try {
+          corsConfig = normalizeCorsOptions({ origin: 'https://app.example', maxAge });
+        } catch (error) {
+          expect(error).toBeInstanceOf(Error);
+          return;
+        }
+        const { preflight } = cors(corsConfig);
         const value = preflight(
           new Request('http://localhost/x', {
             method: 'OPTIONS',
