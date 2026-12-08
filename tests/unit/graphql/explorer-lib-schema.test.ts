@@ -211,7 +211,6 @@ describe('JSON tree view', () => {
     expect(longArray).toMatch(/\.\.\. \d+ more items \(switch to Raw view\)/);
     const longObject = renderJsonTreeHtml(Object.fromEntries(Array.from({ length: 205 }, (_, i) => [`k${i}`, i])));
     expect(longObject).toMatch(/\.\.\. \d+ more keys/);
-    expect(renderJsonTreeHtml(10n as never)).toContain('10');
   });
 });
 

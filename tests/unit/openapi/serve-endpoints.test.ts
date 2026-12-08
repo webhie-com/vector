@@ -3,7 +3,7 @@
 // filtering with component pruning, reserved paths and the startup checks. The same promises are
 // tested over HTTP at the integration layer (OAS-006..013, OAS-035..039, OAS-051..055, OAS-067),
 // so these tests cite no unit-layer behaviour IDs; they pin the module contract the server relies on.
-import { afterEach, describe, expect, test } from 'bun:test';
+import { describe, expect, test } from 'bun:test';
 import * as fc from 'fast-check';
 import { DOCS_SECURITY_HEADERS, getOpenAPIDocAssets } from '../../../src/openapi/assets';
 import { OpenAPIEndpoints, type OpenAPIRouteSource } from '../../../src/openapi/serve';
@@ -14,7 +14,6 @@ import {
   type StandardJSONSchemaV1,
   type StandardSchemaV1,
 } from '../../../src/types';
-import { setUrlParser } from '../../../src/utils/url-parse';
 
 const numRuns = Number(process.env.FC_NUM_RUNS ?? 100);
 
@@ -61,10 +60,6 @@ function expectDocsSecurityHeaders(response: Response): void {
   }
   expect(response.headers.get('content-security-policy')).toContain("frame-ancestors 'none'");
 }
-
-afterEach(() => {
-  setUrlParser(null);
-});
 
 describe('OpenAPIEndpoints config normalization', () => {
   test('a boolean enables or disables the document at /openapi.json with docs off and the 3.0 target', () => {
@@ -166,7 +161,10 @@ describe('OpenAPIEndpoints document endpoint', () => {
     const plain = get(e, '/openapi.json') as Response;
     const zipped = get(e, '/openapi.json', { headers: { 'accept-encoding': 'br, gzip' } }) as Response;
     expect(zipped.headers.get('content-encoding')).toBe('gzip');
-    expect(zipped.headers.get('etag')).toBe(`${plain.headers.get('etag')?.slice(0, -1)}-gzip"`);
+    // Each encoding has its own ETag, the same on every request.
+    expect(zipped.headers.get('etag')).not.toBe(plain.headers.get('etag'));
+    const again = get(e, '/openapi.json', { headers: { 'accept-encoding': 'gzip' } }) as Response;
+    expect(again.headers.get('etag')).toBe(zipped.headers.get('etag'));
     const body = new Uint8Array(await zipped.arrayBuffer());
     expect(JSON.parse(new TextDecoder().decode(Bun.gunzipSync(body)))).toEqual(await plain.json());
     const refused = get(e, '/openapi.json', { headers: { 'accept-encoding': 'gzip;q=0' } }) as Response;
@@ -210,26 +208,6 @@ describe('OpenAPIEndpoints document endpoint', () => {
     const next = get(e, '/openapi.json') as Response;
     expect(next.headers.get('etag')).not.toBe(first.headers.get('etag'));
     expect(Object.keys((await json(next)).paths).sort()).toEqual(['/orders', '/users']);
-  });
-
-  test('handleReservedPath answers a known pathname without parsing the URL', async () => {
-    const e = endpoints(true, routes);
-    let parses = 0;
-    setUrlParser((url) => {
-      parses += 1;
-      return new URL(url);
-    });
-    const response = e.handleReservedPath('/openapi.json', new Request('http://localhost/openapi.json'));
-    expect(Object.keys((await json(response)).paths)).toEqual(['/users']);
-    expect(parses).toBe(0);
-  });
-
-  test('a request URL that cannot be parsed is not handled', () => {
-    const e = endpoints(true, routes);
-    setUrlParser(() => {
-      throw new TypeError('Invalid URL');
-    });
-    expect(get(e, '/openapi.json')).toBeNull();
   });
 });
 

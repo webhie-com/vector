@@ -81,6 +81,14 @@ exclusions:
       OpenAPIDocument type requires it), so the docs.exposePaths filter's `{}` fallback for a
       missing or non-object `paths` cannot run.
     layers: [unit]
+  - file: src/openapi/serve.ts
+    lines: ["607-608"]
+    reason: >-
+      tryHandleOpenAPIRequest parses `request.url` only when the caller passes no pathname. The
+      URL of a constructed Request is always absolute (the Request constructor rejects anything
+      else), so the default parser does not throw. The catch is reached only through
+      setUrlParser(), the test seam in src/utils/url-parse.ts, with a parser that throws.
+    layers: [unit]
   - file: src/graphql/handler.ts
     lines: [439]
     reason: >-
@@ -174,6 +182,14 @@ exclusions:
       (`const exhaustiveCheck: never = kind`). Route auth values that are not an AuthKind are
       replaced by the default kind before this switch (with a warning), so every value matches a
       case.
+    layers: [unit]
+  - file: src/graphql/ui/lib.ts
+    lines: [2178]
+    reason: >-
+      renderJsonTreeHtml's last return, for values that are not JSON (undefined, bigint, a
+      function). The explorer renders only the result of JSON.parse (src/graphql/ui/explorer.ts,
+      `renderJsonTreeHtml(lastParsedResponse.parsed)`), and every JSON value (null, boolean,
+      number, string, array, object) returns earlier.
     layers: [unit]
   - file: src/openapi/ui/lib.ts
     lines: ["1135-1136"]

@@ -42,10 +42,11 @@ describe('docs UI schema type labels', () => {
     expect(getSchemaTypeLabel(schema, components)).toBe(expected);
   });
 
-  test('a $ref that cannot be followed resolves to itself', () => {
+  test('a $ref that cannot be followed resolves to itself, and a missing schema to an empty one', () => {
     const schema = { $ref: '#/definitions/Pet', description: 'kept' };
     expect(resolveSchemaRef(schema, components)).toEqual(schema);
-    expect(resolveSchemaRef(null as never, components)).toEqual({});
+    // A parameter described by `content` has no `schema`.
+    expect(resolveSchemaRef(undefined, components)).toEqual({});
   });
 });
 
