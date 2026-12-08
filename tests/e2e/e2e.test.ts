@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it } from 'bun:test';
 import type { Server } from 'bun';
-import { createClient, withRetry } from './support/http-client';
+import { createClient } from './support/http-client';
 import testServer from './support/test-server';
 
 describe('E2E Tests', () => {
@@ -17,18 +17,6 @@ describe('E2E Tests', () => {
     });
 
     client = createClient(`http://127.0.0.1:${server.port}`);
-
-    // Wait for server to be ready
-    await withRetry(
-      async () => {
-        const response = await client.get('/health');
-        if (response.status !== 200) {
-          throw new Error('Server not ready');
-        }
-      },
-      5,
-      1000
-    );
   });
 
   afterAll(() => {

@@ -9,21 +9,8 @@ import { describe, expect, test } from 'bun:test';
 import { realpathSync } from 'node:fs';
 import { mkdir, rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { type CliApp, startCli } from '../harness';
+import { startCli } from '../harness';
 import { makeTempDir } from '../helpers/tmp';
-
-const DEADLINE_MS = 45_000;
-
-/** Waits until the CLI has printed `text` (no fixed sleep: polls its output). */
-async function waitForOutput(app: CliApp, text: string): Promise<void> {
-  const started = Date.now();
-  while (!app.output.includes(text)) {
-    if (Date.now() - started > DEADLINE_MS) {
-      throw new Error(`the CLI never printed ${JSON.stringify(text)}; output:\n${app.output}`);
-    }
-    await Bun.sleep(25);
-  }
-}
 
 const versionRoute = (version: string) =>
   `export default async () => Response.json({ version: ${JSON.stringify(version)} });\n`;
@@ -78,7 +65,7 @@ export default { routesDir: dir };
       expect(await getVersion(app.url)).toBe('a1');
 
       // Original repro: the computed routesDir is outside the project, so it used to go unwatched.
-      await waitForOutput(app, `Watching ${dirA}`);
+      await app.waitFor(`Watching ${dirA}`);
       let reloaded = app.nextReady();
       await writeFile(join(dirA, 'version.ts'), versionRoute('a2'));
       expect(await getVersion(await reloaded)).toBe('a2');
@@ -88,7 +75,7 @@ export default { routesDir: dir };
       await writeFile(join(app.dir, 'routes-dir.json'), JSON.stringify({ dir: dirB }));
       expect(await getVersion(await reloaded)).toBe('b1');
 
-      await waitForOutput(app, `Watching ${dirB}`);
+      await app.waitFor(`Watching ${dirB}`);
       reloaded = app.nextReady();
       await writeFile(join(dirB, 'version.ts'), versionRoute('b2'));
       expect(await getVersion(await reloaded)).toBe('b2');
