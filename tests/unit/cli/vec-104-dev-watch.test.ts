@@ -2,11 +2,11 @@
 // startup, from the config's literal `routesDir` only. A computed `routesDir` outside the project was
 // never watched, and roots that changed after a restart (a new top-level directory, a new routesDir)
 // were not picked up. The supervisor now watches the routes directory each dev child reports it runs
-// with, and recomputes its roots after every restart. The e2e test in tests/e2e/vec-104-cli.e2e.test.ts
+// with (an absolute path), and recomputes its roots before every start, a failed one included. The e2e test in tests/e2e/vec-104-cli.e2e.test.ts
 // drives the same behaviour through the built CLI.
 import { afterEach, describe, expect, test } from 'bun:test';
 import { mkdirSync, realpathSync } from 'node:fs';
-import { join } from 'node:path';
+import { join, relative } from 'node:path';
 import {
   DEV_CHILD_ROUTES_DIR_MESSAGE,
   runDevSupervisor,
@@ -27,13 +27,21 @@ interface Watch {
   recursive: boolean;
   closed: boolean;
   listener: (eventType: string, filename: string | null) => void;
+  /** Emits the watcher's `error` event. */
+  fail(error: Error): void;
 }
 
-function harness(cwd: string) {
+/** A supervisor with fake `spawn` and `watch`; the first `failingSpawns` spawns throw. */
+function harness(cwd: string, failingSpawns = 0) {
   const children: Child[] = [];
   const watches: Watch[] = [];
+  let spawnAttempts = 0;
   const deps: SupervisorDeps = {
     spawn: (_command, options) => {
+      spawnAttempts += 1;
+      if (spawnAttempts <= failingSpawns) {
+        throw new Error('spawn failed');
+      }
       let resolveExit: (code: number) => void = () => {};
       const exited = new Promise<number>((resolve) => {
         resolveExit = resolve;
@@ -53,10 +61,21 @@ function harness(cwd: string) {
       return child;
     },
     watch: ((path: string, options: { recursive?: boolean }, listener: Watch['listener']) => {
-      const watch: Watch = { path, recursive: options.recursive === true, closed: false, listener };
+      let onError: (error: Error) => void = () => {};
+      const watch: Watch = {
+        path,
+        recursive: options.recursive === true,
+        closed: false,
+        listener,
+        fail: (error) => onError(error),
+      };
       watches.push(watch);
       return {
-        on: () => undefined,
+        on: (event: string, handler: (error: Error) => void) => {
+          if (event === 'error') {
+            onError = handler;
+          }
+        },
         close: () => {
           watch.closed = true;
         },
@@ -80,7 +99,7 @@ function harness(cwd: string) {
       .sort();
   /** Simulates a change to a route file in the project, which restarts the child. */
   const touch = () => watches.find((watch) => !watch.closed)?.listener('change', 'lib/index.ts');
-  return { deps, children, watched, touch };
+  return { deps, children, watches, watched, touch, spawnAttempts: () => spawnAttempts };
 }
 
 async function until(condition: () => boolean): Promise<void> {
@@ -160,5 +179,45 @@ describe('VEC-104: the dev supervisor watches the routes directory the child run
     children[0]?.send({ type: 'something-else', routesDir: '/elsewhere' });
     children[0]?.send('not an object');
     expect(watched()).toEqual(before);
+  });
+
+  // @behaviour CLI-033
+  test('a relative routes directory in a report is ignored', async () => {
+    const { cwd, outsideA } = await layout();
+    const { deps, children, watched } = harness(cwd);
+
+    await runDevSupervisor(deps);
+    const before = watched();
+    children[0]?.send(report(relative(cwd, outsideA)));
+    expect(watched()).toEqual(before);
+  });
+
+  // @behaviour CLI-033
+  test('when the first spawn fails, the project is still watched and a file change spawns again', async () => {
+    const { cwd } = await layout();
+    const { deps, children, watched, touch, spawnAttempts } = harness(cwd, 1);
+
+    await runDevSupervisor(deps);
+    expect({ attempts: spawnAttempts(), children: children.length }).toEqual({ attempts: 1, children: 0 });
+    expect(watched()).toEqual([cwd, `${join(cwd, 'lib')} (r)`].sort());
+
+    touch();
+    await until(() => children.length === 1);
+    expect(spawnAttempts()).toBe(2);
+  });
+
+  // @behaviour CLI-033
+  test('a watcher that fails is forgotten, so the next start opens it again', async () => {
+    const { cwd } = await layout();
+    const { deps, children, watches, watched, touch } = harness(cwd);
+
+    await runDevSupervisor(deps);
+    const lib = watches.find((watch) => watch.path === join(cwd, 'lib'));
+    lib?.fail(new Error('EMFILE'));
+    expect(watched()).toEqual([cwd]);
+
+    touch();
+    await until(() => children.length === 2);
+    expect(watched()).toEqual([cwd, `${join(cwd, 'lib')} (r)`].sort());
   });
 });

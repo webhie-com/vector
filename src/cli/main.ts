@@ -283,6 +283,11 @@ export async function main(argv: string[], deps: CliDeps = {}): Promise<number> 
           config.port = resolvePort(config.port, explicit.has('port'), values.port);
           config.hostname = resolveHost(config.hostname, explicit.has('host'), values.host);
           config.routesDir = resolveRoutesDir(config.routesDir, explicit.has('routes'), values.routes);
+          if (process.env[CHILD_ENV_FLAG] === '1') {
+            // Tell the dev supervisor which routes directory the loaded config uses, so it watches it even
+            // if a route file then fails to load (VEC-104).
+            process.send?.({ type: DEV_CHILD_ROUTES_DIR_MESSAGE, routesDir: resolve(config.routesDir) });
+          }
           config.development = config.development ?? isDev;
           config.autoDiscover = true; // Always auto-discover routes
 
@@ -310,10 +315,6 @@ export async function main(argv: string[], deps: CliDeps = {}): Promise<number> 
         const cyan = '\x1b[36m';
         const reset = '\x1b[0m';
         log(`\nListening on ${cyan}http://${config.hostname}:${config.port}${reset}\n`);
-      }
-      if (process.env[CHILD_ENV_FLAG] === '1' && config.routesDir) {
-        // Tell the dev supervisor which routes directory the resolved config uses, so it watches it (VEC-104).
-        process.send?.({ type: DEV_CHILD_ROUTES_DIR_MESSAGE, routesDir: resolve(config.routesDir) });
       }
 
       return { server: startedServer, app: started, config };

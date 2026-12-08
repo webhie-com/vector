@@ -3312,7 +3312,7 @@ behaviours:
     status: active
   - id: CLI-033
     area: cli
-    statement: "`vector dev` watches the routes directory the server runs with, also one the config computes at runtime or places outside the project, and recomputes its watch roots after every restart."
+    statement: "`vector dev` watches the routes directory the server runs with, also one the config computes at runtime or places outside the project, and recomputes its watch roots each time it starts the server, a failed start included."
     source:
       - "docs/cli-and-discovery.md:20"
       - "CHANGELOG.md:216"

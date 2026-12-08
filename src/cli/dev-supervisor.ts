@@ -1,4 +1,5 @@
 import type { FSWatcher } from 'node:fs';
+import { isAbsolute } from 'node:path';
 import { logger } from '../utils/logger';
 import {
   computeWatchRoots,
@@ -60,7 +61,8 @@ function isRoutesDirMessage(message: unknown): message is { routesDir: string } 
     typeof message === 'object' &&
     message !== null &&
     (message as { type?: unknown }).type === DEV_CHILD_ROUTES_DIR_MESSAGE &&
-    typeof (message as { routesDir?: unknown }).routesDir === 'string'
+    typeof (message as { routesDir?: unknown }).routesDir === 'string' &&
+    isAbsolute((message as { routesDir: string }).routesDir)
   );
 }
 
@@ -145,6 +147,9 @@ export async function runDevSupervisor(deps: SupervisorDeps): Promise<void> {
   };
 
   const spawnChild = (): void => {
+    // Watch before spawning, so a failed spawn can still be retried by a file change, and pick up
+    // directories created since the last start.
+    watchRoots();
     let next: SupervisorChild;
     try {
       next = deps.spawn([deps.execPath, deps.scriptPath, ...deps.args], {
@@ -169,8 +174,6 @@ export async function runDevSupervisor(deps: SupervisorDeps): Promise<void> {
     child = next;
     liveChildren.add(next);
     logger.info(`[vector] dev child started${next.pid ? ` (pid ${next.pid})` : ''}`);
-    // Pick up directories created since the last start.
-    watchRoots();
 
     void next.exited.then(
       (code) => {
@@ -323,6 +326,9 @@ export async function runDevSupervisor(deps: SupervisorDeps): Promise<void> {
           const message = error instanceof Error ? error.message : String(error);
           logger.error(`[vector] File watcher for ${root.path} failed (${message}); other paths are still watched`);
           closeWatcher(watcher);
+          if (openWatchers.get(key) === watcher) {
+            openWatchers.delete(key);
+          }
         });
 
         openWatchers.set(key, watcher);
