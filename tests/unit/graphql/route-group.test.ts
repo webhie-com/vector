@@ -380,6 +380,7 @@ describe('graphql() startup ConfigurationError validation (including C4 safety)'
     expect((err as Error).message).toMatch(pattern);
   }
 
+  // @behaviour GQL-ROUTE-005 GQL-ROUTE-006 GQL-ROUTE-030
   it('rejects route-level cache, missing or duplicate schema/handler, invalid schema, and invalid path', () => {
     expectConfigError(() => graphql(null as unknown as GraphQLRouteOptions), /options object/i);
     expectConfigError(

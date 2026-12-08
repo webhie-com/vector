@@ -42,6 +42,7 @@ async function postGraphQL(
 }
 
 describe('custom directives, printSchemaWithDirectives, and Apollo Federation v2', () => {
+  // @behaviour GQL-FED-011
   it('prints custom directive definitions and applications across schema, scalars, types, enums, inputs, and fields', () => {
     const CacheScopeEnum = new GraphQLEnumType({
       name: 'CacheScope',
@@ -179,6 +180,7 @@ describe('custom directives, printSchemaWithDirectives, and Apollo Federation v2
     expect(printedBuilt).toContain('ping(\n    """Target host"""\n    host: String = "localhost"\n  ): Status! @audit');
   });
 
+  // @behaviour GQL-FED-003 GQL-FED-004 GQL-FED-005 GQL-FED-006
   it('emits spec-compliant Federation v2 _service { sdl } with all Federation directives and omits boilerplate & empty Query', async () => {
     // Entity-only subgraph (NO user-defined Query fields!)
     const Product = object({
@@ -644,6 +646,7 @@ describe('custom directives, printSchemaWithDirectives, and Apollo Federation v2
     expect(fieldsByName.get('d')).toBe(trickyDescriptions[4]);
   });
 
+  // @behaviour GQL-FED-007
   it('includes schema-level Federation directives (e.g. @composeDirective) in _service { sdl } @link(import: [...])', async () => {
     const User = object({
       name: 'User',

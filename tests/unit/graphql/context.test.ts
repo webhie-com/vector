@@ -35,6 +35,7 @@ const EXPECTED_VECTOR_CONTEXT_KEYS = [
 ] as const;
 
 describe('DefaultGraphQLResolverContext and buildGraphQLResolverContext', () => {
+  // @behaviour GQL-ROUTE-009
   it('returns fixed-shape DefaultGraphQLResolverContext synchronously when options.context is omitted', () => {
     const request = new Request('http://localhost/graphql');
     const vectorCtx = createContext(request as any, { metadata: { tenant: 'acme' } });
@@ -50,6 +51,7 @@ describe('DefaultGraphQLResolverContext and buildGraphQLResolverContext', () => 
     expect(defaultCtx.loaders).toBeUndefined();
   });
 
+  // @behaviour GQL-ROUTE-009
   it('merges sync and async context() without shadowing framework keys and handles null/undefined returns', async () => {
     const request = new Request('http://localhost/graphql', { headers: { 'x-tenant': 't-1' } });
     const vectorCtx = createContext(request as any);
@@ -128,6 +130,7 @@ describe('DefaultGraphQLResolverContext and buildGraphQLResolverContext', () => 
     expect((undefCtx as DefaultGraphQLResolverContext).vector).toBe(vectorCtx);
   });
 
+  // @behaviour GQL-ROUTE-009
   it('auto-wires per-request loaders from GRAPHQL_LOADERS_SYMBOL, options.loaders, and context() overrides with isolation', async () => {
     const symbolBatches: string[][] = [];
     const optionBatches: string[][] = [];
