@@ -5,7 +5,12 @@ import { startVector as defaultStartVector } from '../start-vector';
 import type { StartedVectorApp, VectorConfig } from '../types';
 import type { BunCompilerCapabilities } from '../utils/bun-compiler';
 import { resolveDevelopmentMode } from '../utils/environment';
-import { CHILD_ENV_FLAG, runDevSupervisor as defaultRunDevSupervisor, type SupervisorChild } from './dev-supervisor';
+import {
+  CHILD_ENV_FLAG,
+  DEV_CHILD_ROUTES_DIR_MESSAGE,
+  runDevSupervisor as defaultRunDevSupervisor,
+  type SupervisorChild,
+} from './dev-supervisor';
 import { type BuildSpawnFn, runBuildCli, runCompileCli, runGenerateCli } from './generate-build';
 import { installGracefulShutdownHandlers } from './graceful-shutdown';
 import { parseCliArgs, resolveCors, resolveHost, resolvePort, resolveRoutesDir } from './option-resolution';
@@ -305,6 +310,10 @@ export async function main(argv: string[], deps: CliDeps = {}): Promise<number> 
         const cyan = '\x1b[36m';
         const reset = '\x1b[0m';
         log(`\nListening on ${cyan}http://${config.hostname}:${config.port}${reset}\n`);
+      }
+      if (process.env[CHILD_ENV_FLAG] === '1' && config.routesDir) {
+        // Tell the dev supervisor which routes directory the resolved config uses, so it watches it (VEC-104).
+        process.send?.({ type: DEV_CHILD_ROUTES_DIR_MESSAGE, routesDir: resolve(config.routesDir) });
       }
 
       return { server: startedServer, app: started, config };

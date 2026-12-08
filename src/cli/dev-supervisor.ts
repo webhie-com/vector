@@ -10,6 +10,8 @@ import {
 export const RELOAD_DEBOUNCE_MS = 500;
 export const CHILD_EXIT_TIMEOUT_MS = 5000;
 export const CHILD_ENV_FLAG = 'VECTOR_DEV_CHILD';
+/** IPC message type a dev child sends once it serves: `{ type, routesDir }` (absolute). */
+export const DEV_CHILD_ROUTES_DIR_MESSAGE = 'vector:dev-routes-dir';
 
 type SignalEvent = 'SIGINT' | 'SIGTERM';
 
@@ -53,6 +55,15 @@ interface ExitOutcome {
   code: number | null;
 }
 
+function isRoutesDirMessage(message: unknown): message is { routesDir: string } {
+  return (
+    typeof message === 'object' &&
+    message !== null &&
+    (message as { type?: unknown }).type === DEV_CHILD_ROUTES_DIR_MESSAGE &&
+    typeof (message as { routesDir?: unknown }).routesDir === 'string'
+  );
+}
+
 function waitForExit(child: SupervisorChild, timeoutMs: number): Promise<ExitOutcome> {
   return new Promise((resolve) => {
     let settled = false;
@@ -94,7 +105,9 @@ export async function runDevSupervisor(deps: SupervisorDeps): Promise<void> {
   let pendingUnknownChange = false;
   let unknownChangeCooldownUntil = 0;
 
-  const openWatchers: Array<{ close: () => void }> = [];
+  const openWatchers = new Map<string, { close: () => void }>();
+  // The routes directory to watch: the CLI's guess at first, then what each dev child reports.
+  let routesDir = deps.routesDir;
   const liveChildren = new Set<SupervisorChild>();
   const stopPromises = new WeakMap<SupervisorChild, Promise<ExitOutcome>>();
 
@@ -140,6 +153,12 @@ export async function runDevSupervisor(deps: SupervisorDeps): Promise<void> {
         stdout: 'inherit',
         stderr: 'inherit',
         env: { ...process.env, [CHILD_ENV_FLAG]: '1' },
+        ipc: (message: unknown) => {
+          if (child === next && isRoutesDirMessage(message)) {
+            routesDir = message.routesDir;
+            watchRoots();
+          }
+        },
       });
     } catch (error) {
       child = null;
@@ -150,6 +169,8 @@ export async function runDevSupervisor(deps: SupervisorDeps): Promise<void> {
     child = next;
     liveChildren.add(next);
     logger.info(`[vector] dev child started${next.pid ? ` (pid ${next.pid})` : ''}`);
+    // Pick up directories created since the last start.
+    watchRoots();
 
     void next.exited.then(
       (code) => {
@@ -258,46 +279,59 @@ export async function runDevSupervisor(deps: SupervisorDeps): Promise<void> {
     }
   };
 
-  const closeWatchers = (): void => {
-    for (const watcher of openWatchers.splice(0)) {
-      try {
-        watcher.close();
-      } catch {
-        // Watcher already closed; nothing to do.
-      }
+  const closeWatcher = (watcher: { close: () => void }): void => {
+    try {
+      watcher.close();
+    } catch {
+      // Watcher already closed; nothing to do.
     }
   };
 
-  const roots = computeWatchRoots({
-    cwd: deps.cwd,
-    routesDir: deps.routesDir,
-    configPath: deps.configPath,
-  });
-
-  for (const root of roots) {
-    try {
-      const watcher = deps.watch(root.path, { recursive: root.recursive }, handleFileEvent);
-
-      let errorLogged = false;
-      watcher.on('error', (error: unknown) => {
-        if (errorLogged) {
-          return;
-        }
-        errorLogged = true;
-        const message = error instanceof Error ? error.message : String(error);
-        logger.error(`[vector] File watcher for ${root.path} failed (${message}); other paths are still watched`);
-        try {
-          watcher.close();
-        } catch {
-          // Already closed.
-        }
-      });
-
-      openWatchers.push(watcher);
-    } catch {
-      logger.warn(`[vector] Warning: File watching not available for ${root.path}`);
+  const closeWatchers = (): void => {
+    for (const watcher of openWatchers.values()) {
+      closeWatcher(watcher);
     }
-  }
+    openWatchers.clear();
+  };
+
+  /** Watches the current roots: opens watchers for new ones and closes those no longer needed (VEC-104). */
+  const watchRoots = (): void => {
+    if (shuttingDown) {
+      return;
+    }
+    const roots = computeWatchRoots({ cwd: deps.cwd, routesDir, configPath: deps.configPath });
+    const wanted = new Map(roots.map((root) => [`${root.recursive ? 'r' : 'n'}:${root.path}`, root]));
+    for (const [key, watcher] of openWatchers) {
+      if (!wanted.has(key)) {
+        closeWatcher(watcher);
+        openWatchers.delete(key);
+      }
+    }
+    for (const [key, root] of wanted) {
+      if (openWatchers.has(key)) {
+        continue;
+      }
+      try {
+        const watcher = deps.watch(root.path, { recursive: root.recursive }, handleFileEvent);
+
+        let errorLogged = false;
+        watcher.on('error', (error: unknown) => {
+          if (errorLogged) {
+            return;
+          }
+          errorLogged = true;
+          const message = error instanceof Error ? error.message : String(error);
+          logger.error(`[vector] File watcher for ${root.path} failed (${message}); other paths are still watched`);
+          closeWatcher(watcher);
+        });
+
+        openWatchers.set(key, watcher);
+        logger.debug(`[vector] Watching ${root.path}${root.recursive ? '' : ' (top level)'}`);
+      } catch {
+        logger.warn(`[vector] Warning: File watching not available for ${root.path}`);
+      }
+    }
+  };
 
   let exited = false;
 
