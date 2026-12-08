@@ -154,6 +154,7 @@ describe('vector-framework/graphql subpath contract', () => {
     expect(content).not.toContain('IntrospectionQuery');
   });
 
+  // @behaviour PKG-BUNDLE-003
   it('ESM import of vector-framework/graphql succeeds and shares a single GraphQLSchema realm when graphql@17.1.0 is installed', () => {
     const script = `import { GraphQLObjectType, GraphQLSchema, GraphQLString } from 'graphql';
 import * as gql from 'vector-framework/graphql';
@@ -192,6 +193,7 @@ console.log(JSON.stringify({
     });
   });
 
+  // @behaviour PKG-BUNDLE-003
   it('CJS require of vector-framework/graphql succeeds and shares a single GraphQLSchema realm when graphql@17.1.0 is installed', () => {
     const script = `const { GraphQLObjectType, GraphQLSchema, GraphQLString } = require('graphql');
 const gql = require('vector-framework/graphql');
@@ -284,6 +286,7 @@ console.log(JSON.stringify({
     });
   });
 
+  // @behaviour PKG-BUNDLE-002
   it('ESM import of vector-framework/graphql fails with ConfigurationError when graphql is not installed', () => {
     const script = `import { isVectorError } from 'vector-framework/errors';
 try {
@@ -311,6 +314,7 @@ try {
     });
   });
 
+  // @behaviour PKG-BUNDLE-002
   it('static ESM import of vector-framework/graphql fails with ConfigurationError when graphql is not installed', () => {
     const script = `import { GRAPHQL_SUPPORT_VERSION } from 'vector-framework/graphql';
 console.log(GRAPHQL_SUPPORT_VERSION);`;
@@ -322,6 +326,7 @@ console.log(GRAPHQL_SUPPORT_VERSION);`;
     expect(output).toContain(EXPECTED_MISSING_PEER_MESSAGE);
   });
 
+  // @behaviour PKG-BUNDLE-002
   it('CJS require of vector-framework/graphql fails with ConfigurationError when graphql is not installed', () => {
     const script = `const { isVectorError } = require('vector-framework/errors');
 try {
