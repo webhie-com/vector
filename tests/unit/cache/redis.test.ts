@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, it, jest } from 'bun:test';
 import type { RedisClient } from 'bun';
 import { type CachedResponseEnvelope, UncacheableResult } from '../../../src/cache/envelope';
 import { createRedisCache } from '../../../src/cache/redis';
@@ -162,7 +162,8 @@ describe('createRedisCache', () => {
 
     expect(value).toEqual(envelope);
     expect(errors).toEqual([failure]);
-    expect(client.setCalls).toHaveLength(1);
+    // The failed read opened the circuit, so the write is skipped rather than sent to a failing Redis.
+    expect(client.setCalls).toHaveLength(0);
   });
 
   it('fails open on Redis set errors: serves the fresh value and reports onError', async () => {
@@ -311,5 +312,175 @@ describe('createRedisCache', () => {
     expect(store.get('race:item')).toBe(JSON.stringify({ version: 'fresh' }));
     expect(client.setCalls).toHaveLength(1);
     expect(await handler('item', async () => ({ version: 'recomputed' }), 60)).toEqual({ version: 'fresh' });
+  });
+});
+
+// Time is faked here (jest.useFakeTimers() covers setTimeout and performance.now()), so the
+// timeout and circuit windows are asserted to the millisecond without real waiting.
+describe('createRedisCache: command timeout and circuit breaker', () => {
+  type Reply = () => Promise<unknown>;
+  /** Redis hangs: the command never settles. */
+  const hang: Reply = () => new Promise(() => {});
+  /** Redis is gone: the command fails the way Bun's client does once the connection is lost. */
+  const connectionClosed: Reply = async () => {
+    throw Object.assign(new Error('Connection closed'), { code: 'ERR_REDIS_CONNECTION_CLOSED' });
+  };
+  /** Redis is healthy: every GET is a miss and every SET succeeds. */
+  const healthy: Reply = async () => null;
+
+  /** A supplied client that records each command (`GET k`, `SET k`) and answers with `reply`. */
+  function scriptedClient(reply: Reply) {
+    const fake = {
+      reply,
+      commands: [] as string[],
+      closes: 0,
+      get(key: string) {
+        fake.commands.push(`GET ${key}`);
+        return fake.reply();
+      },
+      set(key: string) {
+        fake.commands.push(`SET ${key}`);
+        return fake.reply();
+      },
+      close() {
+        fake.closes += 1;
+      },
+      /** This fake, typed as the `client` option. */
+      asRedis: () => fake as unknown as RedisClient,
+    };
+    return fake;
+  }
+
+  /** Runs every callback already queued on resolved promises (setImmediate is not faked). */
+  const settle = () => new Promise<void>((resolve) => setImmediate(resolve));
+
+  beforeEach(() => {
+    jest.useFakeTimers();
+  });
+
+  afterEach(() => {
+    jest.useRealTimers();
+  });
+
+  // @behaviour REDIS-014
+  it.each([
+    { label: 'the default 250 ms', options: {}, timeoutMs: 250 },
+    { label: 'commandTimeoutMs: 40', options: { commandTimeoutMs: 40 }, timeoutMs: 40 },
+  ])('a command that hangs past $label fails open at the timeout and calls onError once', async ({
+    options,
+    timeoutMs,
+  }) => {
+    const client = scriptedClient(hang);
+    const errors: unknown[] = [];
+    const handler = createRedisCache({ client: client.asRedis(), onError: (error) => errors.push(error), ...options });
+
+    let served: unknown = 'pending';
+    const lookup = handler('k', async () => envelope, 60).then((value) => {
+      served = value;
+    });
+
+    jest.advanceTimersByTime(timeoutMs - 1);
+    await settle();
+    expect(served).toBe('pending');
+    expect(errors).toEqual([]);
+
+    jest.advanceTimersByTime(1);
+    await lookup;
+    expect(served).toEqual(envelope);
+    expect(errors).toHaveLength(1);
+    expect(String(errors[0])).toContain(`timed out after ${timeoutMs} ms`);
+    // The write after the factory is skipped: the timeout opened the circuit.
+    expect(client.commands).toEqual(['GET k']);
+  });
+
+  // @behaviour REDIS-015
+  it('skips Redis entirely while the circuit is open, then makes a single probe after retryAfterMs', async () => {
+    const client = scriptedClient(connectionClosed);
+    const errors: unknown[] = [];
+    let factoryRuns = 0;
+    const factory = async () => {
+      factoryRuns += 1;
+      return envelope;
+    };
+    const handler = createRedisCache({
+      client: client.asRedis(),
+      retryAfterMs: 500,
+      onError: (error) => errors.push(error),
+    });
+
+    expect(await handler('a', factory, 60)).toEqual(envelope);
+    expect(client.commands).toEqual(['GET a']);
+    expect(errors).toHaveLength(1);
+
+    // Open: lookups (and their writes) and direct sets never reach the client, and report nothing.
+    jest.advanceTimersByTime(499);
+    const whileOpen = await Promise.all(['a', 'b', 'c'].map((key) => handler(key, factory, 60)));
+    await handler.set('d', envelope, 60);
+    expect(whileOpen).toEqual([envelope, envelope, envelope]);
+    expect(client.commands).toEqual(['GET a']);
+    expect(factoryRuns).toBe(4);
+    expect(errors).toHaveLength(1);
+
+    // Half-open: of five concurrent lookups, only the first reaches Redis.
+    jest.advanceTimersByTime(1);
+    const halfOpen = await Promise.all(['b', 'c', 'd', 'e', 'f'].map((key) => handler(key, factory, 60)));
+    expect(halfOpen).toEqual([envelope, envelope, envelope, envelope, envelope]);
+    expect(client.commands).toEqual(['GET a', 'GET b']);
+    expect(factoryRuns).toBe(9);
+    expect(errors).toHaveLength(2);
+  });
+
+  // @behaviour REDIS-015
+  it('doubles the wait after each failed probe up to 30 s; a successful probe closes the circuit and resets it', async () => {
+    const client = scriptedClient(connectionClosed);
+    const handler = createRedisCache({ client: client.asRedis(), onError: () => {} });
+    const lookup = () => handler('k', async () => envelope, 60);
+    const expectCommandsAfter = async (waitMs: number, commands: number) => {
+      jest.advanceTimersByTime(waitMs);
+      await lookup();
+      expect(client.commands).toHaveLength(commands);
+    };
+
+    await lookup(); // the first failure opens the circuit for the default retryAfterMs (1000 ms)
+    let sent = 1;
+    for (const waitMs of [1000, 2000, 4000, 8000, 16000, 30000, 30000]) {
+      await expectCommandsAfter(waitMs - 1, sent); // still open
+      sent += 1;
+      await expectCommandsAfter(1, sent); // the probe, which fails again
+    }
+
+    client.reply = healthy;
+    await expectCommandsAfter(30000, sent + 2); // the probe succeeds: GET, then the write
+    await expectCommandsAfter(0, sent + 4); // closed: every lookup uses Redis again
+    expect(client.commands.slice(-4)).toEqual(['GET k', 'SET k', 'GET k', 'SET k']);
+    sent += 4;
+
+    client.reply = connectionClosed;
+    await expectCommandsAfter(0, sent + 1); // a new failure opens it for retryAfterMs again, not 30 s
+    await expectCommandsAfter(999, sent + 1);
+    await expectCommandsAfter(1, sent + 2);
+  });
+
+  // @behaviour REDIS-017
+  it('never closes or replaces a supplied client: the probe goes to the same client, and caching resumes on it', async () => {
+    const client = scriptedClient(connectionClosed);
+    const errors: unknown[] = [];
+    const handler = createRedisCache({
+      client: client.asRedis(),
+      retryAfterMs: 100,
+      onError: (error) => errors.push(error),
+    });
+
+    await handler('k', async () => envelope, 60);
+    expect(errors).toHaveLength(1);
+
+    client.reply = healthy;
+    jest.advanceTimersByTime(100);
+    expect(await handler('k', async () => envelope, 60)).toEqual(envelope);
+    expect(client.commands).toEqual(['GET k', 'GET k', 'SET k']);
+    expect(client.closes).toBe(0);
+
+    await handler.close();
+    expect(client.closes).toBe(0);
   });
 });

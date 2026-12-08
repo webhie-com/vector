@@ -14,6 +14,7 @@ import { authenticate, routerMatrix, startApp, users } from '../harness'; // adj
 | `routerMatrix(base)` | Running one test across Bun's native router and Vector's JS router |
 | `users`, `user(id)`, `authenticate` | Distinct authenticated identities |
 | `acceptNeverReply()`, `refuseConnections()`, `closeMidResponse()` | Misbehaving Redis servers or upstreams |
+| `fakeRedis()`, `tcpProxy(target)` | A working Redis, and taking it (or a live one) down and back up |
 | `startCli(command, { files })` | The built `vector` CLI in a temp project (e2e only) |
 
 The harness's own tests are in this directory (`bun run test` runs them) and in
@@ -137,6 +138,22 @@ await using cutRedis = closeMidResponse('$100\r\nonly part'); // any bytes, e.g.
 
 const cache = createRedisCache({ url: `redis://${hung.address}` });
 const upstream = `http://${cut.address}/`;
+```
+
+For an outage that ends, put `tcpProxy(target)` in front of a Redis. `fakeRedis()` is an in-memory
+Redis that answers `HELLO`, `GET` and `SET`, enough for a real `RedisClient` to cache through; its
+`store` shows what was written. The proxy also has `down()` and `up()`. `down()` closes every
+proxied connection and closes new ones as soon as they open, which is what a client sees when Redis
+stops. `up()` proxies again. `tcpProxy` is async because it waits for its listener. The live Redis
+tests use it in front of `REDIS_URL`.
+
+```ts
+await using redis = fakeRedis();
+await using link = await tcpProxy(redis.address); // or the live Redis's host:port
+const cache = createRedisCache({ url: `redis://${link.address}` });
+
+link.down(); // Redis "stops"
+link.up(); // and starts again
 ```
 
 ## `startCli` (e2e only)
