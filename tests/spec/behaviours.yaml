@@ -4124,7 +4124,7 @@ behaviours:
     source:
       - "docs/graphql.md:216"
       - "CHANGELOG.md:213"
-    layers: [integration]
+    layers: [unit, integration]
     status: active
   - id: GQL-SEC-001
     area: graphql
