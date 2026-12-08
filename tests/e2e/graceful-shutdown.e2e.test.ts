@@ -14,6 +14,7 @@ import { mkdtempSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { type BuiltBinary, buildBinary, type CliApp, startBinary, startCli } from '../harness';
+import { track } from '../harness/live';
 
 const TEST_TIMEOUT_MS = 90_000;
 const SIGNAL_EXIT = { SIGINT: 130, SIGTERM: 143 } as const;
@@ -83,6 +84,7 @@ const FILES = { 'vector.config.ts': CONFIG, ...ROUTES };
 
 const HOOK_STARTED = '[test] shutdown hook started';
 const HOOK_FINISHED = '[test] shutdown hook finished';
+const DEV_STOPPING = '[vector] Stopping... press Ctrl+C again to force';
 const forcedExit = (timeoutMs: number) => `Graceful shutdown did not finish within ${timeoutMs}ms; forcing exit`;
 
 interface ShutdownEnv {
@@ -149,12 +151,14 @@ const STARTUP_FINISHED = '[test] startup hook finished';
 function startupGate(): { env: Record<string, string>; open: () => Promise<void> } & Disposable {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), 'vec-startup-gate-')));
   const path = join(dir, 'open');
+  const remove = () => rmSync(dir, { recursive: true, force: true });
+  track(async () => remove()); // also removed if the test times out before disposing it
   return {
     env: { STARTUP_GATE: path },
     open: async () => {
       await Bun.write(path, '');
     },
-    [Symbol.dispose]: () => rmSync(dir, { recursive: true, force: true }),
+    [Symbol.dispose]: remove,
   };
 }
 
@@ -412,10 +416,14 @@ describe('vector dev: graceful shutdown', () => {
     'a second Ctrl+C while the hook hangs exits 130 at once',
     async () => {
       const timeoutMs = 30_000;
-      await using app = await startCli('dev', { files: FILES, env: shutdownEnv({ timeoutMs, hook: 'hang' }) });
+      // `info` so the watcher's own log lines are printed (the test preload silences Vector's logger).
+      const env = { ...shutdownEnv({ timeoutMs, hook: 'hang' }), VECTOR_LOG_LEVEL: 'info' };
+      await using app = await startCli('dev', { files: FILES, env });
 
       process.kill(-app.pid, 'SIGINT');
       await app.waitFor(HOOK_STARTED);
+      // The watcher's line says it has handled the first Ctrl+C; one sent before that may be merged with it.
+      await app.waitFor(DEV_STOPPING);
       const { code, elapsedMs } = await signalAndExit(app, 'SIGINT', { group: true, within: 10_000 });
 
       expect(code).toBe(SIGNAL_EXIT.SIGINT);

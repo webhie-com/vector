@@ -67,7 +67,7 @@ Bundled `examples/routes/*.ts` import `'../../src/index'` (for example `examples
 Graceful shutdown:
 
 - `vector dev`, `vector start` and binaries built by `vector build` or `vector compile` listen for `SIGINT` and `SIGTERM`.
-- On shutdown signal, Vector stops accepting requests, waits for the requests in flight, then runs config `shutdown` (if provided) and exits `128 + N`. Connections still open once half of `shutdownTimeoutMs` (default 10 s) has passed, such as an SSE stream, are closed first; a shutdown that has not finished within `shutdownTimeoutMs` exits `1`, and a second signal exits at once. Under `vector dev`, one Ctrl+C reaches both the watcher and the server process and counts as one signal. See the [Runtime Note](./configuration.md#runtime-note).
+- On shutdown signal, Vector stops accepting requests, waits for the requests in flight, then runs config `shutdown` (if provided) and exits `128 + N`. Connections still open once half of `shutdownTimeoutMs` (default 10 s) has passed, such as an SSE stream, are closed first; a shutdown that has not finished within `shutdownTimeoutMs` exits `1`, and a second signal exits at once. Under `vector dev`, one Ctrl+C reaches both the watcher and the server process and counts as one signal; the watcher prints `[vector] Stopping... press Ctrl+C again to force` once it has begun stopping, and a Ctrl+C after that line exits at once. See the [Runtime Note](./configuration.md#runtime-note).
 
 ## Programmatic Startup
 

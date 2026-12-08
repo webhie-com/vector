@@ -3246,7 +3246,7 @@ behaviours:
     status: active
   - id: CLI-031
     area: cli
-    statement: "Under `vector dev`, a Ctrl+C (`SIGINT` to the whole process group) counts as one signal: the `shutdown` hook finishes and the process exits `130`. `kill -INT <vector dev pid>` also stops the server gracefully, a second Ctrl+C exits at once, and a `shutdownTimeoutMs` longer than 5 s is honoured."
+    statement: "Under `vector dev`, a Ctrl+C (`SIGINT` to the whole process group) counts as one signal: the `shutdown` hook finishes and the process exits `130`. `kill -INT <vector dev pid>` also stops the server gracefully. Once the first signal is handled the watcher prints `[vector] Stopping... press Ctrl+C again to force`, and a Ctrl+C after that line exits at once. A `shutdownTimeoutMs` longer than 5 s is honoured."
     source:
       - "docs/cli-and-discovery.md:70"
       - "CHANGELOG.md:105"

@@ -325,6 +325,8 @@ export async function runDevSupervisor(deps: SupervisorDeps): Promise<void> {
       return;
     }
     shuttingDown = true;
+    // From here on, another signal is a second one (Bun merges signals that arrive before this runs).
+    logger.info('[vector] Stopping... press Ctrl+C again to force');
 
     if (reloadTimeout) {
       clearTimeout(reloadTimeout);
