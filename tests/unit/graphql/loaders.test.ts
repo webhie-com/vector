@@ -490,6 +490,7 @@ describe('vector-framework/graphql defineLoaders', () => {
     expect(code).not.toContain('router');
   });
 
+  // @behaviour TYPES-GQL-004
   it('infers exact key and value types across string, number, union, branded, default, and undefined-bearing loaders', async () => {
     const mixedDefs = defineLoaders({
       userById: async (keys: readonly string[]): Promise<User[]> => keys.map((id) => ({ id, name: id })),

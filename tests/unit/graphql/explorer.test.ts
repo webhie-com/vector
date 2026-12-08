@@ -521,3 +521,46 @@ describe('Multi-endpoint coexistence & distinct explorer.path with independent a
     }
   });
 });
+
+describe('renderGraphQLExplorer options', () => {
+  /** Reads a double-quoted attribute and undoes the HTML escaping. */
+  const attr = (html: string, name: string): string | undefined => {
+    const raw = new RegExp(`${name}="([^"]*)"`).exec(html)?.[1];
+    return raw
+      ?.replace(/&quot;/g, '"')
+      .replace(/&#39;/g, "'")
+      .replace(/&lt;/g, '<')
+      .replace(/&gt;/g, '>')
+      .replace(/&amp;/g, '&');
+  };
+
+  // @behaviour GQL-EXPL-015
+  it('fills the page from endpoint, title, headers, explorerPath, jsUrl and cssUrl, escaping each', () => {
+    const headers = { authorization: 'Bearer "x" <y>', 'x-tenant': "o'neil & co" };
+    const html = renderGraphQLExplorer({
+      endpoint: '/api/graphql/',
+      title: '  Team "API" <b>  ',
+      headers,
+      explorerPath: '/explore/',
+      jsUrl: '/static/explorer.js?v=1&x="2"',
+      cssUrl: '/static/explorer.css?v=1&x=2',
+    });
+    expect(html).toContain('<title>Team &quot;API&quot; &lt;b&gt;</title>');
+    expect(attr(html, 'data-endpoint')).toBe('/api/graphql');
+    expect(attr(html, 'data-explorer-path')).toBe('/explore');
+    expect(JSON.parse(attr(html, 'data-headers') ?? '')).toEqual(headers);
+    expect(attr(html, '<script src')).toBe('/static/explorer.js?v=1&x="2"');
+    expect(attr(html, 'rel="stylesheet" href')).toBe('/static/explorer.css?v=1&x=2');
+  });
+
+  // @behaviour GQL-EXPL-015
+  it('defaults the title to "GraphQL Explorer", the explorer path to the endpoint and headers to empty', () => {
+    for (const title of [undefined, '', '   ']) {
+      const html = renderGraphQLExplorer({ endpoint: '/graphql', title });
+      expect(html).toContain('<title>GraphQL Explorer</title>');
+      expect(attr(html, 'data-explorer-path')).toBe('/graphql');
+      expect(attr(html, 'data-headers')).toBe('');
+    }
+    expect(attr(renderGraphQLExplorer({ endpoint: '/graphql', headers: {} }), 'data-headers')).toBe('');
+  });
+});

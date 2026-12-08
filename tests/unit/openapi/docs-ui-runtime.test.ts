@@ -785,4 +785,83 @@ describe('OpenAPI docs client runtime behavior (VEC-81)', () => {
       g.fetch = saved.fetch;
     }
   });
+
+  // Runs the real docs bundle: auth inputs follow the selected operation's security, and
+  // deprecated operations are marked in the sidebar and on the endpoint panel.
+  const mixedSpec = {
+    openapi: '3.1.0',
+    info: { title: 'Mixed API', version: '1.0.0' },
+    components: {
+      securitySchemes: {
+        bearer: { type: 'http', scheme: 'bearer' },
+        basic: { type: 'http', scheme: 'basic' },
+        key: { type: 'apiKey', in: 'header', name: 'x-api-key' },
+      },
+    },
+    paths: {
+      '/a': {
+        get: {
+          operationId: 'a',
+          summary: 'Op A',
+          tags: ['t'],
+          security: [{ bearer: [] }],
+          responses: { 200: { description: 'OK' } },
+        },
+      },
+      '/b': {
+        get: {
+          operationId: 'b',
+          summary: 'Op B',
+          tags: ['t'],
+          deprecated: true,
+          security: [{ basic: [] }, { key: [] }],
+          responses: { 200: { description: 'OK' } },
+        },
+      },
+    },
+  };
+  const linkFor = (env: Awaited<ReturnType<typeof runDocsBundle>>, summary: string) =>
+    findAllLinks(env.elements.get('sidebar-nav')!).find((link) =>
+      link.querySelectorAll('span').some((span) => span.textContent === summary)
+    );
+  const authInputs = (env: Awaited<ReturnType<typeof runDocsBundle>>) =>
+    findAllInputs(env.elements.get('auth-fields')!)
+      .filter((input) => input.type !== 'checkbox')
+      .map((input) => `${input.type}:${input.placeholder}`);
+
+  // @behaviour OAS-058
+  it("shows the auth inputs of the selected operation's security schemes", async () => {
+    const env = await runDocsBundle({ spec: mixedSpec });
+    try {
+      expect(env.elements.get('endpoint-path')?.textContent).toBe('/a');
+      expect(authInputs(env)).toEqual(['password:Bearer token…']);
+      await linkFor(env, 'Op B')!.trigger('click');
+      expect(env.elements.get('endpoint-path')?.textContent).toBe('/b');
+      expect(authInputs(env)).toEqual(['text:Username', 'password:Password', 'password:x-api-key (header)']);
+      await linkFor(env, 'Op A')!.trigger('click');
+      expect(authInputs(env)).toEqual(['password:Bearer token…']);
+    } finally {
+      env.restore();
+    }
+  });
+
+  // @behaviour OAS-059
+  it('marks deprecated operations in the sidebar and with the endpoint banner', async () => {
+    const env = await runDocsBundle({ spec: mixedSpec });
+    try {
+      const badges = (summary: string) =>
+        linkFor(env, summary)!
+          .querySelectorAll('span')
+          .filter((span) => span.textContent === 'deprecated');
+      expect(badges('Op A')).toHaveLength(0);
+      expect(badges('Op B')).toHaveLength(1);
+      expect(env.elements.get('deprecated-banner')?.classList.contains('hidden')).toBe(true);
+      await linkFor(env, 'Op B')!.trigger('click');
+      expect(env.elements.get('deprecated-banner')?.classList.contains('hidden')).toBe(false);
+      await linkFor(env, 'Op A')!.trigger('click');
+      expect(env.elements.get('deprecated-banner')?.classList.contains('hidden')).toBe(true);
+    } finally {
+      env.restore();
+    }
+  });
 });

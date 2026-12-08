@@ -617,6 +617,7 @@ describe('resolvePath (VEC-28 greedy passthrough)', () => {
     expect(resolvePath('/files/{file}', params, { file: 'a b/c' })).toBe('/files/a%20b%2Fc');
   });
 
+  // @behaviour OAS-056
   it('keeps slashes for x-vector-greedy parameters', () => {
     expect(resolvePath('/files/{file}', greedyParams, { file: 'a b/c/d.txt' })).toBe('/files/a%20b/c/d.txt');
   });
