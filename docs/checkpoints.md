@@ -118,7 +118,7 @@ Route cache isolation interacts with checkpoints differently depending on how `c
 
 ## CLI Reference
 
-Every subcommand requires `--experimental` (anywhere after `checkpoint`) or `experimental: { checkpoints: true }` in `vector.config.ts` in the current directory; otherwise it exits `1` without touching storage. `-h` / `--help` (top level or on any subcommand) works without either.
+Every subcommand requires `--experimental` (anywhere after `checkpoint`) or `experimental: { checkpoints: true }` in `vector.config.ts` in the current directory; otherwise it exits `1` without touching storage. Without `--experimental`, a `vector.config.ts` that fails to load also exits `1`, printing its load error (`Failed to load config from <path>: <cause>`) rather than the opt-in error. `-h` / `--help` (top level or on any subcommand) works without either.
 
 Running `bun vector checkpoint --help` (or `bun vector checkpoint`) prints:
 
@@ -252,7 +252,7 @@ bun vector checkpoint remove 1.1.0
 | Exit code | Meaning |
 | --- | --- |
 | `0` | Command completed successfully, or `-h` / `--help` was passed (at top level or on any subcommand). |
-| `1` | Checkpoints not opted in (no `--experimental` and no `experimental.checkpoints` in `vector.config.ts`), missing subcommand (`vector checkpoint` with no args), unknown subcommand, missing required `--version` / `<version>`, invalid version format, or runtime/storage failure (duplicate version without `--force`, nonexistent version, active or running version cannot be removed, bundle failure, asset budget exceeded). |
+| `1` | Checkpoints not opted in (no `--experimental` and no `experimental.checkpoints` in `vector.config.ts`), a `vector.config.ts` that fails to load (without `--experimental`), missing subcommand (`vector checkpoint` with no args), unknown subcommand, missing required `--version` / `<version>`, invalid version format, or runtime/storage failure (duplicate version without `--force`, nonexistent version, active or running version cannot be removed, bundle failure, asset budget exceeded). |
 | `2` | CLI option parsing error (unknown flag such as `--bogus`, or a value flag like `--version` given without a value). Prints `Error: ...` and usage to stderr without a stack trace. |
 
 ## Request Routing

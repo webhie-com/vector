@@ -642,7 +642,10 @@ describe('vector generate CLI', () => {
       log: (m) => errLogs.push(m),
     });
     expect(failCode).toBe(1);
-    expect(errLogs.some((m) => m.includes('Failed to evaluate dynamic config'))).toBe(true);
+    // The error names the config file and the cause, and points at the flags that skip the import.
+    expect(errLogs).toContain(
+      `Error: Failed to load config from ${join(root, 'broken-dyn.config.mjs')}: DATABASE_URL missing (fix the config error, or pass --routes <dir> explicitly)`
+    );
 
     // Following the error message's recovery hint (`--routes` + `--exclude`) bypasses dynamic evaluation cleanly.
     await writeFile(

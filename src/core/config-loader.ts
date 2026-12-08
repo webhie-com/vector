@@ -14,37 +14,45 @@ import { extractAuthHandler, extractCacheHandler, normalizeVectorConfig } from '
 
 export class ConfigLoader<TTypes extends VectorTypes = DefaultVectorTypes> {
   private configPath: string;
+  private explicitPath: boolean;
   private config: VectorConfigSchema<TTypes> | null = null;
   private configSource: 'user' | 'default' = 'default';
 
   constructor(configPath?: string) {
     // Use provided config path or default to vector.config.ts
     const path = configPath || 'vector.config.ts';
+    this.explicitPath = Boolean(configPath);
 
     // Handle absolute vs relative paths
     this.configPath = isAbsolute(path) ? path : resolve(process.cwd(), path);
   }
 
+  /**
+   * Fails closed (VEC-90): an explicit path that does not exist, or a config file that fails to
+   * import, rejects instead of falling back to defaults. Only an absent default
+   * `vector.config.ts` uses the defaults.
+   */
   async load(): Promise<VectorConfig<TTypes>> {
-    // Check if config file exists before attempting to load
-    if (existsSync(this.configPath)) {
-      try {
-        // Use explicit file:// URL to ensure correct resolution
-        // Append cache-busting query to force re-import on dev reload
-        const userConfigPath = toFileUrl(this.configPath);
-        const userConfig = await import(`${userConfigPath}?t=${Date.now()}`);
-        this.config = userConfig.default || userConfig;
-        this.configSource = 'user';
-      } catch (error) {
-        const msg = error instanceof Error ? error.message : String(error);
-        logger.error(`[vector] Failed to load config from ${this.configPath}: ${msg}`);
-        logger.error('[vector] Server is using default configuration. Fix your config file and restart.');
-        this.config = {};
+    if (!existsSync(this.configPath)) {
+      if (this.explicitPath) {
+        throw new Error(`Config file not found: ${this.configPath}`);
       }
-    } else {
-      // Config file doesn't exist, use defaults
+      logger.info(`[vector] No config file found at ${this.configPath}; using defaults`);
       this.config = {};
+      return this.buildLegacyConfig();
     }
+
+    let userConfig;
+    try {
+      // Use explicit file:// URL to ensure correct resolution
+      // Append cache-busting query to force re-import on dev reload
+      userConfig = await import(`${toFileUrl(this.configPath)}?t=${Date.now()}`);
+    } catch (error) {
+      const cause = error instanceof Error ? error.message : String(error);
+      throw new Error(`Failed to load config from ${this.configPath}: ${cause}`, { cause: error });
+    }
+    this.config = userConfig.default || userConfig;
+    this.configSource = 'user';
 
     // Convert new config schema to legacy VectorConfig format
     return this.buildLegacyConfig();

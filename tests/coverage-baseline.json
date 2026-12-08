@@ -1,9 +1,9 @@
 {
   "integration": {
     "tiers": {
-      "critical": { "lines": 62.55 },
+      "critical": { "lines": 62.68 },
       "runtime": { "lines": 55.61 },
-      "experimental": { "lines": 76.44 }
+      "experimental": { "lines": 76.27 }
     },
     "files": {
       "src/auth/protected.ts": { "lines": 88 },
@@ -14,14 +14,14 @@
       "src/checkpoint/artifacts/compressor.ts": { "lines": 78.26 },
       "src/checkpoint/artifacts/hasher.ts": { "lines": 100 },
       "src/checkpoint/artifacts/manifest.ts": { "lines": 90.91 },
-      "src/checkpoint/artifacts/materializer.ts": { "lines": 88.89 },
+      "src/checkpoint/artifacts/materializer.ts": { "lines": 89.24 },
       "src/checkpoint/artifacts/packager.ts": { "lines": 80.33 },
       "src/checkpoint/artifacts/store.ts": { "lines": 76.32 },
       "src/checkpoint/artifacts/worker-decompressor.ts": { "lines": 100 },
       "src/checkpoint/asset-store.ts": { "lines": 76.92 },
       "src/checkpoint/bundler.ts": { "lines": 85.05 },
       "src/checkpoint/child-runtime.ts": { "lines": 12.17 },
-      "src/checkpoint/cli.ts": { "lines": 88.57 },
+      "src/checkpoint/cli.ts": { "lines": 86.23 },
       "src/checkpoint/entrypoint-generator.ts": { "lines": 87.7 },
       "src/checkpoint/forwarder.ts": { "lines": 96.39 },
       "src/checkpoint/gateway.ts": { "lines": 86.54 },
@@ -36,7 +36,7 @@
       "src/checkpoint/version.ts": { "lines": 100 },
       "src/constants/index.ts": { "lines": 100 },
       "src/core/checkpoint-bridge.ts": { "lines": 79.49 },
-      "src/core/config-loader.ts": { "lines": 82.93 },
+      "src/core/config-loader.ts": { "lines": 93.18 },
       "src/core/config-normalizer.ts": { "lines": 86.87 },
       "src/core/context.ts": { "lines": 37.23 },
       "src/core/cors-runtime.ts": { "lines": 92.16 },

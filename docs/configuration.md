@@ -190,6 +190,15 @@ interface VectorConfigSchema {
 - In `dev` with file watching, `startup` runs again on each restart triggered by code changes.
 - `shutdown` runs when the process receives `SIGINT` or `SIGTERM`, after the server stops accepting new requests and before exit.
 
+### Config Loading Failures
+
+Config loading fails closed: Vector never swaps in the defaults for a config file it could not load, because that would silently drop `auth`, `defaults.route.auth`, middleware, CORS and the lifecycle hooks.
+
+- A config file that exists but fails to import (a syntax error, or code that throws at import time) fails startup with `Failed to load config from <path>: <cause>`.
+- A `--config <path>` or `configPath` that names a missing file fails startup with `Config file not found: <path>`.
+- Either way `startVector()` rejects, and `vector start` and `vector dev --no-watch` print the error and exit `1` without binding the port. `vector dev` with watching prints the error, serves nothing, and starts the server on the next file change that fixes it.
+- When Vector looks for the default `vector.config.ts` (no `--config` or `configPath`) and the working directory has none, it starts with the built-in defaults and logs one info line: `No config file found at <path>; using defaults`.
+
 ## Security Defaults
 
 Development mode is resolved as `development ?? (NODE_ENV === "development")` — fail-safe: an unset `NODE_ENV` (including programmatic `startVector()` without config) is treated as production.

@@ -186,23 +186,16 @@ async function resolveRouteGenConfig(params: {
   const needsDynamicExcludes = !hasCliExcludes && staticMeta.routeExcludePatternsDynamic;
 
   if (staticMeta.exists && (needsDynamicRoutesDir || needsDynamicExcludes)) {
-    const loader = new ConfigLoader(staticMeta.resolvedPath);
     let loaded;
     try {
-      loaded = await loader.load();
+      // `load()` fails closed and its error names the file and the cause (VEC-90).
+      loaded = await new ConfigLoader(staticMeta.resolvedPath).load();
     } catch (error) {
       const msg = error instanceof Error ? error.message : String(error);
-      throw new Error(
-        `Failed to evaluate dynamic config in ${staticMeta.resolvedPath}: ${msg}. Pass --routes / --exclude explicitly if needed.`
-      );
-    }
-    if (loader.getConfigSource() !== 'user') {
       const neededFlags: string[] = [];
       if (needsDynamicRoutesDir) neededFlags.push('--routes <dir>');
       if (needsDynamicExcludes) neededFlags.push('--exclude <glob>');
-      throw new Error(
-        `Failed to evaluate dynamic config in ${staticMeta.resolvedPath}. Fix the config error or pass ${neededFlags.join(' and ')} explicitly.`
-      );
+      throw new Error(`${msg} (fix the config error, or pass ${neededFlags.join(' and ')} explicitly)`);
     }
     if (needsDynamicRoutesDir && loaded.routesDir) {
       routesDir = loaded.routesDir;

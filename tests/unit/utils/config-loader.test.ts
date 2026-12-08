@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { ConfigLoader } from '../../../src/core/config-loader';
 import { AuthKind } from '../../../src/types';
 import { setLogSink } from '../../../src/utils/logger';
+import { makeTempDir } from '../../helpers/tmp';
 
 const tempFiles: string[] = [];
 
@@ -134,22 +135,18 @@ describe('ConfigLoader', () => {
   });
 });
 
-// VEC-41: bad-config error paths (missing file, syntax error, non-object
-// default export) — `ConfigLoader.load()` must fall back to defaults instead
-// of crashing startup, logging the failure through the injectable sink.
+// VEC-90: `ConfigLoader.load()` fails closed. An explicit path that does not exist, or a config
+// file that fails to import, rejects with an error naming the file (and the cause); only an absent
+// default `vector.config.ts` falls back to the defaults, logging one info line.
 describe('ConfigLoader error paths', () => {
   function captureSink() {
-    const messages: string[] = [];
+    const messages: { level: string; message: string }[] = [];
     const previousLevel = process.env.VECTOR_LOG_LEVEL;
-    process.env.VECTOR_LOG_LEVEL = 'error';
-    setLogSink({
-      debug: () => {},
-      info: () => {},
-      warn: () => {},
-      error: (message: string) => {
-        messages.push(message);
-      },
-    });
+    process.env.VECTOR_LOG_LEVEL = 'debug';
+    const record = (level: string) => (message: string) => {
+      messages.push({ level, message });
+    };
+    setLogSink({ debug: record('debug'), info: record('info'), warn: record('warn'), error: record('error') });
     return {
       messages,
       restore: () => {
@@ -163,37 +160,74 @@ describe('ConfigLoader error paths', () => {
     };
   }
 
-  it('missing config file: silent defaults, source "default"', async () => {
-    const loader = new ConfigLoader(join(process.cwd(), `.tmp.vector.config.missing.${Date.now()}.mjs`));
+  it('explicit path that does not exist: rejects with "Config file not found" and the absolute path', async () => {
+    const absolute = join(process.cwd(), `.tmp.vector.config.missing.${Date.now()}.mjs`);
+    const relative = `./.tmp.vector.config.missing-rel.${Date.now()}.mjs`;
 
-    const config = await loader.load();
-
-    expect(loader.getConfigSource()).toBe('default');
-    expect(loader.getConfig()).toEqual({});
-    expect(config.routesDir).toBe('./routes');
-    expect(config.autoDiscover).toBe(true);
-    expect(config.port).toBeUndefined();
+    await expect(new ConfigLoader(absolute).load()).rejects.toThrow(`Config file not found: ${absolute}`);
+    await expect(new ConfigLoader(relative).load()).rejects.toThrow(
+      `Config file not found: ${join(process.cwd(), relative)}`
+    );
   });
 
-  it('syntax error in the config file: logged, falls back to defaults, source "default"', async () => {
-    const tempPath = join(process.cwd(), `.tmp.vector.config.syntax.${Date.now()}.mjs`);
-    tempFiles.push(tempPath);
-    await Bun.write(tempPath, 'export default { port: ;\n');
-
+  it('no path and no vector.config.ts in cwd: defaults, source "default", one info line', async () => {
+    const dir = await makeTempDir('vec-config-loader-');
+    const previousCwd = process.cwd();
     const sink = captureSink();
     try {
-      const loader = new ConfigLoader(tempPath);
+      process.chdir(dir);
+      const loader = new ConfigLoader();
       const config = await loader.load();
 
       expect(loader.getConfigSource()).toBe('default');
+      expect(loader.getConfig()).toEqual({});
       expect(config.routesDir).toBe('./routes');
       expect(config.autoDiscover).toBe(true);
-      expect(sink.messages.some((m) => m.includes(`Failed to load config from ${tempPath}`))).toBe(true);
-      expect(sink.messages.some((m) => m.includes('using default configuration'))).toBe(true);
+      expect(config.port).toBeUndefined();
+      expect(sink.messages).toEqual([
+        { level: 'info', message: `[vector] No config file found at ${join(dir, 'vector.config.ts')}; using defaults` },
+      ]);
     } finally {
+      process.chdir(previousCwd);
       sink.restore();
+      rmSync(dir, { recursive: true, force: true });
     }
   });
+
+  const importFailures: { name: string; source: string; cause: string | RegExp }[] = [
+    { name: 'a syntax error', source: 'export default { port: ;\n', cause: /\S/ },
+    {
+      name: 'a thrown Error',
+      source: "throw new Error('DATABASE_URL is not set');\n",
+      cause: 'DATABASE_URL is not set',
+    },
+    { name: 'a thrown non-Error value', source: "throw 'plain string thrown';\n", cause: 'plain string thrown' },
+  ];
+
+  for (const failure of importFailures) {
+    it(`config file with ${failure.name}: rejects naming the path and the cause, keeping the original error`, async () => {
+      const tempPath = join(process.cwd(), `.tmp.vector.config.import-failure.${Date.now()}.${Math.random()}.mjs`);
+      tempFiles.push(tempPath);
+      await Bun.write(tempPath, failure.source);
+
+      const error = await new ConfigLoader(tempPath).load().then(
+        () => null,
+        (rejection: unknown) => rejection
+      );
+
+      expect(error).toBeInstanceOf(Error);
+      const { message, cause } = error as Error;
+      const prefix = `Failed to load config from ${tempPath}: `;
+      expect(message.startsWith(prefix)).toBe(true);
+      const reported = message.slice(prefix.length);
+      if (typeof failure.cause === 'string') {
+        expect(reported).toBe(failure.cause);
+      } else {
+        expect(reported).toMatch(failure.cause);
+      }
+      expect(cause).toBeDefined();
+    });
+  }
 
   it('non-object default export (number): does not throw, legacy config keeps defaults', async () => {
     const tempPath = join(process.cwd(), `.tmp.vector.config.scalar.${Date.now()}.mjs`);
