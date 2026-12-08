@@ -37,6 +37,23 @@ describe('startCli', () => {
     expect(Date.now() - started).toBeLessThan(30_000);
   }, 60_000);
 
+  test('passes args and env to the CLI; waitForReady: false resolves before readiness; output has what it printed', async () => {
+    await using app = await startCli('start', {
+      files: { 'api/hello.ts': `${helloRoute}console.log(\`marker=\${process.env.HARNESS_MARKER}\`);\n` },
+      args: ['--routes', './api'],
+      env: { HARNESS_MARKER: 'from-env' },
+      waitForReady: false,
+    });
+    expect(app.url).toBe('');
+
+    const url = await app.nextReady();
+
+    expect(app.url).toBe(url);
+    expect(app.output).toContain('marker=from-env');
+    expect(app.output).toContain(`Listening on ${url}`);
+    expect(await (await fetch(`${url}/hello`)).json()).toEqual({ hello: 'cli' });
+  }, 60_000);
+
   test('dev: nextReady() resolves with the URL the reloaded server listens on', async () => {
     await using app = await startCli('dev', {
       files: { 'routes/version.ts': 'export default async () => Response.json({ version: 1 });\n' },

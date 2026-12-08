@@ -23,14 +23,32 @@ interface Waiter {
 export interface StartCliOptions {
   /** Files written into the temp project before the CLI starts, keyed by relative path. */
   files?: Record<string, string>;
+  /**
+   * Extra arguments, passed after `--host 127.0.0.1 --port 0`. A repeated option wins, so
+   * `['--port', '4123']` overrides the ephemeral port.
+   */
+  args?: string[];
+  /**
+   * Variables to set for the CLI, on top of the test process's `process.env`. Without `env` the CLI
+   * inherits the environment `bun test` was started with, as `Bun.spawn` does by default.
+   */
+  env?: Record<string, string>;
+  /**
+   * `true` (default): resolve once the CLI announces readiness, and reject if it exits first.
+   * `false`: resolve as soon as the CLI is spawned, for a CLI that is not expected to become ready
+   * yet; use `nextReady()` and `output` to follow it.
+   */
+  waitForReady?: boolean;
 }
 
 export interface CliApp extends AsyncDisposable {
   /**
-   * Origin from the latest `Listening on <url>` line. With `--port 0`, `vector dev` binds a new port
-   * on every reload, so read it again after `nextReady()`.
+   * Origin from the latest `Listening on <url>` line, or `''` before the first one. With `--port 0`,
+   * `vector dev` binds a new port on every reload, so read it again after `nextReady()`.
    */
   readonly url: string;
+  /** Everything the CLI has printed so far (stdout and stderr, in arrival order, ANSI codes stripped). */
+  readonly output: string;
   /** The temp project directory (the CLI's cwd); removed by `stop()`. */
   readonly dir: string;
   /**
@@ -91,10 +109,14 @@ const readyUrls = (output: string) => [...output.matchAll(READY_LINES)].map((mat
 
 /**
  * Run the built `vector` CLI (`dev` or `start`) in a fresh temp project on `127.0.0.1` and an
- * ephemeral port, resolving once it prints its `Listening on <url>` readiness line. Project files can
- * `import ... from 'vector-framework'`: the project links it to this repo's package (its `dist/`).
+ * ephemeral port, resolving once it prints its `Listening on <url>` readiness line (unless
+ * `waitForReady` is `false`). Project files can `import ... from 'vector-framework'`: the project
+ * links it to this repo's package (its `dist/`).
  */
-export async function startCli(command: 'dev' | 'start', { files = {} }: StartCliOptions = {}): Promise<CliApp> {
+export async function startCli(
+  command: 'dev' | 'start',
+  { files = {}, args = [], env, waitForReady = true }: StartCliOptions = {}
+): Promise<CliApp> {
   if (!existsSync(CLI_PATH)) {
     throw new Error(`startCli: ${CLI_PATH} is missing; run \`bun run build\` first`);
   }
@@ -113,8 +135,9 @@ export async function startCli(command: 'dev' | 'start', { files = {} }: StartCl
   }
 
   killGroupsWhenRunnerExits();
-  const proc = Bun.spawn([process.execPath, CLI_PATH, command, '--host', '127.0.0.1', '--port', '0'], {
+  const proc = Bun.spawn([process.execPath, CLI_PATH, command, '--host', '127.0.0.1', '--port', '0', ...args], {
     cwd: dir,
+    env: env ? { ...process.env, ...env } : undefined,
     detached: true,
     stdin: 'ignore',
     stdout: 'pipe',
@@ -206,16 +229,21 @@ export async function startCli(command: 'dev' | 'start', { files = {} }: StartCl
   };
   track(stop);
 
-  try {
-    await nextReady();
-  } catch (error) {
-    await stop();
-    throw error;
+  if (waitForReady) {
+    try {
+      await nextReady();
+    } catch (error) {
+      await stop();
+      throw error;
+    }
   }
 
   return {
     get url() {
       return readyUrls(output()).at(-1) ?? '';
+    },
+    get output() {
+      return output();
     },
     dir,
     nextReady,
