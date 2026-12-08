@@ -41,13 +41,6 @@ exclusions:
       sets ctx.params (to {} for a route without params); only middleware that breaks its declared type
       (ctx.params = undefined) could reach this, and that is not a supported input.
     layers: [unit]
-  - file: src/utils/cors.ts
-    lines: [86]
-    reason: >-
-      withMutableHeaders() rethrows an error that is not a TypeError. Its only callers mutate headers with
-      Headers.set()/append(), which throw only a TypeError (immutable headers or an invalid name or value),
-      so any other error cannot reach it.
-    layers: [unit]
   - file: src/utils/request-input.ts
     lines: [114, 132, 275]
     reason: >-

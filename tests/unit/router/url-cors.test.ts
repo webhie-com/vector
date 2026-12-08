@@ -9,7 +9,7 @@ import { applyCors, buildStaticCorsEntries, normalizeCorsOptions } from '../../.
 import { VectorRouter } from '../../../src/core/router';
 import { VectorServer } from '../../../src/core/server';
 import { MiddlewareManager } from '../../../src/middleware/manager';
-import { cors } from '../../../src/utils/cors';
+import { cors, withMutableHeaders } from '../../../src/utils/cors';
 
 let router: VectorRouter;
 let middlewareManager: MiddlewareManager;
@@ -633,6 +633,15 @@ describe('CORS behavior', () => {
       expect(response.headers.get('access-control-allow-origin')).toBeNull();
       expect(response.headers.get('vary')).toBe('Origin');
     }
+  });
+
+  it('withMutableHeaders rethrows an error that is not a TypeError instead of copying the headers', () => {
+    const failure = new RangeError('not a header problem');
+    expect(() =>
+      withMutableHeaders(new Response('ok'), () => {
+        throw failure;
+      })
+    ).toThrow(failure);
   });
 
   it('clears stale CORS state on a reused router when cors is false or omitted', async () => {
