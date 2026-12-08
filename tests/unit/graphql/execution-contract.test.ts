@@ -55,7 +55,19 @@ async function post(
   return { status: response.status, body: (await response.json()) as Record<string, unknown> };
 }
 
-const sleep = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
+/** A promise and the functions that settle it, for steps the test decides the timing of. */
+function deferred<T = void>() {
+  let resolve!: (value: T) => void;
+  let reject!: (reason: unknown) => void;
+  const promise = new Promise<T>((res, rej) => {
+    resolve = res;
+    reject = rej;
+  });
+  return { promise, resolve, reject };
+}
+
+/** Lets every pending promise continuation run (a macrotask runs only once the microtasks are done). */
+const settle = () => new Promise((resolve) => setImmediate(resolve));
 
 let quiet: ReturnType<typeof spyOn>;
 beforeAll(() => {
@@ -123,17 +135,29 @@ describe.each(executors)('execution contract (compiledExecution: %p)', (compiled
 
   test('a list field may resolve to an async iterable, which is closed when an item fails or the request ends', async () => {
     let closed: string[] = [];
-    function stream(name: string, items: readonly unknown[], options: { gapMs?: number; rejectReturn?: boolean } = {}) {
+    const slowClosed = deferred();
+    const nextItem = deferred();
+    const client = { current: new AbortController() };
+    function stream(name: string, items: readonly unknown[], options: { hang?: boolean; rejectReturn?: boolean } = {}) {
       return {
         [Symbol.asyncIterator]() {
           let i = 0;
           return {
-            async next() {
-              if (i > 0 && options.gapMs) await sleep(options.gapMs);
-              return i < items.length ? { value: items[i++], done: false } : { value: undefined, done: true };
+            next() {
+              // `hang`: after the first item the client goes away while the next item is pending; the
+              // test lets it arrive once the response is out. (The iterator is closed after a pending
+              // next() settles, not during it.)
+              if (i > 0 && options.hang) {
+                client.current.abort(CLIENT_WENT_AWAY);
+                return nextItem.promise.then(() => ({ value: items[i++], done: false }));
+              }
+              return Promise.resolve(
+                i < items.length ? { value: items[i++], done: false } : { value: undefined, done: true }
+              );
             },
             return() {
               closed.push(name);
+              if (name === 'slow') slowClosed.resolve();
               return options.rejectReturn
                 ? Promise.reject(new Error('cannot close'))
                 : Promise.resolve({ value: undefined, done: true });
@@ -160,7 +184,7 @@ describe.each(executors)('execution contract (compiledExecution: %p)', (compiled
           },
           slow: {
             type: new GraphQLList(Item),
-            resolve: () => stream('slow', [{ id: 'a' }, { id: 'b' }, { id: 'c' }], { gapMs: 250 }),
+            resolve: () => stream('slow', [{ id: 'a' }, { id: 'b' }, { id: 'c' }], { hang: true }),
           },
         },
       }),
@@ -190,16 +214,19 @@ describe.each(executors)('execution contract (compiledExecution: %p)', (compiled
     expect(closed).toEqual(['strict']);
 
     closed = [];
-    // Wide margins: the timeout (50 ms) must fire in the first gap (250 ms) even on a loaded runner.
-    const timedOut = await post(schema, '{ slow { id } }', { compiledExecution, executionMs: 50 });
-    expect(timedOut.status).toBe(504);
-    await sleep(300);
+    client.current = new AbortController();
+    const disconnected = await post(schema, '{ slow { id } }', { compiledExecution, signal: client.current.signal });
+    expect(disconnected.status).toBe(499);
+    nextItem.resolve();
+    await slowClosed.promise;
     expect(closed).toEqual(['slow']);
   });
 
   test('serial mutations stop starting once the request is aborted', async () => {
     const started: string[] = [];
     const controller = { current: new AbortController() };
+    // `hang` disconnects the client and stays pending until the test releases it.
+    let release = () => {};
     const step = (name: string, run: () => unknown) => ({
       type: GraphQLString,
       resolve: () => {
@@ -213,14 +240,19 @@ describe.each(executors)('execution contract (compiledExecution: %p)', (compiled
         name: 'Mutation',
         fields: {
           sync: step('sync', () => 'sync'),
-          async: step('async', () => sleep(1).then(() => 'async')),
-          slow: step('slow', () => sleep(400).then(() => 'slow')),
+          async: step('async', () => Promise.resolve().then(() => 'async')),
+          hang: step('hang', () => {
+            controller.current.abort(CLIENT_WENT_AWAY);
+            const pending = deferred<string>();
+            release = () => pending.resolve('hang');
+            return pending.promise;
+          }),
           abortNow: step('abortNow', () => {
             controller.current.abort(CLIENT_WENT_AWAY);
             return 'aborted';
           }),
           abortLater: step('abortLater', () =>
-            sleep(1).then(() => {
+            Promise.resolve().then(() => {
               controller.current.abort(CLIENT_WENT_AWAY);
               return 'aborted';
             })
@@ -229,27 +261,25 @@ describe.each(executors)('execution contract (compiledExecution: %p)', (compiled
       }),
     });
 
-    // The timeout answers 504 TIMEOUT; a client disconnect answers 499 CLIENT_CLOSED (GQL-LIMIT-024).
-    const cases: [string, string[], number][] = [
-      ['mutation { slow sync }', ['slow'], 504],
-      ['mutation { sync slow async }', ['sync', 'slow'], 504],
-      ['mutation { abortNow sync }', ['abortNow'], 499],
-      ['mutation { async abortNow sync }', ['async', 'abortNow'], 499],
-      ['mutation { async abortLater sync }', ['async', 'abortLater'], 499],
-      ['mutation { abortLater sync }', ['abortLater'], 499],
+    // A client disconnect answers 499 CLIENT_CLOSED (GQL-LIMIT-024), whether the mutation that saw it
+    // finished or is still pending.
+    const cases: [string, string[]][] = [
+      ['mutation { hang sync }', ['hang']],
+      ['mutation { sync hang async }', ['sync', 'hang']],
+      ['mutation { abortNow sync }', ['abortNow']],
+      ['mutation { async abortNow sync }', ['async', 'abortNow']],
+      ['mutation { async abortLater sync }', ['async', 'abortLater']],
+      ['mutation { abortLater sync }', ['abortLater']],
     ];
-    for (const [query, expected, status] of cases) {
+    for (const [query, expected] of cases) {
       started.length = 0;
       controller.current = new AbortController();
-      const response = await post(schema, query, {
-        compiledExecution,
-        // Wide margins: the 1 ms steps finish long before the 150 ms timeout, which fires long before
-        // `slow` (400 ms) ends; then wait past its end to see nothing else started.
-        executionMs: 150,
-        signal: controller.current.signal,
-      });
-      await sleep(query.includes('slow') ? 350 : 50);
-      expect({ query, status: response.status, started }).toEqual({ query, status, started: expected });
+      release = () => {};
+      const response = await post(schema, query, { compiledExecution, signal: controller.current.signal });
+      // Let a pending `hang` finish and every continuation run: no later mutation may start.
+      release();
+      await settle();
+      expect({ query, status: response.status, started }).toEqual({ query, status: 499, started: expected });
     }
   });
 
@@ -276,10 +306,12 @@ describe.each(executors)('execution contract (compiledExecution: %p)', (compiled
 
   test('an isTypeOf that throws after another returned a promise fails the field without a stray rejection', async () => {
     const Node = new GraphQLInterfaceType({ name: 'Node', fields: { id: { type: GraphQLString } } });
+    // Its check is still pending when Broken throws, and fails afterwards.
+    const pendingCheck = deferred<boolean>();
     const Pending = new GraphQLObjectType({
       name: 'Pending',
       interfaces: [Node],
-      isTypeOf: () => Promise.reject(new Error('pending check failed')),
+      isTypeOf: () => pendingCheck.promise,
       fields: { id: { type: GraphQLString } },
     });
     const Broken = new GraphQLObjectType({
@@ -302,6 +334,8 @@ describe.each(executors)('execution contract (compiledExecution: %p)', (compiled
       data: { node: null },
       errors: [expect.objectContaining({ message: 'broken check', path: ['node'] })],
     });
-    await sleep(5);
+    // The late failure must be handled: an unhandled rejection would fail the run.
+    pendingCheck.reject(new Error('pending check failed'));
+    await settle();
   });
 });

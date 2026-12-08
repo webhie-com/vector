@@ -30,13 +30,6 @@ function buildSchema() {
           resolve: (_p, args) => `Hello, ${(args.name as string | undefined) ?? 'world'}!`,
         },
         count: { type: GraphQLInt, args: { n: { type: new GraphQLNonNull(GraphQLInt) } }, resolve: (_p, a) => a.n },
-        slow: {
-          type: GraphQLString,
-          resolve: async () => {
-            await Bun.sleep(200);
-            return 'finished';
-          },
-        },
         // A value whose JSON serialization throws a non-TypeError, synchronously or after an await.
         unserializable: {
           type: Opaque,
@@ -307,17 +300,30 @@ describe('client disconnects (CLIENT_CLOSED)', () => {
 
   // @behaviour GQL-LIMIT-024
   it('answers CLIENT_CLOSED when the request is aborted during graphql-js execution (compiledExecution: false)', async () => {
-    const handler = createGraphQLHandler({
-      schema: buildSchema(),
-      limits: { executionMs: 5000 },
-      compiledExecution: false,
-    });
     const controller = new AbortController();
-    const pending = handler({
-      request: post({ query: '{ slow }' }, { headers: { accept: GQL_RESPONSE }, signal: controller.signal }),
+    let release = () => {};
+    // The resolver is running (its result still pending) when the client goes away.
+    const schema = new GraphQLSchema({
+      query: new GraphQLObjectType({
+        name: 'Query',
+        fields: {
+          hang: {
+            type: GraphQLString,
+            resolve: () => {
+              controller.abort(CLIENT_WENT_AWAY);
+              return new Promise<string>((resolve) => {
+                release = () => resolve('late');
+              });
+            },
+          },
+        },
+      }),
     });
-    setTimeout(() => controller.abort(CLIENT_WENT_AWAY), 20);
-    const response = await pending;
+    const handler = createGraphQLHandler({ schema, limits: { executionMs: 5000 }, compiledExecution: false });
+    const response = await handler({
+      request: post({ query: '{ hang }' }, { headers: { accept: GQL_RESPONSE }, signal: controller.signal }),
+    });
+    release();
     expect(response.status).toBe(499);
     const body = (await response.json()) as { errors: { extensions: { code: string } }[] };
     expect(body.errors.map((error) => error.extensions.code)).toEqual(['CLIENT_CLOSED']);
