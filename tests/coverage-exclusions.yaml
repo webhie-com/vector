@@ -204,14 +204,7 @@ exclusions:
       case.
     layers: [unit]
   - file: src/openapi/ui/lib.ts
-    lines: [673]
-    reason: >-
-      getVariantNodeName returns the resolved schema's title only for a variant without its own
-      title or `$ref`. Resolving such a variant follows no `$ref`, so the resolved schema is the
-      variant itself, whose title was already checked (and was missing or blank).
-    layers: [unit]
-  - file: src/openapi/ui/lib.ts
-    lines: ["1145-1146"]
+    lines: ["1135-1136"]
     reason: >-
       buildRequiredBodyPrefill stringifies a value built only from the docs page's OpenAPI
       document, which was parsed from JSON. JSON-parsed values have no cycles, BigInts or

@@ -655,22 +655,12 @@ function getArrayItemNodeName(
   return 'type';
 }
 
-function getVariantNodeName(
-  variantSchema: SchemaObject,
-  index: number,
-  keyword: 'oneOf' | 'anyOf',
-  componentsSchemas?: Record<string, SchemaObject>,
-  ancestorRefs?: ReadonlySet<string>
-): string {
+function getVariantNodeName(variantSchema: SchemaObject, index: number, keyword: 'oneOf' | 'anyOf'): string {
   if (typeof variantSchema.title === 'string' && variantSchema.title.trim()) {
     return variantSchema.title.trim();
   }
   if (typeof variantSchema.$ref === 'string' && variantSchema.$ref.trim()) {
     return getRefName(variantSchema.$ref.trim());
-  }
-  const resolved = resolveSchemaRefWithMeta(variantSchema, componentsSchemas, ancestorRefs);
-  if (!resolved.circularRef && typeof resolved.schema.title === 'string' && resolved.schema.title.trim()) {
-    return resolved.schema.title.trim();
   }
   return `${keyword === 'oneOf' ? 'Option' : 'Variant'} ${String(index + 1)}`;
 }
@@ -773,7 +763,7 @@ export function buildSchemaChildren(
         for (let i = 0; i < variants.length; i += 1) {
           const variant = variants[i] as SchemaObject;
           extraChildren.push({
-            name: getVariantNodeName(variant, i, keyword, componentsSchemas, targetAncestors),
+            name: getVariantNodeName(variant, i, keyword),
             schema: variant,
             required: false,
             ancestorRefs: targetAncestors,
