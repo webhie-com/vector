@@ -242,7 +242,8 @@ export function createCheckpointRouter(
   for (const path of selectedNative) {
     const methods = routeTable[path];
     if (methods) {
-      nativeRoutes[path] = methods;
+      // Bun calls native handlers as `(request, server)`; never let the server become `fallbackParams`.
+      nativeRoutes[path] = Object.fromEntries(Object.entries(methods).map(([m, h]) => [m, (req: Request) => h(req)]));
     }
   }
 

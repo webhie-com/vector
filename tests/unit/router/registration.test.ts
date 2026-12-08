@@ -27,6 +27,14 @@ describe('Route Registration', () => {
     expect(table['/users']).toEqual({ GET: expect.any(Function) });
   });
 
+  it('rejects a route that mixes * with a reserved :wildcard param, and registers nothing (VEC-88)', () => {
+    expect(() => router.route({ method: 'GET', path: '/x/:wildcard/*' }, async () => 'x')).toThrow(
+      'Route GET /x/:wildcard/* mixes "*" with the param ":wildcard"'
+    );
+    expect(() => router.route({ method: 'GET', path: '/y/*/:wildcard2' }, async () => 'y')).toThrow('rename the param');
+    expect(router.getRouteTable()).toEqual({});
+  });
+
   it('should register wildcard routes', () => {
     router.route({ method: 'GET', path: '/files/*', expose: true }, async () => 'files');
     router.route({ method: 'GET', path: '/files/specific', expose: true }, async () => 'specific');

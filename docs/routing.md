@@ -38,7 +38,7 @@ interface RouteOptions {
   auth?: boolean | AuthKind;
   cache?:
     | number
-    | { ttl?: number; key?: string | ((ctx: VectorContext) => string); shared?: boolean }
+    | { ttl?: number; key?: string | ((ctx: VectorContext) => string | number); shared?: boolean }
     | null;
   rawRequest?: boolean;
   validate?: boolean;
@@ -170,7 +170,8 @@ Cookie objects are validated so user-controlled data cannot inject attributes in
 - `*` puts what it matched after its `/` into `ctx.params.wildcard`, percent-decoded like
   every param: `/files/*` gives `wildcard === "a/b"` for `/files/a/b` and `""` for `/files/`,
   and leaves it unset for `/files`, where `*` matched nothing. A second `*` fills `wildcard2`,
-  and so on; these are the same names the OpenAPI document uses (`/files/{wildcard}`).
+  and so on; these are the same names the OpenAPI document uses (`/files/{wildcard}`), so
+  they are reserved: registering `*` together with a `:wildcard` or `:wildcardN` param throws.
 
 ## Method Mismatch and OPTIONS
 
@@ -252,7 +253,7 @@ Keys are built as `JSON.stringify([...parts])`, so parts are encoded unambiguous
 - Identity defaults to `authUser.id ?? authUser.sub ?? authUser.userId`, stringified. Customize it with the `cacheIdentity(authUser)` config option (returning `null`/`undefined` means "no identity").
 - Unauthenticated routes use `anonymous`.
 - On `auth` routes with no derivable identity (and `shared` not `true`), the cache is bypassed per request and a warning is logged once per route.
-- Every key kind (default, string and function) includes the identity, so two users never share an entry; `cache: { ttl: 60, shared: true }` omits identity from the key so all users share one entry (explicit opt-in).
+- Every key kind (default, string and function) includes the identity, so users with different identities never share an entry; `cache: { ttl: 60, shared: true }` omits identity from the key so all users share one entry (explicit opt-in).
 
 ## Error Handling
 

@@ -192,6 +192,15 @@ export const wildcard = {
   options: { method: 'GET', path: '/a/*/b' },
   handler: async () => ({ route: 'wild' }),
 };
+export const staticRoute = {
+  entry: { method: 'GET', path: '/static' },
+  options: { method: 'GET', path: '/static' },
+  handler: async (ctx: any) => ({
+    route: 'static',
+    params: ctx.params,
+    plainObject: Object.getPrototypeOf(ctx.params) === Object.prototype,
+  }),
+};
 `,
       'utf-8'
     );
@@ -228,4 +237,17 @@ export const wildcard = {
       expect(await ckptRes!.json()).toEqual(await liveRes.json());
     });
   }
+
+  // @behaviour CKPT-CTX-003
+  it('gives a static (Bun-native) child route an empty ctx.params, like the live router (VEC-88)', async () => {
+    // Bun calls native route handlers as `(request, server)`; the server must never become ctx.params.
+    const expected = { route: 'static', params: {}, plainObject: true };
+    const liveRes = await router.handle(new Request('http://localhost/static'));
+    const ckptRes = await gateway.handle(versionTagged(new Request('http://localhost/static')));
+
+    expect(ckptRes).not.toBeNull();
+    expect(ckptRes!.status).toBe(200);
+    expect(await ckptRes!.json()).toEqual(expected);
+    expect(await liveRes.json()).toEqual(expected);
+  });
 });

@@ -45,6 +45,17 @@ export function buildRouteRegex(path: string): RegExp {
   return new RegExp(`^${source}\\/*$`);
 }
 
+/**
+ * The `:param` in `path` whose name is reserved for a `*` capture (`wildcard`, `wildcard2`, ...),
+ * or `null`. Only paths with a `*` segment reserve those names.
+ */
+export function findReservedWildcardParam(path: string): string | null {
+  if (!/(?:^|\/)\*/.test(path)) {
+    return null;
+  }
+  return /(?:^|\/|\.):(wildcard\d*)(?!\w)/.exec(path)?.[1] ?? null;
+}
+
 interface CaptureNames {
   used: Set<string>;
   wildcards: number;

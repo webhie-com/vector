@@ -128,7 +128,7 @@ export type VectorContext<TTypes extends VectorTypes = DefaultVectorTypes, TVali
     : { validatedInput: InferValidatedInputValue<TValidatedInput> });
 
 export interface CacheOptions<TTypes extends VectorTypes = DefaultVectorTypes> {
-  key?: string | ((context: VectorContext<TTypes>) => string);
+  key?: string | ((context: VectorContext<TTypes>) => string | number);
   ttl?: number;
   shared?: boolean;
 }

@@ -517,4 +517,29 @@ describe('VEC-88: `*` wildcards fill ctx.params.wildcard', () => {
     expect(await paramNames('/files/x')).toEqual(['wildcard']);
     expect(await paramNames('/a/x/b/y')).toEqual(['wildcard', 'wildcard2']);
   });
+
+  // @behaviour MATCH-014
+  test.each([
+    ['/x/:wildcard/*', ':wildcard'],
+    ['/y/*/:wildcard', ':wildcard'],
+    ['/z/*/:wildcard2', ':wildcard2'],
+  ])('registering %s fails startup with an error naming %s and asking to rename it', async (path, param) => {
+    const starting = startApp({ routes: [route({ method: 'GET', path, expose: true }, echoParams)] });
+
+    await expect(starting).rejects.toThrow(`Route GET ${path} mixes "*" with the param "${param}"`);
+    await expect(starting).rejects.toThrow('rename the param');
+  });
+
+  // @behaviour MATCH-014
+  test('control: without a `*`, :wildcard is an ordinary param, and other names still work next to `*`', async () => {
+    await using app = await startApp({
+      routes: [
+        route({ method: 'GET', path: '/plain/:wildcard', expose: true }, echoParams),
+        route({ method: 'GET', path: '/near/:wildcards/*', expose: true }, echoParams),
+      ],
+    });
+
+    expect(await (await app.fetch('/plain/a')).json()).toEqual({ wildcard: 'a' });
+    expect(await (await app.fetch('/near/a/b/c')).json()).toEqual({ wildcards: 'a', wildcard: 'b/c' });
+  });
 });
