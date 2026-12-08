@@ -242,8 +242,8 @@ describe('Vector Context Contract', () => {
 describe('Vector server request limits (real server)', () => {
   let server: VectorServer | null = null;
 
-  afterEach(() => {
-    server?.stop();
+  afterEach(async () => {
+    await server?.stop(0);
     server = null;
   });
 
@@ -252,9 +252,10 @@ describe('Vector server request limits (real server)', () => {
     const authManager = new AuthManager();
     const cacheManager = new CacheManager();
     const router = new VectorRouter(middlewareManager, authManager, cacheManager);
-    server = new VectorServer(router, config as any);
+    // An ephemeral port on loopback: the default (3000) fails when anything else listens there.
+    server = new VectorServer(router, { ...config, port: 0, hostname: '127.0.0.1' } as any);
     await server.start();
-    return { baseUrl: `http://localhost:${server.getPort()}`, router };
+    return { baseUrl: `http://127.0.0.1:${server.getPort()}`, router };
   }
 
   it('reads chunked optional bodies into content and validatedInput over real HTTP', async () => {
