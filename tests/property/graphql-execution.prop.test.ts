@@ -1,0 +1,384 @@
+// Property test: the compiled executor and graphql-js `execute()` give the same HTTP response.
+// Random operations (queries and serial mutations) over a schema that has every shape the compiled
+// executor special-cases: scalar fast paths and their failures (out-of-range Int, numeric ID),
+// enums, sync and async resolvers, method fields on the source, primitive sources, resolver throws
+// and rejections, NonNull bubbling through objects, lists, sync and generator iterables and arrays
+// of promises, interfaces resolved by (async) `isTypeOf`, unions resolved by (async)
+// `resolveType`, aliases, inline fragments, named fragments spread more than once, and
+// `@skip`/`@include` directives that send the compiled path back to graphql-js. Each operation goes
+// through two handlers built from fresh copies of the schema, one with `compiledExecution: false`;
+// status, content type and body must be identical.
+import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
+import * as fc from 'fast-check';
+import type { GraphQLObjectType as ObjectType } from 'graphql';
+import { createGraphQLHandler, requireGraphqlPeer } from '../../src/graphql';
+
+const numRuns = Number(process.env.FC_NUM_RUNS ?? 100);
+const gql = requireGraphqlPeer();
+const {
+  GraphQLBoolean,
+  GraphQLEnumType,
+  GraphQLFloat,
+  GraphQLID,
+  GraphQLInt,
+  GraphQLInterfaceType,
+  GraphQLList,
+  GraphQLNonNull,
+  GraphQLObjectType,
+  GraphQLSchema,
+  GraphQLString,
+  GraphQLUnionType,
+} = gql;
+
+interface ItemSource {
+  kind: 'item';
+  id: string;
+  depth: number;
+  // Read by the default resolver, so they take the compiled scalar fast paths. Depth 1 holds a
+  // value each scalar must coerce or reject.
+  count: unknown;
+  ratio: unknown;
+  flag: unknown;
+  title: unknown;
+  tone: unknown;
+  code: unknown;
+  method: () => string;
+  methodFail: () => string;
+}
+interface OtherSource {
+  kind: 'other';
+  id: number;
+  label: string;
+}
+
+function item(id: string, depth: number): ItemSource {
+  const odd = depth === 1;
+  return {
+    kind: 'item',
+    id,
+    depth,
+    count: depth === 2 ? 2 ** 40 : odd ? '12' : depth,
+    ratio: odd ? Number.NaN : depth / 4,
+    flag: odd ? 'yes' : depth === 0,
+    title: odd ? 5 : `title ${id}`,
+    tone: odd ? 7 : depth % 2,
+    code: depth === 0 ? 10 : odd ? 1.5 : `code-${id}`,
+    method(this: ItemSource) {
+      return `method:${this.id}`;
+    },
+    methodFail() {
+      throw new Error('method failed');
+    },
+  };
+}
+const other = (n: number): OtherSource => ({ kind: 'other', id: n, label: `other ${n}` });
+
+/**
+ * A fresh schema per handler, so mutation state is not shared between the two executions.
+ * `step` runs at each resolver, `isTypeOf` and `resolveType` call (the abort test uses it).
+ */
+function buildSchema(step: () => void = () => {}) {
+  let mutations = 0;
+  const tick = <T>(value: T): Promise<T> => {
+    step();
+    return Promise.resolve().then(() => value);
+  };
+  const Color = new GraphQLEnumType({ name: 'Color', values: { RED: { value: 0 }, GREEN: { value: 1 } } });
+  const Node: InstanceType<typeof GraphQLInterfaceType> = new GraphQLInterfaceType({
+    name: 'Node',
+    fields: () => ({ id: { type: new GraphQLNonNull(GraphQLID) } }),
+  });
+  const Wrapper = new GraphQLObjectType({
+    name: 'Wrapper',
+    fields: { length: { type: GraphQLInt }, id: { type: GraphQLID } },
+  });
+  const Other = new GraphQLObjectType({
+    name: 'Other',
+    interfaces: [Node],
+    isTypeOf: (value) => tick((value as OtherSource).kind === 'other'),
+    fields: { id: { type: new GraphQLNonNull(GraphQLID) }, label: { type: GraphQLString } },
+  });
+  const Item: ObjectType<ItemSource> = new GraphQLObjectType<ItemSource>({
+    name: 'Item',
+    interfaces: [Node],
+    isTypeOf: (value) => {
+      step();
+      return (value as ItemSource).kind === 'item';
+    },
+    fields: () => ({
+      id: { type: new GraphQLNonNull(GraphQLID) },
+      n: { type: GraphQLInt, resolve: (s: ItemSource) => s.depth * 7 },
+      big: { type: GraphQLInt, resolve: () => 2 ** 40 },
+      nn: { type: new GraphQLNonNull(GraphQLInt), resolve: (s: ItemSource) => (s.depth % 2 === 1 ? null : s.depth) },
+      f: { type: GraphQLFloat, resolve: (s: ItemSource) => s.depth + 0.5 },
+      s: { type: GraphQLString, resolve: (s: ItemSource) => `s:${s.id}` },
+      asyncS: { type: GraphQLString, resolve: (s: ItemSource) => tick(`async:${s.id}`) },
+      b: { type: GraphQLBoolean, resolve: (s: ItemSource) => s.depth % 2 === 0 },
+      e: { type: Color, resolve: (s: ItemSource) => s.depth % 2 },
+      count: { type: GraphQLInt },
+      ratio: { type: GraphQLFloat },
+      flag: { type: GraphQLBoolean },
+      title: { type: GraphQLString },
+      tone: { type: Color },
+      code: { type: GraphQLID },
+      countNN: { type: new GraphQLNonNull(GraphQLInt), resolve: (s: ItemSource) => (s.depth === 1 ? null : s.depth) },
+      method: { type: GraphQLString },
+      methodFail: { type: GraphQLString },
+      fail: {
+        type: GraphQLString,
+        resolve: () => {
+          throw new Error('field failed');
+        },
+      },
+      failNN: {
+        type: new GraphQLNonNull(GraphQLString),
+        resolve: () => {
+          throw new Error('non-null field failed');
+        },
+      },
+      asyncFail: { type: GraphQLString, resolve: () => Promise.reject(new Error('async field failed')) },
+      child: {
+        type: Item,
+        resolve: (s: ItemSource) => (s.depth >= 3 ? null : tick(item(`${s.id}.c`, s.depth + 1))),
+      },
+      children: {
+        type: new GraphQLList(Item),
+        resolve: (s: ItemSource) => [
+          item(`${s.id}.0`, s.depth + 1),
+          s.depth === 0 ? null : item(`${s.id}.1`, s.depth + 1),
+        ],
+      },
+      strict: {
+        type: new GraphQLNonNull(new GraphQLList(new GraphQLNonNull(Item))),
+        resolve: (s: ItemSource) => [item(`${s.id}.s`, s.depth + 1), ...(s.depth === 1 ? [null] : [])],
+      },
+      gen: {
+        type: new GraphQLList(new GraphQLNonNull(Item)),
+        *resolve(s: ItemSource) {
+          yield item(`${s.id}.g0`, s.depth + 1);
+          if (s.depth === 2) yield null;
+          yield item(`${s.id}.g1`, s.depth + 1);
+        },
+      },
+      asyncItems: {
+        type: new GraphQLList(Item),
+        resolve: (s: ItemSource) => [tick(item(`${s.id}.a0`, s.depth + 1)), tick(null)],
+      },
+      notIterable: { type: new GraphQLList(GraphQLInt), resolve: () => 42 },
+      prim: { type: Wrapper, resolve: () => 'primitive' },
+      self: { type: Node, resolve: (s: ItemSource) => (s.depth % 2 === 0 ? s : other(s.depth)) },
+    }),
+  });
+  const Search = new GraphQLUnionType({
+    name: 'Search',
+    types: [Item, Other],
+    resolveType: (value) => ((value as OtherSource).kind === 'other' ? tick('Other') : 'Item'),
+  });
+  const mutationField = (fail: boolean, sync: boolean) => ({
+    type: fail ? new GraphQLNonNull(Item) : Item,
+    resolve: () => {
+      mutations += 1;
+      const result = () => {
+        if (fail) throw new Error('mutation failed');
+        return item(`m${mutations}`, mutations % 3);
+      };
+      return sync ? result() : tick(null).then(result);
+    },
+  });
+  return new GraphQLSchema({
+    query: new GraphQLObjectType({
+      name: 'Query',
+      fields: {
+        item: {
+          type: Item,
+          args: { id: { type: GraphQLID } },
+          resolve: (_, args) => item(String(args.id ?? 'root'), 0),
+        },
+        node: {
+          type: Node,
+          args: { id: { type: GraphQLID } },
+          resolve: (_, args) => (args.id ? other(3) : item('n', 0)),
+        },
+        search: { type: new GraphQLList(Search), resolve: () => [item('r', 1), other(5), item('q', 2)] },
+        nums: { type: new GraphQLList(GraphQLInt), resolve: () => [1, null, 3] },
+        numsNN: { type: new GraphQLList(new GraphQLNonNull(GraphQLInt)), resolve: () => [1, null] },
+      },
+    }),
+    mutation: new GraphQLObjectType({
+      name: 'Mutation',
+      fields: {
+        add: mutationField(false, false),
+        addOrFail: mutationField(true, false),
+        addSync: mutationField(false, true),
+        addSyncOrFail: mutationField(true, true),
+      },
+    }),
+    types: [Item, Other],
+  });
+}
+
+// --- Random operations -------------------------------------------------------------------------
+
+const LEAVES = [
+  'id',
+  'n',
+  'big',
+  'nn',
+  'f',
+  's',
+  'asyncS',
+  'b',
+  'e',
+  'count',
+  'ratio',
+  'flag',
+  'title',
+  'tone',
+  'code',
+  'countNN',
+  'method',
+  'methodFail',
+  'fail',
+  'failNN',
+  'asyncFail',
+  'notIterable',
+  '__typename',
+];
+const ITEM_OBJECTS = ['child', 'children', 'strict', 'gen', 'asyncItems'];
+
+let alias = 0;
+const directive = fc.constantFrom('', '', '', ' @skip(if: $flag)', ' @include(if: $flag)', ' @include(if: true)');
+
+const { itemSel } = fc.letrec<{ itemSel: string; itemField: string }>((tie) => ({
+  itemSel: fc.array(tie('itemField'), { minLength: 1, maxLength: 4 }).map((fields) => fields.join(' ')),
+  itemField: fc.oneof(
+    { depthSize: 'small', withCrossShrink: true },
+    fc.tuple(fc.constantFrom(...LEAVES), directive).map(([name, d]) => `k${(alias += 1)}: ${name}${d}`),
+    fc.tuple(fc.constantFrom(...LEAVES), directive).map(([name, d]) => `k${(alias += 1)}: ${name}${d}`),
+    fc
+      .tuple(fc.constantFrom(...ITEM_OBJECTS), directive, tie('itemSel'))
+      .map(([name, d, sel]) => `k${(alias += 1)}: ${name}${d} { ${sel} }`),
+    tie('itemSel').map((sel) => `... on Item { ${sel} }`),
+    fc.tuple(directive, tie('itemSel')).map(([d, sel]) => `...${d} { ${sel} }`),
+    fc.constant('...Bits'),
+    fc.constant('...Bits ...Bits'),
+    fc.constant('prim { length id }'),
+    tie('itemSel').map(
+      (sel) => `k${(alias += 1)}: self { __typename ... on Item { ${sel} } ... on Other { id label } }`
+    )
+  ),
+})) as { itemSel: fc.Arbitrary<string> };
+
+const rootQueryField = fc.oneof(
+  itemSel.map((sel) => `k${(alias += 1)}: item(id: $id) { ${sel} }`),
+  itemSel.map((sel) => `k${(alias += 1)}: item { ${sel} }`),
+  fc.constant('node { id __typename ... on Other { label } }'),
+  itemSel.map((sel) => `search { __typename ... on Item { ${sel} } ... on Other { id label } }`),
+  fc.constant('nums'),
+  fc.constant('numsNN')
+);
+const mutationField = fc
+  .tuple(fc.constantFrom('add', 'addSync', 'add', 'addSync', 'addOrFail', 'addSyncOrFail'), itemSel)
+  .map(([name, sel]) => `k${(alias += 1)}: ${name} { ${sel} }`);
+
+const operation = fc
+  .oneof(
+    fc.array(rootQueryField, { minLength: 1, maxLength: 3 }).map((fields) => ({ kind: 'query', fields })),
+    fc.array(mutationField, { minLength: 1, maxLength: 3 }).map((fields) => ({ kind: 'mutation', fields }))
+  )
+  .map(({ kind, fields }) => {
+    const body = fields.join(' ');
+    const fragment = 'fragment Bits on Item { id bitsN: n bitsS: asyncS }';
+    const usesFragment = body.includes('...Bits');
+    const variables = [body.includes('$flag') ? '$flag: Boolean!' : '', body.includes('$id') ? '$id: ID' : '']
+      .filter(Boolean)
+      .join(', ');
+    return `${kind}${variables ? ` (${variables})` : ''} { ${body} }${usesFragment ? ` ${fragment}` : ''}`;
+  });
+
+async function run(
+  compiledExecution: boolean,
+  query: string,
+  variables: Record<string, unknown>,
+  abortAtStep?: number
+) {
+  const controller = new AbortController();
+  let steps = 0;
+  const step = () => {
+    steps += 1;
+    if (steps === abortAtStep) controller.abort(new Error('client went away'));
+  };
+  const handler = createGraphQLHandler({ schema: buildSchema(step), compiledExecution, maskErrors: false });
+  const response = await handler({
+    request: new Request('http://localhost/graphql', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', accept: 'application/graphql-response+json' },
+      body: JSON.stringify({ query, variables }),
+      signal: controller.signal,
+    }),
+  });
+  return { status: response.status, type: response.headers.get('content-type'), body: await response.text() };
+}
+
+describe('compiled execution matches graphql-js execute()', () => {
+  // Resolver errors are logged by the handler; the responses are what is compared.
+  let quiet: ReturnType<typeof spyOn>;
+  beforeAll(() => {
+    quiet = spyOn(console, 'error').mockImplementation(() => {});
+  });
+  afterAll(() => quiet.mockRestore());
+
+  // @behaviour GQL-HANDLER-002
+  test('random queries and mutations give the same status, content type and body', async () => {
+    await fc.assert(
+      fc.asyncProperty(
+        operation,
+        fc.boolean(),
+        fc.option(fc.constantFrom('a', '7'), { nil: undefined }),
+        async (query, flag, id) => {
+          const variables = { flag, ...(id === undefined ? {} : { id }) };
+          const compiled = await run(true, query, variables);
+          const reference = await run(false, query, variables);
+          expect({ query, ...compiled }).toEqual({ query, ...reference });
+        }
+      ),
+      { numRuns }
+    );
+  });
+
+  test('an execution aborted at any resolver call answers TIMEOUT or the complete response, never a partial one', async () => {
+    await fc.assert(
+      fc.asyncProperty(
+        operation,
+        fc.boolean(),
+        fc.integer({ min: 1, max: 40 }),
+        fc.boolean(),
+        async (query, flag, at, compiled) => {
+          const complete = await run(compiled, query, { flag });
+          const aborted = await run(compiled, query, { flag }, at);
+          if (aborted.body === complete.body) {
+            expect(aborted).toEqual(complete);
+            return;
+          }
+          const body = JSON.parse(aborted.body) as { data?: unknown; errors?: { extensions?: { code?: string } }[] };
+          expect({
+            query,
+            at,
+            compiled,
+            status: aborted.status,
+            data: body.data,
+            codes: body.errors?.map((e) => e.extensions?.code),
+          }).toEqual({
+            query,
+            at,
+            compiled,
+            status: 504,
+            data: undefined,
+            codes: ['TIMEOUT'],
+          });
+        }
+      ),
+      { numRuns }
+    );
+  });
+});

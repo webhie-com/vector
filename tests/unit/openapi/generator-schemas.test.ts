@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'bun:test';
+import { describe, expect, it, test } from 'bun:test';
 import { type as arktype } from 'arktype';
 import { z } from 'zod';
 import type { RegisteredRouteDefinition } from '../../../src/core/router';
@@ -441,5 +441,36 @@ describe('OpenAPI generator', () => {
     const result31 = generateOpenAPIDocument(routes, { target: 'draft-2020-12' });
     await assertValidOpenAPIDocument(result31.document);
     assertOpenAPISemantics(result31.document);
+  });
+});
+
+describe('discriminator mappings in converter output', () => {
+  // Known bug (VEC-114): `$defs` / `definitions` are lifted into `components.schemas` and the
+  // `$ref`s to them are rewritten, but `discriminator.mapping` values that name the same schemas
+  // keep pointing at `#/$defs/<name>`, which no longer exists in the document. Tools that follow the
+  // mapping (Swagger UI, Redoc, code generators) then fail to resolve it.
+  test.failing('mapping values follow the schemas they name into components', () => {
+    for (const [defsKey, target] of [
+      ['$defs', 'draft-2020-12'],
+      ['definitions', 'openapi-3.0'],
+    ] as const) {
+      const pets = schemaWithJson({
+        oneOf: [{ $ref: `#/${defsKey}/Cat` }, { $ref: `#/${defsKey}/Dog` }],
+        discriminator: { propertyName: 'kind', mapping: { cat: `#/${defsKey}/Cat`, dog: `#/${defsKey}/Dog` } },
+        [defsKey]: {
+          Cat: { type: 'object', properties: { kind: { type: 'string', enum: ['cat'] } }, required: ['kind'] },
+          Dog: { type: 'object', properties: { kind: { type: 'string', enum: ['dog'] } }, required: ['kind'] },
+        },
+      });
+      const route = {
+        method: 'GET',
+        path: '/pets',
+        options: { method: 'GET', path: '/pets', expose: true, schema: { output: { 200: pets } } },
+      } as RegisteredRouteDefinition;
+      const { document } = generateOpenAPIDocument([route], { target });
+      const schema = (document.paths as any)['/pets'].get.responses['200'].content['application/json'].schema;
+      // The mapping must name the same component schemas as the oneOf branches.
+      expect(Object.values(schema.discriminator.mapping)).toEqual(schema.oneOf.map((branch: any) => branch.$ref));
+    }
   });
 });
