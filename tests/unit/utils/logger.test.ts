@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it } from 'bun:test';
+import { afterEach, describe, expect, it, spyOn } from 'bun:test';
 import { type LogSink, logger, setLogSink } from '../../../src/utils/logger';
 
 function capturingSink(): LogSink & { calls: Array<[string, unknown[]]> } {
@@ -103,5 +103,51 @@ describe('logger', () => {
     }
 
     expect(seen).toEqual([['visible', { a: 1 }]]);
+  });
+
+  it('the default sink writes debug and info to console.log, warn to console.warn and error to console.error', () => {
+    process.env.VECTOR_LOG_LEVEL = 'debug';
+    const log = spyOn(console, 'log').mockImplementation(() => {});
+    const warn = spyOn(console, 'warn').mockImplementation(() => {});
+    const error = spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      logger.debug('d', 1);
+      logger.info('i', { two: 2 });
+      logger.warn('w');
+      logger.error('e', 'x', 'y');
+
+      expect(log.mock.calls).toEqual([
+        ['d', 1],
+        ['i', { two: 2 }],
+      ]);
+      expect(warn.mock.calls).toEqual([['w']]);
+      expect(error.mock.calls).toEqual([['e', 'x', 'y']]);
+    } finally {
+      log.mockRestore();
+      warn.mockRestore();
+      error.mockRestore();
+    }
+  });
+
+  it('reads VECTOR_LOG_LEVEL case-insensitively, ignoring surrounding whitespace, on every call', () => {
+    const sink = capturingSink();
+    setLogSink(sink);
+    const emitAll = () => {
+      sink.calls.length = 0;
+      logger.debug('d');
+      logger.info('i');
+      logger.warn('w');
+      logger.error('e');
+      return sink.calls.map(([level]) => level);
+    };
+
+    process.env.VECTOR_LOG_LEVEL = ' ERROR ';
+    expect(emitAll()).toEqual(['error']);
+    process.env.VECTOR_LOG_LEVEL = 'Debug';
+    expect(emitAll()).toEqual(['debug', 'info', 'warn', 'error']);
+    process.env.VECTOR_LOG_LEVEL = 'SILENT';
+    expect(emitAll()).toEqual([]);
+    process.env.VECTOR_LOG_LEVEL = '';
+    expect(emitAll()).toEqual(['info', 'warn', 'error']);
   });
 });
