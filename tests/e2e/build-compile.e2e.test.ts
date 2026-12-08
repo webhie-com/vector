@@ -455,7 +455,7 @@ describe('NODE_ENV in a compiled server', () => {
     TEST_TIMEOUT_MS
   );
 
-  // New bug found by VEC-119 (ticket pending): Bun's compiler replaces `process.env.NODE_ENV` in
+  // Known bug VEC-126: Bun's compiler replaces `process.env.NODE_ENV` in
   // the project's own code with "development", so route code in a `vector build`/`vector compile`
   // binary reads "development" even when the binary runs with NODE_ENV=production. Vector's own
   // checks (the test above, the control) read the real value.
