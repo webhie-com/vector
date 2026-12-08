@@ -31,10 +31,12 @@ Options:
   -c, --config <path>         Path to config file (default: vector.config.ts)
   -r, --routes <dir>          Routes directory (overrides config routesDir)
   -o, --out <path>            Output path for routes manifest (default: .vector/routes.generated.ts)
-  -e, --exclude <glob>        Additional exclude glob pattern (repeatable)
+  -e, --exclude <glob>        Additional exclude glob pattern, added to the config's routeExcludePatterns (repeatable)
       --entry [path]          Also generate a compiled entrypoint (default: .vector/entry.generated.ts)
       --vector-import <spec>  Import specifier for generated entrypoint (default: vector-framework/static)
   -h, --help                  Show this help and exit
+
+Option values follow the flag or an = (-e <glob>, -e=<glob>); a value starting with - needs the = form.
 `;
 
 const BUILD_USAGE = `
@@ -46,10 +48,11 @@ Options:
   -c, --config <path>         Path to config file (default: vector.config.ts)
   -r, --routes <dir>          Routes directory (overrides config routesDir)
   -o, --outfile <path>        Output executable/bundle path (default: dist/server)
-      --routes-out <path>     Generated routes manifest path (default: .vector/routes.generated.ts)
+      --out <path>            Generated routes manifest path (default: .vector/routes.generated.ts)
+      --routes-out <path>     Alias for --out
       --entry <path>          Custom entrypoint file (e.g. ./src/api.ts)
       --entry-out <path>      Generated entrypoint path when no custom entry is given (default: .vector/entry.generated.ts)
-  -e, --exclude <glob>        Additional exclude glob pattern (repeatable)
+  -e, --exclude <glob>        Additional exclude glob pattern, added to the config's routeExcludePatterns (repeatable)
       --compile               Compile standalone executable (default: true; use --no-compile to bundle JS only)
       --aot                   Pass --aot to bun build
       --trim                  Pass --trim to bun build
@@ -57,6 +60,8 @@ Options:
                               Pass --disallow-code-generation-from-strings to bun build
       --vector-import <spec>  Import specifier for generated entrypoint (default: vector-framework/static)
   -h, --help                  Show this help and exit
+
+Option values follow the flag or an = (-e <glob>, -e=<glob>); a value starting with - needs the = form.
 
 Extra flags (e.g. --external sharp, --asset ./public, --aot-allow-code-from-disk)
 are forwarded directly to \`bun build\`.
@@ -77,13 +82,15 @@ Options:
       --routes-out <path>     Alias for --out
       --entry <path>          Custom entrypoint file (e.g. ./src/api.ts)
       --entry-out <path>      Generated entrypoint path when no custom entry is given (default: .vector/entry.generated.ts)
-  -e, --exclude <glob>        Additional exclude glob pattern (repeatable)
+  -e, --exclude <glob>        Additional exclude glob pattern, added to the config's routeExcludePatterns (repeatable)
       --aot / --no-aot        Require Bun AOT mode (--aot) or force non-AOT \`bun build --compile\` (--no-aot)
       --record-order          Record AOT execution order profile (--aot-record-order; requires AOT Bun)
       --order <file>          Apply execution order profile (--order on AOT Bun, --bytecode --format esm --bytecode-order on stable Bun)
       --explain[=<val>]       Emit AOT compiler explanations (requires AOT Bun)
       --vector-import <spec>  Import specifier for generated entrypoint (default: vector-framework/static)
   -h, --help                  Show this help and exit
+
+Option values follow the flag or an = (-e <glob>, -e=<glob>); a value starting with - needs the = form.
 
 Extra flags (e.g. --external sharp, --asset ./public, --minify, --target bun-linux-x64)
 are forwarded directly to Bun's compiler.
@@ -178,12 +185,10 @@ async function resolveRouteGenConfig(params: {
   let routesDir = cliRoutesDir ?? staticMeta.routesDir;
   let configExcludes = staticMeta.routeExcludePatterns;
 
-  // Only fall back to dynamically loading the config file when a needed field is
-  // explicitly present as a non-literal expression in the config source and was not
-  // supplied via CLI flags (`--routes` / `--exclude`).
-  const hasCliExcludes = (cliExcludePatterns?.length ?? 0) > 0;
+  // Import the config only for a value its source does not pin down. `--routes` replaces the config's
+  // `routesDir`, but `--exclude` adds to its `routeExcludePatterns`, so those are always needed (VEC-101).
   const needsDynamicRoutesDir = cliRoutesDir === undefined && staticMeta.routesDirDynamic;
-  const needsDynamicExcludes = !hasCliExcludes && staticMeta.routeExcludePatternsDynamic;
+  const needsDynamicExcludes = staticMeta.routeExcludePatternsDynamic;
 
   if (staticMeta.exists && (needsDynamicRoutesDir || needsDynamicExcludes)) {
     let loaded;
@@ -192,10 +197,8 @@ async function resolveRouteGenConfig(params: {
       loaded = await new ConfigLoader(staticMeta.resolvedPath).load();
     } catch (error) {
       const msg = error instanceof Error ? error.message : String(error);
-      const neededFlags: string[] = [];
-      if (needsDynamicRoutesDir) neededFlags.push('--routes <dir>');
-      if (needsDynamicExcludes) neededFlags.push('--exclude <glob>');
-      throw new Error(`${msg} (fix the config error, or pass ${neededFlags.join(' and ')} explicitly)`);
+      // `--routes` only avoids the import when `routesDir` is the one value it was needed for.
+      throw new Error(needsDynamicExcludes ? msg : `${msg} (fix the config error, or pass --routes <dir> explicitly)`);
     }
     if (needsDynamicRoutesDir && loaded.routesDir) {
       routesDir = loaded.routesDir;
@@ -212,6 +215,9 @@ async function resolveRouteGenConfig(params: {
     routeExcludePatterns: combinedExcludes.length > 0 ? combinedExcludes : undefined,
   };
 }
+
+/** `vector generate`'s short value options and their long names. */
+const GENERATE_SHORT_OPTIONS: Readonly<Record<string, string>> = { c: 'config', r: 'routes', o: 'out', e: 'exclude' };
 
 /**
  * Preprocesses optional `--entry [path]` so both bare `--entry` and `--entry ./path.ts`
@@ -238,7 +244,10 @@ function preprocessGenerateArgs(argv: string[]): { normalizedArgs: string[]; ent
       entryOutputPath = value.length > 0 ? value : '.vector/entry.generated.ts';
       continue;
     }
-    normalizedArgs.push(token);
+    // `parseArgs` reads `-e=x` as the value `=x`; accept the `=` form for short options as `build` does.
+    const shortWithValue = /^-([croe])=/.exec(token);
+    const longName = shortWithValue ? GENERATE_SHORT_OPTIONS[shortWithValue[1] ?? ''] : undefined;
+    normalizedArgs.push(longName ? `--${longName}=${token.slice(3)}` : token);
   }
 
   return { normalizedArgs, entryOutputPath };
@@ -323,30 +332,53 @@ export async function runGenerateCli(argv: string[], deps: GenerateBuildCliDeps 
   }
 }
 
-interface ParsedBuildArgs {
+/** The options `vector build` and `vector compile` share (see `parseSharedBuildArgs`). */
+interface SharedBuildArgs {
   help: boolean;
   configPath?: string;
   routesDir?: string;
   outfile: string;
-  outfileExplicit: boolean;
   routesOut: string;
   customEntry?: string;
   entryOut: string;
   exclude: string[];
-  compile: boolean;
-  aot: boolean;
-  trim: boolean;
-  disallowCodeGenFromStrings: boolean;
   vectorImport?: string;
   forwardedFlags: string[];
 }
 
-function readNextOptionValue(argv: string[], index: number, flagName: string): { value: string; nextIndex: number } {
+interface ParsedBuildArgs extends SharedBuildArgs {
+  outfileExplicit: boolean;
+  compile: boolean;
+  aot: boolean;
+  trim: boolean;
+  disallowCodeGenFromStrings: boolean;
+}
+
+/** The value options `vector build` and `vector compile` share: the field each sets, and its names. */
+const SHARED_VALUE_OPTIONS = {
+  configPath: ['-c', '--config'],
+  routesDir: ['-r', '--routes'],
+  outfile: ['-o', '--outfile'],
+  routesOut: ['--out', '--routes-out'],
+  customEntry: ['--entry'],
+  entryOut: ['--entry-out'],
+  exclude: ['-e', '--exclude'],
+  vectorImport: ['--vector-import'],
+} as const;
+
+type SharedValueOption = keyof typeof SHARED_VALUE_OPTIONS;
+
+/**
+ * Reads the value of an option written as `<flag> <value>`. A value that starts with `-` is refused,
+ * so a forgotten value (`--config --routes api`) fails instead of naming the config `--routes`; the
+ * `<flag>=<value>` form takes any non-empty value.
+ */
+function readNextOptionValue(argv: readonly string[], index: number, flagName: string): string {
   const next = argv[index + 1];
-  if (next === undefined || next.length === 0) {
+  if (next === undefined || next.length === 0 || next.startsWith('-')) {
     throw new Error(`Option '${flagName}' requires a non-empty value`);
   }
-  return { value: next, nextIndex: index + 1 };
+  return next;
 }
 
 function readEqualsOptionValue(token: string, prefix: string, flagName: string): string {
@@ -367,6 +399,98 @@ function parseBooleanOptionValue(raw: string, flagName: string): boolean {
   throw new Error(`Invalid boolean value for '${flagName}': '${raw}' (expected 'true' or 'false')`);
 }
 
+/** Finds the shared value option `token` names, as `<flag>` or `<flag>=<value>`. */
+function matchSharedValueOption(
+  token: string
+): { option: SharedValueOption; name: string; inlineValue?: string } | undefined {
+  for (const [option, names] of Object.entries(SHARED_VALUE_OPTIONS) as [SharedValueOption, readonly string[]][]) {
+    for (const name of names) {
+      if (token === name) {
+        return { option, name };
+      }
+      if (token.startsWith(`${name}=`)) {
+        return { option, name, inlineValue: readEqualsOptionValue(token, `${name}=`, name) };
+      }
+    }
+  }
+  return undefined;
+}
+
+/**
+ * The option parser `vector build` and `vector compile` share: `-h/--help`, the value options in
+ * `SHARED_VALUE_OPTIONS` (each as `<flag> <value>` or `<flag>=<value>`), a positional `[entry]`, and
+ * flags forwarded to Bun (everything after `--`, and any flag neither knows). `readCommandFlag` reads
+ * the flags only one command has: it returns the index of the last token it consumed, or `undefined`
+ * for a token it does not know. Throws on an invalid option; returns the shared options given.
+ */
+function parseSharedBuildArgs(
+  argv: readonly string[],
+  parsed: SharedBuildArgs,
+  readCommandFlag: (token: string, index: number) => number | undefined
+): Set<SharedValueOption> {
+  const given = new Set<SharedValueOption>();
+
+  for (let i = 0; i < argv.length; i += 1) {
+    const token = argv[i] ?? '';
+
+    if (token === '--') {
+      parsed.forwardedFlags.push(...argv.slice(i + 1));
+      break;
+    }
+
+    if (token === '-h' || token === '--help') {
+      parsed.help = true;
+      continue;
+    }
+
+    const shared = matchSharedValueOption(token);
+    if (shared) {
+      const { option } = shared;
+      let value = shared.inlineValue;
+      if (value === undefined) {
+        value = readNextOptionValue(argv, i, shared.name);
+        i += 1;
+      }
+      if (option === 'exclude') {
+        parsed.exclude.push(value);
+      } else {
+        parsed[option] = value;
+      }
+      given.add(option);
+      continue;
+    }
+
+    const lastConsumed = readCommandFlag(token, i);
+    if (lastConsumed !== undefined) {
+      i = lastConsumed;
+      continue;
+    }
+
+    if (!token.startsWith('-') && parsed.customEntry === undefined) {
+      parsed.customEntry = token;
+      continue;
+    }
+
+    // Forward any extra Bun flags (e.g. --external sharp, --asset ./public, --minify, --define=FOO=bar)
+    parsed.forwardedFlags.push(token);
+    const next = argv[i + 1];
+    if (BUN_BUILD_VALUE_FLAGS.has(token) && next !== undefined) {
+      parsed.forwardedFlags.push(next);
+      i += 1;
+    }
+  }
+
+  return given;
+}
+
+/** `vector build`'s boolean flags (`--flag`, `--no-flag`, `--flag=true|false`) and the fields they set. */
+const BUILD_BOOLEAN_FLAGS = {
+  '--compile': 'compile',
+  '--aot': 'aot',
+  '--trim': 'trim',
+  '--disallow-code-generation-from-strings': 'disallowCodeGenFromStrings',
+} as const;
+
 export function parseBuildCliArgs(
   argv: string[]
 ): { ok: true; args: ParsedBuildArgs } | { ok: false; message: string } {
@@ -384,176 +508,22 @@ export function parseBuildCliArgs(
     forwardedFlags: [],
   };
 
-  try {
-    for (let i = 0; i < argv.length; i += 1) {
-      const token = argv[i] ?? '';
-
-      if (token === '--') {
-        parsed.forwardedFlags.push(...argv.slice(i + 1));
-        break;
+  const readBuildFlag = (token: string, index: number): number | undefined => {
+    for (const [flag, field] of Object.entries(BUILD_BOOLEAN_FLAGS)) {
+      if (token === flag || token === `--no-${flag.slice(2)}`) {
+        parsed[field] = token === flag;
+        return index;
       }
-
-      if (token === '-h' || token === '--help') {
-        parsed.help = true;
-        continue;
-      }
-      if (token === '--compile') {
-        parsed.compile = true;
-        continue;
-      }
-      if (token === '--no-compile') {
-        parsed.compile = false;
-        continue;
-      }
-      if (token.startsWith('--compile=')) {
-        parsed.compile = parseBooleanOptionValue(token.slice('--compile='.length), '--compile');
-        continue;
-      }
-      if (token === '--aot') {
-        parsed.aot = true;
-        continue;
-      }
-      if (token === '--no-aot') {
-        parsed.aot = false;
-        continue;
-      }
-      if (token.startsWith('--aot=')) {
-        parsed.aot = parseBooleanOptionValue(token.slice('--aot='.length), '--aot');
-        continue;
-      }
-      if (token === '--trim') {
-        parsed.trim = true;
-        continue;
-      }
-      if (token === '--no-trim') {
-        parsed.trim = false;
-        continue;
-      }
-      if (token.startsWith('--trim=')) {
-        parsed.trim = parseBooleanOptionValue(token.slice('--trim='.length), '--trim');
-        continue;
-      }
-      if (token === '--disallow-code-generation-from-strings') {
-        parsed.disallowCodeGenFromStrings = true;
-        continue;
-      }
-      if (token === '--no-disallow-code-generation-from-strings') {
-        parsed.disallowCodeGenFromStrings = false;
-        continue;
-      }
-      if (token.startsWith('--disallow-code-generation-from-strings=')) {
-        parsed.disallowCodeGenFromStrings = parseBooleanOptionValue(
-          token.slice('--disallow-code-generation-from-strings='.length),
-          '--disallow-code-generation-from-strings'
-        );
-        continue;
-      }
-
-      if (token === '-c' || token === '--config') {
-        const res = readNextOptionValue(argv, i, token);
-        parsed.configPath = res.value;
-        i = res.nextIndex;
-        continue;
-      }
-      if (token.startsWith('--config=')) {
-        parsed.configPath = readEqualsOptionValue(token, '--config=', '--config');
-        continue;
-      }
-
-      if (token === '-r' || token === '--routes') {
-        const res = readNextOptionValue(argv, i, token);
-        parsed.routesDir = res.value;
-        i = res.nextIndex;
-        continue;
-      }
-      if (token.startsWith('--routes=')) {
-        parsed.routesDir = readEqualsOptionValue(token, '--routes=', '--routes');
-        continue;
-      }
-
-      if (token === '-o' || token === '--outfile') {
-        const res = readNextOptionValue(argv, i, token);
-        parsed.outfile = res.value;
-        parsed.outfileExplicit = true;
-        i = res.nextIndex;
-        continue;
-      }
-      if (token.startsWith('--outfile=')) {
-        parsed.outfile = readEqualsOptionValue(token, '--outfile=', '--outfile');
-        parsed.outfileExplicit = true;
-        continue;
-      }
-
-      if (token === '--routes-out') {
-        const res = readNextOptionValue(argv, i, token);
-        parsed.routesOut = res.value;
-        i = res.nextIndex;
-        continue;
-      }
-      if (token.startsWith('--routes-out=')) {
-        parsed.routesOut = readEqualsOptionValue(token, '--routes-out=', '--routes-out');
-        continue;
-      }
-
-      if (token === '--entry') {
-        const res = readNextOptionValue(argv, i, token);
-        parsed.customEntry = res.value;
-        i = res.nextIndex;
-        continue;
-      }
-      if (token.startsWith('--entry=')) {
-        parsed.customEntry = readEqualsOptionValue(token, '--entry=', '--entry');
-        continue;
-      }
-
-      if (token === '--entry-out') {
-        const res = readNextOptionValue(argv, i, token);
-        parsed.entryOut = res.value;
-        i = res.nextIndex;
-        continue;
-      }
-      if (token.startsWith('--entry-out=')) {
-        parsed.entryOut = readEqualsOptionValue(token, '--entry-out=', '--entry-out');
-        continue;
-      }
-
-      if (token === '-e' || token === '--exclude') {
-        const res = readNextOptionValue(argv, i, token);
-        parsed.exclude.push(res.value);
-        i = res.nextIndex;
-        continue;
-      }
-      if (token.startsWith('--exclude=')) {
-        parsed.exclude.push(readEqualsOptionValue(token, '--exclude=', '--exclude'));
-        continue;
-      }
-
-      if (token === '--vector-import') {
-        const res = readNextOptionValue(argv, i, token);
-        parsed.vectorImport = res.value;
-        i = res.nextIndex;
-        continue;
-      }
-      if (token.startsWith('--vector-import=')) {
-        parsed.vectorImport = readEqualsOptionValue(token, '--vector-import=', '--vector-import');
-        continue;
-      }
-
-      if (!token.startsWith('-') && parsed.customEntry === undefined) {
-        parsed.customEntry = token;
-        continue;
-      }
-
-      // Forward any extra bun build flags (e.g. --external sharp, --asset ./public, --minify, --define=FOO=bar)
-      parsed.forwardedFlags.push(token);
-      if (BUN_BUILD_VALUE_FLAGS.has(token) && i + 1 < argv.length) {
-        const nextVal = argv[i + 1];
-        if (nextVal !== undefined) {
-          parsed.forwardedFlags.push(nextVal);
-          i += 1;
-        }
+      if (token.startsWith(`${flag}=`)) {
+        parsed[field] = parseBooleanOptionValue(token.slice(flag.length + 1), flag);
+        return index;
       }
     }
+    return undefined;
+  };
+
+  try {
+    parsed.outfileExplicit = parseSharedBuildArgs(argv, parsed, readBuildFlag).has('outfile');
   } catch (error) {
     return { ok: false, message: error instanceof Error ? error.message : String(error) };
   }
@@ -654,34 +624,12 @@ export async function runBuildCli(argv: string[], deps: GenerateBuildCliDeps = {
   }
 }
 
-export interface ParsedCompileArgs {
-  help: boolean;
-  configPath?: string;
-  routesDir?: string;
-  outfile: string;
-  routesOut: string;
-  customEntry?: string;
-  entryOut: string;
-  exclude: string[];
+export interface ParsedCompileArgs extends SharedBuildArgs {
   /** `undefined` = auto-detect AOT, `true` = require `--aot`, `false` = force non-AOT (`--no-aot`). */
   aot?: boolean;
   recordOrder: boolean;
   orderFile?: string;
   explain?: boolean | string;
-  vectorImport?: string;
-  forwardedFlags: string[];
-}
-
-function readNextCompileOptionValue(
-  argv: string[],
-  index: number,
-  flagName: string
-): { value: string; nextIndex: number } {
-  const next = argv[index + 1];
-  if (next === undefined || next.length === 0 || next.startsWith('-')) {
-    throw new Error(`Option '${flagName}' requires a non-empty value`);
-  }
-  return { value: next, nextIndex: index + 1 };
 }
 
 export function parseCompileCliArgs(
@@ -697,232 +645,99 @@ export function parseCompileCliArgs(
     forwardedFlags: [],
   };
 
-  try {
-    for (let i = 0; i < argv.length; i += 1) {
-      const token = argv[i] ?? '';
-
-      if (token === '--') {
-        parsed.forwardedFlags.push(...argv.slice(i + 1));
-        break;
-      }
-
-      if (token === '-h' || token === '--help') {
-        parsed.help = true;
-        continue;
-      }
-
-      if (token === '--outdir' || token.startsWith('--outdir=')) {
-        throw new Error(
-          "Option '--outdir' is not supported by 'vector compile' (standalone compilation outputs a single executable); use '-o, --outfile <path>' instead."
-        );
-      }
-
-      if (token === '--no-compile') {
-        throw new Error(
-          "Option '--no-compile' is not supported by 'vector compile'; use 'vector build --no-compile' to bundle JS without compiling."
-        );
-      }
-      if (token === '--compile') {
-        continue;
-      }
-      if (token.startsWith('--compile=')) {
-        const enabled = parseBooleanOptionValue(token.slice('--compile='.length), '--compile');
-        if (!enabled) {
-          throw new Error(
-            "Option '--compile=false' is not supported by 'vector compile'; use 'vector build --no-compile' to bundle JS without compiling."
-          );
-        }
-        continue;
-      }
-
-      if (token === '--aot') {
-        parsed.aot = true;
-        continue;
-      }
-      if (token === '--no-aot') {
-        parsed.aot = false;
-        continue;
-      }
-      if (token.startsWith('--aot=')) {
-        parsed.aot = parseBooleanOptionValue(token.slice('--aot='.length), '--aot');
-        continue;
-      }
-
-      if (token === '--record-order' || token === '--aot-record-order') {
-        parsed.recordOrder = true;
-        continue;
-      }
-      if (token === '--no-record-order' || token === '--no-aot-record-order') {
-        parsed.recordOrder = false;
-        continue;
-      }
-      if (token.startsWith('--record-order=')) {
-        parsed.recordOrder = parseBooleanOptionValue(token.slice('--record-order='.length), '--record-order');
-        continue;
-      }
-      if (token.startsWith('--aot-record-order=')) {
-        parsed.recordOrder = parseBooleanOptionValue(token.slice('--aot-record-order='.length), '--aot-record-order');
-        continue;
-      }
-
-      if (token === '--order' || token === '--aot-order') {
-        const res = readNextCompileOptionValue(argv, i, token);
-        parsed.orderFile = res.value;
-        i = res.nextIndex;
-        continue;
-      }
-      if (token.startsWith('--order=')) {
-        parsed.orderFile = readEqualsOptionValue(token, '--order=', '--order');
-        continue;
-      }
-      if (token.startsWith('--aot-order=')) {
-        parsed.orderFile = readEqualsOptionValue(token, '--aot-order=', '--aot-order');
-        continue;
-      }
-
-      if (token === '--explain') {
-        parsed.explain = true;
-        continue;
-      }
-      if (token === '--no-explain') {
-        parsed.explain = false;
-        continue;
-      }
-      if (token.startsWith('--explain=')) {
-        const rawExplain = readEqualsOptionValue(token, '--explain=', '--explain');
-        if (rawExplain === 'true') {
-          parsed.explain = true;
-        } else if (rawExplain === 'false') {
-          parsed.explain = false;
-        } else {
-          parsed.explain = rawExplain;
-        }
-        continue;
-      }
-
-      if (token === '-c' || token === '--config') {
-        const res = readNextCompileOptionValue(argv, i, token);
-        parsed.configPath = res.value;
-        i = res.nextIndex;
-        continue;
-      }
-      if (token.startsWith('--config=')) {
-        parsed.configPath = readEqualsOptionValue(token, '--config=', '--config');
-        continue;
-      }
-      if (token.startsWith('-c=')) {
-        parsed.configPath = readEqualsOptionValue(token, '-c=', '-c');
-        continue;
-      }
-
-      if (token === '-r' || token === '--routes') {
-        const res = readNextCompileOptionValue(argv, i, token);
-        parsed.routesDir = res.value;
-        i = res.nextIndex;
-        continue;
-      }
-      if (token.startsWith('--routes=')) {
-        parsed.routesDir = readEqualsOptionValue(token, '--routes=', '--routes');
-        continue;
-      }
-      if (token.startsWith('-r=')) {
-        parsed.routesDir = readEqualsOptionValue(token, '-r=', '-r');
-        continue;
-      }
-
-      if (token === '-o' || token === '--outfile') {
-        const res = readNextCompileOptionValue(argv, i, token);
-        parsed.outfile = res.value;
-        i = res.nextIndex;
-        continue;
-      }
-      if (token.startsWith('--outfile=')) {
-        parsed.outfile = readEqualsOptionValue(token, '--outfile=', '--outfile');
-        continue;
-      }
-      if (token.startsWith('-o=')) {
-        parsed.outfile = readEqualsOptionValue(token, '-o=', '-o');
-        continue;
-      }
-
-      if (token === '--out' || token === '--routes-out') {
-        const res = readNextCompileOptionValue(argv, i, token);
-        parsed.routesOut = res.value;
-        i = res.nextIndex;
-        continue;
-      }
-      if (token.startsWith('--out=')) {
-        parsed.routesOut = readEqualsOptionValue(token, '--out=', '--out');
-        continue;
-      }
-      if (token.startsWith('--routes-out=')) {
-        parsed.routesOut = readEqualsOptionValue(token, '--routes-out=', '--routes-out');
-        continue;
-      }
-
-      if (token === '--entry') {
-        const res = readNextCompileOptionValue(argv, i, token);
-        parsed.customEntry = res.value;
-        i = res.nextIndex;
-        continue;
-      }
-      if (token.startsWith('--entry=')) {
-        parsed.customEntry = readEqualsOptionValue(token, '--entry=', '--entry');
-        continue;
-      }
-
-      if (token === '--entry-out') {
-        const res = readNextCompileOptionValue(argv, i, token);
-        parsed.entryOut = res.value;
-        i = res.nextIndex;
-        continue;
-      }
-      if (token.startsWith('--entry-out=')) {
-        parsed.entryOut = readEqualsOptionValue(token, '--entry-out=', '--entry-out');
-        continue;
-      }
-
-      if (token === '-e' || token === '--exclude') {
-        const res = readNextCompileOptionValue(argv, i, token);
-        parsed.exclude.push(res.value);
-        i = res.nextIndex;
-        continue;
-      }
-      if (token.startsWith('--exclude=')) {
-        parsed.exclude.push(readEqualsOptionValue(token, '--exclude=', '--exclude'));
-        continue;
-      }
-      if (token.startsWith('-e=')) {
-        parsed.exclude.push(readEqualsOptionValue(token, '-e=', '-e'));
-        continue;
-      }
-
-      if (token === '--vector-import') {
-        const res = readNextCompileOptionValue(argv, i, token);
-        parsed.vectorImport = res.value;
-        i = res.nextIndex;
-        continue;
-      }
-      if (token.startsWith('--vector-import=')) {
-        parsed.vectorImport = readEqualsOptionValue(token, '--vector-import=', '--vector-import');
-        continue;
-      }
-
-      if (!token.startsWith('-') && parsed.customEntry === undefined) {
-        parsed.customEntry = token;
-        continue;
-      }
-
-      // Forward any extra Bun compiler flags (e.g. --external sharp, --asset ./public, --minify, --target bun-linux-x64)
-      parsed.forwardedFlags.push(token);
-      if (BUN_BUILD_VALUE_FLAGS.has(token) && i + 1 < argv.length) {
-        const nextVal = argv[i + 1];
-        if (nextVal !== undefined) {
-          parsed.forwardedFlags.push(nextVal);
-          i += 1;
-        }
-      }
+  const readCompileFlag = (token: string, index: number): number | undefined => {
+    if (token === '--outdir' || token.startsWith('--outdir=')) {
+      throw new Error(
+        "Option '--outdir' is not supported by 'vector compile' (standalone compilation outputs a single executable); use '-o, --outfile <path>' instead."
+      );
     }
+
+    if (token === '--no-compile') {
+      throw new Error(
+        "Option '--no-compile' is not supported by 'vector compile'; use 'vector build --no-compile' to bundle JS without compiling."
+      );
+    }
+    if (token === '--compile') {
+      return index;
+    }
+    if (token.startsWith('--compile=')) {
+      const enabled = parseBooleanOptionValue(token.slice('--compile='.length), '--compile');
+      if (!enabled) {
+        throw new Error(
+          "Option '--compile=false' is not supported by 'vector compile'; use 'vector build --no-compile' to bundle JS without compiling."
+        );
+      }
+      return index;
+    }
+
+    if (token === '--aot') {
+      parsed.aot = true;
+      return index;
+    }
+    if (token === '--no-aot') {
+      parsed.aot = false;
+      return index;
+    }
+    if (token.startsWith('--aot=')) {
+      parsed.aot = parseBooleanOptionValue(token.slice('--aot='.length), '--aot');
+      return index;
+    }
+
+    if (token === '--record-order' || token === '--aot-record-order') {
+      parsed.recordOrder = true;
+      return index;
+    }
+    if (token === '--no-record-order' || token === '--no-aot-record-order') {
+      parsed.recordOrder = false;
+      return index;
+    }
+    if (token.startsWith('--record-order=')) {
+      parsed.recordOrder = parseBooleanOptionValue(token.slice('--record-order='.length), '--record-order');
+      return index;
+    }
+    if (token.startsWith('--aot-record-order=')) {
+      parsed.recordOrder = parseBooleanOptionValue(token.slice('--aot-record-order='.length), '--aot-record-order');
+      return index;
+    }
+
+    if (token === '--order' || token === '--aot-order') {
+      parsed.orderFile = readNextOptionValue(argv, index, token);
+      return index + 1;
+    }
+    if (token.startsWith('--order=')) {
+      parsed.orderFile = readEqualsOptionValue(token, '--order=', '--order');
+      return index;
+    }
+    if (token.startsWith('--aot-order=')) {
+      parsed.orderFile = readEqualsOptionValue(token, '--aot-order=', '--aot-order');
+      return index;
+    }
+
+    if (token === '--explain') {
+      parsed.explain = true;
+      return index;
+    }
+    if (token === '--no-explain') {
+      parsed.explain = false;
+      return index;
+    }
+    if (token.startsWith('--explain=')) {
+      const rawExplain = readEqualsOptionValue(token, '--explain=', '--explain');
+      if (rawExplain === 'true') {
+        parsed.explain = true;
+      } else if (rawExplain === 'false') {
+        parsed.explain = false;
+      } else {
+        parsed.explain = rawExplain;
+      }
+      return index;
+    }
+
+    return undefined;
+  };
+
+  try {
+    parseSharedBuildArgs(argv, parsed, readCompileFlag);
 
     if (!parsed.help && parsed.recordOrder && parsed.orderFile) {
       return {

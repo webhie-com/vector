@@ -469,11 +469,12 @@ behaviours:
     status: active
   - id: CFG-LOAD-014
     area: config
-    statement: "With a config that does not default-export an object, `vector generate --entry` and `vector build` exit `1` with `Config file <path> must default-export a config object`; when `--routes` and `--exclude` skip importing the config, the entry they generate exits with that error, naming the project-relative path, when it starts, and serves nothing."
+    statement: "With a config that does not default-export an object, `vector generate --entry` and `vector build` exit `1` with `Config file <path> must default-export a config object`, also with `--routes` and `--exclude` (which do not skip the import); when the config is changed to one without a default-exported object after `vector generate --entry`, the entry exits with that error, naming the project-relative path, when it starts, and serves nothing."
     source:
       - "docs/configuration.md:201"
       - "docs/cli-and-discovery.md:30"
       - "CHANGELOG.md:17"
+      - "CHANGELOG.md:164"
     layers: [e2e]
     status: active
   - id: CFG-TYPES-001
@@ -3321,8 +3322,27 @@ behaviours:
       - "cli: vector generate --help"
       - "cli: vector build --help"
       - "cli: vector compile --help"
-    layers: [e2e]
-    status: "known-bug: VEC-101"
+      - "docs/cli-and-discovery.md:30"
+      - "CHANGELOG.md:160"
+    layers: [unit, e2e]
+    status: active
+  - id: GEN-011
+    area: static-build
+    statement: "`generate`, `build` and `compile` leave out of the manifest every file the config's runtime `routeExcludePatterns` excludes, and scan its runtime `routesDir`, also when the config changes them after defining them (`cfg.routeExcludePatterns.push(...)`, through an alias, or in a function the config object is passed to), sets them through a computed or escaped key, or writes them with string escapes (`\\xHH`, `\\uHHHH` and `\\u{H+}` decode as in JavaScript)."
+    source:
+      - "docs/cli-and-discovery.md:30"
+      - "CHANGELOG.md:161"
+      - "CHANGELOG.md:162"
+    layers: [unit, e2e]
+    status: active
+  - id: GEN-012
+    area: static-build
+    statement: "`vector generate` accepts `-c=<path>`, `-r=<dir>`, `-o=<path>` and `-e=<glob>` as the long `=` forms (`-e=secret.ts` excludes `secret.ts`)."
+    source:
+      - "docs/cli-and-discovery.md:27"
+      - "CHANGELOG.md:163"
+    layers: [unit, e2e]
+    status: active
   - id: BUILD-001
     area: static-build
     statement: "`vector build` regenerates the manifest and produces a standalone executable (default `dist/server`) that serves the discovered routes."
@@ -3387,6 +3407,16 @@ behaviours:
     statement: "`vector build --help` prints its usage and exits `0`."
     source: "cli: vector build --help"
     layers: [e2e]
+    status: active
+  - id: BUILD-011
+    area: static-build
+    statement: "`vector build` and `vector compile` read the same options the same way: `-c`/`--config`, `-r`/`--routes`, `-o`/`--outfile`, `--out`/`--routes-out`, `--entry`, `--entry-out`, repeatable `-e`/`--exclude` and `--vector-import`, each as `<flag> <value>` or `<flag>=<value>`. A missing or empty value, or a separate value that starts with `-` (`--config --routes api`), exits `2` naming the option."
+    source:
+      - "cli: vector build --help"
+      - "cli: vector compile --help"
+      - "docs/cli-and-discovery.md:27"
+      - "CHANGELOG.md:163"
+    layers: [unit, e2e]
     status: active
   - id: COMPILE-001
     area: static-build

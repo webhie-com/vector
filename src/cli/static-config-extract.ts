@@ -2,8 +2,18 @@ import { existsSync, readFileSync } from 'node:fs';
 import { isAbsolute, resolve } from 'node:path';
 
 type StaticConfigToken =
-  | { kind: 'ident'; value: string }
-  | { kind: 'string'; value: string; interpolated: boolean }
+  /** `escaped`: the name is spelled with a `\u` escape (`r\u006futesDir`); `value` is decoded. */
+  | { kind: 'ident'; value: string; escaped?: boolean }
+  | {
+      kind: 'string';
+      value: string;
+      /** The value is not known from the source: a template interpolation or an unsupported escape. */
+      dynamic: boolean;
+      /** The literal contains an escape sequence. */
+      escaped: boolean;
+      /** Tokens of every `${...}` in a template, so references to the config inside them are seen. */
+      interpolations: StaticConfigToken[];
+    }
   | { kind: 'regex'; value: string }
   | { kind: 'punct'; value: string };
 
@@ -84,25 +94,70 @@ function canPrecedingTokenStartRegex(prev: StaticConfigToken | undefined): boole
   return false;
 }
 
-function decodeStringEscape(char: string): string {
-  switch (char) {
-    case 'n':
-      return '\n';
-    case 'r':
-      return '\r';
-    case 't':
-      return '\t';
-    case 'b':
-      return '\b';
-    case 'f':
-      return '\f';
-    case 'v':
-      return '\v';
-    case '0':
-      return '\0';
-    default:
-      return char;
+const SINGLE_CHARACTER_ESCAPES: Readonly<Record<string, string>> = {
+  n: '\n',
+  r: '\r',
+  t: '\t',
+  b: '\b',
+  f: '\f',
+  v: '\v',
+};
+const LINE_TERMINATORS = new Set(['\n', '\r', '\u2028', '\u2029']);
+
+interface DecodedEscape {
+  value: string;
+  /** Index just past the escape sequence. */
+  end: number;
+}
+
+/** Reads a `\uHHHH` or `\u{H+}` (at most `0x10FFFF`) escape whose backslash is at `start`; `null` if malformed. */
+function readUnicodeEscape(source: string, start: number): DecodedEscape | null {
+  if (source[start] !== '\\' || source[start + 1] !== 'u') {
+    return null;
   }
+  if (source[start + 2] === '{') {
+    const close = source.indexOf('}', start + 3);
+    const hex = close === -1 ? '' : source.slice(start + 3, close);
+    const codePoint = /^[0-9A-Fa-f]+$/.test(hex) ? Number.parseInt(hex, 16) : Number.NaN;
+    return codePoint <= 0x10ffff ? { value: String.fromCodePoint(codePoint), end: close + 1 } : null;
+  }
+  const hex = source.slice(start + 2, start + 6);
+  return /^[0-9A-Fa-f]{4}$/.test(hex) ? { value: String.fromCharCode(Number.parseInt(hex, 16)), end: start + 6 } : null;
+}
+
+/**
+ * Decodes the string escape whose backslash is at `start`, as JavaScript does. Returns `null` for an
+ * escape the extractor does not support (a legacy octal escape such as `\1` or `\08`, `\8`, `\9`, or a
+ * malformed `\x` / `\u`), which makes the string dynamic.
+ */
+function decodeStringEscape(source: string, start: number): DecodedEscape | null {
+  const char = source[start + 1];
+  if (char === undefined) {
+    return null;
+  }
+  if (char === 'u') {
+    return readUnicodeEscape(source, start);
+  }
+  if (char === 'x') {
+    const hex = source.slice(start + 2, start + 4);
+    return /^[0-9A-Fa-f]{2}$/.test(hex)
+      ? { value: String.fromCharCode(Number.parseInt(hex, 16)), end: start + 4 }
+      : null;
+  }
+  if (char === '0' && !/[0-9]/.test(source[start + 2] ?? '')) {
+    return { value: '\0', end: start + 2 };
+  }
+  if (/[0-9]/.test(char)) {
+    return null;
+  }
+  // Line continuation: a backslash before a line terminator adds nothing to the value.
+  if (char === '\r' && source[start + 2] === '\n') {
+    return { value: '', end: start + 3 };
+  }
+  if (LINE_TERMINATORS.has(char)) {
+    return { value: '', end: start + 2 };
+  }
+  return { value: SINGLE_CHARACTER_ESCAPES[char] ?? char, end: start + 2 };
 }
 
 function tokenizeConfigSource(source: string): StaticConfigToken[] {
@@ -178,21 +233,27 @@ function tokenizeConfigSource(source: string): StaticConfigToken[] {
       const quote = ch;
       i += 1;
       let value = '';
-      let interpolated = false;
+      let dynamic = false;
+      let escaped = false;
+      const interpolations: StaticConfigToken[] = [];
       while (i < source.length) {
         const current = source[i] ?? '';
         if (current === '\\') {
-          if (i + 1 < source.length) {
-            value += decodeStringEscape(source[i + 1] ?? '');
-            i += 2;
+          escaped = true;
+          const decoded = decodeStringEscape(source, i);
+          if (decoded) {
+            value += decoded.value;
+            i = decoded.end;
           } else {
-            i += 1;
+            dynamic = true;
+            i += 2;
           }
           continue;
         }
         if (quote === '`' && current === '$' && source[i + 1] === '{') {
-          interpolated = true;
+          dynamic = true;
           i += 2;
+          const expressionStart = i;
           let depth = 1;
           while (i < source.length && depth > 0) {
             const inner = source[i] ?? '';
@@ -216,6 +277,7 @@ function tokenizeConfigSource(source: string): StaticConfigToken[] {
             }
             i += 1;
           }
+          interpolations.push(...tokenizeConfigSource(source.slice(expressionStart, i - 1)));
           continue;
         }
         if (current === quote) {
@@ -225,17 +287,29 @@ function tokenizeConfigSource(source: string): StaticConfigToken[] {
         value += current;
         i += 1;
       }
-      tokens.push({ kind: 'string', value, interpolated });
+      tokens.push({ kind: 'string', value, dynamic, escaped, interpolations });
       continue;
     }
 
-    if (/[A-Za-z_$]/.test(ch)) {
-      let end = i + 1;
-      while (end < source.length && /[A-Za-z0-9_$]/.test(source[end] ?? '')) {
-        end += 1;
+    // Identifiers, which may spell characters with `\u` escapes (`c\u0066g` is `cfg`).
+    if (/[A-Za-z_$]/.test(ch) || readUnicodeEscape(source, i)) {
+      let value = '';
+      let escaped = false;
+      while (i < source.length) {
+        const escape = readUnicodeEscape(source, i);
+        if (escape) {
+          value += escape.value;
+          escaped = true;
+          i = escape.end;
+          continue;
+        }
+        if (!/[A-Za-z0-9_$]/.test(source[i] ?? '')) {
+          break;
+        }
+        value += source[i];
+        i += 1;
       }
-      tokens.push({ kind: 'ident', value: source.slice(i, end) });
-      i = end;
+      tokens.push(escaped ? { kind: 'ident', value, escaped } : { kind: 'ident', value });
       continue;
     }
 
@@ -285,8 +359,21 @@ function isPropertyKey(token: StaticConfigToken | undefined, name: string): bool
   }
   return (
     (token.kind === 'ident' && token.value === name) ||
-    (token.kind === 'string' && !token.interpolated && token.value === name)
+    (token.kind === 'string' && !token.dynamic && token.value === name)
   );
+}
+
+/**
+ * A computed (`[expr]`) or escaped (`'routesDi\x72'`, `r\u006futesDir`) property key. The extractor
+ * does not trust the name of either, so it treats such a key as one that may set any property.
+ */
+function isOpaqueKey(token: StaticConfigToken | undefined): boolean {
+  return isPunct(token, '[') || ((token?.kind === 'ident' || token?.kind === 'string') && token.escaped === true);
+}
+
+/** A key in an object literal or type (`{ name: ...`, `, name: ...`), as opposed to a reference to `name`. */
+function isObjectKeyAt(tokens: readonly StaticConfigToken[], index: number): boolean {
+  return isPunct(tokens[index + 1], ':') && (isPunct(tokens[index - 1], '{') || isPunct(tokens[index - 1], ','));
 }
 
 const STATEMENT_START_KEYWORDS = new Set([
@@ -350,7 +437,7 @@ function parseStaticStringArray(
       return { ok: true, values, closeIndex: i };
     }
     if (expectValueOrEnd) {
-      if (token.kind === 'string' && !token.interpolated) {
+      if (token.kind === 'string' && !token.dynamic) {
         values.push(token.value);
         expectValueOrEnd = false;
         i += 1;
@@ -523,7 +610,7 @@ function unwrapSafeObjectLiteral(
 function unwrapSafeIdentifierRef(
   tokens: readonly StaticConfigToken[],
   startIndex: number
-): { name: string; endIndex: number } | null {
+): { name: string; index: number; endIndex: number } | null {
   let i = startIndex;
   const closeParens: number[] = [];
 
@@ -555,16 +642,13 @@ function unwrapSafeIdentifierRef(
         }
         cursor = expectedClose + 1;
       }
-      return { name: ident.value, endIndex: cursor };
+      return { name: ident.value, index: i, endIndex: cursor };
     }
     return null;
   }
 
   return null;
 }
-
-const OBJECT_MUTATING_METHODS = new Set(['assign', 'defineProperty', 'defineProperties']);
-const REFLECT_MUTATING_METHODS = new Set(['set', 'defineProperty', 'deleteProperty']);
 
 /**
  * Scans forward from immediately after a declared binding name (`const x ...`),
@@ -608,108 +692,38 @@ function findDeclarationEqualsIndex(tokens: readonly StaticConfigToken[], startI
   return -1;
 }
 
-function isAssignmentOperatorAt(tokens: readonly StaticConfigToken[], index: number): boolean {
-  const tok = tokens[index];
-  if (isPunct(tok, '=')) {
-    return true;
-  }
-  // Logical assignment (`??=`, `||=`, `&&=`) tokenizes as two identical puncts followed by `=`.
-  if (
-    tok?.kind === 'punct' &&
-    (tok.value === '?' || tok.value === '|' || tok.value === '&') &&
-    isPunct(tokens[index + 1], tok.value) &&
-    isPunct(tokens[index + 2], '=')
-  ) {
-    return true;
-  }
-  return false;
-}
-
-function isVariableMutatedOrReassigned(
+/**
+ * Whether `name` is referenced anywhere but at the token indices in `allowed` (its declaration and the
+ * one use being resolved), including inside template interpolations. Any other reference may mutate
+ * the object or an array in it (`cfg.routeExcludePatterns.push(...)`), alias it
+ * (`const list = cfg.routeExcludePatterns`) or pass it to a function (`lockDown(cfg)`), so the literal
+ * is not its runtime value. `other.name` (a property) and `{ name: ... }` (a key) are not references.
+ */
+function isReferencedElsewhere(
   tokens: readonly StaticConfigToken[],
-  varName: string,
-  declNameIndex: number
+  name: string,
+  allowed: ReadonlySet<number> = new Set()
 ): boolean {
-  for (let m = 0; m < tokens.length; m += 1) {
-    const tok = tokens[m];
-    if (!tok) continue;
-
-    // Detect `Object.assign(varName, ...)`, `Object.defineProperty(varName, ...)`,
-    // `Reflect.set(varName, ...)`, etc.
-    if (
-      (isIdent(tok, 'Object') &&
-        isPunct(tokens[m + 1], '.') &&
-        tokens[m + 2]?.kind === 'ident' &&
-        OBJECT_MUTATING_METHODS.has(tokens[m + 2]?.value ?? '')) ||
-      (isIdent(tok, 'Reflect') &&
-        isPunct(tokens[m + 1], '.') &&
-        tokens[m + 2]?.kind === 'ident' &&
-        REFLECT_MUTATING_METHODS.has(tokens[m + 2]?.value ?? ''))
-    ) {
-      if (isPunct(tokens[m + 3], '(')) {
-        const argRef = unwrapSafeIdentifierRef(tokens, m + 4);
-        if (argRef && argRef.name === varName && isPunct(tokens[argRef.endIndex], ',')) {
-          return true;
-        }
-      }
-      continue;
+  return tokens.some((tok, index) => {
+    if (tok.kind === 'string') {
+      return isReferencedElsewhere(tok.interpolations, name);
     }
-
-    if (m === declNameIndex || !isIdent(tok, varName)) {
-      continue;
-    }
-
-    const prev = tokens[m - 1];
-    // Property access on another object (`other.cfg`)
-    if (isPunct(prev, '.')) {
-      continue;
-    }
-
-    // Re-declaration (`var cfg = ...`)
-    if (prev?.kind === 'ident' && (prev.value === 'const' || prev.value === 'let' || prev.value === 'var')) {
-      return true;
-    }
-
-    // Direct reassignment (`cfg = ...`, `cfg ??= ...`, `cfg ||= ...`, `cfg &&= ...`)
-    if (isAssignmentOperatorAt(tokens, m + 1)) {
-      return true;
-    }
-
-    // Member access chain (`cfg.checkpoint = ...`, `cfg['checkpoint'] = ...`, `cfg.checkpoint.enabled = ...`, `delete cfg.checkpoint`)
-    let cursor = m + 1;
-    let hasMemberAccess = false;
-    while (cursor < tokens.length) {
-      if (isPunct(tokens[cursor], '.') && tokens[cursor + 1]?.kind === 'ident') {
-        hasMemberAccess = true;
-        cursor += 2;
-        continue;
-      }
-      if (isPunct(tokens[cursor], '[')) {
-        const closeBracket = findMatchingClose(tokens, cursor);
-        if (closeBracket === -1) {
-          return true;
-        }
-        hasMemberAccess = true;
-        cursor = closeBracket + 1;
-        continue;
-      }
-      break;
-    }
-
-    if (hasMemberAccess && (isIdent(prev, 'delete') || isAssignmentOperatorAt(tokens, cursor))) {
-      return true;
-    }
-  }
-
-  return false;
+    return (
+      !allowed.has(index) && isIdent(tok, name) && !isPunct(tokens[index - 1], '.') && !isObjectKeyAt(tokens, index)
+    );
+  });
 }
 
 /**
  * Finds a top-level `const|let|var <name> [: Type] = <expr>` declaration and returns
  * the `{` token index if its initializer is a safe object literal (or pass-through wrapper)
- * and the binding is never subsequently reassigned or property-mutated.
+ * and the binding is used nowhere but its declaration and `useIndex` (see `isReferencedElsewhere`).
  */
-function findTopLevelVariableObjectLiteral(tokens: readonly StaticConfigToken[], varName: string): number {
+function findTopLevelVariableObjectLiteral(
+  tokens: readonly StaticConfigToken[],
+  varName: string,
+  useIndex: number
+): number {
   let braceDepth = 0;
   let parenDepth = 0;
   let bracketDepth = 0;
@@ -741,7 +755,7 @@ function findTopLevelVariableObjectLiteral(tokens: readonly StaticConfigToken[],
       if (eqIndex === -1) {
         return -1;
       }
-      if (isVariableMutatedOrReassigned(tokens, varName, declNameIndex)) {
+      if (isReferencedElsewhere(tokens, varName, new Set([declNameIndex, useIndex]))) {
         return -1;
       }
       const unwrapped = unwrapSafeObjectLiteral(tokens, eqIndex + 1);
@@ -816,8 +830,8 @@ function extractCheckpointFromObjectLiteral(
       continue;
     }
 
-    // Spread or computed property key evaluates in source order and can override `enabled`.
-    if (isPunct(startTok, '...') || isPunct(startTok, '[')) {
+    // Spread or computed/escaped property key evaluates in source order and can override `enabled`.
+    if (isPunct(startTok, '...') || isOpaqueKey(startTok)) {
       enabled = undefined;
       dynamic = true;
       i = advanceToNextObjectProperty(tokens, isPunct(startTok, '[') ? i : i + 1, closeBraceIndex);
@@ -835,7 +849,7 @@ function extractCheckpointFromObjectLiteral(
       !isPunct(nextTok, '}') &&
       !isPunct(nextTok, '(')
     ) {
-      if (isPunct(nextTok, '[') || isPropertyKey(nextTok, 'enabled')) {
+      if (isOpaqueKey(nextTok) || isPropertyKey(nextTok, 'enabled')) {
         enabled = undefined;
         dynamic = true;
       }
@@ -889,7 +903,7 @@ function extractCheckpointValue(
     if (identRef.name === 'null' || identRef.name === 'undefined' || identRef.name === 'false') {
       return { enabled: false, dynamic: false };
     }
-    const varObjIndex = findTopLevelVariableObjectLiteral(tokens, identRef.name);
+    const varObjIndex = findTopLevelVariableObjectLiteral(tokens, identRef.name, identRef.index);
     if (varObjIndex !== -1) {
       return extractCheckpointFromObjectLiteral(tokens, varObjIndex);
     }
@@ -932,9 +946,9 @@ function extractFromObjectLiteral(
       continue;
     }
 
-    // Spread or computed property key evaluates in source order: it can override earlier
+    // Spread or computed/escaped property key evaluates in source order: it can override earlier
     // static keys, while later static keys in the same object literal override it.
-    if (isPunct(startTok, '...') || isPunct(startTok, '[')) {
+    if (isPunct(startTok, '...') || isOpaqueKey(startTok)) {
       routesDir = undefined;
       routesDirDynamic = true;
       routeExcludePatterns = undefined;
@@ -956,7 +970,7 @@ function extractFromObjectLiteral(
       !isPunct(nextTok, '}') &&
       !isPunct(nextTok, '(')
     ) {
-      if (isPunct(nextTok, '[')) {
+      if (isOpaqueKey(nextTok)) {
         routesDir = undefined;
         routesDirDynamic = true;
         routeExcludePatterns = undefined;
@@ -983,7 +997,7 @@ function extractFromObjectLiteral(
         const afterVal = tokens[i + 3];
         if (
           valTok?.kind === 'string' &&
-          !valTok.interpolated &&
+          !valTok.dynamic &&
           valTok.value.length > 0 &&
           isValueTerminator(afterVal, OBJECT_VALUE_TERMINATORS)
         ) {
@@ -1074,7 +1088,7 @@ function extractFromExportedExpression(
     if (identRef.name === 'null' || identRef.name === 'undefined') {
       return null;
     }
-    const varObjIndex = findTopLevelVariableObjectLiteral(tokens, identRef.name);
+    const varObjIndex = findTopLevelVariableObjectLiteral(tokens, identRef.name, identRef.index);
     if (varObjIndex !== -1) {
       return extractFromObjectLiteral(tokens, varObjIndex);
     }
@@ -1086,6 +1100,20 @@ function extractFromExportedExpression(
     checkpointEnabled: undefined,
     checkpointDynamic: true,
   };
+}
+
+/**
+ * Index just past a `module.exports` or bare `exports` reference at `index`, or -1 (also for a property
+ * such as `other.exports` and a key such as `{ exports: ... }`).
+ */
+function commonJsExportsEnd(tokens: readonly StaticConfigToken[], index: number): number {
+  if (isPunct(tokens[index - 1], '.') || isObjectKeyAt(tokens, index)) {
+    return -1;
+  }
+  if (isIdent(tokens[index], 'module') && isPunct(tokens[index + 1], '.') && isIdent(tokens[index + 2], 'exports')) {
+    return index + 3;
+  }
+  return isIdent(tokens[index], 'exports') ? index + 1 : -1;
 }
 
 /**
@@ -1112,14 +1140,28 @@ export function extractStaticConfigMetadata(source: string): StaticConfigExtract
   let namedCheckpointEnabled: boolean | undefined = false;
   let namedCheckpointDynamic = false;
   let sawCommonJsExport = false;
+  // `module.exports` or `exports` used other than as a top-level assignment (read, aliased, passed to a
+  // function, mutated in place, or assigned inside a block): the assignments may not be its runtime value.
+  let commonJsExportsEscape = false;
+
+  const markAllDynamic = (): void => {
+    namedRoutesDir = undefined;
+    namedRoutesDirDynamic = true;
+    namedExcludes = undefined;
+    namedExcludesDynamic = true;
+    namedCheckpointEnabled = undefined;
+    namedCheckpointDynamic = true;
+  };
 
   const applyNamedPropertyAssignment = (propTok: StaticConfigToken | undefined, valueStart: number): void => {
-    if (isPropertyKey(propTok, 'routesDir')) {
+    if (isOpaqueKey(propTok)) {
+      markAllDynamic();
+    } else if (isPropertyKey(propTok, 'routesDir')) {
       const valTok = tokens[valueStart];
       const afterVal = tokens[valueStart + 1];
       if (
         valTok?.kind === 'string' &&
-        !valTok.interpolated &&
+        !valTok.dynamic &&
         valTok.value.length > 0 &&
         isValueTerminator(afterVal, STATEMENT_VALUE_TERMINATORS, true)
       ) {
@@ -1152,13 +1194,41 @@ export function extractStaticConfigMetadata(source: string): StaticConfigExtract
     }
   };
 
-  const markAllDynamic = (): void => {
-    namedRoutesDir = undefined;
-    namedRoutesDirDynamic = true;
-    namedExcludes = undefined;
-    namedExcludesDynamic = true;
-    namedCheckpointEnabled = undefined;
-    namedCheckpointDynamic = true;
+  /**
+   * Applies `module.exports = <expr>`, `module.exports.<key> = <expr>` or `[module.]exports[<key>] = <expr>`,
+   * where `module.exports` / `exports` ends just before `at`. Returns `false` for any other use.
+   */
+  const applyCommonJsAssignment = (isModuleExports: boolean, at: number): boolean => {
+    if (isModuleExports && isPunct(tokens[at], '=')) {
+      const extracted = extractFromExportedExpression(tokens, at + 1);
+      if (extracted === null) {
+        return false;
+      }
+      namedRoutesDir = extracted.routesDir;
+      namedRoutesDirDynamic = extracted.routesDirDynamic;
+      namedExcludes = extracted.routeExcludePatterns;
+      namedExcludesDynamic = extracted.routeExcludePatternsDynamic;
+      namedCheckpointEnabled = extracted.checkpointEnabled;
+      namedCheckpointDynamic = extracted.checkpointDynamic;
+      return true;
+    }
+    if (isPunct(tokens[at], '.') && isPunct(tokens[at + 2], '=')) {
+      applyNamedPropertyAssignment(tokens[at + 1], at + 3);
+      return true;
+    }
+    if (isPunct(tokens[at], '[')) {
+      const closeBracket = findMatchingClose(tokens, at);
+      if (closeBracket !== -1 && isPunct(tokens[closeBracket + 1], '=')) {
+        const keyTok = tokens[at + 1];
+        if (closeBracket === at + 2 && keyTok?.kind === 'string' && !keyTok.dynamic) {
+          applyNamedPropertyAssignment(keyTok, closeBracket + 2);
+        } else {
+          markAllDynamic();
+        }
+        return true;
+      }
+    }
+    return false;
   };
 
   for (let i = 0; i < tokens.length; i += 1) {
@@ -1175,7 +1245,19 @@ export function extractStaticConfigMetadata(source: string): StaticConfigExtract
       continue;
     }
 
-    if (braceDepth !== 0 || parenDepth !== 0 || bracketDepth !== 0) {
+    const atTopLevel = braceDepth === 0 && parenDepth === 0 && bracketDepth === 0;
+
+    // CommonJS: `module.exports = ...`, `module.exports.<key> = ...`, `[module.]exports[<key>] = ...`.
+    const exportsEnd = commonJsExportsEnd(tokens, i);
+    if (exportsEnd !== -1) {
+      sawCommonJsExport = true;
+      if (!atTopLevel || !applyCommonJsAssignment(isIdent(tok, 'module'), exportsEnd)) {
+        commonJsExportsEscape = true;
+      }
+      continue;
+    }
+
+    if (!atTopLevel) {
       continue;
     }
 
@@ -1187,68 +1269,12 @@ export function extractStaticConfigMetadata(source: string): StaticConfigExtract
       }
       continue;
     }
-
-    // Handle CommonJS `module.exports = ...` and `module.exports.<key> = ...` / `module.exports[<key>] = ...`
-    if (isIdent(tok, 'module') && isPunct(tokens[i + 1], '.') && isIdent(tokens[i + 2], 'exports')) {
-      if (isPunct(tokens[i + 3], '=')) {
-        const extracted = extractFromExportedExpression(tokens, i + 4);
-        if (extracted !== null) {
-          sawCommonJsExport = true;
-          namedRoutesDir = extracted.routesDir;
-          namedRoutesDirDynamic = extracted.routesDirDynamic;
-          namedExcludes = extracted.routeExcludePatterns;
-          namedExcludesDynamic = extracted.routeExcludePatternsDynamic;
-          namedCheckpointEnabled = extracted.checkpointEnabled;
-          namedCheckpointDynamic = extracted.checkpointDynamic;
-        }
-        continue;
-      }
-      if (isPunct(tokens[i + 3], '.') && isPunct(tokens[i + 5], '=')) {
-        sawCommonJsExport = true;
-        applyNamedPropertyAssignment(tokens[i + 4], i + 6);
-        continue;
-      }
-      if (isPunct(tokens[i + 3], '[')) {
-        const closeBracket = findMatchingClose(tokens, i + 3);
-        if (closeBracket !== -1 && isPunct(tokens[closeBracket + 1], '=')) {
-          sawCommonJsExport = true;
-          const keyTok = tokens[i + 4];
-          if (closeBracket === i + 5 && keyTok?.kind === 'string' && !keyTok.interpolated) {
-            applyNamedPropertyAssignment(keyTok, closeBracket + 2);
-          } else {
-            markAllDynamic();
-          }
-          continue;
-        }
-      }
-    }
-
-    // Handle CommonJS `exports.<key> = ...` / `exports[<key>] = ...`
-    if (isIdent(tok, 'exports') && !isPunct(tokens[i - 1], '.')) {
-      if (isPunct(tokens[i + 1], '.') && isPunct(tokens[i + 3], '=')) {
-        sawCommonJsExport = true;
-        applyNamedPropertyAssignment(tokens[i + 2], i + 4);
-        continue;
-      }
-      if (isPunct(tokens[i + 1], '[')) {
-        const closeBracket = findMatchingClose(tokens, i + 1);
-        if (closeBracket !== -1 && isPunct(tokens[closeBracket + 1], '=')) {
-          sawCommonJsExport = true;
-          const keyTok = tokens[i + 2];
-          if (closeBracket === i + 3 && keyTok?.kind === 'string' && !keyTok.interpolated) {
-            applyNamedPropertyAssignment(keyTok, closeBracket + 2);
-          } else {
-            markAllDynamic();
-          }
-          continue;
-        }
-      }
-    }
   }
 
-  if (!sawCommonJsExport) {
-    // No default-exported object we could read (no default export, `export default null`, or a
-    // re-exported default): leave it to `ConfigLoader`, which rejects anything but a config object.
+  if (!sawCommonJsExport || commonJsExportsEscape) {
+    // No default-exported object we could read (no default export, `export default null`, a
+    // re-exported default, or CommonJS exports used beyond plain assignments): leave it to
+    // `ConfigLoader`, which rejects anything but a config object.
     return {
       routesDirDynamic: true,
       routeExcludePatternsDynamic: true,
