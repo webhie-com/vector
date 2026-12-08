@@ -42,13 +42,15 @@ async function configOptsIntoCheckpoints(): Promise<boolean> {
 export async function runCheckpointCli(argv: string[], deps: CheckpointCliDeps = {}): Promise<number> {
   const log = deps.log ?? defaultLog;
   const createManager = deps.createManager ?? defaultCreateManager;
+  const optedInByFlag = argv.includes('--experimental');
   const args = argv.filter((arg) => arg !== '--experimental');
-  const optedInByFlag = args.length !== argv.length;
   const subcommand = args[0];
+  const wantsHelp = args.includes('-h') || args.includes('--help');
 
   if (
     subcommand !== undefined &&
     CHECKPOINT_COMMANDS.has(subcommand) &&
+    !wantsHelp &&
     !optedInByFlag &&
     !(await configOptsIntoCheckpoints())
   ) {

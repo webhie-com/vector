@@ -59,6 +59,7 @@ export interface CheckpointAssetRecord {
   materializedPath?: string;
 }
 
+/** @experimental Used by `startVector()` only with `experimental: { checkpoints: true }` in the config. */
 export interface CheckpointConfig {
   enabled?: boolean;
   storageDir?: string;

@@ -356,7 +356,7 @@ describe('runCheckpointCli (in-process, exit codes + injected log)', () => {
       ['remove', '--help'],
     ]) {
       const { lines, log } = makeLog();
-      expect(await runCheckpointCli([...argv, '--experimental'], { log })).toBe(0);
+      expect(await runCheckpointCli(argv, { log })).toBe(0);
       expect(lines.some((l) => l.level === 'info' && l.message.includes('Usage: vector checkpoint <command>'))).toBe(
         true
       );
