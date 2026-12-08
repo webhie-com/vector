@@ -36,7 +36,7 @@ function resolveServerPort(port: number | string | undefined): number {
 /**
  * The Bun server lifecycle facade: constructor wiring, `start`/`stop`, native-route reload,
  * `appFetch` and error mapping. OpenAPI serving is delegated to `OpenAPIEndpoints` and CORS
- * application to `cors-runtime`; `tryHandleOpenAPIRequest`, `validateReservedOpenAPIPaths`
+ * application to `cors-runtime`; `tryHandleOpenAPIRequest`, `validateOpenAPIAtStartup`
  * and `applyCors` stay as instance members (one-line delegations) for tests.
  */
 export class VectorServer<TTypes extends VectorTypes = DefaultVectorTypes> {
@@ -121,15 +121,15 @@ export class VectorServer<TTypes extends VectorTypes = DefaultVectorTypes> {
     return this.openapi.tryHandleOpenAPIRequest(request, pathname);
   }
 
-  private validateReservedOpenAPIPaths(): void {
-    this.openapi.validateReservedOpenAPIPaths();
+  private validateOpenAPIAtStartup(): void {
+    this.openapi.validateAtStartup();
   }
 
   async start(): Promise<Server<undefined>> {
     const port = resolveServerPort(this.config.port);
     const hostname = this.config.hostname || 'localhost';
 
-    this.validateReservedOpenAPIPaths();
+    this.validateOpenAPIAtStartup();
 
     const appFetch = async (request: Request): Promise<Response> => {
       try {

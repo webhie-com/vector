@@ -210,6 +210,74 @@ function rewriteRefs(value: unknown, refMap: Map<string, string>, selfRefTarget:
   }
 }
 
+/** The value `ref` (`#/a/b~1c`, RFC 6901) points at inside `root`, or `undefined`. */
+function resolveLocalPointer(root: JsonSchema, ref: string): unknown {
+  if (!ref.startsWith('#/')) return undefined;
+  let current: unknown = root;
+  for (const segment of ref.slice(2).split('/').map(decodeRefSegment)) {
+    if (Array.isArray(current) && /^\d+$/.test(segment)) {
+      current = current[Number(segment)];
+    } else if (isPlainObject(current) && Object.hasOwn(current, segment)) {
+      current = current[segment];
+    } else {
+      return undefined;
+    }
+  }
+  return current;
+}
+
+/**
+ * Inlines the local `$ref`s that `rewriteRefs` cannot turn into component refs (anything but `#`
+ * and `#/$defs/<name>` / `#/definitions/<name>` naming a root definition, e.g. `#/properties/a` or
+ * `#/$defs/A/$defs/B`): they would dangle in the document. A ref that does not resolve to a schema
+ * object, or that is reached again while being inlined, becomes `{}` and is passed to `onUnresolved`.
+ */
+function inlineLocalPointerRefs(root: JsonSchema, onUnresolved: (ref: string) => void): void {
+  const source = cloneJson(root);
+  const definitionNames = new Set<string>();
+  for (const key of ['$defs', 'definitions']) {
+    const container = root[key];
+    if (!isPlainObject(container)) continue;
+    for (const [name, definition] of Object.entries(container)) {
+      if (isPlainObject(definition)) definitionNames.add(name);
+    }
+  }
+  const isLiftable = (ref: string) =>
+    ref === ROOT_SELF_REF ||
+    DEFS_PREFIXES.some(
+      (prefix) =>
+        ref.startsWith(prefix) &&
+        !ref.slice(prefix.length).includes('/') &&
+        definitionNames.has(decodeRefSegment(ref.slice(prefix.length)))
+    );
+
+  const visit = (value: unknown, inlining: readonly string[]): void => {
+    if (Array.isArray(value)) {
+      for (const item of value) visit(item, inlining);
+      return;
+    }
+    if (!isPlainObject(value)) return;
+    for (const [key, entry] of Object.entries(value)) {
+      if (key !== '$ref') visit(entry, inlining);
+    }
+    const ref = value.$ref;
+    if (typeof ref !== 'string' || !ref.startsWith('#') || isLiftable(ref)) return;
+
+    delete value.$ref;
+    const target = inlining.includes(ref) ? undefined : resolveLocalPointer(source, ref);
+    if (!isPlainObject(target)) {
+      onUnresolved(ref);
+      return;
+    }
+    const inlined = cloneJson(target);
+    visit(inlined, [...inlining, ref]);
+    for (const [key, entry] of Object.entries(inlined)) {
+      if (!(key in value)) value[key] = entry;
+    }
+  };
+  visit(root, []);
+}
+
 function collectRootDefinitions(schema: JsonSchema): Map<string, JsonSchema> {
   const defs = new Map<string, JsonSchema>();
   for (const key of ['$defs', 'definitions']) {
@@ -625,6 +693,12 @@ function findExistingCyclicAssignment(
 export function normalizeConvertedSchema(schema: unknown, options: NormalizeOptions): JsonSchema {
   const { registry, hint, target, warnings, routePath = hint } = options;
   const root = cloneJson(isPlainObject(schema) ? schema : {});
+  inlineLocalPointerRefs(root, (ref) => {
+    const warning = `[OpenAPI] ${routePath}: local $ref "${ref}" does not resolve to a schema (or refers to itself); replaced it with {}.`;
+    if (!warnings.includes(warning)) {
+      warnings.push(warning);
+    }
+  });
   const definitions = collectRootDefinitions(root);
 
   const safeHint = sanitizeComponentName(hint);

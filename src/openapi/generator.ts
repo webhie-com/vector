@@ -53,6 +53,8 @@ export interface OpenAPIGenerationResult {
 }
 
 const AUTH_KIND_VALUES = new Set<string>(Object.values(AuthKind));
+// OpenAPI 3.x Path Item operation fields; `options` is one too, but routes for it are left out on purpose.
+const PATH_ITEM_METHODS = new Set(['get', 'put', 'post', 'delete', 'head', 'patch', 'trace']);
 const DEFAULT_SECURITY_SCHEME_NAMES: Record<AuthKind, string> = {
   [AuthKind.ApiKey]: 'apiKeyAuth',
   [AuthKind.HttpBasic]: 'basicAuth',
@@ -223,6 +225,11 @@ function normalizeRoutePathForOpenAPI(path: string): RoutePathShape {
     greedyParamNames,
     wildcardParamNames,
   };
+}
+
+/** Template with parameter names and repeated or trailing slashes erased (as `buildRouteRegex` does). */
+function pathTemplateShape(openapiPath: string): string {
+  return openapiPath.replace(/\{[^}]*\}/g, '{}').replace(/\/+(\/|$)/g, '$1');
 }
 
 function createOperationId(method: string, path: string): string {
@@ -1171,7 +1178,11 @@ export function generateOpenAPIDocument<TTypes extends VectorTypes>(
   const configuredDefaultAuthKind = options.auth?.defaultKind;
   const defaultAuthKind = isAuthKind(configuredDefaultAuthKind) ? configuredDefaultAuthKind : AuthKind.HttpBearer;
   const usedAuthKinds = new Set<AuthKind>();
+  // operationId -> the route it was issued to and how, e.g. "GET /users (generated)".
   const issuedOperationIds = new Map<string, string>();
+  // "GET /users/{id}" -> the route documented there; template shape -> first OpenAPI path with it.
+  const documentedOperations = new Map<string, string>();
+  const pathsByShape = new Map<string, string>();
 
   for (const route of routes) {
     // `expose: false` hides the route AND 403s it at runtime; `openapi: false` only hides it
@@ -1182,19 +1193,43 @@ export function generateOpenAPIDocument<TTypes extends VectorTypes>(
 
     const method = route.method.toLowerCase();
     if (method === 'options') continue;
+    const routeLabel = `${method.toUpperCase()} ${route.path}`;
+    if (!PATH_ITEM_METHODS.has(method)) {
+      warnings.push(`[OpenAPI] ${routeLabel}: skipped, ${method.toUpperCase()} is not an OpenAPI Path Item method.`);
+      continue;
+    }
 
     const pathShape = normalizeRoutePathForOpenAPI(route.path);
     const openapiPath = pathShape.openapiPath;
-    const routeLabel = `${method.toUpperCase()} ${route.path}`;
+    const operationKey = `${method.toUpperCase()} ${openapiPath}`;
+    const documentedBy = documentedOperations.get(operationKey);
+    if (documentedBy) {
+      warnings.push(
+        `[OpenAPI] ${routeLabel}: skipped, it converts to ${operationKey}, which ${documentedBy} already documents.`
+      );
+      continue;
+    }
+    documentedOperations.set(operationKey, routeLabel);
+    const templateShape = pathTemplateShape(openapiPath);
+    const equivalentPath = pathsByShape.get(templateShape);
+    if (equivalentPath === undefined) {
+      pathsByShape.set(templateShape, openapiPath);
+    } else if (equivalentPath !== openapiPath) {
+      warnings.push(
+        `[OpenAPI] ${route.path}: path ${openapiPath} is equivalent to ${equivalentPath} (only parameter names or a trailing slash differ), which OpenAPI forbids; use one form for both.`
+      );
+    }
+
     const operationIdOverride = route.options.schema?.operationId;
+    const declaredOperationId = typeof operationIdOverride === 'string' ? operationIdOverride.trim() : '';
     let operationId: string;
 
-    if (typeof operationIdOverride === 'string' && operationIdOverride.trim().length > 0) {
-      operationId = operationIdOverride.trim();
+    if (declaredOperationId) {
+      operationId = declaredOperationId;
       const previous = issuedOperationIds.get(operationId);
       if (previous) {
         throw new Error(
-          `[OpenAPI] Duplicate schema.operationId "${operationId}" declared by routes ${previous} and ${routeLabel}.`
+          `[OpenAPI] Duplicate schema.operationId "${operationId}": ${previous} and ${routeLabel} (declared); every operationId must be unique.`
         );
       }
     } else {
@@ -1206,7 +1241,7 @@ export function generateOpenAPIDocument<TTypes extends VectorTypes>(
         suffix += 1;
       }
     }
-    issuedOperationIds.set(operationId, routeLabel);
+    issuedOperationIds.set(operationId, `${routeLabel} (${declaredOperationId ? 'declared' : 'generated'})`);
 
     const operation: OpenAPIOperation = {
       operationId,

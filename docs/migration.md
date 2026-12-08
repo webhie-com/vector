@@ -22,7 +22,7 @@ Route-level options always override defaults.
 ## OpenAPI and Docs Paths
 
 - OpenAPI JSON path is reserved when OpenAPI is enabled.
-- Docs UI path is reserved only when docs UI is enabled.
+- Docs UI path is reserved only when docs UI is enabled; it and `<docs.path>/openapi.json` (the docs page's filtered document) must differ from the OpenAPI JSON path, or startup throws. With `docs.path: '/'`, change `openapi.path` from `/openapi.json`.
 
 ## Runtime
 
