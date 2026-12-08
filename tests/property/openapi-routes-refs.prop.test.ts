@@ -59,14 +59,15 @@ const routePath = (segments: readonly string[], names: readonly string[], traili
 
 const toOpenAPIPath = (path: string) => path.replace(/:(\w+)/g, '{$1}');
 
-/** Schema trees of objects, arrays and leaves; property names include characters JSON Pointer escapes. */
+/** Schema trees of objects, arrays, `anyOf`s and leaves; property names include characters JSON Pointer escapes. */
 const key = fc.constantFrom('a', 'b', 'a/b', 'c~d', 'e f');
 const { node } = fc.letrec<{ node: Json }>((tie) => ({
   node: fc.oneof(
     { depthSize: 'small', withCrossShrink: true },
     fc.constantFrom<Json>({ type: 'string', minLength: 1 }, { type: 'integer', minimum: 0 }, { type: 'boolean' }),
     fc.dictionary(key, tie('node'), { minKeys: 1, maxKeys: 3 }).map((properties) => ({ type: 'object', properties })),
-    tie('node').map((items) => ({ type: 'array', items }))
+    tie('node').map((items) => ({ type: 'array', items })),
+    fc.array(tie('node'), { minLength: 1, maxLength: 2 }).map((anyOf) => ({ anyOf }))
   ),
 }));
 const rootObject = fc
@@ -84,6 +85,7 @@ function pointers(root: Json, prefix: string[] = []): string[][] {
     visit(child, [...prefix, 'properties', name]);
   }
   if (root.items) visit(root.items, [...prefix, 'items']);
+  (root.anyOf ?? []).forEach((child: Json, index: number) => visit(child, [...prefix, 'anyOf', String(index)]));
   return out;
 }
 const encode = (tokens: string[]) =>
@@ -172,17 +174,18 @@ describe('VEC-105 OpenAPI properties over generated routes', () => {
   // @behaviour OAS-068
   test('a local $ref to any node of the schema is replaced by that node', async () => {
     await fc.assert(
-      fc.asyncProperty(rootObject, fc.nat(), async (root, pick) => {
+      fc.asyncProperty(rootObject, fc.nat(), fc.boolean(), async (root, pick, inArray) => {
         const all = pointers(root);
         const pointer = all[pick % all.length]!;
         const schema = structuredClone(root);
-        schema.properties.ref = { $ref: encode(pointer) };
+        const ref = { $ref: encode(pointer) };
+        schema.properties.ref = inArray ? { anyOf: [ref] } : ref;
 
         for (const target of TARGETS) {
           const { document, warnings } = generateOpenAPIDocument([schemaRoute(schema)], { target });
           await expectValid(target, document);
           const output = outputSchema(document);
-          expect(output.properties.ref).toEqual(at(output, pointer));
+          expect(inArray ? output.properties.ref.anyOf[0] : output.properties.ref).toEqual(at(output, pointer));
           expect(warnings).toEqual([]);
         }
       }),
