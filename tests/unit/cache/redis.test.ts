@@ -222,6 +222,38 @@ describe('createRedisCache', () => {
     expect(second).toEqual({ items: [1, 2] });
   });
 
+  it('still serves concurrent waiters a factory value that cannot be cloned (functions), by reference', async () => {
+    let releaseGet!: (value: string | null) => void;
+    const client: MockRedisClient = {
+      ...createMockClient(),
+      get: () =>
+        new Promise<string | null>((resolve) => {
+          releaseGet = resolve;
+        }),
+    };
+    const handler = createRedisCache({ client: asClient(client) });
+    const value = { compute: () => 42 };
+
+    const p1 = handler('fn-key', async () => value, 60);
+    const p2 = handler('fn-key', async () => ({ compute: () => 0 }), 60);
+    releaseGet(null);
+
+    expect(await p1).toBe(value);
+    expect(await p2).toBe(value);
+  });
+
+  it('handler.set() fails open: a Redis write error resolves and goes to onError', async () => {
+    const failure = new Error('READONLY');
+    const errors: unknown[] = [];
+    const client = createMockClient({ throwOnSet: failure });
+    const handler = createRedisCache({ client: asClient(client), onError: (error) => errors.push(error) });
+
+    await expect(handler.set('k', envelope, 30)).resolves.toBeUndefined();
+
+    expect(client.setCalls).toHaveLength(1);
+    expect(errors).toEqual([failure]);
+  });
+
   it('exposes set() for direct writes and close() as a safe no-op for caller-owned clients', async () => {
     let closeCalled = false;
     const client = {

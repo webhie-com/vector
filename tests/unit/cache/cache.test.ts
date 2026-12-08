@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, setSystemTime } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, it, jest, setSystemTime } from 'bun:test';
 import { responseToEnvelope, UncacheableResult } from '../../../src/cache/envelope';
 import { CacheManager } from '../../../src/cache/manager';
 import { setLogSink } from '../../../src/utils/logger';
@@ -158,17 +158,18 @@ describe('CacheManager', () => {
     });
 
     it('should stop the cleanup interval when clear() is called', async () => {
-      // Set an item to start the interval
-      await cacheManager.set('interval-key', 'interval-value', 60);
+      jest.useFakeTimers();
+      try {
+        const manager = new CacheManager();
+        await manager.set('interval-key', 'interval-value', 60);
+        expect(jest.getTimerCount()).toBe(1);
 
-      // Access the private cleanupInterval via type cast to verify it started
-      const managerAsAny = cacheManager as any;
-      expect(managerAsAny.cleanupInterval).not.toBeNull();
+        manager.clear();
 
-      cacheManager.clear();
-
-      // After clear(), the interval should be stopped and nulled out
-      expect(managerAsAny.cleanupInterval).toBeNull();
+        expect(jest.getTimerCount()).toBe(0);
+      } finally {
+        jest.useRealTimers();
+      }
     });
 
     it('should allow re-use after clear() without issues', async () => {
@@ -680,5 +681,109 @@ describe('CacheManager', () => {
         (globalThis as Record<string, unknown>).structuredClone = originalClone;
       }
     });
+  });
+});
+
+describe('CacheManager memory cache contract', () => {
+  /** Captures `logger.warn` output (the test preload silences logs). */
+  async function withWarnings(run: (warnings: string[]) => Promise<void>): Promise<void> {
+    const warnings: string[] = [];
+    const previousLevel = process.env.VECTOR_LOG_LEVEL;
+    process.env.VECTOR_LOG_LEVEL = 'warn';
+    setLogSink({ debug: () => {}, info: () => {}, warn: (message) => warnings.push(message), error: () => {} });
+    try {
+      await run(warnings);
+    } finally {
+      setLogSink(null);
+      if (previousLevel === undefined) delete process.env.VECTOR_LOG_LEVEL;
+      else process.env.VECTOR_LOG_LEVEL = previousLevel;
+    }
+  }
+
+  it('caches values JSON cannot serialize (BigInt, cycles) and still returns isolated copies', async () => {
+    const cache = new CacheManager({ maxBytes: 1_000 });
+    const cyclic: Record<string, unknown> = { name: 'loop' };
+    cyclic.self = cyclic;
+
+    await cache.set('bigint', { n: 10n }, 60);
+    await cache.set('cyclic', cyclic, 60);
+
+    expect(await cache.get('bigint', async () => ({ n: 0n }), 60)).toEqual({ n: 10n });
+    const hit = (await cache.get('cyclic', async () => ({}), 60)) as Record<string, unknown>;
+    expect(hit).not.toBe(cyclic);
+    expect(hit.name).toBe('loop');
+    expect(hit.self).toBe(hit);
+  });
+
+  it('set() on an existing key replaces the value and counts only the new entry toward maxBytes', async () => {
+    const cache = new CacheManager({ maxBytes: 100 });
+
+    await cache.set('a', 'x'.repeat(80), 60);
+    await cache.set('a', 'y'.repeat(10), 60);
+    // 10 + 80 bytes fit in 100 only if the replaced 80-byte value was released.
+    await cache.set('b', 'z'.repeat(80), 60);
+
+    expect(cache.size).toBe(2);
+    expect(await cache.get('a', async () => 'factory', 60)).toBe('y'.repeat(10));
+    expect(await cache.get('b', async () => 'factory', 60)).toBe('z'.repeat(80));
+  });
+
+  it('sweeps expired entries every minute without a read, and stops sweeping once empty', async () => {
+    jest.useFakeTimers();
+    try {
+      const cache = new CacheManager();
+      await cache.set('short', 1, 30);
+      await cache.set('long', 2, 90);
+      expect(cache.size).toBe(2);
+      expect(jest.getTimerCount()).toBe(1);
+
+      jest.advanceTimersByTime(60_000);
+      expect(cache.size).toBe(1);
+      expect(cache.has('long')).toBe(true);
+
+      jest.advanceTimersByTime(60_000);
+      expect(cache.size).toBe(0);
+      // An empty cache holds no timer; the next write starts sweeping again.
+      expect(jest.getTimerCount()).toBe(0);
+
+      await cache.set('again', 3, 30);
+      expect(jest.getTimerCount()).toBe(1);
+      jest.advanceTimersByTime(60_000);
+      expect(cache.size).toBe(0);
+      expect(jest.getTimerCount()).toBe(0);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  it('set() through a plain cacheHandler writes an absent key with its TTL and does not warn', async () => {
+    await withWarnings(async (warnings) => {
+      const cache = new CacheManager();
+      const store = new Map<string, { value: unknown; ttl: number }>();
+      cache.setCacheHandler(async (key, factory, ttl) => {
+        const existing = store.get(key);
+        if (existing) return existing.value;
+        const value = await factory();
+        store.set(key, { value, ttl });
+        return value;
+      });
+
+      await cache.set('fresh', { v: 1 }, 30);
+
+      expect(store.get('fresh')).toEqual({ value: { v: 1 }, ttl: 30 });
+      expect(warnings).toEqual([]);
+    });
+  });
+
+  it('set() during an in-flight get() wins: the late factory result does not overwrite it', async () => {
+    const cache = new CacheManager();
+    let resolveFactory!: (value: string) => void;
+    const pending = cache.get('k', () => new Promise<string>((resolve) => (resolveFactory = resolve)), 60);
+
+    await cache.set('k', 'from-set', 60);
+    resolveFactory('from-factory');
+
+    expect(await pending).toBe('from-factory');
+    expect(await cache.get('k', async () => 'from-later-factory', 60)).toBe('from-set');
   });
 });
