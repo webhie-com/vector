@@ -2,12 +2,13 @@
 // never executed (`bun test` does not match the `.test-d.ts` suffix).
 import { expectTypeOf } from 'expect-type';
 import type { RouteDefinition as HttpRouteDefinition, route } from '../../src/http';
-import type { DefaultVectorTypes, GetStateType, VectorContext, VectorTypes } from '../../src/types';
+import type { DefaultVectorTypes, GetStateType, VectorContext, VectorRequest, VectorTypes } from '../../src/types';
 
 type Expect<T extends true> = T;
 type Equals<A, B> = (<T>() => T extends A ? 1 : 2) extends <T>() => T extends B ? 1 : 2 ? true : false;
 
 // 1. `ctx.state` via a custom `VectorTypes` override.
+// @behaviour TYPES-003
 interface AppTypes extends VectorTypes {
   auth: { id: string; role: string };
   state: { requestId: string; tenant?: number };
@@ -45,14 +46,30 @@ export type _exportedRouteDefinitionHasEntry = Expect<
 type InferredInput = { body: { id: string }; params: { eventId: string } };
 
 // ctx.validatedInput is REQUIRED when the route declares schema.input
+// @behaviour TYPES-007
 {
   type CtxWithSchema = VectorContext<DefaultVectorTypes, InferredInput>;
 
   expectTypeOf<CtxWithSchema['validatedInput']>().toEqualTypeOf<InferredInput>();
+  expectTypeOf<CtxWithSchema['validatedInput']['body']>().toEqualTypeOf<{ id: string }>();
+  expectTypeOf<CtxWithSchema['validatedInput']['params']>().toEqualTypeOf<{ eventId: string }>();
+
+  type FullInput = {
+    body: { name: string };
+    params: { id: number };
+    query: { page: number; tags: string[] };
+    cookies: { session: string };
+  };
+  type CtxWithFullSchema = VectorContext<DefaultVectorTypes, FullInput>;
+  expectTypeOf<CtxWithFullSchema['validatedInput']['query']>().toEqualTypeOf<{ page: number; tags: string[] }>();
+  expectTypeOf<CtxWithFullSchema['validatedInput']['cookies']>().toEqualTypeOf<{ session: string }>();
+  // The schema output type replaces the raw string types: params.id is a number here.
+  expectTypeOf<CtxWithFullSchema['validatedInput']['params']['id']>().toEqualTypeOf<number>();
   expectTypeOf<{} extends Pick<CtxWithSchema, 'validatedInput'> ? true : false>().toEqualTypeOf<false>();
 }
 
 // ctx.validatedInput is OPTIONAL when no schema is declared
+// @behaviour TYPES-009
 {
   type CtxWithoutSchema = VectorContext<DefaultVectorTypes>;
 
@@ -60,14 +77,37 @@ type InferredInput = { body: { id: string }; params: { eventId: string } };
   expectTypeOf<{} extends Pick<CtxWithoutSchema, 'validatedInput'> ? true : false>().toEqualTypeOf<true>();
 }
 
-// ctx fields: params, authUser and metadata are present
+// ctx fields: params, query, cookies, content, authUser and metadata
+// @behaviour TYPES-008
 {
   type Ctx = VectorContext<DefaultVectorTypes, InferredInput>;
 
   expectTypeOf<Ctx['params']>().toEqualTypeOf<Record<string, string>>();
+  expectTypeOf<Ctx['query']>().toEqualTypeOf<Record<string, string | string[]>>();
+  expectTypeOf<Ctx['cookies']>().toEqualTypeOf<Record<string, string>>();
+  expectTypeOf<Ctx['content']>().toEqualTypeOf<unknown>();
   expectTypeOf<Ctx['authUser']>().toEqualTypeOf<DefaultVectorTypes['auth'] | undefined>();
   expectTypeOf<Ctx['metadata']>().toEqualTypeOf<DefaultVectorTypes['metadata']>();
 }
+
+// The default authUser type
+// @behaviour TYPES-012
+{
+  expectTypeOf<VectorContext['authUser']>().toEqualTypeOf<
+    { id: string; email?: string; role?: string; permissions?: string[]; [key: string]: any } | undefined
+  >();
+}
+
+// authUser, state and metadata live on the context, not on the request
+// @behaviour TYPES-017
+export const _requestHasNoContextFields = (request: VectorRequest<AppTypes>) => [
+  // @ts-expect-error: authUser is on VectorContext, not VectorRequest
+  request.authUser,
+  // @ts-expect-error: state is on VectorContext, not VectorRequest
+  request.state,
+  // @ts-expect-error: metadata is on VectorContext, not VectorRequest
+  request.metadata,
+];
 
 type ValidatedInputIsOptional =
   {} extends Pick<VectorContext<DefaultVectorTypes, InferredInput>, 'validatedInput'> ? true : false;
