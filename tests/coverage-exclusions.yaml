@@ -155,3 +155,70 @@ exclusions:
       real paths are covered by tests/unit/graphql/limits.test.ts and
       tests/property/graphql-limits.prop.test.ts.
     layers: [unit]
+  - file: src/graphql/define.ts
+    function: forwarder
+    reason: >-
+      gqlScalar() on a callable schema returns a Proxy whose target is this forwarder, only so
+      that the target is a fresh extensible function (Proxy invariants then hold for frozen
+      schemas). The target never escapes the Proxy, and the apply and construct traps call the
+      original function directly, so the forwarder's own body never runs. The Proxy's behaviour
+      is covered by tests/unit/graphql/scalar-tagging.test.ts.
+    layers: [unit]
+  - file: src/graphql/executor.ts
+    lines: [669, 672, 705]
+    reason: >-
+      The `serialize` fallbacks for scalars and enums (`: 'serialize'`, `scalar.serialize(value)`,
+      `enumType.serialize(value)`) run only on graphql-js 16, whose types have no
+      `coerceOutputValue`. Every graphql-js 17 scalar and enum has it, and the unit layer runs on
+      17. The CI graphql@16 job runs the GraphQL unit and property suites through these lines.
+    layers: [unit]
+  - file: src/graphql/federation.ts
+    lines: [411]
+    reason: >-
+      `_service` throws "Federation schema is not initialized" if it runs before bindSchema().
+      createSchema() binds the schema right after constructing it, before returning it, so no
+      request can reach the resolver first.
+    layers: [unit]
+  - file: src/graphql/federation.ts
+    lines: ["476-478"]
+    reason: >-
+      The `_Entity` resolveType falls back to an explicit `__typename` for objects it has not
+      tagged. Values reach it only from the `_entities` resolver, which tags every object result
+      (sync, or when its promise settles) in the WeakMap first, so the fallback never runs.
+    layers: [unit]
+  - file: src/graphql/federation.ts
+    lines: ["492-494"]
+    reason: >-
+      `_entities(representations: [_Any!]!)` receives its argument after GraphQL input coercion,
+      which turns a single non-list value into a one-item list, so `representations` is always
+      an array and this BAD_USER_INPUT throw cannot run.
+    layers: [unit]
+  - file: src/graphql/federation.ts
+    lines: [536]
+    reason: >-
+      A noUncheckedIndexedAccess guard (`if (!item) continue`) in a loop over `validated`, a dense
+      array the resolver has just filled with one entry per representation, so the entry is
+      never undefined.
+    layers: [unit]
+  - file: src/openapi/generator.ts
+    lines: ["149-151"]
+    reason: >-
+      The `default` branch of the switch over AuthKind is a compile-time exhaustiveness check
+      (`const exhaustiveCheck: never = kind`). Route auth values that are not an AuthKind are
+      replaced by the default kind before this switch (with a warning), so every value matches a
+      case.
+    layers: [unit]
+  - file: src/openapi/ui/lib.ts
+    lines: [673]
+    reason: >-
+      getVariantNodeName returns the resolved schema's title only for a variant without its own
+      title or `$ref`. Resolving such a variant follows no `$ref`, so the resolved schema is the
+      variant itself, whose title was already checked (and was missing or blank).
+    layers: [unit]
+  - file: src/openapi/ui/lib.ts
+    lines: ["1145-1146"]
+    reason: >-
+      buildRequiredBodyPrefill stringifies a value built only from the docs page's OpenAPI
+      document, which was parsed from JSON. JSON-parsed values have no cycles, BigInts or
+      throwing toJSON methods, so JSON.stringify cannot throw.
+    layers: [unit]
