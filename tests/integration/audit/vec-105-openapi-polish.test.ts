@@ -373,14 +373,14 @@ describe('VEC-105 (OAS-6): the docs page and the documents never share a path', 
 
   // @behaviour OAS-067
   test.each([
-    { path: '/docs', docs: '/docs' },
-    { path: 'docs', docs: '/docs/' },
-    { path: '/api/', docs: 'api' },
-    { path: undefined, docs: '/' },
-    { path: '/openapi.json', docs: '/' },
-    { path: '/docs/openapi.json', docs: undefined },
-    { path: '/a/openapi.json', docs: '/a/' },
-  ])('openapi.path $path with docs.path $docs fails startup', async ({ path, docs }) => {
+    ['/docs', '/docs'],
+    ['docs', '/docs/'],
+    ['/api/', 'api'],
+    [undefined, '/'],
+    ['/openapi.json', '/'],
+    ['/docs/openapi.json', undefined],
+    ['/a/openapi.json', '/a/'],
+  ])('openapi.path %p with docs.path %p fails startup', async (path, docs) => {
     const message = await startupError({
       routes,
       config: { development: true, openapi: { path, docs: { enabled: true, path: docs } } },
