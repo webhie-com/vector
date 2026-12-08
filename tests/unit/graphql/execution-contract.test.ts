@@ -8,6 +8,10 @@ import type { GraphQLResolveInfo } from 'graphql';
 import { createGraphQLHandler, requireGraphqlPeer } from '../../../src/graphql';
 
 const gql = requireGraphqlPeer();
+// One abort reason, referenced for the whole file. Bun 1.4 can drop a Request signal's `reason`
+// once nothing else references it (then `reason` reads `undefined`), and the handler tells a client
+// disconnect from a timeout by that reason, so an inline `new Error()` makes these tests flaky.
+const CLIENT_WENT_AWAY = new Error('client went away');
 const {
   GraphQLInt,
   GraphQLInterfaceType,
@@ -212,12 +216,12 @@ describe.each(executors)('execution contract (compiledExecution: %p)', (compiled
           async: step('async', () => sleep(1).then(() => 'async')),
           slow: step('slow', () => sleep(400).then(() => 'slow')),
           abortNow: step('abortNow', () => {
-            controller.current.abort(new Error('client went away'));
+            controller.current.abort(CLIENT_WENT_AWAY);
             return 'aborted';
           }),
           abortLater: step('abortLater', () =>
             sleep(1).then(() => {
-              controller.current.abort(new Error('client went away'));
+              controller.current.abort(CLIENT_WENT_AWAY);
               return 'aborted';
             })
           ),

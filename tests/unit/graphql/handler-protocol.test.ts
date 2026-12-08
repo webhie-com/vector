@@ -10,6 +10,10 @@ import { negotiateAcceptMediaType } from '../../../src/graphql/handler';
 
 const numRuns = Number(process.env.FC_NUM_RUNS ?? 100);
 const gql = requireGraphqlPeer();
+// One abort reason, referenced for the whole file. Bun 1.4 can drop a Request signal's `reason`
+// once nothing else references it (then `reason` reads `undefined`), and the handler tells a client
+// disconnect from a timeout by that reason, so an inline `new Error()` makes these tests flaky.
+const CLIENT_WENT_AWAY = new Error('client went away');
 const { GraphQLInt, GraphQLObjectType, GraphQLScalarType, GraphQLSchema, GraphQLString, GraphQLNonNull } = gql;
 
 const GQL_RESPONSE = 'application/graphql-response+json';
@@ -275,7 +279,7 @@ describe('client disconnects (CLIENT_CLOSED)', () => {
           compiledExecution,
         });
         const controller = new AbortController();
-        controller.abort(new Error('client went away'));
+        controller.abort(CLIENT_WENT_AWAY);
         const response = await handler({
           request: post({ query: '{ hello }' }, { headers: { accept }, signal: controller.signal }),
         });
@@ -297,7 +301,7 @@ describe('client disconnects (CLIENT_CLOSED)', () => {
     const pending = handler({
       request: post({ query: '{ slow }' }, { headers: { accept: GQL_RESPONSE }, signal: controller.signal }),
     });
-    setTimeout(() => controller.abort(new Error('client went away')), 20);
+    setTimeout(() => controller.abort(CLIENT_WENT_AWAY), 20);
     const response = await pending;
     expect(response.status).toBe(499);
     const body = (await response.json()) as { errors: { extensions: { code: string } }[] };
