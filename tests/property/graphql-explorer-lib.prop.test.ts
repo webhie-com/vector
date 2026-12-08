@@ -109,7 +109,12 @@ const definition = fc.oneof(
 /** Spreads random whitespace and commas between tokens without touching strings or comments. */
 function respace(source: string, seed: number): string {
   let i = 0;
-  return source.replace(/ /g, () => [' ', '  ', '\n', ' , ', '\t'][(seed + (i += 1)) % 5] as string);
+  return source
+    .split(/("""[\s\S]*?"""|"(?:[^"\\\n]|\\.)*"|#[^\n]*)/)
+    .map((part, index) =>
+      index % 2 === 1 ? part : part.replace(/ /g, () => [' ', '  ', '\n', ' , ', '\t'][(seed + (i += 1)) % 5] as string)
+    )
+    .join('');
 }
 
 describe('formatGraphQL over random documents', () => {

@@ -345,7 +345,8 @@ const cyclicDocument: fc.Arbitrary<CyclicDocument> = fc
     }
     for (const { from, to } of extras) fragments[from]?.push({ kind: 'spread', target: to });
     // External (acyclic, spread-free) fragments, only those a cycle member spreads.
-    const usedExternals = [...new Set(externalUses.map(({ external }) => external % Math.max(externals.length, 1)))];
+    const usedExternals =
+      externals.length === 0 ? [] : [...new Set(externalUses.map(({ external }) => external % externals.length))];
     for (const { from, external } of externalUses) {
       if (externals.length === 0) break;
       const index = usedExternals.indexOf(external % externals.length);

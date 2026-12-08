@@ -54,7 +54,9 @@ describe('vector-framework/graphql subpath unit tests', () => {
     expect(await importGraphqlPeer(async () => load())).toBe(fake);
     expect(loads).toBe(3);
     expect(requireGraphqlPeer()).toBe(real);
-    expect(await importGraphqlPeer()).toBe(real);
+    // graphql@16 ships CJS and ESM builds, so import() and require() give different namespace
+    // objects for the same realm; the classes are the same.
+    expect((await importGraphqlPeer()).GraphQLSchema).toBe(real.GraphQLSchema);
   });
 
   // @behaviour GQL-PEER-003
