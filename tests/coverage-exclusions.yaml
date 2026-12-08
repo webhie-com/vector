@@ -54,3 +54,147 @@ exclusions:
       (an empty one is still a Uint8Array and is counted as 0 bytes); only a hand-built stream that
       enqueues undefined, which is not a valid body and is not documented input, could reach it.
     layers: [unit]
+  # --- GraphQL / OpenAPI (VEC-114 part 2) ---
+  - file: src/graphql/ui/explorer.ts
+    function: bootExplorer
+    reason: >-
+      DOM wiring of the GraphQL Explorer page (event listeners, rendering into explorer.html).
+      It is run, but not where coverage can see it: tests/unit/graphql/vec-104-explorer-storage.test.ts
+      boots the client in a subprocess (tests/fixtures/explorer-boot/boot.ts, under a stub DOM), and
+      the test runner's coverage does not include child processes, so the function shows as never
+      run. The Explorer logic it wires lives in src/graphql/ui/lib.ts, which is unit tested.
+    layers: [unit]
+  - file: src/openapi/ui/docs.ts
+    function: boot
+    reason: >-
+      DOM wiring of the OpenAPI docs page (sidebar, endpoint panel, try-it form). It is
+      tested, but not where coverage can see it: tests/unit/openapi/docs-ui-runtime.test.ts
+      runs boot() under Bun against a fake DOM through the browser bundle that
+      resolveOpenAPIDocsJs() builds from this file (OAS-058, OAS-059 and the try-it tests).
+      Code evaluated from that bundle string is not attributed back to src/openapi/ui/docs.ts,
+      so the function shows as never run.
+    layers: [unit]
+  - file: src/openapi/serve.ts
+    lines: [386]
+    reason: >-
+      generateOpenAPIDocument always returns a document whose `paths` is an object (the
+      OpenAPIDocument type requires it), so the docs.exposePaths filter's `{}` fallback for a
+      missing or non-object `paths` cannot run.
+    layers: [unit]
+  - file: src/openapi/serve.ts
+    lines: ["607-608"]
+    reason: >-
+      tryHandleOpenAPIRequest parses `request.url` only when the caller passes no pathname. The
+      URL of a constructed Request is always absolute (the Request constructor rejects anything
+      else), so the default parser does not throw. The catch is reached only through
+      setUrlParser(), the test seam in src/utils/url-parse.ts, with a parser that throws.
+    layers: [unit]
+  - file: src/graphql/handler.ts
+    lines: [439]
+    reason: >-
+      releaseLock() runs in a finally block after every read() has settled, so no read is
+      pending and it does not throw (Bun and the Streams spec only reject pending reads). The
+      empty catch is defensive.
+    layers: [unit]
+  - file: src/graphql/handler.ts
+    lines: [652, 844, 860]
+    reason: >-
+      `if (!err) continue` guards that exist for noUncheckedIndexedAccess: they index a dense
+      readonly GraphQLError[] inside `for (i < errors.length)`, so the element is never undefined.
+    layers: [unit]
+  - file: src/graphql/handler.ts
+    lines: ["1188-1194"]
+    reason: >-
+      The pipeline always includes graphql-js specifiedRules. A parsed document with zero
+      operations either has a non-executable definition (ExecutableDefinitionsRule) or only
+      fragments (NoUnusedFragmentsRule), and an empty document does not parse. So it is
+      rejected in validation before operation selection checks operationCount === 0.
+    layers: [unit]
+  - file: src/graphql/handler.ts
+    lines: ["1220-1226"]
+    reason: >-
+      After operation selection, `operation` is set: one operation gives defaultOperation
+      (that operation), zero or several operations return an error earlier, and an unknown
+      operationName returns "Unknown operation named". The final `!operation` check is
+      defensive.
+    layers: [unit]
+  - file: src/graphql/rules.ts
+    lines: [196, 203, 294, 332, 373, 377, 407, 412, 427, 431, "499-501", 528, 597, 674, "705-706", 737, 769,
+            773, "815-817", 824, 861, 880, 906, 927, 938, 975, 989, 1054, 1071, 1081, 1117, 1132, 1152]
+    reason: >-
+      Guards that exist for noUncheckedIndexedAccess (`if (x === undefined) continue`,
+      `if (!e) continue`, an empty-stack `pop()` check). Each one reads a dense array the
+      analyzer has just built, at an index bounded by that array's length or by a node id
+      that the same pass created (a stack it only pops while non-empty, scan results with one
+      entry per definition, SCCs that are never empty). So the value is never undefined. The
+      real paths are covered by tests/unit/graphql/limits.test.ts and
+      tests/property/graphql-limits.prop.test.ts.
+    layers: [unit]
+  - file: src/graphql/define.ts
+    function: forwarder
+    reason: >-
+      gqlScalar() on a callable schema returns a Proxy whose target is this forwarder, only so
+      that the target is a fresh extensible function (Proxy invariants then hold for frozen
+      schemas). The target never escapes the Proxy, and the apply and construct traps call the
+      original function directly, so the forwarder's own body never runs. createSchema() reading
+      a tagged callable schema is covered by tests/unit/graphql/scalar-tagging.test.ts.
+    layers: [unit]
+  - file: src/graphql/executor.ts
+    lines: [669, 672, 705]
+    reason: >-
+      The `serialize` fallbacks for scalars and enums (`: 'serialize'`, `scalar.serialize(value)`,
+      `enumType.serialize(value)`) run only on graphql-js 16, whose types have no
+      `coerceOutputValue`. Every graphql-js 17 scalar and enum has it, and the unit layer runs on
+      17. The CI graphql@16 job runs the GraphQL unit and property suites through these lines.
+    layers: [unit]
+  - file: src/graphql/federation.ts
+    lines: [451]
+    reason: >-
+      `_service` throws "Federation schema is not initialized" if it runs before bindSchema().
+      createSchema() binds the schema right after constructing it, before returning it, so no
+      request can reach the resolver first.
+    layers: [unit]
+  - file: src/graphql/federation.ts
+    lines: ["516-518"]
+    reason: >-
+      The `_Entity` resolveType falls back to an explicit `__typename` for objects it has not
+      tagged. Values reach it only from the `_entities` resolver, which tags every object result
+      (sync, or when its promise settles) in the WeakMap first, so the fallback never runs.
+    layers: [unit]
+  - file: src/graphql/federation.ts
+    lines: ["532-534"]
+    reason: >-
+      `_entities(representations: [_Any!]!)` receives its argument after GraphQL input coercion,
+      which turns a single non-list value into a one-item list, so `representations` is always
+      an array and this BAD_USER_INPUT throw cannot run.
+    layers: [unit]
+  - file: src/graphql/federation.ts
+    lines: [576]
+    reason: >-
+      A noUncheckedIndexedAccess guard (`if (!item) continue`) in a loop over `validated`, a dense
+      array the resolver has just filled with one entry per representation, so the entry is
+      never undefined.
+    layers: [unit]
+  - file: src/openapi/generator.ts
+    lines: ["149-151"]
+    reason: >-
+      The `default` branch of the switch over AuthKind is a compile-time exhaustiveness check
+      (`const exhaustiveCheck: never = kind`). Route auth values that are not an AuthKind are
+      replaced by the default kind before this switch (with a warning), so every value matches a
+      case.
+    layers: [unit]
+  - file: src/graphql/ui/lib.ts
+    lines: [2178]
+    reason: >-
+      renderJsonTreeHtml's last return, for values that are not JSON (undefined, bigint, a
+      function). The explorer renders only the result of JSON.parse (src/graphql/ui/explorer.ts,
+      `renderJsonTreeHtml(lastParsedResponse.parsed)`), and every JSON value (null, boolean,
+      number, string, array, object) returns earlier.
+    layers: [unit]
+  - file: src/openapi/ui/lib.ts
+    lines: ["1135-1136"]
+    reason: >-
+      buildRequiredBodyPrefill stringifies a value built only from the docs page's OpenAPI
+      document, which was parsed from JSON. JSON-parsed values have no cycles, BigInts or
+      throwing toJSON methods, so JSON.stringify cannot throw.
+    layers: [unit]

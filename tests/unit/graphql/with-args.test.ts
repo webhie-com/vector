@@ -38,6 +38,7 @@ function withNodeEnv<T>(envValue: string | undefined, fn: () => T): T {
 }
 
 describe('withArgs (sync-first Standard Schema argument validation)', () => {
+  // @behaviour GQL-ARGS-002 GQL-ARGS-006
   it('validates synchronously with ZERO Promise allocation across Zod, Valibot, and ArkType', () => {
     // Zod v4 with trim + default + transform
     const zodSchema = z.object({
@@ -77,6 +78,7 @@ describe('withArgs (sync-first Standard Schema argument validation)', () => {
     expect(await out).toBe('async:42');
   });
 
+  // @behaviour GQL-ARGS-003
   it('handles async validation cleanly for Zod refine(async) and Valibot pipeAsync', async () => {
     const zodAsyncSchema = z
       .object({
@@ -131,6 +133,7 @@ describe('withArgs (sync-first Standard Schema argument validation)', () => {
     expect(valibotIssues[0]?.path).toEqual(['email']);
   });
 
+  // @behaviour GQL-ARGS-004
   it('normalizes BAD_USER_INPUT issues across Zod, Valibot, and ArkType and gates raw strictly to dev mode', () => {
     const zodSchema = z.object({ age: z.number().int().min(18) });
     const arkSchema = type({ id: 'string' });
@@ -221,6 +224,7 @@ describe('withArgs (sync-first Standard Schema argument validation)', () => {
     });
   });
 
+  // @behaviour GQL-ARGS-005
   it('C10: re-throws unexpected non-validation errors unchanged and masks them in prod via createGraphQLHandler', async () => {
     const errorSpy = spyOn(console, 'error').mockImplementation(() => {});
     try {

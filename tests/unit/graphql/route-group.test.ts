@@ -380,6 +380,7 @@ describe('graphql() startup ConfigurationError validation (including C4 safety)'
     expect((err as Error).message).toMatch(pattern);
   }
 
+  // @behaviour GQL-ROUTE-005 GQL-ROUTE-006 GQL-ROUTE-030
   it('rejects route-level cache, missing or duplicate schema/handler, invalid schema, and invalid path', () => {
     expectConfigError(() => graphql(null as unknown as GraphQLRouteOptions), /options object/i);
     expectConfigError(
@@ -1203,6 +1204,7 @@ export default graphql({
 });
 
 describe('compile-time TypeScript inference for graphql() authUser & options', () => {
+  // @behaviour TYPES-GQL-001 TYPES-GQL-005
   it('narrows ctx.authUser based on auth option and preserves custom VectorTypes', () => {
     interface AppAuth {
       id: string;

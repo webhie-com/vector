@@ -141,6 +141,7 @@ function formatUnknownErrorValue(value: unknown): string {
       return '[Object]';
     }
   }
+  // A primitive cannot throw here, but a function can: its own `toString` may throw.
   try {
     return String(value);
   } catch {

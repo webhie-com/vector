@@ -254,8 +254,8 @@ jobs:
       - name: Type check against graphql@16.12.0
         run: bun run typecheck
 
-      - name: Run GraphQL unit tests (graphql@16.12.0)
-        run: bun test ./tests/unit/graphql
+      - name: Run GraphQL unit and property tests (graphql@16.12.0)
+        run: bun test ./tests/unit/graphql ./tests/property/graphql-*.prop.test.ts
 
       - name: Run GraphQL integration and checkpoint tests (graphql@16.12.0)
         run: bun test ./tests/integration/graphql ./tests/integration/checkpoint/graphql.test.ts

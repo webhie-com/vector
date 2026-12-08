@@ -56,6 +56,7 @@ async function postGraphQL(
 }
 
 describe('createSchema — code-first Standard JSON Schema compiler', () => {
+  // @behaviour GQL-SCHEMA-001 GQL-SCHEMA-002 GQL-SCHEMA-003 GQL-SCHEMA-005 GQL-SCHEMA-006 GQL-SCHEMA-007 GQL-AUTH-003
   it('resolves ObjectDef, listOf, nullable, { "200": T }, recursive thunks, and structural fingerprint matching', async () => {
     const UserSchema = z.object({
       id: gqlId(z.string()),
@@ -238,6 +239,7 @@ describe('createSchema — code-first Standard JSON Schema compiler', () => {
     }
   });
 
+  // @behaviour GQL-SCALAR-001 GQL-SCALAR-002 GQL-SCHEMA-009
   it('supports gqlId and gqlScalar across Zod v4, ArkType v2 (both optional/nullable orders), and Symbol fallback', () => {
     // Zod v4 — both orders of optional/nullable + gqlId/gqlScalar
     const ZodModel = z.object({
@@ -331,6 +333,7 @@ describe('createSchema — code-first Standard JSON Schema compiler', () => {
     expect(sdl).toContain('fnEmail: Email!');
   });
 
+  // @behaviour GQL-SCALAR-002 GQL-SCALAR-003 GQL-SCALAR-004
   it('auto-maps format: "date-time" to DateTime ONLY when DateTime scalar is registered, and supports scalars record, fieldTypes, argTypes, deprecation: true', () => {
     const EventSchema = z.object({
       id: z.string(),
@@ -625,6 +628,7 @@ describe('createSchema — code-first Standard JSON Schema compiler', () => {
     });
   });
 
+  // @behaviour GQL-SCHEMA-011
   it('supports jsonScalar: true (built-in JSON scalar and custom JSON scalar) while rejecting open records by default', async () => {
     const RecordSchema = z.record(z.string(), z.unknown());
 

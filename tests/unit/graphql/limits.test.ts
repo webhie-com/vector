@@ -262,6 +262,7 @@ describe('VEC-51 GraphQL security limits, introspection, suggestion hiding, and 
     expect(tok5001Body.errors?.[0]?.extensions?.code).toBe('TOKEN_LIMIT_EXCEEDED');
   });
 
+  // @behaviour GQL-LIMIT-007 GQL-LIMIT-009
   it('supports false and 0 disable flags for all optional limits and rejects invalid bodyBytes cleanly', async () => {
     const schema = buildLimitsTestSchema();
 
@@ -790,6 +791,7 @@ describe('VEC-51 GraphQL security limits, introspection, suggestion hiding, and 
     expect(await postRes.json()).toEqual({ data: { hello: 'world' } });
   });
 
+  // @behaviour GQL-LIMIT-013
   it('works with standalone depthLimitRule, aliasLimitRule, selectionLimitRule, and noIntrospectionRule via graphql validate()', () => {
     const schema = buildLimitsTestSchema();
 
@@ -853,6 +855,7 @@ describe('VEC-51 GraphQL security limits, introspection, suggestion hiding, and 
     );
   });
 
+  // @behaviour GQL-LIMIT-009
   it('covers analyzer edge cases: defaults, unknown spreads, duplicate fragments, self-cycles, MAX_SAFE_INTEGER saturation, and NODE_ENV fallback', async () => {
     // 1. Exact default limits
     expect(resolveGraphQLLimits()).toEqual({

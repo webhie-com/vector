@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'bun:test';
+import { describe, expect, it, test } from 'bun:test';
 import { type as arktype } from 'arktype';
 import { z } from 'zod';
 import type { RegisteredRouteDefinition } from '../../../src/core/router';
@@ -442,4 +442,41 @@ describe('OpenAPI generator', () => {
     await assertValidOpenAPIDocument(result31.document);
     assertOpenAPISemantics(result31.document);
   });
+});
+
+describe('discriminator mappings in converter output', () => {
+  // Known bug (VEC-124): `$defs` / `definitions` are lifted into `components.schemas` and the `$ref`s
+  // to them are rewritten, but `discriminator.mapping` values that name the same schemas keep pointing
+  // at `#/$defs/<name>`, which no longer exists in the document. Tools that follow the mapping
+  // (Swagger UI, Redoc, code generators) then fail to resolve it.
+  // One case per `$defs` key and target, so a fix for one cannot hide that another still fails.
+  for (const [defsKey, target] of [
+    ['$defs', 'draft-2020-12'],
+    ['definitions', 'draft-2020-12'],
+    ['definitions', 'openapi-3.0'],
+  ] as const) {
+    // Not in the spec: the docs don't describe lifting `$defs` into components, but a mapping left pointing at them dangles.
+    test.failing(`mapping values follow the schemas they name into components (${defsKey}, ${target})`, () => {
+      const pets = schemaWithJson({
+        oneOf: [{ $ref: `#/${defsKey}/Cat` }, { $ref: `#/${defsKey}/Dog` }],
+        discriminator: { propertyName: 'kind', mapping: { cat: `#/${defsKey}/Cat`, dog: `#/${defsKey}/Dog` } },
+        [defsKey]: {
+          Cat: { type: 'object', properties: { kind: { type: 'string', enum: ['cat'] } }, required: ['kind'] },
+          Dog: { type: 'object', properties: { kind: { type: 'string', enum: ['dog'] } }, required: ['kind'] },
+        },
+      });
+      const route = {
+        method: 'GET',
+        path: '/pets',
+        options: { method: 'GET', path: '/pets', expose: true, schema: { output: { 200: pets } } },
+      } as RegisteredRouteDefinition;
+      const { document } = generateOpenAPIDocument([route], { target });
+      const schema = (document.paths as any)['/pets'].get.responses['200'].content['application/json'].schema;
+      // The branches were lifted (this holds today); the mapping must name the same component schemas.
+      const branches = schema.oneOf.map((branch: any) => branch.$ref);
+      expect(branches).toHaveLength(2);
+      for (const ref of branches) expect(ref).toStartWith('#/components/schemas/');
+      expect(Object.values(schema.discriminator.mapping)).toEqual(branches);
+    });
+  }
 });

@@ -46,6 +46,7 @@ type AppLoaders = Loaders<typeof appLoaders.defs>;
 type AppContext = GraphQLResolverContext<{ db: { readonly name: string } }, AppTypes, AppLoaders>;
 
 // 1. gqlScalar / gqlId preserve exact TS types and chain with optional/nullable in both orders
+// @behaviour TYPES-GQL-003
 {
   const zId = gqlId(z.string());
   expectTypeOf(zId).toEqualTypeOf<z.ZodString>();
@@ -88,6 +89,7 @@ type AppContext = GraphQLResolverContext<{ db: { readonly name: string } }, AppT
 }
 
 // 3. Standalone object() preserves hidden `{ expose: false }` fields on `parent` and types `resolveReference`
+// @behaviour TYPES-GQL-002
 {
   const Post = object({
     name: 'Post',

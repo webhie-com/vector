@@ -50,13 +50,9 @@ build:
 # A tier left out of a layer is `off`.
 layers:
   unit:
-    # Pending: checkpoints (VEC-115), GraphQL and OpenAPI (VEC-114 part 2).
-    critical:
-      mode: target
-      lines: 100
-      functions: 100
-      pending: [src/checkpoint/**, src/graphql/**, src/openapi/**]
-    runtime: { mode: target, lines: 95, functions: 95, pending: [src/graphql/**, src/openapi/**] }
+    # Pending: the critical checkpoint modules (VEC-115).
+    critical: { mode: target, lines: 100, functions: 100, pending: [src/checkpoint/**] }
+    runtime: { mode: target, lines: 95, functions: 95 }
     build: { mode: ratchet, lines: 90, functions: 90 }
     experimental: { mode: ratchet, lines: 90, functions: 90 }
   integration:
