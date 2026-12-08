@@ -1,14 +1,14 @@
 {
   "integration": {
     "tiers": {
-      "critical": { "lines": 59.93 },
-      "runtime": { "lines": 55.47 },
-      "experimental": { "lines": 76.02 }
+      "critical": { "lines": 62.55 },
+      "runtime": { "lines": 55.61 },
+      "experimental": { "lines": 76.44 }
     },
     "files": {
-      "src/auth/protected.ts": { "lines": 84 },
-      "src/cache/envelope.ts": { "lines": 61.86 },
-      "src/cache/manager.ts": { "lines": 16.6 },
+      "src/auth/protected.ts": { "lines": 88 },
+      "src/cache/envelope.ts": { "lines": 63.56 },
+      "src/cache/manager.ts": { "lines": 47.49 },
       "src/cache/redis.ts": { "lines": 1.11 },
       "src/checkpoint/artifacts/atomic-json.ts": { "lines": 100 },
       "src/checkpoint/artifacts/compressor.ts": { "lines": 78.26 },
@@ -35,7 +35,7 @@
       "src/checkpoint/utils.ts": { "lines": 91.67 },
       "src/checkpoint/version.ts": { "lines": 100 },
       "src/constants/index.ts": { "lines": 100 },
-      "src/core/checkpoint-bridge.ts": { "lines": 51.28 },
+      "src/core/checkpoint-bridge.ts": { "lines": 79.49 },
       "src/core/config-loader.ts": { "lines": 82.93 },
       "src/core/config-normalizer.ts": { "lines": 86.87 },
       "src/core/context.ts": { "lines": 37.23 },
@@ -43,10 +43,10 @@
       "src/core/input-validation.ts": { "lines": 47.37 },
       "src/core/native-routes.ts": { "lines": 92.25 },
       "src/core/request-input.ts": { "lines": 70.83 },
-      "src/core/request-pipeline.ts": { "lines": 77.98 },
-      "src/core/route-cache.ts": { "lines": 56.48 },
+      "src/core/request-pipeline.ts": { "lines": 80.11 },
+      "src/core/route-cache.ts": { "lines": 73.15 },
       "src/core/route-response.ts": { "lines": 85.19 },
-      "src/core/route-table.ts": { "lines": 93.45 },
+      "src/core/route-table.ts": { "lines": 93.89 },
       "src/core/router.ts": { "lines": 96.1 },
       "src/core/server.ts": { "lines": 79.1 },
       "src/core/static-routes.ts": { "lines": 84.16 },
@@ -71,7 +71,7 @@
       "src/graphql/rules.ts": { "lines": 46.98 },
       "src/graphql/ui/lib.ts": { "lines": 4.97 },
       "src/graphql/with-args.ts": { "lines": 71.88 },
-      "src/http.ts": { "lines": 65.84 },
+      "src/http.ts": { "lines": 68.33 },
       "src/index.ts": { "lines": 100 },
       "src/middleware/manager.ts": { "lines": 80.49 },
       "src/openapi/assets.ts": { "lines": 80.77 },
