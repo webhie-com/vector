@@ -44,12 +44,19 @@ build:
 #   ratchet  fail on any per-file or tier decrease from tests/coverage-baseline.json
 #   target   fail when the tier is below its target, and still on any per-file
 #            decrease. Flip a tier from ratchet to target when its layer ticket is Done.
+#            `pending` globs leave files whose layer ticket is still open out of the
+#            target; they keep the per-file ratchet. Remove them as those tickets land.
 #   off      report only (no target for this tier at this layer)
 # A tier left out of a layer is `off`.
 layers:
   unit:
-    critical: { mode: ratchet, lines: 100, functions: 100 }
-    runtime: { mode: ratchet, lines: 95, functions: 95 }
+    # Pending: checkpoints (VEC-115), GraphQL and OpenAPI (VEC-114 part 2).
+    critical:
+      mode: target
+      lines: 100
+      functions: 100
+      pending: [src/checkpoint/**, src/graphql/**, src/openapi/**]
+    runtime: { mode: target, lines: 95, functions: 95, pending: [src/graphql/**, src/openapi/**] }
     build: { mode: ratchet, lines: 90, functions: 90 }
     experimental: { mode: ratchet, lines: 90, functions: 90 }
   integration:
