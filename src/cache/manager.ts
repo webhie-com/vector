@@ -178,11 +178,8 @@ export class CacheManager<TTypes extends VectorTypes = DefaultVectorTypes> {
     this.memoryCache.set(key, entry);
   }
 
+  /** Callers (get() and set()) only call this with a valid TTL. */
   private setInMemoryCache(key: string, value: unknown, ttl: number): void {
-    if (!isValidTtl(ttl)) {
-      return;
-    }
-
     const isInternalEnvelope = isInternalResponseEnvelope(value);
     const bytes = estimateEntryBytes(value, isInternalEnvelope);
     const previous = this.memoryCache.get(key);

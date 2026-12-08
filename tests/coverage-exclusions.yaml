@@ -23,13 +23,7 @@
 exclusions:
   # --- Critical modules: core, cache, CORS, request input (VEC-114) ---
   - file: src/cache/manager.ts
-    lines: [183]
-    reason: >-
-      setInMemoryCache() returns early on an invalid TTL, but both callers (get() and set()) already
-      return before calling it for a TTL that is not a finite number > 0, so the guard cannot fire.
-    layers: [unit]
-  - file: src/cache/manager.ts
-    lines: [218, 231]
+    lines: [215, 228]
     reason: >-
       evict() stops if the key iterator is exhausted, but each loop only runs while the map is non-empty
       (size > maxEntries >= 1, or size > 0), so keys().next() always yields a key.
