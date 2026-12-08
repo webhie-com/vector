@@ -1,12 +1,14 @@
-# Checkpoints Architecture
+# Checkpoints Architecture (experimental)
 
 Contributor overview of `src/checkpoint/`. For user-facing setup, CLI usage, and configuration, see [Checkpoints](./checkpoints.md).
+
+> **Experimental.** Checkpoints are gated behind `experimental: { checkpoints: true }` and are not covered by the [security policy](../SECURITY.md) until they graduate. `VectorRuntime.startServer()` (`src/core/vector-runtime.ts`) throws before the startup hook runs or the port is bound when a start would attach a gateway (an explicit `checkpointGateway` instance, or an enabled `checkpoint` block) without the flag, and logs one warning when it is set. `cli.ts` refuses every subcommand without `--experimental` or the flag in `./vector.config.ts`.
 
 ## Components
 
 | Module (`src/checkpoint/`) | Responsibility |
 | --- | --- |
-| `cli.ts` | `vector checkpoint` subcommands (`publish`, `list`, `activate`, deprecated `rollback`, `remove`), argument parsing, exit codes. |
+| `cli.ts` | `vector checkpoint` subcommands (`publish`, `list`, `activate`, deprecated `rollback`, `remove`), the `--experimental` opt-in gate, argument parsing, exit codes. |
 | `manager.ts` | Storage layout under `storageDir`, atomic `.staging-*` publish, `manifest.json` validation (`parseManifest`), `active.json`, pruning (`maxCheckpoints`), and mark-and-sweep asset GC (`gcAssets`). |
 | `entrypoint-generator.ts` | Scans `routesDir`, collects declared `route()` records, and generates the child `entrypoint.ts` (inlining `child-runtime`, `/_vector/health`, socket `chmod 0600`, READY handshake, and parent-death hooks). |
 | `bundler.ts` | Compiles `entrypoint.ts` into minified ESM `checkpoint.js` (`compileMode: 'js'`) via `Bun.build` or a native standalone executable `checkpoint` (`compileMode: 'aot'`, mode `0755`) and computes its streaming SHA-256 hash/size. |

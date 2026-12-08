@@ -334,15 +334,18 @@ describe('vector checkpoint publish --aot CLI parsing', () => {
       remove: async () => {},
     });
 
-    const aotCode = await runCheckpointCli(['publish', '--version', '2.0.0', '--routes', './routes', '--aot'], {
-      log: (m) => logs.push(m),
-      createManager,
-    });
+    const aotCode = await runCheckpointCli(
+      ['publish', '--version', '2.0.0', '--routes', './routes', '--aot', '--experimental'],
+      {
+        log: (m) => logs.push(m),
+        createManager,
+      }
+    );
     expect(aotCode).toBe(0);
     expect(calls[0]!.compileMode).toBe('aot');
     expect(logs.some((line) => line.includes('Compile mode: aot'))).toBe(true);
 
-    const jsCode = await runCheckpointCli(['publish', '--version', '2.0.1', '--routes', './routes'], {
+    const jsCode = await runCheckpointCli(['publish', '--version', '2.0.1', '--routes', './routes', '--experimental'], {
       log: () => {},
       createManager,
     });

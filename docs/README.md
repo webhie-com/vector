@@ -11,8 +11,8 @@ This directory contains detailed guides that were intentionally moved out of the
 - [Schema Validation](./schema-validation.md): `schema.input`/`schema.output`, validation behavior, and compatibility.
 - [OpenAPI and Docs UI](./openapi.md): OpenAPI config, generated endpoints, and docs UI setup.
 - [CLI and Route Discovery](./cli-and-discovery.md): CLI commands and auto-discovery patterns.
-- [Checkpoints](./checkpoints.md): Run frozen route-handler versions side by side, selected per request by header.
-- [Checkpoints Architecture](./checkpoints-architecture.md): How checkpoint children, sockets, and the gateway work internally.
+- [Checkpoints](./checkpoints.md) (experimental): Run frozen route-handler versions side by side, selected per request by header. Requires `experimental: { checkpoints: true }`.
+- [Checkpoints Architecture](./checkpoints-architecture.md) (experimental): How checkpoint children, sockets, and the gateway work internally.
 - [Error Reference](./errors.md): `APIError` response format and helpers.
 - [Migration Notes](./migration.md): Practical notes for upgrading existing routes.
 - [Performance Notes](./performance.md): Runtime and routing design considerations.

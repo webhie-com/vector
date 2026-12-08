@@ -86,7 +86,7 @@ export const echo = route({ method: 'POST', path: '/api/echo' }, (ctx) => ({
   it('routes x-vector-checkpoint-version via vector-framework/static with an explicit createCheckpointGateway instance and terminates children on shutdown', async () => {
     const gateway = createCheckpointGateway({ storageDir: STORAGE_DIR, idleTimeoutMs: 60_000 });
     const app = await startStaticVector({
-      config: { port: 0, hostname: '127.0.0.1', openapi: false },
+      config: { port: 0, hostname: '127.0.0.1', openapi: false, experimental: { checkpoints: true } },
       routes: liveRoutes,
       checkpointGateway: gateway,
     });
@@ -149,6 +149,7 @@ export const echo = route({ method: 'POST', path: '/api/echo' }, (ctx) => ({
         port: 0,
         hostname: '127.0.0.1',
         openapi: false,
+        experimental: { checkpoints: true },
         checkpoint: {
           enabled: true,
           storageDir: STORAGE_DIR,
@@ -189,6 +190,7 @@ export const echo = route({ method: 'POST', path: '/api/echo' }, (ctx) => ({
         port: 0,
         hostname: '127.0.0.1',
         openapi: false,
+        experimental: { checkpoints: true },
         checkpoint: { enabled: true, storageDir: STORAGE_DIR, idleTimeoutMs: 60_000 },
       },
       routes: liveRoutes,
@@ -211,7 +213,7 @@ export const echo = route({ method: 'POST', path: '/api/echo' }, (ctx) => ({
 
     // 2. Main `startVector()` with explicit `checkpointGateway` instance works cleanly.
     const dynamicOptIn = await startVector({
-      config: { port: 0, hostname: '127.0.0.1', openapi: false },
+      config: { port: 0, hostname: '127.0.0.1', openapi: false, experimental: { checkpoints: true } },
       routes: liveRoutes,
       checkpointGateway: createCheckpointGateway({ storageDir: STORAGE_DIR, idleTimeoutMs: 60_000 }),
     });
@@ -293,7 +295,7 @@ export const echo = route({ method: 'POST', path: '/api/echo' }, (ctx) => ({
     let stopCalls = 0;
     await expect(
       startStaticVector({
-        config: { port: 0, hostname: '127.0.0.1', openapi: false },
+        config: { port: 0, hostname: '127.0.0.1', openapi: false, experimental: { checkpoints: true } },
         routes: liveRoutes,
         checkpointGateway: {
           getRequestedVersion: () => null,

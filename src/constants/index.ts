@@ -76,6 +76,10 @@ export const DEFAULT_CONFIG = {
   MAX_REQUEST_BODY_SIZE: 10 * 1024 * 1024,
 } as const;
 
+/** Shared by the startup error and `vector checkpoint` when checkpoints are used without opting in. */
+export const CHECKPOINTS_OPT_IN_REQUIRED =
+  'Checkpoints are experimental and disabled by default; opt in with `experimental: { checkpoints: true }` in your Vector config';
+
 export const CONTENT_TYPES = {
   JSON: 'application/json',
   TEXT: 'text/plain',

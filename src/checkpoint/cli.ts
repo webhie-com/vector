@@ -1,4 +1,6 @@
 import { parseArgs } from 'node:util';
+import { CHECKPOINTS_OPT_IN_REQUIRED } from '../constants';
+import { ConfigLoader } from '../core/config-loader';
 import { CheckpointManager } from './manager';
 import type { CheckpointConfig } from './types';
 import { formatBytes } from './utils';
@@ -28,11 +30,31 @@ function defaultCreateManager(config?: CheckpointConfig): CheckpointCliManager {
   return new CheckpointManager(config);
 }
 
+const CHECKPOINT_COMMANDS = new Set(['publish', 'list', 'activate', 'rollback', 'remove']);
+
+/** Checkpoints are experimental (VEC-108): commands need `--experimental` or the config flag. */
+async function configOptsIntoCheckpoints(): Promise<boolean> {
+  const config = await new ConfigLoader().load();
+  return config.experimental?.checkpoints === true;
+}
+
 /** Runs `vector checkpoint ...`; resolves with the process exit code (VEC-41). */
 export async function runCheckpointCli(argv: string[], deps: CheckpointCliDeps = {}): Promise<number> {
   const log = deps.log ?? defaultLog;
   const createManager = deps.createManager ?? defaultCreateManager;
-  const subcommand = argv[0];
+  const args = argv.filter((arg) => arg !== '--experimental');
+  const optedInByFlag = args.length !== argv.length;
+  const subcommand = args[0];
+
+  if (
+    subcommand !== undefined &&
+    CHECKPOINT_COMMANDS.has(subcommand) &&
+    !optedInByFlag &&
+    !(await configOptsIntoCheckpoints())
+  ) {
+    log(`Error: ${CHECKPOINTS_OPT_IN_REQUIRED}, or pass --experimental.`, 'error');
+    return 1;
+  }
 
   switch (subcommand) {
     case '-h':
@@ -40,15 +62,15 @@ export async function runCheckpointCli(argv: string[], deps: CheckpointCliDeps =
       printCheckpointHelp(log);
       return 0;
     case 'publish':
-      return await cliPublish(argv.slice(1), log, createManager);
+      return await cliPublish(args.slice(1), log, createManager);
     case 'list':
-      return await cliList(argv.slice(1), log, createManager);
+      return await cliList(args.slice(1), log, createManager);
     case 'activate':
-      return await cliActivate(argv.slice(1), false, log, createManager);
+      return await cliActivate(args.slice(1), false, log, createManager);
     case 'rollback':
-      return await cliActivate(argv.slice(1), true, log, createManager);
+      return await cliActivate(args.slice(1), true, log, createManager);
     case 'remove':
-      return await cliRemove(argv.slice(1), log, createManager);
+      return await cliRemove(args.slice(1), log, createManager);
     default:
       printCheckpointHelp(log);
       if (subcommand) {
@@ -325,6 +347,9 @@ function printCheckpointHelp(log: NonNullable<CheckpointCliDeps['log']>): void {
   log(`
 Usage: vector checkpoint <command>
 
+Checkpoints are experimental: pass --experimental or set \`experimental: { checkpoints: true }\`
+in vector.config.ts. They may change or break in any release and are not covered by SECURITY.md.
+
 Commands:
   publish   --version <ver> [--routes <dir>] [--embed <path>] [--sidecar <path>] [--aot] [--force]
                                               Build and store a checkpoint
@@ -341,6 +366,7 @@ Options:
       --force     Replace an existing version (dir + archive) instead of failing
       --embed     Embed an asset file (repeatable)
       --sidecar   Publish an asset as a sidecar blob (repeatable)
+      --experimental  Opt in to checkpoints for this command
   -h, --help      Show this help and exit
 `);
 }

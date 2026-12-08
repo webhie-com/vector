@@ -1,4 +1,8 @@
-# Checkpoints
+# Checkpoints (experimental)
+
+> **Experimental.** Checkpoints are off unless you opt in with `experimental: { checkpoints: true }` in your Vector config. They may change or break in any release, have known open defects, and are **not covered by the [security policy](../SECURITY.md)** until they graduate. Do not rely on them in production.
+>
+> Without the opt-in, a `checkpoint` config block (unless `enabled: false`) or an explicit `checkpointGateway` instance makes startup fail with an error naming the flag: `startVector()` rejects, and `vector start` and `vector dev --no-watch` exit `1` (`vector dev` in watch mode prints the error and waits for a file change, like any other startup error). With the opt-in, the server logs one warning at startup. `vector checkpoint <command>` needs `--experimental` or the same config flag.
 
 Checkpoints let a Vector server run **frozen, versioned snapshots of your route handlers** side by side with your live routes. Each published version is bundled at publish time and executed on demand inside an isolated Bun child process over a Unix domain socket.
 
@@ -19,15 +23,7 @@ When you run `vector checkpoint publish`, Vector compiles your route modules int
 
 ## Quick Start
 
-### 1. Publish a checkpoint
-
-```bash
-bun vector checkpoint publish --version 1.0.0 --routes ./routes
-```
-
-This bundles the routes discovered under `./routes` into `.vector/checkpoints/1.0.0/checkpoint.js` and writes `.vector/checkpoints/1.0.0/manifest.json`.
-
-### 2. Enable checkpoints in `vector.config.ts`
+### 1. Opt in and enable checkpoints in `vector.config.ts`
 
 ```ts
 import type { VectorConfigSchema } from "vector-framework";
@@ -36,6 +32,8 @@ const config: VectorConfigSchema = {
   port: 3000,
   hostname: "localhost",
   routesDir: "./routes",
+  // Required: checkpoints are experimental.
+  experimental: { checkpoints: true },
   checkpoint: {
     enabled: true,
     storageDir: "./.vector/checkpoints",
@@ -44,6 +42,14 @@ const config: VectorConfigSchema = {
 
 export default config;
 ```
+
+### 2. Publish a checkpoint
+
+```bash
+bun vector checkpoint publish --version 1.0.0 --routes ./routes
+```
+
+This bundles the routes discovered under `./routes` into `.vector/checkpoints/1.0.0/checkpoint.js` and writes `.vector/checkpoints/1.0.0/manifest.json`. The CLI reads `experimental.checkpoints` from `./vector.config.ts`; without it, pass `--experimental`.
 
 ### 3. Start the server and send a version-tagged request
 
@@ -63,7 +69,7 @@ curl -H "x-vector-checkpoint-version: 1.0.0" http://localhost:3000/hello
 
 ## Configuration Reference
 
-The `checkpoint` block lives in `vector.config.ts` (see [Configuration](./configuration.md) for the full `VectorConfigSchema`).
+The `checkpoint` block lives in `vector.config.ts` (see [Configuration](./configuration.md) for the full `VectorConfigSchema`). It only takes effect next to `experimental: { checkpoints: true }`; without that flag an enabled `checkpoint` block fails startup.
 
 | Key | Type | Default | Description |
 | --- | --- | --- | --- |
@@ -85,6 +91,7 @@ const config: VectorConfigSchema = {
   port: process.env.PORT ?? 3000,
   hostname: "0.0.0.0",
   routesDir: "./routes",
+  experimental: { checkpoints: true },
   checkpoint: {
     enabled: true,
     storageDir: "./.vector/checkpoints",
@@ -111,10 +118,15 @@ Route cache isolation interacts with checkpoints differently depending on how `c
 
 ## CLI Reference
 
+Every subcommand requires `--experimental` (anywhere after `checkpoint`) or `experimental: { checkpoints: true }` in `vector.config.ts` in the current directory; otherwise it exits `1` without touching storage. `vector checkpoint --help` works without either.
+
 Running `bun vector checkpoint --help` (or `bun vector checkpoint`) prints:
 
 ```text
 Usage: vector checkpoint <command>
+
+Checkpoints are experimental: pass --experimental or set `experimental: { checkpoints: true }`
+in vector.config.ts. They may change or break in any release and are not covered by SECURITY.md.
 
 Commands:
   publish   --version <ver> [--routes <dir>] [--embed <path>] [--sidecar <path>] [--aot] [--force]
@@ -132,6 +144,7 @@ Options:
       --force     Replace an existing version (dir + archive) instead of failing
       --embed     Embed an asset file (repeatable)
       --sidecar   Publish an asset as a sidecar blob (repeatable)
+      --experimental  Opt in to checkpoints for this command
   -h, --help      Show this help and exit
 ```
 
@@ -238,8 +251,8 @@ bun vector checkpoint remove 1.1.0
 
 | Exit code | Meaning |
 | --- | --- |
-| `0` | Command completed successfully, or `-h` / `--help` was passed (at top level or on any subcommand). |
-| `1` | Missing subcommand (`vector checkpoint` with no args), unknown subcommand, missing required `--version` / `<version>`, invalid version format, or runtime/storage failure (duplicate version without `--force`, nonexistent version, active or running version cannot be removed, bundle failure, asset budget exceeded). |
+| `0` | Command completed successfully, or `-h` / `--help` was passed (at top level, or on a subcommand once opted in). |
+| `1` | Checkpoints not opted in (no `--experimental` and no `experimental.checkpoints` in `vector.config.ts`), missing subcommand (`vector checkpoint` with no args), unknown subcommand, missing required `--version` / `<version>`, invalid version format, or runtime/storage failure (duplicate version without `--force`, nonexistent version, active or running version cannot be removed, bundle failure, asset budget exceeded). |
 | `2` | CLI option parsing error (unknown flag such as `--bogus`, or a value flag like `--version` given without a value). Prints `Error: ...` and usage to stderr without a stack trace. |
 
 ## Request Routing
@@ -374,6 +387,7 @@ Each child spawn receives a random 256-bit hex secret in `VECTOR_CHECKPOINT_SECR
 
 | Symptom | Cause | Fix |
 | --- | --- | --- |
+| `Checkpoints are experimental and disabled by default; opt in with experimental: { checkpoints: true } ...` at startup or from `vector checkpoint` | Checkpoints are used without the experimental opt-in. | Add `experimental: { checkpoints: true }` to the config (or pass `--experimental` to `vector checkpoint`), or remove the `checkpoint` block / `checkpointGateway` option. |
 | `404` on a route that exists in an old checkpoint | Live-route gating: the route is no longer in the live route table. | Keep a live route entry for paths that must still forward to older checkpoints. |
 | `400 Invalid checkpoint version` | Header value failed version-format validation (`..`, leading punctuation, `> 64` chars, reserved name). | Send a valid `[A-Za-z0-9][A-Za-z0-9._-]{0,63}` version identifier. |
 | `413 Checkpoint context too large` | `metadata` + `authUser` + `validatedInput` exceeded 12 KiB on a `GET`/`HEAD` request (or legacy bundle). | Keep `authUser` and route `metadata` compact; re-publish legacy bundles. |

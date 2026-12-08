@@ -146,7 +146,7 @@ describe('Checkpoint CLI (via CheckpointManager)', () => {
 describe('Checkpoint CLI (real process)', async () => {
   const CLI_STORAGE_DIR = await withTempDir('vec-test-cli-activate-');
   async function runCli(args: string[]): Promise<{ exitCode: number; stdout: string; stderr: string }> {
-    const proc = Bun.spawn([process.execPath, 'src/cli/index.ts', 'checkpoint', ...args], {
+    const proc = Bun.spawn([process.execPath, 'src/cli/index.ts', 'checkpoint', ...args, '--experimental'], {
       cwd: process.cwd(),
       stdout: 'pipe',
       stderr: 'pipe',
@@ -227,7 +227,7 @@ describe('runCheckpointCli (in-process, exit codes + injected log)', () => {
   it('publish without --version returns 1 and prints the usage error', async () => {
     const { lines, log } = makeLog();
 
-    expect(await runCheckpointCli(['publish'], { log })).toBe(1);
+    expect(await runCheckpointCli(['publish', '--experimental'], { log })).toBe(1);
     expect(lines).toContainEqual({ message: 'Error: --version is required for publish', level: 'error' });
     expect(lines.some((l) => l.message.includes('Usage: vector checkpoint publish --version <ver>'))).toBe(true);
   });
@@ -235,7 +235,7 @@ describe('runCheckpointCli (in-process, exit codes + injected log)', () => {
   it('publish with an invalid --version returns 1 with the validation message', async () => {
     const { lines, log } = makeLog();
 
-    expect(await runCheckpointCli(['publish', '--version', '../evil'], { log })).toBe(1);
+    expect(await runCheckpointCli(['publish', '--version', '../evil', '--experimental'], { log })).toBe(1);
     expect(lines.some((l) => l.level === 'error' && l.message.includes('invalid --version'))).toBe(true);
   });
 
@@ -243,7 +243,9 @@ describe('runCheckpointCli (in-process, exit codes + injected log)', () => {
     await withStorage(async (dir) => {
       const { lines, log } = makeLog();
 
-      const code = await runCheckpointCli(['publish', '--version', '1.0.0', '--storage', dir], { log });
+      const code = await runCheckpointCli(['publish', '--version', '1.0.0', '--storage', dir, '--experimental'], {
+        log,
+      });
 
       expect(code).toBe(0);
       expect(lines.some((l) => l.message.includes('Checkpoint 1.0.0 published successfully.'))).toBe(true);
@@ -256,7 +258,7 @@ describe('runCheckpointCli (in-process, exit codes + injected log)', () => {
     await withStorage(async (dir) => {
       const { lines, log } = makeLog();
 
-      expect(await runCheckpointCli(['list', '--storage', dir], { log })).toBe(0);
+      expect(await runCheckpointCli(['list', '--storage', dir, '--experimental'], { log })).toBe(0);
       expect(lines).toEqual([{ message: 'No checkpoints found.', level: 'info' }]);
     });
   });
@@ -269,7 +271,7 @@ describe('runCheckpointCli (in-process, exit codes + injected log)', () => {
       await manager.setActive('2.0.0');
 
       const { lines, log } = makeLog();
-      expect(await runCheckpointCli(['list', '--storage', dir], { log })).toBe(0);
+      expect(await runCheckpointCli(['list', '--storage', dir, '--experimental'], { log })).toBe(0);
 
       const printed = lines.map((l) => l.message).join('\n');
       expect(printed).toContain('1.0.0');
@@ -285,7 +287,7 @@ describe('runCheckpointCli (in-process, exit codes + injected log)', () => {
       await createFakeCheckpoint(manager, 'v1');
 
       const { lines, log } = makeLog();
-      expect(await runCheckpointCli(['rollback', 'v1', '--storage', dir], { log })).toBe(0);
+      expect(await runCheckpointCli(['rollback', 'v1', '--storage', dir, '--experimental'], { log })).toBe(0);
 
       expect((await manager.getActive())?.version).toBe('v1');
       expect(lines.some((l) => l.message.includes('"rollback" is deprecated; use "activate"'))).toBe(true);
@@ -296,7 +298,7 @@ describe('runCheckpointCli (in-process, exit codes + injected log)', () => {
   it('activate without a version argument returns 1 with usage', async () => {
     const { lines, log } = makeLog();
 
-    expect(await runCheckpointCli(['activate'], { log })).toBe(1);
+    expect(await runCheckpointCli(['activate', '--experimental'], { log })).toBe(1);
     expect(lines).toContainEqual({ message: 'Error: version argument is required', level: 'error' });
     expect(lines.some((l) => l.message.includes('Usage: vector checkpoint activate <version>'))).toBe(true);
   });
@@ -307,7 +309,7 @@ describe('runCheckpointCli (in-process, exit codes + injected log)', () => {
       await createFakeCheckpoint(manager, 'v1');
 
       const { lines, log } = makeLog();
-      expect(await runCheckpointCli(['remove', 'v1', '--storage', dir], { log })).toBe(0);
+      expect(await runCheckpointCli(['remove', 'v1', '--storage', dir, '--experimental'], { log })).toBe(0);
 
       expect(existsSync(manager.versionDir('v1'))).toBe(false);
       expect(lines.some((l) => l.message.includes('Checkpoint v1 removed.'))).toBe(true);
@@ -318,7 +320,7 @@ describe('runCheckpointCli (in-process, exit codes + injected log)', () => {
     await withStorage(async (dir) => {
       const { lines, log } = makeLog();
 
-      expect(await runCheckpointCli(['remove', 'missing', '--storage', dir], { log })).toBe(1);
+      expect(await runCheckpointCli(['remove', 'missing', '--storage', dir, '--experimental'], { log })).toBe(1);
       expect(lines.some((l) => l.level === 'error' && l.message.includes('Failed to remove checkpoint'))).toBe(true);
     });
   });
@@ -354,7 +356,7 @@ describe('runCheckpointCli (in-process, exit codes + injected log)', () => {
       ['remove', '--help'],
     ]) {
       const { lines, log } = makeLog();
-      expect(await runCheckpointCli(argv, { log })).toBe(0);
+      expect(await runCheckpointCli([...argv, '--experimental'], { log })).toBe(0);
       expect(lines.some((l) => l.level === 'info' && l.message.includes('Usage: vector checkpoint <command>'))).toBe(
         true
       );
@@ -372,7 +374,7 @@ describe('runCheckpointCli (in-process, exit codes + injected log)', () => {
       ['remove', 'v1', '--bogus'],
     ]) {
       const { lines, log } = makeLog();
-      expect(await runCheckpointCli(argv, { log })).toBe(2);
+      expect(await runCheckpointCli([...argv, '--experimental'], { log })).toBe(2);
       expect(lines.some((l) => l.level === 'error' && l.message.startsWith('Error:'))).toBe(true);
       expect(lines.some((l) => l.level === 'error' && l.message.includes('Usage: vector checkpoint'))).toBe(true);
       expect(lines.every((l) => !/^\s+at\s/m.test(l.message))).toBe(true);
@@ -385,7 +387,7 @@ describe('runCheckpointCli (in-process, exit codes + injected log)', () => {
       await createFakeCheckpoint(manager, '1.0.0', { createdAt: 'not-a-valid-date' });
 
       const { lines, log } = makeLog();
-      expect(await runCheckpointCli(['list', '--storage', dir], { log })).toBe(0);
+      expect(await runCheckpointCli(['list', '--storage', dir, '--experimental'], { log })).toBe(0);
       const printed = lines.map((l) => l.message).join('\n');
       expect(printed).toContain('1.0.0');
       expect(printed).toContain('unknown');

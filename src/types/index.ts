@@ -342,6 +342,16 @@ export interface VectorConfig<TTypes extends VectorTypes = DefaultVectorTypes> {
   startup?: StartupHandler;
   shutdown?: ShutdownHandler;
   checkpoint?: CheckpointConfig;
+  experimental?: ExperimentalOptions;
+}
+
+/**
+ * Opt-in switches for experimental features. Experimental features may change or break in any
+ * release and are not covered by the security policy until they graduate.
+ */
+export interface ExperimentalOptions {
+  /** Allow checkpoints: the `checkpoint` config block, `checkpointGateway`, and `vector checkpoint`. Default: `false`. */
+  checkpoints?: boolean;
 }
 
 export interface StartVectorContext {
@@ -418,6 +428,8 @@ export interface StartVectorOptions<TTypes extends VectorTypes = DefaultVectorTy
   /**
    * Opt-in checkpoint gateway instance (from `createCheckpointGateway(config)`) or
    * factory (e.g. `createCheckpointGateway` from `vector-framework/checkpoint`).
+   * Checkpoints are experimental: a gateway that would start requires
+   * `config.experimental.checkpoints === true`, otherwise startup rejects.
    *
    * - Passing an instance attaches and starts it unless `config.checkpoint?.enabled === false`.
    * - Passing a factory invokes it with `config.checkpoint` whenever checkpoints are enabled in config.
@@ -474,8 +486,11 @@ export interface VectorConfigSchema<TTypes extends VectorTypes = DefaultVectorTy
   startup?: StartupHandler;
   shutdown?: ShutdownHandler;
 
-  // Checkpoints
+  // Checkpoints (experimental: also requires `experimental: { checkpoints: true }`)
   checkpoint?: CheckpointConfig;
+
+  // Experimental feature opt-ins
+  experimental?: ExperimentalOptions;
 
   // Custom types for TypeScript
   types?: VectorTypes;

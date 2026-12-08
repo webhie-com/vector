@@ -2,6 +2,7 @@ import type { Server } from 'bun';
 import { AuthManager } from '../auth/protected';
 import { CacheManager } from '../cache/manager';
 import type { CheckpointConfig } from '../checkpoint/types';
+import { CHECKPOINTS_OPT_IN_REQUIRED } from '../constants';
 import { MiddlewareManager } from '../middleware/manager';
 import type {
   CacheHandler,
@@ -16,6 +17,7 @@ import type {
   VectorConfig,
   VectorTypes,
 } from '../types';
+import { logger } from '../utils/logger';
 import { VectorRouter } from './router';
 import { VectorServer } from './server';
 import { registerStaticRoutes } from './static-routes';
@@ -100,6 +102,20 @@ export class VectorRuntime<TTypes extends VectorTypes = DefaultVectorTypes> {
       this.config = { ...config };
     }
 
+    const gatewayOption = this.checkpointGatewayOption;
+    const startsCheckpoints = this.startsCheckpoints();
+    if (startsCheckpoints) {
+      // Checkpoints are experimental (VEC-108): fail before startup hooks run or the port is bound.
+      if (this.config.experimental?.checkpoints !== true) {
+        throw new Error(
+          `${CHECKPOINTS_OPT_IN_REQUIRED} to use the \`checkpoint\` config block or the \`checkpointGateway\` option.`
+        );
+      }
+      logger.warn(
+        '[vector] Checkpoints are experimental: they may change or break in any release and are not covered by the security policy (SECURITY.md).'
+      );
+    }
+
     const hasStaticRoutes = this.config.routes !== undefined;
     const shouldAutoDiscover = this.config.autoDiscover !== undefined ? this.config.autoDiscover : !hasStaticRoutes;
 
@@ -157,20 +173,13 @@ export class VectorRuntime<TTypes extends VectorTypes = DefaultVectorTypes> {
     const bunServer = await nextServer.start();
     this.server = nextServer;
 
-    const checkpointEnabledByConfig = Boolean(this.config.checkpoint && this.config.checkpoint.enabled !== false);
-    const checkpointExplicitlyDisabled = this.config.checkpoint?.enabled === false;
-    const gatewayOption = this.checkpointGatewayOption;
-
-    if (gatewayOption !== null && !checkpointExplicitlyDisabled) {
+    if (startsCheckpoints) {
       try {
         if (typeof gatewayOption === 'function') {
-          if (checkpointEnabledByConfig) {
-            const gateway = await gatewayOption(this.config.checkpoint);
-            await this.attachCheckpointGateway(gateway);
-          }
-        } else if (gatewayOption !== undefined) {
+          await this.attachCheckpointGateway(await gatewayOption(this.config.checkpoint));
+        } else if (gatewayOption) {
           await this.attachCheckpointGateway(gatewayOption);
-        } else if (checkpointEnabledByConfig) {
+        } else {
           await this.enableCheckpointGateway(this.config.checkpoint);
         }
       } catch (error) {
@@ -184,6 +193,20 @@ export class VectorRuntime<TTypes extends VectorTypes = DefaultVectorTypes> {
     }
 
     return bunServer;
+  }
+
+  /**
+   * Whether this start attaches a checkpoint gateway: an explicit gateway instance, or an enabled
+   * `checkpoint` config block (served by a gateway factory or the built-in gateway). `checkpointGateway: null`
+   * and `checkpoint.enabled: false` start nothing.
+   */
+  private startsCheckpoints(): boolean {
+    const gatewayOption = this.checkpointGatewayOption;
+    const checkpoint = this.config.checkpoint;
+    if (gatewayOption === null || checkpoint?.enabled === false) {
+      return false;
+    }
+    return (gatewayOption !== undefined && typeof gatewayOption !== 'function') || Boolean(checkpoint);
   }
 
   protected async discoverRoutes(): Promise<void> {

@@ -47,7 +47,7 @@ Commands:
   generate    Generate static route manifest (.vector/routes.generated.ts)
   build       Generate static route manifest and compile with \`bun build --compile\`
   compile     Generate static route manifest and compile standalone binary (AOT when supported)
-  checkpoint  Manage versioned checkpoints (publish, list, activate, rollback, remove)
+  checkpoint  [experimental] Manage versioned checkpoints (publish, list, activate, rollback, remove)
 
 Options:
   -p, --port <port>      Port to listen on (default: 3000)

@@ -1060,7 +1060,13 @@ process.on('SIGTERM', () => { server.stop(); process.exit(0); });
         const gateway = createCheckpointGateway({ storageDir, idleTimeoutMs: 60_000 });
         const setDevSpy = spyOn(gateway, 'setDevelopmentMode');
         const hostApp = await startStaticVector({
-          config: { port: 0, hostname: '127.0.0.1', openapi: false, development: false },
+          config: {
+            port: 0,
+            hostname: '127.0.0.1',
+            openapi: false,
+            development: false,
+            experimental: { checkpoints: true },
+          },
           routes: [api],
           checkpointGateway: gateway,
         });
