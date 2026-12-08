@@ -67,10 +67,12 @@ exclusions:
   - file: src/openapi/ui/docs.ts
     function: boot
     reason: >-
-      Browser-only DOM wiring of the OpenAPI docs page (sidebar, endpoint panel, try-it
-      form). It runs only in a browser after the spec loads, never under Bun. The docs logic
-      it wires lives in src/openapi/ui/lib.ts, which is unit tested. Testing this needs a
-      real browser (no DOM in Bun), not a hand-rolled DOM stub that would mirror the code.
+      DOM wiring of the OpenAPI docs page (sidebar, endpoint panel, try-it form). It is
+      tested, but not where coverage can see it: tests/unit/openapi/docs-ui-runtime.test.ts
+      runs boot() under Bun against a fake DOM through the browser bundle that
+      resolveOpenAPIDocsJs() builds from this file (OAS-058, OAS-059 and the try-it tests).
+      Code evaluated from that bundle string is not attributed back to src/openapi/ui/docs.ts,
+      so the function shows as never run.
     layers: [unit]
   - file: src/openapi/serve.ts
     lines: [386]
@@ -98,13 +100,6 @@ exclusions:
     reason: >-
       `if (!err) continue` guards that exist for noUncheckedIndexedAccess: they index a dense
       readonly GraphQLError[] inside `for (i < errors.length)`, so the element is never undefined.
-    layers: [unit]
-  - file: src/graphql/handler.ts
-    lines: [874, 981]
-    reason: >-
-      Copies `result.extensions` onto the response. Neither graphql-js execute() (16 or 17)
-      nor Vector's compiled executor ever sets `extensions` on an ExecutionResult, and the
-      handler has no extensions hook, so the copy never runs.
     layers: [unit]
   - file: src/graphql/handler.ts
     lines: [969]

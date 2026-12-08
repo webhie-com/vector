@@ -1,6 +1,6 @@
 // Unit tests for the `graphql()` route group defaults and the injected `graphql` module, served
 // through a real VectorRouter's native routes.
-import { describe, expect, it } from 'bun:test';
+import { describe, expect, it, spyOn } from 'bun:test';
 import { z } from 'zod';
 import { registerStaticRoutes } from '../../../src/core/static-routes';
 import {
@@ -75,6 +75,60 @@ describe('graphql() route group', () => {
     const response = await native['/graphql']?.GET?.(new Request('http://localhost/graphql?query=%7Bhello%7D'));
     expect(await response?.json()).toEqual({ data: { hello: 'world' } });
     expect(calls).toEqual(['parse', 'validate', 'execute']);
+  });
+
+  // @behaviour GQL-ROUTE-029
+  it("sends the extensions of the injected execute()'s result, with data, with data and errors, or with errors only", async () => {
+    const failing = new gql.GraphQLSchema({
+      query: new gql.GraphQLObjectType({
+        name: 'Query',
+        fields: {
+          a: { type: gql.GraphQLString, resolve: () => 'x' },
+          b: {
+            type: new gql.GraphQLNonNull(gql.GraphQLString),
+            resolve: () => {
+              throw new Error('boom');
+            },
+          },
+        },
+      }),
+    });
+    const extensions = { tracing: { version: 1 } };
+    const injected = {
+      ...gql,
+      execute: ((args: Parameters<typeof gql.execute>[0]) => {
+        // A wrapper may also answer without executing (no `data` key), like a pre-execution error.
+        if (args.operationName === 'Refused') {
+          return { errors: [new gql.GraphQLError('refused by the wrapper')], extensions };
+        }
+        return Promise.resolve(gql.execute(args)).then((result) => ({ ...result, extensions }));
+      }) as typeof gql.execute,
+    };
+    const native = serve(graphql({ schema: failing, graphql: injected, compiledExecution: false, explorer: false }));
+    // The handler logs the resolver error; the response is what is checked.
+    const quiet = spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      const ask = async (query: string, operationName?: string) => {
+        const response = await native['/graphql']?.POST?.(
+          new Request('http://localhost/graphql', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ query, operationName }),
+          })
+        );
+        return (await response?.json()) as { data?: unknown; errors?: { message: string }[]; extensions?: unknown };
+      };
+
+      expect(await ask('{ a }')).toEqual({ data: { a: 'x' }, extensions });
+      const partial = await ask('{ a b }');
+      expect(partial).toMatchObject({ data: null, extensions });
+      expect(partial.errors).toHaveLength(1);
+      const refused = await ask('query Refused { a }', 'Refused');
+      expect(refused).toEqual({ errors: [expect.objectContaining({ message: 'refused by the wrapper' })], extensions });
+      expect('data' in refused).toBe(false);
+    } finally {
+      quiet.mockRestore();
+    }
   });
 
   // @behaviour GQL-ROUTE-010
