@@ -74,6 +74,7 @@ export const DEFAULT_CONFIG = {
   CACHE_MAX_ENTRIES: 1000,
   CORS_MAX_AGE: 86400,
   MAX_REQUEST_BODY_SIZE: 10 * 1024 * 1024,
+  SHUTDOWN_TIMEOUT_MS: 10_000,
 } as const;
 
 /** Shared by the startup error and `vector checkpoint` when checkpoints are used without opting in. */

@@ -119,6 +119,7 @@ export async function startVector<TTypes extends VectorTypes = DefaultVectorType
     hostname: server.hostname || config.hostname || DEFAULT_CONFIG.HOSTNAME,
     reusePort: config.reusePort === true,
     idleTimeout: config.idleTimeout ?? 60,
+    shutdownTimeoutMs: config.shutdownTimeoutMs ?? DEFAULT_CONFIG.SHUTDOWN_TIMEOUT_MS,
   };
 
   return {

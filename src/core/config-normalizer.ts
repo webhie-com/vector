@@ -122,6 +122,9 @@ export function normalizeVectorConfig<TTypes extends VectorTypes = DefaultVector
   if (schema.shutdown !== undefined) {
     config.shutdown = schema.shutdown;
   }
+  if (schema.shutdownTimeoutMs !== undefined) {
+    config.shutdownTimeoutMs = schema.shutdownTimeoutMs;
+  }
   if (schema.checkpoint !== undefined) {
     config.checkpoint = schema.checkpoint;
   }

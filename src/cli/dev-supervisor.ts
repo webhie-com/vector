@@ -325,6 +325,8 @@ export async function runDevSupervisor(deps: SupervisorDeps): Promise<void> {
       return;
     }
     shuttingDown = true;
+    // From here on, another signal is a second one (Bun merges signals that arrive before this runs).
+    logger.info('[vector] Stopping... press Ctrl+C again to force');
 
     if (reloadTimeout) {
       clearTimeout(reloadTimeout);
@@ -336,9 +338,15 @@ export async function runDevSupervisor(deps: SupervisorDeps): Promise<void> {
       let code = SIGNAL_EXIT_CODES[signal];
       try {
         const current = child;
-        if (current) {
-          const outcome = await stopChild(current, signal);
-          code = outcome.code ?? SIGNAL_EXIT_CODES[signal];
+        const reloading = current ? stopPromises.get(current) : undefined;
+        if (reloading) {
+          code = (await reloading).code ?? code;
+        } else if (current) {
+          // The child enforces its own `shutdownTimeoutMs` (exiting 1 when it runs out), so wait for it
+          // however long that is; a second signal kills it (above). Forwarding is needed for
+          // `kill <supervisor-pid>`; a child that also got the signal from the terminal ignores the repeat.
+          tryKill(current, signal);
+          code = await current.exited.catch(() => 1);
         }
       } catch (error) {
         logger.error('[vector] Error while stopping dev child:', error);

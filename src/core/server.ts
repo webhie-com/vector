@@ -278,18 +278,30 @@ export class VectorServer<TTypes extends VectorTypes = DefaultVectorTypes> {
     return routes;
   }
 
-  stop(): Promise<void> | void {
+  /**
+   * Stop accepting connections. The promise resolves once in-flight requests have drained; with
+   * `forceAfterMs`, the connections still open after that long (an unfinished stream, say) are closed.
+   */
+  stop(forceAfterMs?: number): Promise<void> | void {
     this.unsubscribeRoutesChanged?.();
     this.unsubscribeRoutesChanged = null;
     this.nativeRoutesReloadScheduled = false;
     if (this.server) {
+      const server = this.server;
       // `Bun.serve().stop()` resolves once in-flight requests have drained;
       // return the promise so `Vector.shutdown()` can await it before hooks.
-      const drain = this.server.stop();
+      const drain = server.stop();
       this.server = null;
       this.openapi.invalidateOpenAPICaches();
       logger.debug('Server stopped');
-      return drain;
+      if (forceAfterMs === undefined) {
+        return drain;
+      }
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const forced = new Promise<void>((resolve) => {
+        timer = setTimeout(() => resolve(server.stop(true)), forceAfterMs);
+      });
+      return Promise.race([drain, forced]).finally(() => clearTimeout(timer));
     }
     return undefined;
   }
