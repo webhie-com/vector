@@ -131,6 +131,24 @@ describe('graphql() route group', () => {
     }
   });
 
+  // @behaviour GQL-ROUTE-029
+  it("sends an injected execute()'s result that has neither data nor errors as it is", async () => {
+    const injected = {
+      ...gql,
+      execute: (() => ({ extensions: { skipped: true } })) as unknown as typeof gql.execute,
+    };
+    const native = serve(graphql({ schema, graphql: injected, compiledExecution: false, explorer: false }));
+    const response = await native['/graphql']?.POST?.(
+      new Request('http://localhost/graphql', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', accept: 'application/json' },
+        body: JSON.stringify({ query: '{ hello }' }),
+      })
+    );
+    expect(response?.status).toBe(200);
+    expect(await response?.json()).toEqual({ extensions: { skipped: true } });
+  });
+
   // @behaviour GQL-ROUTE-010
   it('prefers explicitly passed loaders over the ones createSchema({ loaders }) attached', async () => {
     const batches: string[] = [];

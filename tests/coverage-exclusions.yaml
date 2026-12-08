@@ -58,11 +58,11 @@ exclusions:
   - file: src/graphql/ui/explorer.ts
     function: bootExplorer
     reason: >-
-      Browser-only DOM wiring of the GraphQL explorer page (event listeners, rendering into
-      the explorer HTML). It runs only in a browser against explorer.html, never under Bun;
-      main() returns before calling it without the page's elements. The explorer logic it
-      wires lives in src/graphql/ui/lib.ts, which is unit tested. Testing this needs a real
-      browser (no DOM in Bun), not a hand-rolled DOM stub that would mirror the code.
+      DOM wiring of the GraphQL Explorer page (event listeners, rendering into explorer.html).
+      It is run, but not where coverage can see it: tests/unit/graphql/vec-104-explorer-storage.test.ts
+      boots the client in a subprocess (tests/fixtures/explorer-boot/boot.ts, under a stub DOM), and
+      the test runner's coverage does not include child processes, so the function shows as never
+      run. The Explorer logic it wires lives in src/graphql/ui/lib.ts, which is unit tested.
     layers: [unit]
   - file: src/openapi/ui/docs.ts
     function: boot
@@ -93,12 +93,6 @@ exclusions:
     reason: >-
       `if (!err) continue` guards that exist for noUncheckedIndexedAccess: they index a dense
       readonly GraphQLError[] inside `for (i < errors.length)`, so the element is never undefined.
-    layers: [unit]
-  - file: src/graphql/handler.ts
-    lines: [991]
-    reason: >-
-      An ExecutionResult always has data or errors. Results with data return earlier, so with
-      no data there are always errors, and the "no errors" response cannot be reached.
     layers: [unit]
   - file: src/graphql/handler.ts
     lines: ["1188-1194"]
