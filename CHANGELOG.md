@@ -65,6 +65,10 @@ _Expected outcome changes for small core fixes (VEC-17)._
 - Returning a plain object from a handler with a non-JSON `responseContentType` (e.g. `text/plain`) or with `rawResponse: true` now throws a clear `TypeError` (mapped to `500` in production) instead of sending the body `"[object Object]"`; `APIError` bodies are JSON-serialized so they stay readable under a non-JSON `content-type` header.
 - Route specificity ties are ordered by deterministic code-point comparison (`a.path < b.path`) instead of `localeCompare`, which varied with the runtime's ICU locale.
 
+_Release workflow (VEC-103)._
+
+- Prereleases no longer publish to the npm `latest` dist-tag. `release.yml` publishes `1.4.0-rc.1` with `--tag rc` (the first prerelease identifier, or `next` for a numeric one such as `1.4.0-0`) and marks its GitHub Release as a prerelease, so `npm install vector-framework` keeps resolving to the last stable version. Stable versions still publish to `latest`. The workflow now fails in its first step when dispatched from any ref other than `main`.
+
 ### Security
 
 _BREAKING (security)._
