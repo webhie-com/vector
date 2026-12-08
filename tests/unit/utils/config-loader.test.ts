@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'bun:test';
-import { rmSync } from 'node:fs';
+import { realpathSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { ConfigLoader } from '../../../src/core/config-loader';
 import { AuthKind } from '../../../src/types';
@@ -171,7 +171,9 @@ describe('ConfigLoader error paths', () => {
   });
 
   it('no path and no vector.config.ts in cwd: defaults, source "default", one info line', async () => {
-    const dir = await makeTempDir('vec-config-loader-');
+    // The loader resolves against `process.cwd()`, which reports the real path (on macOS the temp
+    // dir is under the `/var` -> `/private/var` symlink), so expect the real path too.
+    const dir = realpathSync(await makeTempDir('vec-config-loader-'));
     const previousCwd = process.cwd();
     const sink = captureSink();
     try {
@@ -194,14 +196,36 @@ describe('ConfigLoader error paths', () => {
     }
   });
 
-  const importFailures: { name: string; source: string; cause: string | RegExp }[] = [
+  // `thrown: true` modules store the value they throw on `globalThis.__vectorConfigThrown`, so the
+  // test can check the rejection keeps that exact value as its `cause`.
+  const importFailures: { name: string; source: string; cause: string | RegExp; thrown?: true }[] = [
+    // The parser's and resolver's wording is Bun's; the cause must still say what failed.
     { name: 'a syntax error', source: 'export default { port: ;\n', cause: /\S/ },
     {
-      name: 'a thrown Error',
-      source: "throw new Error('DATABASE_URL is not set');\n",
-      cause: 'DATABASE_URL is not set',
+      name: 'an import of a missing module',
+      source: "import './vec-90-no-such-module.mjs';\nexport default {};\n",
+      cause: /vec-90-no-such-module\.mjs/,
     },
-    { name: 'a thrown non-Error value', source: "throw 'plain string thrown';\n", cause: 'plain string thrown' },
+    {
+      name: 'a thrown Error',
+      source:
+        "const error = new Error('DATABASE_URL is not set');\nglobalThis.__vectorConfigThrown = error;\nthrow error;\n",
+      cause: 'DATABASE_URL is not set',
+      thrown: true,
+    },
+    {
+      name: 'a rejected top-level await',
+      source:
+        "const error = new Error('secrets unavailable');\nglobalThis.__vectorConfigThrown = error;\nawait Promise.reject(error);\nexport default {};\n",
+      cause: 'secrets unavailable',
+      thrown: true,
+    },
+    {
+      name: 'a thrown non-Error value',
+      source: "globalThis.__vectorConfigThrown = 'plain string thrown';\nthrow 'plain string thrown';\n",
+      cause: 'plain string thrown',
+      thrown: true,
+    },
   ];
 
   for (const failure of importFailures) {
@@ -209,6 +233,8 @@ describe('ConfigLoader error paths', () => {
       const tempPath = join(process.cwd(), `.tmp.vector.config.import-failure.${Date.now()}.${Math.random()}.mjs`);
       tempFiles.push(tempPath);
       await Bun.write(tempPath, failure.source);
+      const scope = globalThis as { __vectorConfigThrown?: unknown };
+      delete scope.__vectorConfigThrown;
 
       const error = await new ConfigLoader(tempPath).load().then(
         () => null,
@@ -225,35 +251,53 @@ describe('ConfigLoader error paths', () => {
       } else {
         expect(reported).toMatch(failure.cause);
       }
-      expect(cause).toBeDefined();
+      // The cause is the original error: the very value thrown, or (for parser and resolver
+      // errors, which the module cannot capture) an error carrying the reported text.
+      if (failure.thrown) {
+        expect(scope.__vectorConfigThrown).toBeDefined();
+        expect(cause).toBe(scope.__vectorConfigThrown);
+      } else {
+        expect(cause).toBeInstanceOf(Error);
+        expect((cause as Error).message).toBe(reported);
+      }
+      delete scope.__vectorConfigThrown;
     });
   }
 
-  it('non-object default export (number): does not throw, legacy config keeps defaults', async () => {
-    const tempPath = join(process.cwd(), `.tmp.vector.config.scalar.${Date.now()}.mjs`);
+  // A config file that loads but does not default-export an object would otherwise run on the
+  // defaults (no auth, no middleware), so it is rejected too.
+  const missingConfigObjects: { name: string; source: string }[] = [
+    { name: 'a number', source: 'export default 42;\n' },
+    { name: 'a string', source: "export default 'config';\n" },
+    { name: 'an array', source: 'export default [{ port: 8080 }];\n' },
+    { name: 'a function', source: 'export default function config() {\n  return { port: 8080 };\n}\n' },
+    { name: 'null, next to named exports', source: 'export const port = 8080;\nexport default null;\n' },
+    { name: 'undefined', source: 'export default undefined;\n' },
+    { name: 'nothing: only named exports', source: 'export const config = { port: 8080 };\n' },
+    { name: 'nothing: an empty file', source: '' },
+  ];
+
+  for (const { name, source } of missingConfigObjects) {
+    it(`config file whose default export is ${name}: rejects naming the path`, async () => {
+      const tempPath = join(process.cwd(), `.tmp.vector.config.no-object.${Date.now()}.${Math.random()}.mjs`);
+      tempFiles.push(tempPath);
+      await Bun.write(tempPath, source);
+
+      await expect(new ConfigLoader(tempPath).load()).rejects.toThrow(
+        new Error(`Config file ${tempPath} must default-export a config object`)
+      );
+    });
+  }
+
+  it('config file whose default export is an empty object: loads it as the user config', async () => {
+    const tempPath = join(process.cwd(), `.tmp.vector.config.empty-object.${Date.now()}.mjs`);
     tempFiles.push(tempPath);
-    await Bun.write(tempPath, 'export default 42;\n');
+    await Bun.write(tempPath, 'export default {};\n');
 
     const loader = new ConfigLoader(tempPath);
     const config = await loader.load();
 
     expect(loader.getConfigSource()).toBe('user');
-    expect(config.routesDir).toBe('./routes');
-    expect(config.autoDiscover).toBe(true);
-    expect(config.port).toBeUndefined();
-    expect(config.hostname).toBeUndefined();
-  });
-
-  it('null default export falls back to the module namespace (still defaults)', async () => {
-    const tempPath = join(process.cwd(), `.tmp.vector.config.null-default.${Date.now()}.mjs`);
-    tempFiles.push(tempPath);
-    await Bun.write(tempPath, 'export const port = 8080;\nexport default null;\n');
-
-    const loader = new ConfigLoader(tempPath);
-    const config = await loader.load();
-
-    // `null || module` → namespace object; its `port` is picked up, others default.
-    expect(config.port).toBe(8080);
     expect(config.routesDir).toBe('./routes');
   });
 

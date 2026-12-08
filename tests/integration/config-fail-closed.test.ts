@@ -3,6 +3,7 @@
 // (`vector-framework`, src/index.ts). Cases that depend on the working directory run
 // `startVector()` in a real child process started in a fresh project directory.
 import { describe, expect, test } from 'bun:test';
+import { realpathSync } from 'node:fs';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { startVector } from '../../src/index';
@@ -96,6 +97,24 @@ describe('startVector() with a configPath that cannot be loaded', () => {
     });
   }
 
+  const NO_CONFIG_OBJECT = [
+    { name: 'default-exports a number', file: 'number.config.ts', source: 'export default 42;\n' },
+    { name: 'has only named exports', file: 'named.config.ts', source: 'export const config = { after: [] };\n' },
+  ];
+  for (const config of NO_CONFIG_OBJECT) {
+    // @behaviour CFG-LOAD-013
+    test(`rejects when the config ${config.name}, naming the path, without listening`, async () => {
+      const configPath = join(workDir, config.file);
+      await writeFile(configPath, config.source);
+      const port = freePort();
+
+      const error = await startupRejection(configPath, port);
+
+      expect(error.message).toBe(`Config file ${configPath} must default-export a config object`);
+      expect(await accepts(port)).toBe(false);
+    });
+  }
+
   // @behaviour CFG-LOAD-007
   test('rejects with "Config file not found" when configPath names a missing file, without listening', async () => {
     const configPath = join(workDir, 'missing.config.ts');
@@ -146,13 +165,17 @@ async function startIn(dir: string, configPath?: string): Promise<StartResult> {
   return { code, output: stdout + stderr };
 }
 
+/**
+ * A project directory containing `files`. Returns its real path, which is what the child's
+ * `process.cwd()` reports (on macOS the temp dir is under the `/var` -> `/private/var` symlink).
+ */
 async function project(name: string, files: Record<string, string>): Promise<string> {
   const dir = join(workDir, name);
   await mkdir(dir, { recursive: true });
   for (const [file, contents] of Object.entries(files)) {
     await writeFile(join(dir, file), contents);
   }
-  return dir;
+  return realpathSync(dir);
 }
 
 /** Every "using defaults" notice in `output`. */

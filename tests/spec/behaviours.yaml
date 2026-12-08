@@ -197,7 +197,7 @@ behaviours:
     area: package
     statement: "Importing `vector-framework/cache/redis` (and calling `createRedisCache()`) performs no Redis connection or command until the handler is first used."
     source:
-      - "docs/configuration.md:292"
+      - "docs/configuration.md:294"
       - "docs/performance.md:31"
       - "type vector-framework/cache/redis#createRedisCache"
     layers: [unit]
@@ -206,7 +206,7 @@ behaviours:
     area: package
     statement: "A bundle of an app that never imports `vector-framework/cache/redis` contains none of the Redis adapter code."
     source:
-      - "docs/configuration.md:292"
+      - "docs/configuration.md:294"
       - "docs/performance.md:31"
     layers: [e2e]
     status: active
@@ -225,7 +225,7 @@ behaviours:
     statement: "A string `port` (e.g. `\"8080\"`) is coerced with `Number()` and the server listens on that port."
     source:
       - "README.md:35"
-      - "docs/configuration.md:310"
+      - "docs/configuration.md:312"
     layers: [integration]
     status: active
   - id: CFG-SERVER-003
@@ -248,8 +248,8 @@ behaviours:
     area: config
     statement: "With `reusePort: true` on both servers, a second server can bind the same port where `SO_REUSEPORT` is supported."
     source:
-      - "docs/configuration.md:325"
-      - "docs/configuration.md:328"
+      - "docs/configuration.md:327"
+      - "docs/configuration.md:330"
     layers: [integration]
     status: active
   - id: CFG-SERVER-006
@@ -258,14 +258,14 @@ behaviours:
     source:
       - "README.md:43"
       - "docs/configuration.md:27"
-      - "docs/configuration.md:321"
+      - "docs/configuration.md:323"
     layers: [integration]
     status: active
   - id: CFG-DEV-001
     area: config
     statement: "Development mode resolves to `development ?? (NODE_ENV === \"development\")`."
     source:
-      - "docs/configuration.md:204"
+      - "docs/configuration.md:206"
       - "docs/routing.md:268"
       - "CHANGELOG.md:72"
     layers: [integration]
@@ -274,7 +274,7 @@ behaviours:
     area: config
     statement: "With `development` unset and `NODE_ENV` unset, the app behaves as production (5xx/401 messages redacted, `/openapi.json` not published)."
     source:
-      - "docs/configuration.md:204"
+      - "docs/configuration.md:206"
       - "docs/configuration.md:20"
     layers: [integration]
     status: active
@@ -287,20 +287,20 @@ behaviours:
   - id: CFG-DEV-004
     area: config
     statement: "An explicit `development: false` keeps production behaviour even when `NODE_ENV=development`."
-    source: "docs/configuration.md:204"
+    source: "docs/configuration.md:206"
     layers: [integration]
     status: active
   - id: CFG-DEV-005
     area: config
     statement: "An explicit `development: true` enables development behaviour (original error messages, `raw` validation issues) regardless of `NODE_ENV`."
-    source: "docs/configuration.md:214"
+    source: "docs/configuration.md:216"
     layers: [integration]
     status: active
   - id: CFG-DEFAULTS-001
     area: config
     statement: "A `defaults.route` value applies only when the route does not set the same option: `defaults.route.auth = true` with a route `auth: false` runs the route without auth."
     source:
-      - "docs/configuration.md:222"
+      - "docs/configuration.md:224"
       - "docs/migration.md:20"
     layers: [integration]
     status: active
@@ -332,7 +332,7 @@ behaviours:
     area: config
     statement: "`defaults.route.rawRequest: true` skips body parsing for routes that omit `rawRequest`."
     source:
-      - "docs/configuration.md:342"
+      - "docs/configuration.md:344"
       - "docs/migration.md:16"
     layers: [integration]
     status: active
@@ -391,7 +391,7 @@ behaviours:
     statement: "When the config file exists but importing it fails (a syntax error or a throw at import time), `vector start` and `vector dev --no-watch` print `Failed to load config from <path>: <cause>` and exit `1` without binding the port."
     source:
       - "docs/configuration.md:197"
-      - "docs/configuration.md:199"
+      - "docs/configuration.md:200"
       - "docs/cli-and-discovery.md:22"
       - "CHANGELOG.md:16"
     layers: [e2e]
@@ -400,8 +400,8 @@ behaviours:
     area: config
     statement: "`vector start --config <path>` and `vector dev --no-watch --config <path>` naming a file that does not exist print `Config file not found: <path>` and exit `1` without binding the port."
     source:
-      - "docs/configuration.md:198"
       - "docs/configuration.md:199"
+      - "docs/configuration.md:200"
       - "docs/cli-and-discovery.md:22"
       - "CHANGELOG.md:16"
     layers: [e2e]
@@ -411,8 +411,8 @@ behaviours:
     statement: "`startVector()` rejects with `Failed to load config from <path>: <cause>` when the config file fails to import (a syntax error or a throw at import time), and with `Config file not found: <path>` when `configPath` names a missing file."
     source:
       - "docs/configuration.md:197"
-      - "docs/configuration.md:198"
       - "docs/configuration.md:199"
+      - "docs/configuration.md:200"
       - "docs/cli-and-discovery.md:90"
     layers: [integration]
     status: active
@@ -420,7 +420,7 @@ behaviours:
     area: config
     statement: "Under `vector dev` with watching, a config that fails to load (an import failure, or a `--config` file that does not exist) is reported and nothing is served; the next file change that fixes it starts the server with that config."
     source:
-      - "docs/configuration.md:199"
+      - "docs/configuration.md:200"
       - "docs/cli-and-discovery.md:22"
       - "CHANGELOG.md:16"
     layers: [e2e]
@@ -429,7 +429,7 @@ behaviours:
     area: config
     statement: "Without `--config` and without `vector.config.ts` in the working directory, `vector dev` and `vector start` start with the built-in defaults and log `No config file found at <path>; using defaults` once."
     source:
-      - "docs/configuration.md:200"
+      - "docs/configuration.md:202"
       - "docs/cli-and-discovery.md:22"
       - "CHANGELOG.md:16"
     layers: [e2e]
@@ -437,13 +437,41 @@ behaviours:
   - id: CFG-LOAD-010
     area: config
     statement: "`startVector()` without `configPath`, in a working directory without `vector.config.ts`, starts with the built-in defaults and logs `No config file found at <path>; using defaults` once."
-    source: "docs/configuration.md:200"
+    source: "docs/configuration.md:202"
     layers: [integration]
     status: active
   - id: CFG-LOAD-011
     area: config
     statement: "`vector generate`, `vector build` and `vector compile` exit `1` with `Config file not found: <path>` when `--config` names a missing file, and with `Failed to load config from <path>: <cause>` when a config they must import (because its `routesDir` or `routeExcludePatterns` is computed at runtime) fails to load."
     source:
+      - "docs/cli-and-discovery.md:30"
+      - "CHANGELOG.md:17"
+    layers: [e2e]
+    status: active
+  - id: CFG-LOAD-012
+    area: config
+    statement: "When the config file loads but does not default-export an object (e.g. `export default 42`, or only named exports), `vector start` and `vector dev --no-watch` print `Config file <path> must default-export a config object` and exit `1` without binding the port."
+    source:
+      - "docs/configuration.md:198"
+      - "docs/configuration.md:200"
+      - "docs/cli-and-discovery.md:22"
+      - "CHANGELOG.md:16"
+    layers: [e2e]
+    status: active
+  - id: CFG-LOAD-013
+    area: config
+    statement: "`startVector()` rejects with `Config file <path> must default-export a config object` when the file named by `configPath` loads but does not default-export an object."
+    source:
+      - "docs/configuration.md:198"
+      - "docs/configuration.md:200"
+      - "docs/cli-and-discovery.md:90"
+    layers: [integration]
+    status: active
+  - id: CFG-LOAD-014
+    area: config
+    statement: "With a config that does not default-export an object, `vector generate --entry` and `vector build` fail closed: when they import the config (its default export is not an object literal) they exit `1` with `Config file <path> must default-export a config object`; otherwise the entry they generate exits with that error, naming the project-relative path, when it starts, and serves nothing."
+    source:
+      - "docs/configuration.md:201"
       - "docs/cli-and-discovery.md:30"
       - "CHANGELOG.md:17"
     layers: [e2e]
@@ -469,13 +497,13 @@ behaviours:
     statement: "`startup` (sync or async) completes before route files are imported and before the server accepts connections."
     source:
       - "docs/configuration.md:188"
-      - "docs/configuration.md:450"
+      - "docs/configuration.md:452"
     layers: [integration]
     status: active
   - id: LIFE-003
     area: lifecycle
     statement: "`startup` runs exactly once per server start."
-    source: "docs/configuration.md:450"
+    source: "docs/configuration.md:452"
     layers: [integration]
     status: active
   - id: LIFE-004
@@ -490,7 +518,7 @@ behaviours:
     source:
       - "docs/configuration.md:191"
       - "docs/cli-and-discovery.md:70"
-      - "docs/configuration.md:455"
+      - "docs/configuration.md:457"
     layers: [e2e]
     status: active
   - id: LIFE-006
@@ -720,7 +748,7 @@ behaviours:
     statement: "`ctx.metadata` is `{}` for routes without `metadata`."
     source:
       - "docs/routing.md:90"
-      - "docs/configuration.md:237"
+      - "docs/configuration.md:239"
     layers: [integration]
     status: active
   - id: RESP-010
@@ -924,7 +952,7 @@ behaviours:
     statement: "`ctx.request` is the native `Request` for the incoming request."
     source:
       - "docs/routing.md:78"
-      - "docs/configuration.md:235"
+      - "docs/configuration.md:237"
     layers: [integration]
     status: active
   - id: CTX-002
@@ -946,7 +974,7 @@ behaviours:
     statement: "Repeated query keys accumulate into arrays (`?a=1&a=2` gives `ctx.query.a` equal to `[\"1\", \"2\"]`)."
     source:
       - "docs/routing.md:154"
-      - "docs/configuration.md:236"
+      - "docs/configuration.md:238"
     layers: [integration]
     status: active
   - id: CTX-005
@@ -989,7 +1017,7 @@ behaviours:
     source:
       - "docs/routing.md:89"
       - "docs/typescript.md:113"
-      - "docs/configuration.md:237"
+      - "docs/configuration.md:239"
     layers: [integration]
     status: active
   - id: CTX-011
@@ -1011,7 +1039,7 @@ behaviours:
     statement: "On `auth` routes, `ctx.authUser` is the value returned by the auth handler."
     source:
       - "docs/routing.md:88"
-      - "docs/configuration.md:461"
+      - "docs/configuration.md:463"
     layers: [integration]
     status: active
   - id: CTX-014
@@ -1046,8 +1074,8 @@ behaviours:
     area: context
     statement: "`before`, `auth`, the handler and `after` are each called with the request `context` (exposing the native `Request` as `context.request`), not with a bare request object."
     source:
-      - "docs/configuration.md:234"
-      - "docs/configuration.md:235"
+      - "docs/configuration.md:236"
+      - "docs/configuration.md:237"
     layers: [integration]
     status: active
 
@@ -1057,7 +1085,7 @@ behaviours:
     statement: "An `application/json` body is parsed into `ctx.content`."
     source:
       - "docs/routing.md:195"
-      - "docs/configuration.md:238"
+      - "docs/configuration.md:240"
     layers: [integration]
     status: active
   - id: BODY-002
@@ -1089,7 +1117,7 @@ behaviours:
     statement: "A malformed JSON body returns `400` with `message: \"Malformed JSON body\"` before validation and the handler run."
     source:
       - "docs/routing.md:201"
-      - "docs/configuration.md:238"
+      - "docs/configuration.md:240"
     layers: [integration]
     status: active
   - id: BODY-006
@@ -1164,7 +1192,7 @@ behaviours:
     statement: "A configured `maxRequestBodySize` rejects larger bodies with `413` and accepts bodies at or below it."
     source:
       - "docs/configuration.md:30"
-      - "docs/configuration.md:324"
+      - "docs/configuration.md:326"
     layers: [integration]
     status: active
   - id: LIMIT-003
@@ -1186,7 +1214,7 @@ behaviours:
     statement: "With `bodyLimit`, a request whose `Content-Length` exceeds the limit gets `413` before the body is read, and the handler never runs."
     source:
       - "docs/routing.md:208"
-      - "docs/configuration.md:239"
+      - "docs/configuration.md:241"
     layers: [integration]
     status: active
   - id: LIMIT-006
@@ -1226,7 +1254,7 @@ behaviours:
     statement: "Outside development, a thrown plain `Error` returns `500` with `message: \"Internal Server Error\"` and the original error is logged with `console.error`."
     source:
       - "docs/routing.md:263"
-      - "docs/configuration.md:208"
+      - "docs/configuration.md:210"
     layers: [integration]
     status: active
   - id: ERR-004
@@ -1234,7 +1262,7 @@ behaviours:
     statement: "In development, a thrown plain `Error` returns `500` with its original message."
     source:
       - "docs/routing.md:263"
-      - "docs/configuration.md:214"
+      - "docs/configuration.md:216"
     layers: [integration]
     status: active
   - id: ERR-005
@@ -1242,7 +1270,7 @@ behaviours:
     statement: "Thrown `vector-framework/errors` classes map to their status codes: `AuthenticationError` 401, `ValidationError` 400, `RouteNotFoundError` 404, `ServerError` 500, `ConfigurationError` 500."
     source:
       - "docs/routing.md:262"
-      - "docs/configuration.md:216"
+      - "docs/configuration.md:218"
     layers: [integration]
     status: active
   - id: ERR-006
@@ -1291,7 +1319,7 @@ behaviours:
     statement: "For a route with `auth: true` or an `AuthKind`, the configured `auth` handler runs before the route handler."
     source:
       - "docs/routing.md:272"
-      - "docs/configuration.md:461"
+      - "docs/configuration.md:463"
     layers: [integration]
     status: active
   - id: AUTH-002
@@ -1305,7 +1333,7 @@ behaviours:
     statement: "A `401` auth failure has `message: \"Unauthorized\"` outside development and the handler's own message in development."
     source:
       - "docs/routing.md:278"
-      - "docs/configuration.md:209"
+      - "docs/configuration.md:211"
     layers: [integration]
     status: active
   - id: AUTH-004
@@ -1319,7 +1347,7 @@ behaviours:
     statement: "Starting a server with a registered `auth` route but no `auth` handler throws `Route GET /x has auth enabled but no auth handler is configured (vector.config.ts → auth)`."
     source:
       - "docs/routing.md:274"
-      - "docs/configuration.md:218"
+      - "docs/configuration.md:220"
       - "CHANGELOG.md:76"
     layers: [integration]
     status: active
@@ -1336,7 +1364,7 @@ behaviours:
     source:
       - "docs/routing.md:276"
       - "docs/routing.md:283"
-      - "docs/configuration.md:469"
+      - "docs/configuration.md:471"
     layers: [integration]
     status: active
   - id: AUTH-008
@@ -1345,7 +1373,7 @@ behaviours:
     source:
       - "docs/routing.md:276"
       - "docs/routing.md:283"
-      - "docs/configuration.md:469"
+      - "docs/configuration.md:471"
     layers: [integration]
     status: active
   - id: EXPOSE-001
@@ -1369,7 +1397,7 @@ behaviours:
   - id: MW-001
     area: middleware
     statement: "Per-request order is `before`, then `auth` (when enabled), then the handler, then `after`."
-    source: "docs/configuration.md:245"
+    source: "docs/configuration.md:247"
     layers: [integration]
     status: active
   - id: MW-002
@@ -1377,21 +1405,21 @@ behaviours:
     statement: "Multiple `before` middlewares run in array order."
     source:
       - "docs/configuration.md:169"
-      - "docs/configuration.md:496"
+      - "docs/configuration.md:498"
     layers: [integration]
     status: active
   - id: MW-003
     area: middleware
     statement: "A `before` middleware returning a `Response` short-circuits: later `before`s, `auth` and the handler do not run and that response is sent."
     source:
-      - "docs/configuration.md:498"
-      - "docs/configuration.md:246"
+      - "docs/configuration.md:500"
+      - "docs/configuration.md:248"
     layers: [integration]
     status: active
   - id: MW-004
     area: middleware
     statement: "An `after` middleware receives `(response, context)` and the `Response` it returns is sent to the client."
-    source: "docs/configuration.md:506"
+    source: "docs/configuration.md:508"
     layers: [integration]
     status: active
   - id: MW-005
@@ -1399,41 +1427,41 @@ behaviours:
     statement: "Multiple `after` middlewares run in array order, each receiving the previous one's returned `Response`."
     source:
       - "docs/configuration.md:172"
-      - "docs/configuration.md:504"
+      - "docs/configuration.md:506"
     layers: [integration]
     status: active
     question: "Chaining order between multiple `after` entries is not explicitly documented."
   - id: MW-006
     area: middleware
     statement: "`after` runs on handler results."
-    source: "docs/configuration.md:246"
+    source: "docs/configuration.md:248"
     layers: [integration]
     status: active
   - id: MW-007
     area: middleware
     statement: "`after` runs on `422` validation failures."
-    source: "docs/configuration.md:246"
+    source: "docs/configuration.md:248"
     layers: [integration]
     status: active
   - id: MW-008
     area: middleware
     statement: "`after` runs on thrown errors and thrown `Response`s."
-    source: "docs/configuration.md:246"
+    source: "docs/configuration.md:248"
     layers: [integration]
     status: active
   - id: MW-009
     area: middleware
     statement: "`after` runs on `before` short-circuit responses, with `context.authUser` unset."
     source:
-      - "docs/configuration.md:246"
-      - "docs/configuration.md:247"
+      - "docs/configuration.md:248"
+      - "docs/configuration.md:249"
     layers: [integration]
     status: active
   - id: MW-010
     area: middleware
     statement: "`after` runs on `401` auth failures, with `context.authUser` unset."
     source:
-      - "docs/configuration.md:246"
+      - "docs/configuration.md:248"
       - "docs/routing.md:277"
     layers: [integration]
     status: active
@@ -1441,7 +1469,7 @@ behaviours:
     area: middleware
     statement: "`after` runs on `expose: false` `403` responses, with `context.authUser` unset."
     source:
-      - "docs/configuration.md:246"
+      - "docs/configuration.md:248"
       - "docs/routing.md:266"
     layers: [integration]
     status: active
@@ -1449,15 +1477,15 @@ behaviours:
     area: middleware
     statement: "`after` runs on `404` for unmatched paths; that context carries no route `metadata`, `params`, `query` or `cookies`."
     source:
-      - "docs/configuration.md:246"
-      - "docs/configuration.md:247"
+      - "docs/configuration.md:248"
+      - "docs/configuration.md:249"
     layers: [integration]
     status: active
   - id: MW-013
     area: middleware
     statement: "`after` does not run for CORS preflight requests."
     source:
-      - "docs/configuration.md:249"
+      - "docs/configuration.md:251"
       - "CHANGELOG.md:34"
     layers: [integration]
     status: active
@@ -1514,7 +1542,7 @@ behaviours:
     statement: "With an explicit `origin` list, a request whose `Origin` is in the list gets `Access-Control-Allow-Origin: <that origin>` and `Vary: Origin`, plus `Access-Control-Allow-Credentials: true` when `credentials: true`."
     source:
       - "CHANGELOG.md:83"
-      - "docs/configuration.md:351"
+      - "docs/configuration.md:353"
     layers: [integration]
     status: active
   - id: CORS-006
@@ -1564,7 +1592,7 @@ behaviours:
     statement: "`allowHeaders` (string or array) is sent as `Access-Control-Allow-Headers` on preflight responses."
     source:
       - "docs/configuration.md:60"
-      - "docs/configuration.md:357"
+      - "docs/configuration.md:359"
     layers: [integration]
     status: active
   - id: CORS-013
@@ -1572,7 +1600,7 @@ behaviours:
     statement: "`allowMethods` (string or array) is sent as `Access-Control-Allow-Methods` on preflight responses."
     source:
       - "docs/configuration.md:61"
-      - "docs/configuration.md:359"
+      - "docs/configuration.md:361"
     layers: [integration]
     status: active
   - id: CORS-014
@@ -1580,7 +1608,7 @@ behaviours:
     statement: "`exposeHeaders` (string or array) is sent as `Access-Control-Expose-Headers` on CORS responses."
     source:
       - "docs/configuration.md:62"
-      - "docs/configuration.md:361"
+      - "docs/configuration.md:363"
     layers: [integration]
     status: active
   - id: CORS-015
@@ -1588,14 +1616,14 @@ behaviours:
     statement: "`maxAge` (seconds) is sent as `Access-Control-Max-Age` on preflight responses."
     source:
       - "docs/configuration.md:63"
-      - "docs/configuration.md:363"
+      - "docs/configuration.md:365"
     layers: [integration]
     status: active
   - id: CORS-016
     area: cors
     statement: "CORS headers are applied after `after` middleware on handler results, errors, `401`, `403`, `before` short-circuits, `404` and `405` responses (an `after` that strips them does not remove them)."
     source:
-      - "docs/configuration.md:248"
+      - "docs/configuration.md:250"
       - "CHANGELOG.md:34"
     layers: [integration]
     status: active
@@ -1719,7 +1747,7 @@ behaviours:
     statement: "A custom `cache` handler is called as `(key, factory, ttl)` and `await factory()` resolves to a plain `CachedResponseEnvelope` `{ v: 1, status, statusText, headers, body, bodyEncoding }`, never a `Response`."
     source:
       - "docs/routing.md:235"
-      - "docs/configuration.md:482"
+      - "docs/configuration.md:484"
     layers: [integration]
     status: active
   - id: CACHE-018
@@ -1727,7 +1755,7 @@ behaviours:
     statement: "A custom handler that stores `JSON.stringify(envelope)` and returns `JSON.parse(...)` on hits serves responses identical to the original."
     source:
       - "docs/routing.md:235"
-      - "docs/configuration.md:488"
+      - "docs/configuration.md:490"
     layers: [integration]
     status: active
   - id: CACHE-019
@@ -1743,13 +1771,13 @@ behaviours:
     statement: "For a non-cacheable response, `factory()` rejects with `UncacheableResult` and the response is still served to the client."
     source:
       - "docs/routing.md:235"
-      - "docs/configuration.md:484"
+      - "docs/configuration.md:486"
     layers: [integration]
     status: active
   - id: CACHE-021
     area: cache
     statement: "The `ttl` passed to a custom handler equals the route's TTL in seconds."
-    source: "docs/configuration.md:480"
+    source: "docs/configuration.md:482"
     layers: [integration]
     status: active
   - id: CACHE-022
@@ -1912,7 +1940,7 @@ behaviours:
     area: redis-cache
     statement: "`createRedisCache({ client })` uses the supplied `RedisClient` (or `Bun.redis`)."
     source:
-      - "docs/configuration.md:282"
+      - "docs/configuration.md:284"
       - "type vector-framework/cache/redis#RedisCacheOptions.client"
     layers: [integration]
     status: active
@@ -1920,7 +1948,7 @@ behaviours:
     area: redis-cache
     statement: "`createRedisCache({ url, options })` creates its own `RedisClient` lazily on first use."
     source:
-      - "docs/configuration.md:284"
+      - "docs/configuration.md:286"
       - "type vector-framework/cache/redis#RedisCacheOptions.url"
     layers: [integration]
     status: active
@@ -1934,7 +1962,7 @@ behaviours:
     area: redis-cache
     statement: "Entries are stored as the JSON-serialized envelope with an `EX`/`PX` expiry derived from the route `ttl`."
     source:
-      - "docs/configuration.md:256"
+      - "docs/configuration.md:258"
       - "docs/performance.md:32"
     layers: [integration]
     status: active
@@ -1948,7 +1976,7 @@ behaviours:
     area: redis-cache
     statement: "Concurrent misses for the same key call `factory()` once."
     source:
-      - "docs/configuration.md:257"
+      - "docs/configuration.md:259"
       - "docs/performance.md:33"
     layers: [integration]
     status: active
@@ -1956,7 +1984,7 @@ behaviours:
     area: redis-cache
     statement: "Any Redis error fails open: `factory()` runs, the fresh response is served, and the error is passed to `onError`."
     source:
-      - "docs/configuration.md:258"
+      - "docs/configuration.md:260"
       - "docs/performance.md:33"
     layers: [integration]
     status: active
@@ -1969,13 +1997,13 @@ behaviours:
   - id: REDIS-009
     area: redis-cache
     statement: "Nothing is written to Redis when `factory()` throws `UncacheableResult`."
-    source: "docs/configuration.md:259"
+    source: "docs/configuration.md:261"
     layers: [integration]
     status: active
   - id: REDIS-010
     area: redis-cache
     statement: "A hit returns the stored envelope without calling `factory()`."
-    source: "docs/configuration.md:256"
+    source: "docs/configuration.md:258"
     layers: [integration]
     status: active
   - id: REDIS-011
@@ -2019,7 +2047,7 @@ behaviours:
     statement: "Before each probe, a client the adapter created is closed and replaced, so caching resumes after Redis comes back without restarting the process."
     source:
       - "docs/performance.md:44"
-      - "docs/configuration.md:269"
+      - "docs/configuration.md:271"
     layers: [unit, integration]
     status: active
   - id: REDIS-017
@@ -2090,7 +2118,7 @@ behaviours:
     statement: "Per-issue `raw` validator output is included only in development."
     source:
       - "docs/routing.md:265"
-      - "docs/configuration.md:210"
+      - "docs/configuration.md:212"
     layers: [integration]
     status: active
   - id: VALID-007
@@ -2186,7 +2214,7 @@ behaviours:
     statement: "`openapi: true` publishes `/openapi.json` outside development."
     source:
       - "docs/configuration.md:69"
-      - "docs/configuration.md:211"
+      - "docs/configuration.md:213"
     layers: [integration]
     status: active
   - id: OAS-003
@@ -2194,7 +2222,7 @@ behaviours:
     statement: "`openapi: { enabled: true }` publishes `/openapi.json` outside development."
     source:
       - "docs/configuration.md:69"
-      - "docs/configuration.md:211"
+      - "docs/configuration.md:213"
     layers: [integration]
     status: active
   - id: OAS-004
@@ -2202,7 +2230,7 @@ behaviours:
     statement: "Forcing OpenAPI on while `development` is not `true` logs a startup warning about the public surface."
     source:
       - "docs/configuration.md:69"
-      - "docs/configuration.md:211"
+      - "docs/configuration.md:213"
       - "CHANGELOG.md:75"
     layers: [integration]
     status: active
@@ -2210,7 +2238,7 @@ behaviours:
     area: openapi
     statement: "`openapi: false` or `openapi: { enabled: false }` does not serve `/openapi.json`, even in development."
     source:
-      - "docs/configuration.md:367"
+      - "docs/configuration.md:369"
       - "docs/openapi.md:15"
     layers: [integration]
     status: active
@@ -2219,7 +2247,7 @@ behaviours:
     statement: "The document is served at `openapi.path` (default `/openapi.json`)."
     source:
       - "docs/openapi.md:37"
-      - "docs/configuration.md:370"
+      - "docs/configuration.md:372"
       - "docs/openapi.md:17"
     layers: [integration]
     status: active
@@ -2253,7 +2281,7 @@ behaviours:
     statement: "`openapi.info.title`, `version` and `description` appear in the document's `info` object."
     source:
       - "docs/openapi.md:41"
-      - "docs/configuration.md:382"
+      - "docs/configuration.md:384"
     layers: [integration]
     status: active
   - id: OAS-011
@@ -2520,7 +2548,7 @@ behaviours:
     statement: "`openapi.auth.securitySchemeNames` renames the `components.securitySchemes` key (and the operation reference) for a kind."
     source:
       - "docs/openapi.md:43"
-      - "docs/configuration.md:395"
+      - "docs/configuration.md:397"
     layers: [integration]
     status: active
   - id: OAS-048
@@ -2528,7 +2556,7 @@ behaviours:
     statement: "`openapi.auth.securitySchemes` replaces the emitted scheme object for a kind."
     source:
       - "docs/openapi.md:44"
-      - "docs/configuration.md:400"
+      - "docs/configuration.md:402"
     layers: [integration]
     status: active
   - id: OAS-049
@@ -2546,7 +2574,7 @@ behaviours:
   - id: OAS-050
     area: openapi
     statement: "`openapi.auth` only affects the document; it never changes runtime authentication."
-    source: "docs/configuration.md:391"
+    source: "docs/configuration.md:393"
     layers: [integration]
     status: active
   - id: OAS-051
@@ -2996,7 +3024,7 @@ behaviours:
   - id: CLI-017
     area: cli
     statement: "`vector dev` runs with `development: true` (unredacted errors, OpenAPI on by default)."
-    source: "docs/configuration.md:214"
+    source: "docs/configuration.md:216"
     layers: [e2e]
     status: active
   - id: CLI-018
@@ -3120,7 +3148,7 @@ behaviours:
     statement: "Files matching a `routeExcludePatterns` glob (e.g. `_*.ts`, `*.mock.ts`) are not loaded as routes."
     source:
       - "docs/cli-and-discovery.md:117"
-      - "docs/configuration.md:319"
+      - "docs/configuration.md:321"
     layers: [integration]
     status: active
   - id: DISC-004
@@ -3159,15 +3187,15 @@ behaviours:
     statement: "In development (`strictRouteLoading` defaulting to `false`), each failing route file is logged and the server starts with the routes that loaded."
     source:
       - "CHANGELOG.md:52"
-      - "docs/configuration.md:330"
+      - "docs/configuration.md:332"
     layers: [integration]
     status: active
   - id: DISC-009
     area: route-discovery
     statement: "An explicit `strictRouteLoading` overrides the development-based default in either direction."
     source:
-      - "docs/configuration.md:330"
-      - "docs/configuration.md:331"
+      - "docs/configuration.md:332"
+      - "docs/configuration.md:333"
     layers: [integration]
     status: active
   - id: DISC-010
@@ -3434,7 +3462,7 @@ behaviours:
     statement: "GraphQL routes always use `rawRequest: true`, `rawResponse: true` and `validate: false`, so conflicting `defaults.route` values do not affect them."
     source:
       - "docs/graphql.md:175"
-      - "docs/configuration.md:230"
+      - "docs/configuration.md:232"
     layers: [integration]
     status: active
   - id: GQL-ROUTE-005
@@ -3782,7 +3810,7 @@ behaviours:
     statement: "With `introspection` at its `'development'` default, `__schema`/`__type` queries work in development and are rejected outside development unless `introspection: true`."
     source:
       - "docs/graphql.md:191"
-      - "docs/configuration.md:212"
+      - "docs/configuration.md:214"
     layers: [integration]
     status: active
   - id: GQL-SEC-002
@@ -3798,7 +3826,7 @@ behaviours:
     statement: "With `maskErrors` at its `'development'` default, unexpected 5xx and foreign resolver errors become `\"Unexpected error.\"` outside development; `maskErrors: false` exposes their messages."
     source:
       - "docs/graphql.md:192"
-      - "docs/configuration.md:212"
+      - "docs/configuration.md:214"
     layers: [integration]
     status: active
   - id: GQL-SEC-004
@@ -3806,14 +3834,14 @@ behaviours:
     statement: "With `NODE_ENV` unset and `development` unset, GraphQL endpoints behave as production (introspection off, Explorer off, errors masked)."
     source:
       - "docs/graphql.md:707"
-      - "docs/configuration.md:212"
+      - "docs/configuration.md:214"
     layers: [integration]
     status: active
   - id: GQL-SEC-005
     area: graphql
     statement: "An app with `development: true` enables `'development'`-gated GraphQL options even when `NODE_ENV` is not `development`."
     source:
-      - "docs/configuration.md:212"
+      - "docs/configuration.md:214"
       - "type vector-framework/graphql#VECTOR_DEVELOPMENT_SYMBOL"
     layers: [integration]
     status: active
@@ -4419,7 +4447,7 @@ behaviours:
       - "CHANGELOG.md:21"
       - "docs/checkpoints.md:72"
       - "docs/checkpoints.md:36"
-      - "docs/configuration.md:416"
+      - "docs/configuration.md:418"
     layers: [integration]
     status: experimental
   - id: CKPT-OPTIN-002
@@ -4933,7 +4961,7 @@ behaviours:
     statement: "`after` middleware and CORS headers apply to responses returned by a checkpoint child."
     source:
       - "docs/checkpoints.md:267"
-      - "docs/configuration.md:246"
+      - "docs/configuration.md:248"
     layers: [integration]
     status: experimental
   - id: CKPT-ROUTE-010
@@ -5045,7 +5073,7 @@ behaviours:
     statement: "The child's socket file has mode `0600`."
     source:
       - "docs/checkpoints.md:338"
-      - "docs/configuration.md:444"
+      - "docs/configuration.md:446"
     layers: [integration]
     status: experimental
   - id: CKPT-SOCK-006
@@ -5085,7 +5113,7 @@ behaviours:
     statement: "The child's `ctx.state` starts as `{}`; parent `before` writes to `ctx.state` stay in the parent and remain visible to `after`."
     source:
       - "docs/checkpoints.md:355"
-      - "docs/configuration.md:241"
+      - "docs/configuration.md:243"
     layers: [integration]
     status: experimental
   - id: CKPT-CTX-005
@@ -5125,7 +5153,7 @@ behaviours:
   - id: CKPT-CTX-010
     area: checkpoints
     statement: "Custom top-level context fields set in the parent are not visible to checkpoint handlers."
-    source: "docs/configuration.md:241"
+    source: "docs/configuration.md:243"
     layers: [integration]
     status: experimental
   - id: CKPT-AUTH-001
@@ -5159,7 +5187,7 @@ behaviours:
     statement: "Spawning a version published with `readyProtocol < 4` logs a one-time warning."
     source:
       - "docs/checkpoints.md:371"
-      - "docs/configuration.md:445"
+      - "docs/configuration.md:447"
     layers: [integration]
     status: experimental
   - id: CKPT-STREAM-001

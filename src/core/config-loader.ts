@@ -28,9 +28,9 @@ export class ConfigLoader<TTypes extends VectorTypes = DefaultVectorTypes> {
   }
 
   /**
-   * Fails closed (VEC-90): an explicit path that does not exist, or a config file that fails to
-   * import, rejects instead of falling back to defaults. Only an absent default
-   * `vector.config.ts` uses the defaults.
+   * Fails closed (VEC-90): an explicit path that does not exist, a config file that fails to
+   * import, or one that does not default-export an object rejects instead of falling back to
+   * defaults. Only an absent default `vector.config.ts` uses the defaults.
    */
   async load(): Promise<VectorConfig<TTypes>> {
     if (!existsSync(this.configPath)) {
@@ -51,7 +51,11 @@ export class ConfigLoader<TTypes extends VectorTypes = DefaultVectorTypes> {
       const cause = error instanceof Error ? error.message : String(error);
       throw new Error(`Failed to load config from ${this.configPath}: ${cause}`, { cause: error });
     }
-    this.config = userConfig.default || userConfig;
+    const exported: unknown = userConfig.default;
+    if (exported === null || typeof exported !== 'object' || Array.isArray(exported)) {
+      throw new Error(`Config file ${this.configPath} must default-export a config object`);
+    }
+    this.config = exported as VectorConfigSchema<TTypes>;
     this.configSource = 'user';
 
     // Convert new config schema to legacy VectorConfig format

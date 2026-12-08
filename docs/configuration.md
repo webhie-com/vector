@@ -192,11 +192,13 @@ interface VectorConfigSchema {
 
 ### Config Loading Failures
 
-Config loading fails closed: Vector never swaps in the defaults for a config file it could not load, because that would silently drop `auth`, `defaults.route.auth`, middleware, CORS and the lifecycle hooks.
+Config loading fails closed. When Vector is given a config file (`--config` or `configPath`) or finds `vector.config.ts`, it loads the config object that file default-exports or does not start at all. It never falls back to the defaults instead, because that would silently drop `auth`, `defaults.route.auth`, middleware, CORS and the lifecycle hooks.
 
 - A config file that exists but fails to import (a syntax error, or code that throws at import time) fails startup with `Failed to load config from <path>: <cause>`.
+- A config file that does not default-export an object (for example `export default 42`, or only named exports such as `export const config = { ... }`) fails startup with `Config file <path> must default-export a config object`.
 - A `--config <path>` or `configPath` that names a missing file fails startup with `Config file not found: <path>`.
-- Either way `startVector()` rejects, and `vector start` and `vector dev --no-watch` print the error and exit `1` without binding the port. `vector dev` with watching prints the error, serves nothing, and starts the server on the next file change that fixes it.
+- In each case `startVector()` rejects, and `vector start` and `vector dev --no-watch` print the error and exit `1` without binding the port. `vector dev` with watching prints the error, serves nothing, and starts the server on the next file change that fixes it.
+- The entry that `vector generate --entry`, `vector build` and `vector compile` generate checks the default export when it starts: without a config object it throws `Config file <path> must default-export a config object`, where `<path>` is relative to the project, and serves nothing.
 - When Vector looks for the default `vector.config.ts` (no `--config` or `configPath`) and the working directory has none, it starts with the built-in defaults and logs one info line: `No config file found at <path>; using defaults`.
 
 ## Security Defaults

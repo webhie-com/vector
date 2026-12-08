@@ -170,9 +170,9 @@ async function resolveRouteGenConfig(params: {
   const staticMeta = readStaticConfigMetadata(configPath, cwd);
 
   // If the user explicitly passed `--config <path>`, fail loudly when that file does not exist
-  // instead of silently compiling with empty default config.
+  // instead of silently compiling with empty default config. Same message as `start` (VEC-90).
   if (configPath !== undefined && !staticMeta.exists) {
-    throw new Error(`Config file not found: ${configPath}`);
+    throw new Error(`Config file not found: ${staticMeta.resolvedPath}`);
   }
 
   let routesDir = cliRoutesDir ?? staticMeta.routesDir;

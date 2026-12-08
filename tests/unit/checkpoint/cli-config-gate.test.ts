@@ -2,6 +2,7 @@
 // is not passed (VEC-108). A config that fails to load is reported as such (VEC-90) instead of as a
 // missing opt-in, and no command runs.
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
+import { realpathSync } from 'node:fs';
 import { rm, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { type CheckpointCliManager, runCheckpointCli } from '../../../src/checkpoint/cli';
@@ -17,7 +18,8 @@ let originalCwd: string;
 
 beforeEach(async () => {
   originalCwd = process.cwd();
-  dir = await makeTempDir('vec-ckpt-cli-gate-');
+  // The real path, as `process.cwd()` reports it (macOS temp dirs sit under `/var` -> `/private/var`).
+  dir = realpathSync(await makeTempDir('vec-ckpt-cli-gate-'));
   process.chdir(dir);
 });
 

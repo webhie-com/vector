@@ -831,7 +831,7 @@ describe('vector build CLI', () => {
         log: (m) => errLogs.push(m),
       })
     ).toBe(1);
-    expect(errLogs.some((m) => m.includes('Config file not found'))).toBe(true);
+    expect(errLogs).toContain(`Error: Config file not found: ${join(root, 'does-not-exist.config.ts')}`);
 
     const buildErrLogs: string[] = [];
     expect(
@@ -841,6 +841,6 @@ describe('vector build CLI', () => {
         spawn: () => ({ exitCode: 0 }),
       })
     ).toBe(1);
-    expect(buildErrLogs.some((m) => m.includes('Config file not found'))).toBe(true);
+    expect(buildErrLogs).toContain(`Error: Config file not found: ${join(root, 'does-not-exist.config.ts')}`);
   });
 });
