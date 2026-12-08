@@ -397,15 +397,15 @@ describe('vector dev: graceful shutdown', () => {
     TEST_TIMEOUT_MS
   );
 
-  // @behaviour CLI-031 CLI-025
-  test(
-    'kill -INT <vector dev pid> stops the server process gracefully and exits 130',
-    async () => {
+  // @behaviour CLI-031 CLI-025 CLI-026
+  test.each(['SIGINT', 'SIGTERM'] as const)(
+    'kill -s %s <vector dev pid> stops the server process gracefully and exits 128 + N',
+    async (signal) => {
       await using app = await startCli('dev', { files: FILES, env: shutdownEnv({ hook: 'slow' }) });
 
-      const { code } = await signalAndExit(app, 'SIGINT', { within: 20_000 });
+      const { code } = await signalAndExit(app, signal, { within: 20_000 });
 
-      expect(code).toBe(SIGNAL_EXIT.SIGINT);
+      expect(code).toBe(SIGNAL_EXIT[signal]);
       expect(app.output).toContain(HOOK_FINISHED);
     },
     TEST_TIMEOUT_MS
