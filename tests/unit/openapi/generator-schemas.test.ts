@@ -449,11 +449,13 @@ describe('discriminator mappings in converter output', () => {
   // `$ref`s to them are rewritten, but `discriminator.mapping` values that name the same schemas
   // keep pointing at `#/$defs/<name>`, which no longer exists in the document. Tools that follow the
   // mapping (Swagger UI, Redoc, code generators) then fail to resolve it.
-  test.failing('mapping values follow the schemas they name into components', () => {
-    for (const [defsKey, target] of [
-      ['$defs', 'draft-2020-12'],
-      ['definitions', 'openapi-3.0'],
-    ] as const) {
+  // One case per `$defs` key and target, so a fix for one cannot hide that another still fails.
+  for (const [defsKey, target] of [
+    ['$defs', 'draft-2020-12'],
+    ['definitions', 'draft-2020-12'],
+    ['definitions', 'openapi-3.0'],
+  ] as const) {
+    test.failing(`mapping values follow the schemas they name into components (${defsKey}, ${target})`, () => {
       const pets = schemaWithJson({
         oneOf: [{ $ref: `#/${defsKey}/Cat` }, { $ref: `#/${defsKey}/Dog` }],
         discriminator: { propertyName: 'kind', mapping: { cat: `#/${defsKey}/Cat`, dog: `#/${defsKey}/Dog` } },
@@ -469,8 +471,11 @@ describe('discriminator mappings in converter output', () => {
       } as RegisteredRouteDefinition;
       const { document } = generateOpenAPIDocument([route], { target });
       const schema = (document.paths as any)['/pets'].get.responses['200'].content['application/json'].schema;
-      // The mapping must name the same component schemas as the oneOf branches.
-      expect(Object.values(schema.discriminator.mapping)).toEqual(schema.oneOf.map((branch: any) => branch.$ref));
-    }
-  });
+      // The branches were lifted (this holds today); the mapping must name the same component schemas.
+      const branches = schema.oneOf.map((branch: any) => branch.$ref);
+      expect(branches).toHaveLength(2);
+      for (const ref of branches) expect(ref).toStartWith('#/components/schemas/');
+      expect(Object.values(schema.discriminator.mapping)).toEqual(branches);
+    });
+  }
 });

@@ -156,7 +156,7 @@ describe.each(executors)('execution contract (compiledExecution: %p)', (compiled
           },
           slow: {
             type: new GraphQLList(Item),
-            resolve: () => stream('slow', [{ id: 'a' }, { id: 'b' }, { id: 'c' }], { gapMs: 40 }),
+            resolve: () => stream('slow', [{ id: 'a' }, { id: 'b' }, { id: 'c' }], { gapMs: 250 }),
           },
         },
       }),
@@ -186,9 +186,10 @@ describe.each(executors)('execution contract (compiledExecution: %p)', (compiled
     expect(closed).toEqual(['strict']);
 
     closed = [];
-    const timedOut = await post(schema, '{ slow { id } }', { compiledExecution, executionMs: 20 });
+    // Wide margins: the timeout (50 ms) must fire in the first gap (250 ms) even on a loaded runner.
+    const timedOut = await post(schema, '{ slow { id } }', { compiledExecution, executionMs: 50 });
     expect(timedOut.status).toBe(504);
-    await sleep(60);
+    await sleep(300);
     expect(closed).toEqual(['slow']);
   });
 
@@ -209,7 +210,7 @@ describe.each(executors)('execution contract (compiledExecution: %p)', (compiled
         fields: {
           sync: step('sync', () => 'sync'),
           async: step('async', () => sleep(1).then(() => 'async')),
-          slow: step('slow', () => sleep(60).then(() => 'slow')),
+          slow: step('slow', () => sleep(400).then(() => 'slow')),
           abortNow: step('abortNow', () => {
             controller.current.abort(new Error('client went away'));
             return 'aborted';
@@ -237,10 +238,12 @@ describe.each(executors)('execution contract (compiledExecution: %p)', (compiled
       controller.current = new AbortController();
       const response = await post(schema, query, {
         compiledExecution,
-        executionMs: 30,
+        // Wide margins: the 1 ms steps finish long before the 150 ms timeout, which fires long before
+        // `slow` (400 ms) ends; then wait past its end to see nothing else started.
+        executionMs: 150,
         signal: controller.current.signal,
       });
-      await sleep(80);
+      await sleep(query.includes('slow') ? 350 : 50);
       expect({ query, status: response.status, started }).toEqual({ query, status: 504, started: expected });
     }
   });

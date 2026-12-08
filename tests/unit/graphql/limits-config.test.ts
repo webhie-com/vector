@@ -1,5 +1,7 @@
-// Unit tests for the GraphQL limit options: `resolveGraphQLLimits` defaults and the off switches,
-// `bodyBytes` validation at handler creation, and the standalone `noIntrospectionRule`.
+// Unit tests for the GraphQL limit options, adding the input classes limits.test.ts leaves out:
+// each off switch on its own (maxCost included), `bodyBytes` values of the wrong type or sign and
+// fractional ones, and `noIntrospectionRule` under aliases and fragments. The defaults and the
+// shared cases are checked there.
 import { describe, expect, test } from 'bun:test';
 import { ConfigurationError } from '../../../src/errors';
 import {
@@ -14,22 +16,6 @@ const gql = requireGraphqlPeer();
 const schema = gql.buildSchema('type Query { hello: String }');
 
 describe('resolveGraphQLLimits', () => {
-  // @behaviour GQL-LIMIT-009
-  test('returns the documented defaults', () => {
-    expect(resolveGraphQLLimits()).toEqual({
-      depth: 12,
-      tokens: 5000,
-      aliases: 30,
-      directives: 50,
-      selections: 1000,
-      bodyBytes: 1_000_000,
-      executionMs: undefined,
-      maxCost: 10_000,
-      defaultListSize: 10,
-    });
-    expect(resolveGraphQLLimits({})).toEqual(resolveGraphQLLimits());
-  });
-
   // @behaviour GQL-LIMIT-009
   test.each([
     'depth',
@@ -50,17 +36,7 @@ describe('resolveGraphQLLimits', () => {
 
 describe('limits.bodyBytes', () => {
   // @behaviour GQL-LIMIT-007
-  test.each([
-    false,
-    0,
-    -1,
-    -0.5,
-    Number.NaN,
-    Number.POSITIVE_INFINITY,
-    Number.NEGATIVE_INFINITY,
-    '1000',
-    null,
-  ])('rejects %p at handler creation', (bodyBytes) => {
+  test.each([false, -0, -0.5, Number.MIN_SAFE_INTEGER, '1000', null])('rejects %p at handler creation', (bodyBytes) => {
     const limits = { bodyBytes } as unknown as GraphQLLimits;
     expect(() => resolveGraphQLLimits(limits)).toThrow(ConfigurationError);
     expect(() => createGraphQLHandler({ schema, limits })).toThrow(
@@ -69,7 +45,7 @@ describe('limits.bodyBytes', () => {
   });
 
   // @behaviour GQL-LIMIT-007
-  test('accepts any positive finite number', () => {
+  test('accepts any positive finite number, fractions included', () => {
     for (const bodyBytes of [1, 0.5, 64, 1_000_000, Number.MAX_SAFE_INTEGER]) {
       expect(resolveGraphQLLimits({ bodyBytes }).bodyBytes).toBe(bodyBytes);
       expect(typeof createGraphQLHandler({ schema, limits: { bodyBytes } })).toBe('function');

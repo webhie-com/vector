@@ -28,8 +28,9 @@ const blockString = fc
   .array(fc.constantFrom('line', ' ', '\n', '"', '\\', '{ x }', '#'), { maxLength: 5 })
   .map((parts) => `"""${parts.join('').replace(/"""/g, '')}"""`)
   .filter((text) => !text.endsWith('""""') && !text.slice(3, -3).endsWith('"') && !text.slice(3, -3).endsWith('\\'))
-  // Two or more blank lines in a row hit the known formatter bug below; keep them out of the property.
-  .filter((text) => !/\n[ \t]*\n[ \t]*\n/.test(text));
+  // Two or more empty lines in a row hit the known formatter bug below; keep them out of the
+  // property. Lines holding only whitespace are kept as they are, so they stay in.
+  .filter((text) => !text.includes('\n\n\n'));
 
 const { value } = fc.letrec<{ value: string }>((tie) => ({
   value: fc.oneof(

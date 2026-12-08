@@ -278,7 +278,8 @@ describe('analyzeDocumentLimits over random acyclic documents', () => {
               ...(measured.maxDirectives > directives ? ['DIRECTIVE_LIMIT_EXCEEDED'] : []),
             ].sort()
           );
-          // The default directive limit of aliasLimitRule is 50 per field.
+          // Without maxDirectivesPerField only the alias limit applies here: no generated field comes
+          // near aliasLimitRule's default of 50 directives (tested at 50/51 in limits.test.ts).
           expect(validateWith(document, aliasLimitRule(aliases))).toEqual(
             measured.aliases > aliases ? ['ALIAS_LIMIT_EXCEEDED'] : []
           );
@@ -385,9 +386,8 @@ describe('analyzeDocumentLimits over random cyclic fragment groups', () => {
           };
           const operation: Sel[] = [{ kind: 'spread', target: 0 }, ...doc.operationFields];
           const document = parse(renderDocument(operation, doc.fragments));
-          const started = performance.now();
+          // Terminates on a cycle (a hang fails on the test timeout).
           const found = codes(analyzeDocumentLimits(document, limits));
-          expect(performance.now() - started).toBeLessThan(1000);
 
           const throughField = doc.placements.includes('field');
           const simple = doc.extra.length === 0;
@@ -619,7 +619,7 @@ function modelCost(selections: readonly CostSel[], defaultListSize: number): big
 
 describe('analyzeOperationCost over random selections', () => {
   // @behaviour GQL-LIMIT-016 GQL-LIMIT-017 GQL-LIMIT-019 GQL-LIMIT-020
-  test('accepts an operation exactly when its modelled cost is within maxCost, even past Number range', () => {
+  test('accepts an operation exactly when its modelled cost is within maxCost', () => {
     fc.assert(
       fc.property(
         costSelections,

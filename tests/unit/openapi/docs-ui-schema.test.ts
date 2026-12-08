@@ -176,7 +176,6 @@ describe('docs UI request body editor', () => {
 });
 
 describe('docs UI response schemas', () => {
-  // @behaviour OAS-057
   test('responses are listed by numeric status first, then ranges and default, with optional descriptions', () => {
     const schema = { type: 'object', properties: { ok: { type: 'boolean' } } };
     const content = { 'application/json': { schema } };
