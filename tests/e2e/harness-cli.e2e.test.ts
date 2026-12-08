@@ -54,6 +54,22 @@ describe('startCli', () => {
     expect(await (await fetch(`${url}/hello`)).json()).toEqual({ hello: 'cli' });
   }, 60_000);
 
+  test('pid, waitFor() and exited follow a CLI that is signalled directly', async () => {
+    await using app = await startCli('start', {
+      files: { 'routes/hello.ts': `${helloRoute}console.log('marker-line');\n` },
+    });
+
+    // waitFor() matches anything printed so far, by substring or by pattern.
+    expect(await app.waitFor('marker-line')).toBe('marker-line');
+    expect(await app.waitFor(/marker-\w+/)).toBe('marker-line');
+    const neverPrinted = app.waitFor('never printed');
+
+    process.kill(app.pid, 'SIGTERM');
+
+    expect(await app.exited).toBe(143);
+    await expect(neverPrinted).rejects.toThrow(/exited \(143\) before output matching never printed/);
+  }, 60_000);
+
   test('dev: nextReady() resolves with the URL the reloaded server listens on', async () => {
     await using app = await startCli('dev', {
       files: { 'routes/version.ts': 'export default async () => Response.json({ version: 1 });\n' },

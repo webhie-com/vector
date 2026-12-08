@@ -1,5 +1,14 @@
 export { type LogEntry, type StartAppOptions, startApp, type TestApp } from './app';
-export { type CliApp, type StartCliOptions, startCli } from './cli';
+export {
+  type BuildBinaryOptions,
+  type BuiltBinary,
+  buildBinary,
+  type CliApp,
+  type StartBinaryOptions,
+  type StartCliOptions,
+  startBinary,
+  startCli,
+} from './cli';
 export {
   acceptNeverReply,
   closeMidResponse,
