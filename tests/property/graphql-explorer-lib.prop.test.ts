@@ -141,9 +141,8 @@ describe('formatGraphQL over random documents', () => {
 });
 
 describe('formatGraphQL and block strings', () => {
-  // New bug (found by this suite, to be ticketed): the formatter collapses consecutive blank lines
-  // everywhere, including inside block strings, so "Prettify" silently changes a block-string argument's
-  // value.
+  // Known bug (VEC-136): the formatter collapses consecutive blank lines everywhere, including inside
+  // block strings, so "Prettify" silently changes a block-string argument's value.
   // Not in the spec: as above (a known bug).
   test.failing('keeps repeated blank lines inside a block string', () => {
     const source = '{ a(text: """line\n\n\nline""") }';

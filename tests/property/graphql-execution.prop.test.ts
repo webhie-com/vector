@@ -410,9 +410,9 @@ function landing(data: unknown, path: readonly (string | number)[] = []): string
 // The spec leaves the order of the errors list open (graphql-js 16 and 17 order sibling errors
 // differently), so errors compare as a sorted list, along with the set of response positions they
 // null; everything else compares exactly, in order.
-// Known bug (see the test.failing below): in "Expected value of type ... but got: <value>." the
-// compiled executor prints an object as `[object Object]` where graphql-js prints its properties, so
-// the main property compares that message without the value.
+// Known bug (VEC-136, see the test.failing below): in "Expected value of type ... but got: <value>."
+// the compiled executor prints an object as `[object Object]` where graphql-js prints its properties,
+// so the main property compares that message without the value.
 const REJECTED_VALUE = /^(Expected value of type "\w+" but got: ).*\.$/s;
 
 function comparable({ body, ...rest }: Awaited<ReturnType<typeof run>>, { exactValues = false } = {}) {
@@ -482,10 +482,10 @@ describe('compiled execution matches graphql-js execute()', () => {
     );
   });
 
-  // New bug (found by this suite, to be ticketed): when an `isTypeOf` rejects an object, compiled
-  // execution reports `Expected value of type "Item" but got: [object Object].` where graphql-js
-  // `execute()` prints the object (`{ kind: "other", id: 6, ... }`). With error masking on, the default
-  // outside development, both are masked to "Internal server error".
+  // Known bug (VEC-136): when an `isTypeOf` rejects an object, compiled execution reports
+  // `Expected value of type "Item" but got: [object Object].` where graphql-js `execute()` prints the
+  // object (`{ kind: "other", id: 6, ... }`). With error masking on, the default outside development,
+  // both are masked to "Internal server error".
   // @behaviour GQL-HANDLER-002
   test.failing('an object that isTypeOf rejects is printed in the error message as graphql-js prints it', async () => {
     const query = '{ nodes { __typename id } }';

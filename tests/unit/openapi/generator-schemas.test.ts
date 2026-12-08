@@ -445,10 +445,10 @@ describe('OpenAPI generator', () => {
 });
 
 describe('discriminator mappings in converter output', () => {
-  // New bug (found by this suite, to be ticketed): `$defs` / `definitions` are lifted into
-  // `components.schemas` and the `$ref`s to them are rewritten, but `discriminator.mapping` values that
-  // name the same schemas keep pointing at `#/$defs/<name>`, which no longer exists in the document.
-  // Tools that follow the mapping (Swagger UI, Redoc, code generators) then fail to resolve it.
+  // Known bug (VEC-124): `$defs` / `definitions` are lifted into `components.schemas` and the `$ref`s
+  // to them are rewritten, but `discriminator.mapping` values that name the same schemas keep pointing
+  // at `#/$defs/<name>`, which no longer exists in the document. Tools that follow the mapping
+  // (Swagger UI, Redoc, code generators) then fail to resolve it.
   // One case per `$defs` key and target, so a fix for one cannot hide that another still fails.
   for (const [defsKey, target] of [
     ['$defs', 'draft-2020-12'],
