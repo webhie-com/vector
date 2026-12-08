@@ -1,4 +1,3 @@
-import type { Server } from 'bun';
 import type { AuthManager } from '../auth/protected';
 import type { CacheManager } from '../cache/manager';
 import { STATIC_RESPONSES } from '../constants';
@@ -23,7 +22,7 @@ import { resolveDevelopmentMode } from '../utils/environment';
 import { logger } from '../utils/logger';
 import { findReservedWildcardParam } from '../utils/path';
 import { parseUrl } from '../utils/url-parse';
-import type { ClientIpRuntime, VectorContextCacheRuntime } from './context';
+import type { RequestIPSource, VectorContextCacheRuntime } from './context';
 import { applyCors, type CorsRuntimeState } from './cors-runtime';
 import type { RequestRoutingInfo } from './request-input';
 import { createRequestHandler, finalizeUnmatched, type RequestHandlerDeps } from './request-pipeline';
@@ -65,12 +64,6 @@ export class VectorRouter<TTypes extends VectorTypes = DefaultVectorTypes> {
     keyWarningRoutes: this.cacheKeyWarningRoutes,
   };
   private readonly contextCacheRuntime: VectorContextCacheRuntime;
-  /** The Bun server receiving requests, for `ctx.clientIp`; `null` while no server runs. */
-  private bunServer: Server<undefined> | null = null;
-  private readonly clientIpRuntime: ClientIpRuntime = Object.freeze({
-    // `requestIP()` answers `null` for a request the server did not receive.
-    resolve: (request: Request): string | null => this.bunServer?.requestIP(request)?.address ?? null,
-  });
   private requestHandlerDeps: RequestHandlerDeps<TTypes>;
 
   /** The flat, specificity-sorted matcher list; kept as a router instance member for tests. */
@@ -99,20 +92,7 @@ export class VectorRouter<TTypes extends VectorTypes = DefaultVectorTypes> {
       getDevelopmentMode: () => this.developmentMode,
       routeCacheDeps: this.routeCacheDeps,
       contextCacheRuntime: this.contextCacheRuntime,
-      clientIpRuntime: this.clientIpRuntime,
     };
-  }
-
-  /** The server whose `requestIP()` answers `ctx.clientIp`. */
-  setServer(server: Server<undefined>): void {
-    this.bunServer = server;
-  }
-
-  /** Forgets `server` (once it has drained), unless a newer server has replaced it. */
-  releaseServer(server: Server<undefined>): void {
-    if (this.bunServer === server) {
-      this.bunServer = null;
-    }
   }
 
   setCorsHeaders(entries: [string, string][] | null): void {
@@ -323,8 +303,11 @@ export class VectorRouter<TTypes extends VectorTypes = DefaultVectorTypes> {
     this.notifyRoutesChanged();
   }
 
-  // Compatibility handle() for unit tests — mirrors Bun's native routing without a server
-  async handle(request: Request, routing?: RequestRoutingInfo): Promise<Response> {
+  /**
+   * Routes `request` through the JS router (unit tests call it directly). `server` is the Bun server
+   * the request arrived on, which answers `ctx.clientIp`.
+   */
+  async handle(request: Request, routing?: RequestRoutingInfo, server?: RequestIPSource): Promise<Response> {
     let pathname: string;
     let search: string;
     if (routing) {
@@ -345,7 +328,7 @@ export class VectorRouter<TTypes extends VectorTypes = DefaultVectorTypes> {
         return this.applyCorsResponse(candidate.staticResponse, request);
       }
       // VEC-16: reuse the parse and the matched groups; the handler never re-parses.
-      const response = await candidate.handler(request, { pathname, search, groups: candidate.groups });
+      const response = await candidate.handler(request, { pathname, search, groups: candidate.groups }, server);
       if (response) {
         return response;
       }
@@ -362,18 +345,12 @@ export class VectorRouter<TTypes extends VectorTypes = DefaultVectorTypes> {
           new Response(null, { status: 204, headers: { Allow: allow } }),
           request,
           this.corsState,
-          this.clientIpRuntime
+          server
         );
       }
       const methodNotAllowed = APIError.methodNotAllowed();
       methodNotAllowed.headers.set('Allow', allow);
-      return await finalizeUnmatched(
-        this.middlewareManager,
-        methodNotAllowed,
-        request,
-        this.corsState,
-        this.clientIpRuntime
-      );
+      return await finalizeUnmatched(this.middlewareManager, methodNotAllowed, request, this.corsState, server);
     }
 
     // STATIC_RESPONSES are shared singletons; clone before per-request header mutation.
@@ -383,7 +360,7 @@ export class VectorRouter<TTypes extends VectorTypes = DefaultVectorTypes> {
       STATIC_RESPONSES.NOT_FOUND.clone() as unknown as Response,
       request,
       this.corsState,
-      this.clientIpRuntime
+      server
     );
   }
 

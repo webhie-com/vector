@@ -26,7 +26,7 @@ import { assertContentLengthWithinLimit, createBoundedRequest, hasBodyLimit } fr
 import { parseUrl } from '../utils/url-parse';
 import { buildCheckpointContextPayload, getRequestedCheckpointVersion } from './checkpoint-bridge';
 import {
-  type ClientIpRuntime,
+  type RequestIPSource,
   type VectorContextCacheRuntime,
   VectorRequestContext,
   type VectorRequestContextOptions,
@@ -63,8 +63,6 @@ export interface RequestHandlerDeps<TTypes extends VectorTypes = DefaultVectorTy
   routeCacheDeps: RouteCacheDeps<TTypes>;
   /** Shared immutable runtime backing `ctx.cache(key, factory, ttl)` (zero allocation per request). */
   contextCacheRuntime: VectorContextCacheRuntime;
-  /** Shared resolver backing `ctx.clientIp` (zero allocation per request). */
-  clientIpRuntime: ClientIpRuntime;
 }
 
 /**
@@ -125,13 +123,13 @@ export function finalizeUnmatched<TTypes extends VectorTypes = DefaultVectorType
   response: Response,
   request: Request,
   corsState: CorsRuntimeState,
-  clientIpRuntime?: ClientIpRuntime
+  server?: RequestIPSource
 ): Response | Promise<Response> {
   const stripped = stripBodyForHead(response, request.method);
   if (!middlewareManager.hasFinally()) {
     return applyCorsSafe(stripped, request, corsState);
   }
-  const context = createContext(request as unknown as VectorRequest<TTypes>, { clientIpRuntime });
+  const context = createContext(request as unknown as VectorRequest<TTypes>, { server });
   return finalizeUnmatchedWithMiddleware(middlewareManager, stripped, request, context, corsState);
 }
 
@@ -358,7 +356,7 @@ export function createRequestHandler<TTypes extends VectorTypes = DefaultVectorT
   options: RouteOptions<TTypes>,
   handler: RouteHandler<TTypes>,
   deps: RequestHandlerDeps<TTypes>
-): (request: Request, routing?: RequestRoutingInfo) => Response | Promise<Response> {
+): (request: Request, routing?: RequestRoutingInfo, server?: RequestIPSource) => Response | Promise<Response> {
   const routePath = options.path;
   const routeMethod = options.method.toUpperCase();
   const isExposed = options.expose !== false;
@@ -394,7 +392,11 @@ export function createRequestHandler<TTypes extends VectorTypes = DefaultVectorT
   };
   const { middlewareManager } = deps;
 
-  const runFullPipeline = async (request: Request, routing?: RequestRoutingInfo): Promise<Response> => {
+  const runFullPipeline = async (
+    request: Request,
+    routing?: RequestRoutingInfo,
+    server?: RequestIPSource
+  ): Promise<Response> => {
     const vectorRequest = request as unknown as VectorRequest<TTypes>;
     const params = routeMatcher ? resolveParamRouteParams(request, routeMatcher, routing) : getRequestParams(request);
     const query = getRequestQuery(request);
@@ -406,7 +408,7 @@ export function createRequestHandler<TTypes extends VectorTypes = DefaultVectorT
       query,
       cookies,
       cacheRuntime: deps.contextCacheRuntime,
-      clientIpRuntime: deps.clientIpRuntime,
+      server,
       development: deps.getDevelopmentMode(),
     });
 
@@ -577,9 +579,9 @@ export function createRequestHandler<TTypes extends VectorTypes = DefaultVectorT
     return runFullPipeline;
   }
 
-  return (request: Request, routing?: RequestRoutingInfo): Response | Promise<Response> => {
+  return (request: Request, routing?: RequestRoutingInfo, server?: RequestIPSource): Response | Promise<Response> => {
     if (middlewareManager.hasBefore() || middlewareManager.hasFinally() || deps.getCheckpointGateway() !== null) {
-      return runFullPipeline(request, routing);
+      return runFullPipeline(request, routing, server);
     }
 
     const vectorRequest = request as unknown as VectorRequest<TTypes>;
@@ -590,7 +592,7 @@ export function createRequestHandler<TTypes extends VectorTypes = DefaultVectorT
       query: getRequestQuery(request),
       cookies: getRequestCookies(request),
       cacheRuntime: deps.contextCacheRuntime,
-      clientIpRuntime: deps.clientIpRuntime,
+      server,
       development: deps.getDevelopmentMode(),
     });
 

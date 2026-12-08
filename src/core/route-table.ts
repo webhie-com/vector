@@ -8,6 +8,7 @@ import {
   type VectorTypes,
 } from '../types';
 import { buildRouteRegex } from '../utils/path';
+import type { RequestIPSource } from './context';
 import { applyCors } from './cors-runtime';
 import { routeSpecificityScore, selectNativePaths } from './native-routes';
 import type { RequestRoutingInfo } from './request-input';
@@ -24,8 +25,12 @@ interface RouteMatcher {
   specificity: number;
 }
 
-/** Wrapped handlers accept the internal routing info as an optional second argument. */
-type RoutingAwareHandler = (request: Request, routing?: RequestRoutingInfo) => Response | Promise<Response>;
+/** Wrapped handlers accept the internal routing info and the receiving server as optional arguments. */
+type RoutingAwareHandler = (
+  request: Request,
+  routing?: RequestRoutingInfo,
+  server?: RequestIPSource
+) => Response | Promise<Response>;
 
 /** Same comparator as the flat sort: specificity descending, then deterministic path order. */
 function compareRouteMatchers(a: RouteMatcher, b: RouteMatcher): number {
@@ -342,9 +347,10 @@ export class RouteTable {
         if (method === 'OPTIONS' && options.corsEnabled) {
           continue;
         }
-        // Bun calls native handlers as `(request, server)`; never let the server reach the
-        // pipeline's optional `routing` argument.
-        methods[method] = (request: Request) => handler(request);
+        // Bun calls native handlers as `(request, server)`; pass the server on for `ctx.clientIp`, never
+        // as the pipeline's optional `routing` argument.
+        methods[method] = (request: Request, server?: RequestIPSource) =>
+          (handler as unknown as RoutingAwareHandler)(request, undefined, server);
       }
 
       if (hasJsOnlyHandler || Object.keys(methods).length === 0) {

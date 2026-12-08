@@ -80,7 +80,7 @@ Each handler receives a `VectorContext` object:
   including encoded separators: `/users/..%2F..%2Fetc` yields `ctx.params.id === "../../etc"`. Malformed escapes become `U+FFFD` (`%ZZ` → `"\uFFFD"`).
   Never join a raw `ctx.params` value into a filesystem path — validate the decoded value
   (reject `..`, absolute paths, or `NUL`) or canonicalize and verify it stays inside the intended directory first.
-- `ctx.clientIp`: IP address of the connection the request arrived on (Bun's `server.requestIP()`), read on first access; `null` when the server cannot tell (for example in a checkpoint child). `X-Forwarded-For` and other forwarding headers are never read, so behind a proxy this is the proxy's address
+- `ctx.clientIp`: IP address of the connection the request arrived on (Bun's `server.requestIP()`), read on first access; `null` when the server cannot tell (for example in a checkpoint child). `X-Forwarded-For` and other forwarding headers are never read, so behind a proxy this is the proxy's address. Assign it (for example in a `before` middleware, from a header your trusted proxy sets) to override it for the rest of the request
 - `ctx.query`: parsed query object from URL (default `{}`)
 - `ctx.cookies`: parsed cookies object from `cookie` header (default `{}`)
 - `ctx.content`: parsed request body (non-raw, non-GET/HEAD)

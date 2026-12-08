@@ -4,9 +4,9 @@
 // Documented contract (docs/routing.md, "Request Fields"): `ctx.clientIp` is the address of the
 // connection the request arrived on (Bun's `server.requestIP()`), read on first access, in route
 // handlers, `before`/`after` middleware and the auth handler alike, on both routers and on `404`s.
-// Forwarding headers such as `X-Forwarded-For` are never read.
+// Forwarding headers such as `X-Forwarded-For` are never read; an assignment overrides the value.
 import { describe, expect, test } from 'bun:test';
-import { createResponse, route } from '../../../src/index';
+import { createResponse, route, startVector } from '../../../src/index';
 import { routerMatrix, servedBy, startApp } from '../../harness';
 
 // The harness binds 127.0.0.1, and `fetch` connects from it.
@@ -99,5 +99,67 @@ describe('VEC-104: ctx.clientIp is the address the request came from', () => {
       headers: { 'x-forwarded-for': '203.0.113.7', forwarded: 'for=203.0.113.7', 'x-real-ip': '203.0.113.7' },
     });
     expect(await res.json()).toEqual({ ip: CLIENT_IP });
+  });
+
+  // @behaviour CTX-019
+  test('middleware can assign it, e.g. from a header a trusted proxy sets', async () => {
+    await using app = await startApp({
+      routes: [route({ method: 'GET', path: '/ip', expose: true }, (ctx) => ({ ip: ctx.clientIp }))],
+      config: {
+        before: [
+          (ctx) => {
+            ctx.clientIp = ctx.request.headers.get('x-real-ip') ?? ctx.clientIp;
+          },
+        ],
+      },
+    });
+
+    expect(await (await app.fetch('/ip', { headers: { 'x-real-ip': '203.0.113.7' } })).json()).toEqual({
+      ip: '203.0.113.7',
+    });
+    expect(await (await app.fetch('/ip')).json()).toEqual({ ip: CLIENT_IP });
+  });
+
+  // @behaviour CTX-019
+  test('a bodyLimit route that has read its body still gets it', async () => {
+    await using app = await startApp({
+      routes: [
+        route({ method: 'POST', path: '/upload', expose: true, rawRequest: true, bodyLimit: 1024 }, async (ctx) => ({
+          size: (await ctx.request.text()).length,
+          ip: ctx.clientIp,
+        })),
+      ],
+    });
+
+    const res = await app.fetch('/upload', { method: 'POST', body: 'x'.repeat(100) });
+    expect(await res.json()).toEqual({ size: 100, ip: CLIENT_IP });
+  });
+
+  // @behaviour CTX-019
+  test('a request still running on a stopped server keeps it after a new server starts', async () => {
+    const started = Promise.withResolvers<void>();
+    const release = Promise.withResolvers<void>();
+    const slow = route({ method: 'GET', path: '/slow', expose: true }, async (ctx) => {
+      started.resolve();
+      await release.promise;
+      return { ip: ctx.clientIp };
+    });
+    const config = { port: 0, hostname: '127.0.0.1' };
+    const first = await startVector({ routes: [slow], config });
+    let second: typeof first | undefined;
+    try {
+      const pending = fetch(`http://127.0.0.1:${first.server.port}/slow`);
+      await started.promise;
+      first.stop(); // does not wait for the request to finish
+      second = await startVector({ routes: [slow], config });
+
+      release.resolve();
+      expect(await (await pending).json()).toEqual({ ip: CLIENT_IP });
+    } finally {
+      release.resolve();
+      first.server.stop(true);
+      await second?.server.stop(true);
+      await (second ?? first).shutdown();
+    }
   });
 });

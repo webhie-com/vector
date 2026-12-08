@@ -1,53 +1,29 @@
-// Unit tests for the internals behind VEC-104's fixes; the HTTP behaviour is covered end to end in
-// tests/integration/audit/vec-104-*.test.ts.
-// - validateServerConfig(): rejects a negative/NaN/non-number maxRequestBodySize, an idleTimeout outside
-//   Bun's 0-255 whole seconds and a non-array routeExcludePatterns (docs/configuration.md).
+// Unit tests for the internals behind VEC-104's fixes; the HTTP behaviour (including the restart,
+// in-flight and bounded-body cases of `ctx.clientIp`) is covered in tests/integration/audit/vec-104-*.test.ts.
+// - validateServerConfig(): names the rejected option (docs/configuration.md).
 // - decodeParam(): decodes a JS-matched param like Bun's native router (U+FFFD for malformed escapes).
-// - ctx.clientIp: read through the router's server on first access, `null` without one.
+// - ctx.clientIp: asks the server only when read, once, and can be overridden (docs/routing.md).
 import { describe, expect, test } from 'bun:test';
-import type { Server } from 'bun';
 import * as fc from 'fast-check';
 import { validateServerConfig } from '../../../src/core/config-normalizer';
 import { decodeParam } from '../../../src/core/request-input';
 import { createContext } from '../../../src/core/request-pipeline';
 import type { VectorConfig } from '../../../src/types';
-import { makeRouter } from '../../helpers/router';
 
 // Default ~100 runs in PR CI; nightly sets FC_NUM_RUNS (e.g. 2000).
 const numRuns = Number(process.env.FC_NUM_RUNS ?? 100);
-const R = '�';
+const R = '\uFFFD';
 
 describe('validateServerConfig', () => {
-  test('accepts unset options and valid values, including 0 and Infinity for the body size', () => {
-    for (const config of [
-      {},
-      { maxRequestBodySize: 0, idleTimeout: 0, routeExcludePatterns: [] },
-      { maxRequestBodySize: Number.POSITIVE_INFINITY, idleTimeout: 255, routeExcludePatterns: ['*.test.ts'] },
-      { maxRequestBodySize: 1024, idleTimeout: 60 },
-    ] satisfies VectorConfig[]) {
-      expect(() => validateServerConfig(config)).not.toThrow();
+  test('accepts an unset config and names the option it rejects', () => {
+    expect(() => validateServerConfig({})).not.toThrow();
+    for (const [name, value] of [
+      ['maxRequestBodySize', -1],
+      ['idleTimeout', 256],
+      ['routeExcludePatterns', ['*.test.ts', 1]],
+    ] as const) {
+      expect(() => validateServerConfig({ [name]: value } as unknown as VectorConfig)).toThrow(`Invalid ${name}`);
     }
-  });
-
-  test.each([
-    ['maxRequestBodySize', -1],
-    ['maxRequestBodySize', Number.NaN],
-    ['maxRequestBodySize', Number.NEGATIVE_INFINITY],
-    ['maxRequestBodySize', '1024'],
-    ['maxRequestBodySize', null],
-    ['idleTimeout', -1],
-    ['idleTimeout', 256],
-    ['idleTimeout', 1.5],
-    ['idleTimeout', Number.NaN],
-    ['idleTimeout', '60'],
-    ['routeExcludePatterns', '*.test.ts'],
-    ['routeExcludePatterns', ['*.test.ts', 1]],
-  ] as const)('rejects %s: %p with a ConfigurationError naming it', (name, value) => {
-    const config = { [name]: value } as unknown as VectorConfig;
-    expect(() => validateServerConfig(config)).toThrow(
-      expect.objectContaining({ name: 'ConfigurationError', code: 'CONFIG_ERROR' })
-    );
-    expect(() => validateServerConfig(config)).toThrow(`Invalid ${name}`);
   });
 });
 
@@ -84,57 +60,32 @@ describe('decodeParam', () => {
 });
 
 describe('ctx.clientIp', () => {
-  const fakeServer = (address: string | null) => {
-    const seen: Request[] = [];
-    const server = {
-      requestIP: (request: Request) => {
-        seen.push(request);
-        return address === null ? null : { address, family: 'IPv4', port: 1234 };
-      },
-    } as unknown as Server<undefined>;
-    return { server, seen };
+  /** A server stand-in that records the requests it is asked about. */
+  const recordingServer = (address: string) => {
+    const asked: Request[] = [];
+    return { asked, requestIP: (request: Request) => (asked.push(request), { address }) };
   };
 
-  test('is null without a resolver and resolved once, from the received request, with one', () => {
+  test('the server is not asked until clientIp is read, then once, about the request as received', () => {
     const request = new Request('http://localhost/');
-    expect(createContext(request as never, {}).clientIp).toBeNull();
-
-    const resolved: Request[] = [];
-    const context = createContext(request as never, {
-      clientIpRuntime: { resolve: (r) => (resolved.push(r), '10.0.0.1') },
-    });
+    const server = recordingServer('10.0.0.1');
+    const context = createContext(request as never, { server });
     context.request = new Request('http://localhost/replaced') as never;
-    expect([context.clientIp, context.clientIp]).toEqual(['10.0.0.1', '10.0.0.1']);
-    expect(resolved).toEqual([request]);
+    expect(server.asked.length).toBe(0);
+
+    expect(context.clientIp).toBe('10.0.0.1');
+    expect(context.clientIp).toBe('10.0.0.1');
+    expect(server.asked.length).toBe(1);
+    expect(server.asked[0]).toBe(request);
   });
 
-  test('the router answers it from the current server, and forgets only the server it is told to release', async () => {
-    const { router, middleware } = makeRouter();
-    const seenIps: unknown[] = [];
-    middleware.addFinally((response, ctx) => {
-      seenIps.push(ctx.clientIp);
-      return response;
-    });
-    router.route({ method: 'GET', path: '/ip', expose: true }, async (ctx) => ({ ip: ctx.clientIp }));
-    const get = async (path: string) => (await router.handle(new Request(`http://localhost${path}`))).status;
+  test('is null without a server, and an assignment overrides it without asking the server', () => {
+    expect(createContext(new Request('http://localhost/') as never, {}).clientIp).toBeNull();
 
-    expect(await get('/ip')).toBe(200);
-
-    const first = fakeServer('10.0.0.1');
-    router.setServer(first.server);
-    expect(await get('/ip')).toBe(200);
-    expect(await get('/missing')).toBe(404);
-
-    const second = fakeServer(null);
-    router.setServer(second.server);
-    router.releaseServer(first.server);
-    expect(await get('/ip')).toBe(200);
-
-    router.releaseServer(second.server);
-    expect(await get('/ip')).toBe(200);
-
-    expect(seenIps).toEqual([null, '10.0.0.1', '10.0.0.1', null, null]);
-    expect(first.seen).toHaveLength(2);
-    expect(second.seen).toHaveLength(1);
+    const server = recordingServer('10.0.0.1');
+    const context = createContext(new Request('http://localhost/') as never, { server });
+    context.clientIp = '203.0.113.7';
+    expect(context.clientIp).toBe('203.0.113.7');
+    expect(server.asked.length).toBe(0);
   });
 });

@@ -123,9 +123,10 @@ export type VectorContext<TTypes extends VectorTypes = DefaultVectorTypes, TVali
   /**
    * The client's IP address: the address of the connection the request arrived on (Bun's
    * `server.requestIP()`), read on first access. `null` when the server cannot tell, e.g. in a
-   * checkpoint child. Forwarding headers such as `X-Forwarded-For` are never read.
+   * checkpoint child. Forwarding headers such as `X-Forwarded-For` are never read; assign this
+   * (for example from a header your trusted proxy sets) to override it for the rest of the request.
    */
-  readonly clientIp?: string | null;
+  clientIp?: string | null;
   [key: string]: any;
 } & ([TValidatedInput] extends [never]
   ? { validatedInput: never }

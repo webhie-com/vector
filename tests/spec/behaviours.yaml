@@ -1145,7 +1145,7 @@ behaviours:
     status: active
   - id: CTX-019
     area: context
-    statement: "`ctx.clientIp` is the IP address of the connection the request arrived on (Bun's `server.requestIP()`), available to handlers, `before`, `auth` and `after` (also on `404`/`405`) and to middleware in `vector.config.ts`; forwarding headers such as `X-Forwarded-For` never change it."
+    statement: "`ctx.clientIp` is the IP address of the connection the request arrived on (Bun's `server.requestIP()`), available to handlers, `before`, `auth` and `after` (also on `404`/`405`) and to middleware in `vector.config.ts`; forwarding headers such as `X-Forwarded-For` never change it, and an assignment overrides it for the rest of the request."
     source:
       - "docs/routing.md:83"
       - "docs/configuration.md:239"
