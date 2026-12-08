@@ -5,7 +5,11 @@
 // and rejections, NonNull bubbling through objects, lists, sync and generator iterables and arrays
 // of promises, interfaces resolved by (async) `isTypeOf`, unions resolved by (async)
 // `resolveType`, aliases, inline fragments, named fragments spread more than once, and
-// `@skip`/`@include` directives that send the compiled path back to graphql-js. Each operation goes
+// `@skip`/`@include` directives that send the compiled path back to graphql-js. Abstract types also
+// meet their failure cases: an implementation whose async `isTypeOf` is always false (listed before
+// the one that matches), a `resolveType` that returns a type whose async `isTypeOf` then rejects the
+// value, a type that is not a possible type, a name the schema lacks, a non-object type, and sources
+// whose `__typename` disagrees with `resolveType` or with `isTypeOf`. Each operation goes
 // through two handlers built from fresh copies of the schema, one with `compiledExecution: false`;
 // status, content type, data and errors must be the same.
 import { afterAll, beforeAll, describe, expect, spyOn, test } from 'bun:test';
@@ -112,6 +116,13 @@ function buildSchema(step: () => void = () => {}) {
     isTypeOf: (value) => tick((value as OtherSource).kind === 'other'),
     fields: { id: { type: new GraphQLNonNull(GraphQLID) }, label: { type: GraphQLString } },
   });
+  // Implements Node, but its async `isTypeOf` accepts nothing.
+  const Ghost = new GraphQLObjectType({
+    name: 'Ghost',
+    interfaces: [Node],
+    isTypeOf: () => tick(false),
+    fields: { id: { type: new GraphQLNonNull(GraphQLID) }, label: { type: GraphQLString } },
+  });
   const Item: ObjectType<ItemSource> = new GraphQLObjectType<ItemSource>({
     name: 'Item',
     interfaces: [Node],
@@ -193,6 +204,17 @@ function buildSchema(step: () => void = () => {}) {
     types: [Item, Other],
     resolveType: (value) => ((value as OtherSource).kind === 'other' ? tick('Other') : 'Item'),
   });
+  // `resolveType` answers from the source: its `pick`, else its kind (never from `__typename`); a
+  // source with `late: true` gets its answer asynchronously.
+  const Mixed = new GraphQLUnionType({
+    name: 'Mixed',
+    types: [Item, Other, Ghost],
+    resolveType: (value) => {
+      const source = value as { kind?: string; pick?: string; late?: boolean };
+      const name = source.pick ?? (source.kind === 'other' ? 'Other' : source.kind === 'ghost' ? 'Ghost' : 'Item');
+      return source.late ? tick(name) : name;
+    },
+  });
   const mutationField = (fail: boolean, sync: boolean) => ({
     type: fail ? new GraphQLNonNull(Item) : Item,
     resolve: () => {
@@ -219,6 +241,37 @@ function buildSchema(step: () => void = () => {}) {
           resolve: (_, args) => (args.id ? other(3) : item('n', 0)),
         },
         search: { type: new GraphQLList(Search), resolve: () => [item('r', 1), other(5), item('q', 2)] },
+        mixed: {
+          type: new GraphQLList(Mixed),
+          resolve: (): unknown[] => [
+            item('mx', 1),
+            { ...other(9), late: true },
+            // Resolved to Ghost, whose async isTypeOf then rejects it.
+            { kind: 'ghost', id: 'g1' },
+            { kind: 'ghost', id: 'g2', late: true },
+            // Not a possible type of Mixed, a name the schema lacks, non-object types.
+            { kind: 'mixed', id: 'w', pick: 'Wrapper' },
+            { kind: 'mixed', id: 'm', pick: 'Missing', late: true },
+            { kind: 'mixed', id: 'c', pick: 'Color' },
+            { kind: 'mixed', id: 'n', pick: 'Node', late: true },
+            // resolveType wins over a disagreeing __typename.
+            { ...other(11), __typename: 'Item' },
+            { ...item('t', 2), __typename: 'Other' },
+          ],
+        },
+        nodes: {
+          // Node has no resolveType: __typename first, then each implementation's isTypeOf in order
+          // (Item sync, Ghost async and always false, Other async).
+          type: new GraphQLList(Node),
+          resolve: (): unknown[] => [
+            item('nd', 0),
+            other(4),
+            { ...item('nt', 2), __typename: 'Other' },
+            { ...other(6), __typename: 'Item' },
+            { kind: 'ghost', id: 'g3' },
+            { ...other(8), __typename: 'Missing' },
+          ],
+        },
         nums: { type: new GraphQLList(GraphQLInt), resolve: () => [1, null, 3] },
         numsNN: { type: new GraphQLList(new GraphQLNonNull(GraphQLInt)), resolve: () => [1, null] },
       },
@@ -232,7 +285,7 @@ function buildSchema(step: () => void = () => {}) {
         addSyncOrFail: mutationField(true, true),
       },
     }),
-    types: [Item, Other],
+    types: [Item, Ghost, Other],
   });
 }
 
@@ -293,6 +346,9 @@ const rootQueryField = fc.oneof(
   itemSel.map((sel) => `k${(alias += 1)}: item { ${sel} }`),
   fc.constant('node { id __typename ... on Other { label } }'),
   itemSel.map((sel) => `search { __typename ... on Item { ${sel} } ... on Other { id label } }`),
+  fc.constant('mixed { __typename ... on Node { id } ... on Other { label } }'),
+  itemSel.map((sel) => `mixed { __typename ... on Item { ${sel} } ... on Other { id label } ... on Ghost { id } }`),
+  fc.constant('nodes { __typename id ... on Other { label } ... on Ghost { label } }'),
   fc.constant('nums'),
   fc.constant('numsNN')
 );
@@ -354,15 +410,23 @@ function landing(data: unknown, path: readonly (string | number)[] = []): string
 // The spec leaves the order of the errors list open (graphql-js 16 and 17 order sibling errors
 // differently), so errors compare as a sorted list, along with the set of response positions they
 // null; everything else compares exactly, in order.
-function comparable({ body, ...rest }: Awaited<ReturnType<typeof run>>) {
+// Known bug (see the test.failing below): in "Expected value of type ... but got: <value>." the
+// compiled executor prints an object as `[object Object]` where graphql-js prints its properties, so
+// the main property compares that message without the value.
+const REJECTED_VALUE = /^(Expected value of type "\w+" but got: ).*\.$/s;
+
+function comparable({ body, ...rest }: Awaited<ReturnType<typeof run>>, { exactValues = false } = {}) {
   const { errors, ...others } = JSON.parse(body) as {
     data?: unknown;
-    errors?: { path?: (string | number)[] }[];
+    errors?: { message: string; path?: (string | number)[] }[];
   };
+  const shown = exactValues
+    ? errors
+    : errors?.map((e) => ({ ...e, message: e.message.replace(REJECTED_VALUE, '$1<value>.') }));
   return {
     ...rest,
     body: JSON.stringify(others),
-    errors: errors?.map((e) => JSON.stringify(e)).sort(),
+    errors: shown?.map((e) => JSON.stringify(e)).sort(),
     nulled: errors && [...new Set(errors.map((e) => landing(others.data, e.path)))].sort(),
   };
 }
@@ -405,6 +469,19 @@ describe('compiled execution matches graphql-js execute()', () => {
       ),
       { numRuns }
     );
+  });
+
+  // New bug (found by this suite, to be ticketed): when an `isTypeOf` rejects an object, compiled
+  // execution reports `Expected value of type "Item" but got: [object Object].` where graphql-js
+  // `execute()` prints the object (`{ kind: "other", id: 6, ... }`). With error masking on, the default
+  // outside development, both are masked to "Internal server error".
+  // @behaviour GQL-HANDLER-002
+  test.failing('an object that isTypeOf rejects is printed in the error message as graphql-js prints it', async () => {
+    const query = '{ nodes { __typename id } }';
+    const compiled = comparable(await run(true, query, {}), { exactValues: true });
+    const reference = comparable(await run(false, query, {}), { exactValues: true });
+    expect(compiled.errors?.some((error) => error.includes('but got: '))).toBe(true);
+    expect(compiled).toEqual(reference);
   });
 
   // @behaviour GQL-LIMIT-024
