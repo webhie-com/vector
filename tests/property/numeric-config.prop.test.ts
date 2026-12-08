@@ -5,15 +5,19 @@
 // - `port` (CFG-SERVER-001/002): integers 0..65535, as numbers or decimal strings; anything else throws;
 // - route `cache` TTL (CACHE-001/002/004): only a finite TTL > 0 caches, and the entry expires after it;
 // - `memoryCache.maxEntries`/`maxBytes` (MEMCACHE-001/003): at most that many entries / body bytes, evicting
-//   the oldest;
+//   the oldest (reaching maxBytes exactly evicts nothing);
 // - `createRedisCache` timeouts (REDIS-019): a number in (0, 2^31 - 1] or a RangeError naming the option;
-// - cookie `maxAge` (COOKIE-003): a finite value becomes `Max-Age=<integer>`, a non-finite one is omitted.
+// - cookie `maxAge` (COOKIE-003): a finite value becomes `Max-Age=<integer>`, a non-finite one is omitted;
+// - route `bodyLimit` (LIMIT-005/006/007): N bytes are accepted and N + 1 get `413`, 0 included, whether
+//   the size comes from `Content-Length` or from counting a chunked body.
 import { describe, expect, it, jest, test } from 'bun:test';
 import * as fc from 'fast-check';
 import { CacheManager } from '../../src/cache/manager';
 import { createRedisCache } from '../../src/cache/redis';
 import { normalizeVectorConfig } from '../../src/core/config-normalizer';
 import { normalizeCorsOptions } from '../../src/core/cors-runtime';
+import { VectorRuntime } from '../../src/core/vector-runtime';
+import { ConfigurationError } from '../../src/errors';
 import { createResponse } from '../../src/http';
 import { cors } from '../../src/utils/cors';
 import { makeRouter } from '../helpers/router';
@@ -155,6 +159,29 @@ describe('memory cache bounds (property)', () => {
     );
   });
 
+  // MEMCACHE-003 evicts once the total "exceeds" maxBytes: reaching it exactly evicts nothing.
+  it('keeps entries whose bytes add up to exactly maxBytes, a single entry of maxBytes included', async () => {
+    const sizes = fc.array(fc.integer({ min: 1, max: 64 }), { minLength: 1, maxLength: 6 });
+    // ASCII and two-byte characters, so the byte count differs from the string length.
+    const valueOf = (bytes: number) => 'é'.repeat(Math.floor(bytes / 2)) + 'a'.repeat(bytes % 2);
+    await fc.assert(
+      fc.asyncProperty(sizes, async (entryBytes) => {
+        const max = entryBytes.reduce((a, b) => a + b, 0);
+        const cache = new CacheManager({ maxBytes: max });
+        for (const [i, bytes] of entryBytes.entries()) await cache.set(`k${i}`, valueOf(bytes), 60);
+        expect({ entryBytes, size: cache.size }).toEqual({ entryBytes, size: entryBytes.length });
+        // One byte more evicts the oldest.
+        await cache.set('extra', 'a', 60);
+        expect({ entryBytes, oldest: cache.has('k0'), extra: cache.has('extra') }).toEqual({
+          entryBytes,
+          oldest: false,
+          extra: true,
+        });
+      }),
+      params
+    );
+  });
+
   // The docs give these values no meaning (MEMCACHE-001/003 describe a positive bound); whatever the
   // runtime makes of them, caching must keep working and stay bounded by the 1000-entry default.
   it('a maxEntries below 1, a maxBytes of 0 or less, NaN or infinite still caches the newest entry, within the default bound', async () => {
@@ -200,6 +227,75 @@ describe('createRedisCache timeouts (property)', () => {
       params
     );
   });
+});
+
+describe('route bodyLimit (property)', () => {
+  /** A body of `bytes` ASCII bytes, with its Content-Length or as a stream of `chunk`-byte pieces. */
+  function upload(bytes: number, chunk: number | null): Request {
+    const text = 'a'.repeat(bytes);
+    if (chunk === null) {
+      return new Request('http://localhost/upload', {
+        method: 'POST',
+        headers: { 'content-type': 'text/plain', 'content-length': String(bytes) },
+        body: text,
+      });
+    }
+    const encoded = new TextEncoder().encode(text);
+    const body = new ReadableStream<Uint8Array>({
+      start(controller) {
+        for (let at = 0; at < encoded.length; at += chunk) controller.enqueue(encoded.slice(at, at + chunk));
+        controller.close();
+      },
+    });
+    return new Request('http://localhost/upload', {
+      method: 'POST',
+      headers: { 'content-type': 'text/plain' },
+      body,
+      duplex: 'half',
+    } as RequestInit);
+  }
+
+  // @behaviour LIMIT-005 LIMIT-006 LIMIT-007
+  it('accepts a body of exactly bodyLimit bytes and answers 413 to one byte more, 0 included, sized or chunked', async () => {
+    const limit = fc.oneof(fc.constantFrom(0, 1, 2, 1023, 1024, 1025, 65_536), fc.integer({ min: 0, max: 4096 }));
+    const chunk = fc.option(fc.integer({ min: 1, max: 1500 }), { nil: null });
+    await fc.assert(
+      fc.asyncProperty(limit, chunk, async (bodyLimit, chunkSize) => {
+        const { router } = makeRouter();
+        const seen: number[] = [];
+        router.route({ method: 'POST', path: '/upload', expose: true, bodyLimit }, (ctx) => {
+          seen.push(String(ctx.content ?? '').length);
+          return { ok: true };
+        });
+        const label = { bodyLimit, chunkSize };
+        const atLimit = await router.handle(upload(bodyLimit, chunkSize));
+        expect({ ...label, status: atLimit.status, seen }).toEqual({ ...label, status: 200, seen: [bodyLimit] });
+        const over = await router.handle(upload(bodyLimit + 1, chunkSize));
+        expect({ ...label, status: over.status, seen }).toEqual({ ...label, status: 413, seen: [bodyLimit] });
+      }),
+      params
+    );
+  });
+
+  // New bug (to be ticketed): a negative or NaN `bodyLimit` silently means no limit at all; nothing
+  // documents that. Like the server options VEC-104 validates (`maxRequestBodySize`, `idleTimeout`),
+  // it should fail startup with a ConfigurationError. Rejecting it when the route is added also flips
+  // these tests.
+  for (const bodyLimit of [-1, -0.5, -1024, Number.NaN, Number.NEGATIVE_INFINITY]) {
+    test.failing(`bodyLimit ${bodyLimit} fails startup with a ConfigurationError`, async () => {
+      const runtime = new VectorRuntime();
+      let error: unknown;
+      try {
+        runtime.addRoute({ method: 'POST', path: '/upload', expose: true, bodyLimit }, () => ({ ok: true }));
+        await runtime.startServer({ port: 0, hostname: '127.0.0.1', autoDiscover: false });
+      } catch (caught) {
+        error = caught;
+      } finally {
+        runtime.stop();
+      }
+      expect(error).toBeInstanceOf(ConfigurationError);
+    });
+  }
 });
 
 describe('cookie maxAge (property)', () => {
