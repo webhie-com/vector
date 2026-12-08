@@ -48,13 +48,6 @@ exclusions:
       (ctx.params = undefined) could reach this, and that is not a supported input.
     layers: [unit]
   - file: src/utils/cors.ts
-    lines: [119]
-    reason: >-
-      corsify() returns the response untouched when no origin is allowed and the config does not vary
-      by Origin. Not varying means origin is "*", and getAllowedOrigin() always allows "*", so both
-      conditions are never true together.
-    layers: [unit]
-  - file: src/utils/cors.ts
     lines: [86]
     reason: >-
       withMutableHeaders() rethrows an error that is not a TypeError. Its only callers mutate headers with
