@@ -105,6 +105,8 @@ _Graceful shutdown with open streams, `vector dev` Ctrl+C and built binaries (VE
 - `vector dev`: Ctrl+C no longer cuts the `shutdown` hook short. The terminal sends `SIGINT` to both the watcher process and the server process, and the watcher forwarded it again, which the server process took for a second signal and exited at once. It now ignores that repeat, the watcher waits for it as long as its `shutdownTimeoutMs` allows (previously it was killed after 5 s), and a second Ctrl+C still exits at once. The watcher prints `[vector] Stopping... press Ctrl+C again to force` when it begins stopping. `kill -INT <vector dev pid>` still stops the server gracefully.
 - Binaries built by `vector build` and `vector compile` follow the same rules: they exit `1` when a shutdown takes longer than `shutdownTimeoutMs` and at once on a second signal (previously a hanging `shutdown` hook needed `SIGKILL`, or the process exited `0` before the hook finished). A signal that arrives while a binary is starting now waits for startup to finish and then shuts down, where it used to kill the process without running the `shutdown` hook. They also print `Listening on <url>` once they serve requests, like `vector start`.
 
+_Checkpoints on Bun 1.4.0 (VEC-131)._
+
 - Checkpoints (experimental) on Bun 1.4.0, the `engines.bun` floor: when a checkpoint child had crashed, the gateway answered `503` instead of respawning it and retrying `GET`/`HEAD` once. Bun 1.4.0's `fetch` reports a dead unix socket as `FailedToOpenSocket` rather than `ECONNREFUSED`/`ENOENT`, which the gateway did not recognise (VEC-131). CI's engines-floor leg now blocks merges.
 
 ### Security

@@ -423,6 +423,7 @@ describe('CheckpointGateway stale invalidation & retry inFlight regressions', ()
     expect(await processManager.health('1.0.0')).toBe(true);
   });
 
+  // @behaviour CKPT-PROC-002
   it('GET retry re-acquires inFlight on the respawned child so idle timeout waits for body drain', async () => {
     const streamBundle = `
 const socketPath = process.env.VECTOR_CHECKPOINT_SOCKET;

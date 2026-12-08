@@ -180,10 +180,11 @@ describe('CheckpointForwarder', () => {
     expect((err as CheckpointConnectionError).message).toContain('Checkpoint socket unreachable');
   });
 
-  // @behaviour CKPT-PROC-002
   // VEC-131: each code a Bun release on or above the engines floor gives a `fetch` to a gone or
   // stale unix socket. Bun 1.4.0 says `FailedToOpenSocket`, which used to become a 503 instead of
-  // reaching the gateway's invalidate-and-respawn path.
+  // reaching the gateway's invalidate-and-respawn path. This checks only that mapping; the
+  // respawn and retry itself (CKPT-PROC-002) is covered with real children in gateway.test.ts,
+  // which the engines-floor CI leg runs on Bun 1.4.0.
   it.each([
     'ECONNREFUSED',
     'ENOENT',
