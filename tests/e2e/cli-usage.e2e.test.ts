@@ -123,7 +123,7 @@ describe('usage errors exit 2 with the error and usage on stderr', () => {
     TEST_TIMEOUT_MS
   );
 
-  // New bug found by VEC-119 (ticket pending): after a command, `-h <value>` is read as `--help`,
+  // Known bug VEC-125: after a command, `-h <value>` is read as `--help`,
   // so `vector start -h 0.0.0.0` (the old way to set the host, e.g. in a Dockerfile) prints the
   // usage and exits 0 instead of failing with the hint. The control is the passing case above with
   // the command after the option instead of before it.
