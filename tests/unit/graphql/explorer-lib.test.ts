@@ -344,7 +344,7 @@ line2"""}`;
       expect(capped.items).toHaveLength(500);
       expect(filtered.total).toBe(1);
       expect(filtered.items[0]?.name).toBe('EntityType_0010');
-      expectElapsedBelow(elapsedMs, 1000);
+      expectElapsedBelow(elapsedMs, 250);
     });
   });
 
