@@ -1856,10 +1856,11 @@ behaviours:
     status: active
   - id: CACHE-033
     area: cache
-    statement: "Requests without an `authUser` (`null` or `undefined`), such as those to a route without auth, share one `anonymous` identity."
+    statement: "Requests without an `authUser` (`null` or `undefined`), such as those to a route without auth, share one `anonymous` entry, which no user shares: a user whose `id`, `sub`, `userId` or `cacheIdentity` result is the string `anonymous` gets their own entry."
     source:
       - "docs/routing.md:254"
       - "CHANGELOG.md:135"
+      - "CHANGELOG.md:138"
     layers: [integration]
     status: active
   - id: CACHE-034
@@ -1900,10 +1901,12 @@ behaviours:
     status: active
   - id: CACHE-039
     area: cache
-    statement: "A request whose `authUser` is anything other than `null`/`undefined` but yields no identity (no `id`, `sub` or `userId`, or `cacheIdentity` returning `null`/`undefined`) bypasses the cache on any route, including routes without auth, and a `[vector] cache bypassed for <METHOD> <path>` warning naming `id`/`sub`/`userId` and `cacheIdentity` is logged once per route."
+    statement: "A request whose `authUser` is anything other than `null`/`undefined` but yields no identity (no `id`, `sub` or `userId`, or a `cacheIdentity` result or claim that is not a non-empty string, a finite number or a bigint, e.g. `null`, `''`, an object, a boolean or `NaN`) bypasses the cache on any route, including routes without auth, and a `[vector] cache bypassed for <METHOD> <path>` warning naming `id`/`sub`/`userId` and `cacheIdentity` is logged once per route."
     source:
+      - "docs/routing.md:253"
       - "docs/routing.md:255"
       - "CHANGELOG.md:135"
+      - "CHANGELOG.md:138"
     layers: [integration]
     status: active
   - id: CACHE-040

@@ -420,31 +420,62 @@ describe('buildRouteCacheKey: identity (VEC-89)', () => {
       deps
     );
 
+  const keyWith = (identity: string) => JSON.stringify(['GET', '/me', '/me', '', identity]);
+
   it('uses anonymous only when authUser is null or undefined on a route without auth', () => {
     const deps = cacheDeps();
-    expect(keyFor(undefined, false, deps)).toBe(JSON.stringify(['GET', '/me', '/me', '', 'anonymous']));
-    expect(keyFor(null, false, deps)).toBe(JSON.stringify(['GET', '/me', '/me', '', 'anonymous']));
-    expect(keyFor({ id: 7 }, false, deps)).toBe(JSON.stringify(['GET', '/me', '/me', '', '7']));
+    expect(keyFor(undefined, false, deps)).toBe(keyWith('anonymous'));
+    expect(keyFor(null, false, deps)).toBe(keyWith('anonymous'));
+  });
+
+  it('prefixes every identity with user:, so none can equal the anonymous marker', () => {
+    const deps = cacheDeps();
+    expect(keyFor({ id: 7 }, false, deps)).toBe(keyWith('user:7'));
+    expect(keyFor({ id: 0 }, false, deps)).toBe(keyWith('user:0'));
+    expect(keyFor({ sub: 12n }, false, deps)).toBe(keyWith('user:12'));
+    expect(keyFor({ userId: 'anonymous' }, false, deps)).toBe(keyWith('user:anonymous'));
+    expect(
+      keyFor(
+        { id: 'x' },
+        false,
+        cacheDeps(() => 'anonymous')
+      )
+    ).toBe(keyWith('user:anonymous'));
   });
 
   it('bypasses (null) for a set authUser without an identity on any route, warning once per route', () => {
     const warn = spyOn(console, 'warn').mockImplementation(() => {});
     try {
       const deps = cacheDeps();
-      for (const authUser of [{ name: 'alice' }, { id: null }, 'alice', true, false, 0, '']) {
+      for (const authUser of [
+        { name: 'alice' },
+        { id: null },
+        { id: '', sub: 'alice' },
+        { id: { name: 'alice' } },
+        { sub: true },
+        { userId: Number.NaN },
+        'alice',
+        true,
+        false,
+        0,
+        '',
+      ]) {
         expect(keyFor(authUser, false, deps)).toBeNull();
         expect(keyFor(authUser, true, deps)).toBeNull();
       }
-      expect(
-        keyFor(
-          { id: 'alice' },
-          false,
-          cacheDeps(() => null)
-        )
-      ).toBeNull(); // cacheIdentity found none
-      expect(warn).toHaveBeenCalledTimes(2); // one route, once for each fresh router (deps)
+      for (const none of [null, undefined, '', { tenant: 'acme' }, Number.NaN]) {
+        // cacheIdentity found none (plain JavaScript configs can return anything)
+        expect(
+          keyFor(
+            { id: 'alice' },
+            false,
+            cacheDeps(() => none as string)
+          )
+        ).toBeNull();
+      }
+      expect(warn).toHaveBeenCalledTimes(6); // one route, once for each fresh router (deps)
       expect(String(warn.mock.calls[0]![0])).toStartWith(
-        '[vector] cache bypassed for GET /me: ctx.authUser has no identity (id, sub, or userId)'
+        '[vector] cache bypassed for GET /me: ctx.authUser has no identity (id, sub, or userId as a non-empty string or a number)'
       );
     } finally {
       warn.mockRestore();
@@ -503,8 +534,10 @@ describe('buildRouteCacheKey: function keys (VEC-88)', () => {
   it('keys a valid result with method, route path, the result and the identity; shared omits the identity', () => {
     const alice = { id: 'alice' };
 
-    expect(keyFor(() => 'k', { authUser: alice, auth: true })).toBe(JSON.stringify(['GET', '/k', 'k', 'alice']));
-    expect(keyFor(() => 'k', { authUser: { id: 'bob' }, auth: true })).toBe(JSON.stringify(['GET', '/k', 'k', 'bob']));
+    expect(keyFor(() => 'k', { authUser: alice, auth: true })).toBe(JSON.stringify(['GET', '/k', 'k', 'user:alice']));
+    expect(keyFor(() => 'k', { authUser: { id: 'bob' }, auth: true })).toBe(
+      JSON.stringify(['GET', '/k', 'k', 'user:bob'])
+    );
     expect(keyFor(() => 0)).toBe(JSON.stringify(['GET', '/k', 0, 'anonymous']));
     expect(keyFor(() => 'k', { authUser: alice, auth: true, shared: true })).toBe(JSON.stringify(['GET', '/k', 'k']));
   });
@@ -514,7 +547,7 @@ describe('buildRouteCacheKey: function keys (VEC-88)', () => {
     try {
       const tenant = cacheDeps((authUser) => (authUser as { tenant: string }).tenant);
       expect(keyFor(() => 'k', { authUser: { id: 'alice', tenant: 'acme' }, auth: true }, tenant)).toBe(
-        JSON.stringify(['GET', '/k', 'k', 'acme'])
+        JSON.stringify(['GET', '/k', 'k', 'user:acme'])
       );
 
       for (const none of [null, undefined]) {

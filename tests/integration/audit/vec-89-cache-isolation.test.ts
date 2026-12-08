@@ -121,8 +121,55 @@ describe('CACHE-2: authUser without an identity on a route without auth (VEC-89)
         expect(app.runs.count).toBe(3); // alice's repeat came from her own entry
         expect(bypassWarnings(app.logs)).toEqual([]);
       });
+
+      // A user may well be called "anonymous"; their identity must never equal the no-user marker.
+      const anonymousIdentity: [string, { payload: AuthUserPayload; cacheIdentity?: IdentityResolver }][] = [
+        ["id: 'anonymous'", { payload: (name) => ({ id: 'anonymous', name }) }],
+        ["sub: 'anonymous'", { payload: (name) => ({ sub: 'anonymous', name }) }],
+        ["userId: 'anonymous'", { payload: (name) => ({ userId: 'anonymous', name }) }],
+        [
+          "cacheIdentity returning 'anonymous'",
+          { payload: (name) => ({ id: name }), cacheIdentity: (authUser) => (authUser ? 'anonymous' : undefined) },
+        ],
+      ];
+      for (const [label, identity] of anonymousIdentity) {
+        // @behaviour CACHE-033
+        test(`${kind.name}, ${variant.name}: a user with ${label} and anonymous visitors never share an entry`, async () => {
+          // Both orders: whoever comes first fills the entry the other must not read.
+          for (const first of ['mallory', undefined]) {
+            await using app = await profileApp({
+              routePath: variant.route,
+              requestPath: variant.path('me'),
+              method: variant.method,
+              router: variant.router,
+              cache: kind.cache,
+              ...identity,
+            });
+            const second = first === undefined ? 'mallory' : undefined;
+
+            expect(await app.send(first)).toBe(first ?? '-');
+            expect(await app.send(second)).toBe(second ?? '-');
+            expect(await app.send(first)).toBe(first ?? '-');
+            expect(await app.send(second)).toBe(second ?? '-');
+            expect(app.runs.count).toBe(2); // each has its own entry, and each repeat was a hit
+          }
+        });
+      }
     }
   }
+
+  // @behaviour CACHE-030
+  test('control: numeric and bigint identities, 0 included, each get their own entry', async () => {
+    const ids: Record<string, unknown> = { alice: { id: 0 }, bob: { sub: 1 }, carol: { userId: 12n } };
+    await using app = await profileApp({ cache: { ttl: 60 }, payload: (name) => ids[name] });
+
+    for (const name of ['alice', 'bob', 'carol', 'alice', 'bob', 'carol']) {
+      expect(await app.send(name)).toBe(name);
+    }
+    expect(await app.send()).toBe('-');
+    expect(app.runs.count).toBe(4); // three users and anonymous; every repeat was a hit
+    expect(bypassWarnings(app.logs)).toEqual([]);
+  });
 
   // Everything a middleware may put in ctx.authUser, other than null/undefined, that has no id, sub
   // or userId. Only null and undefined mean "no user".
@@ -140,6 +187,13 @@ describe('CACHE-2: authUser without an identity on a route without auth (VEC-89)
     ['false', () => false],
     ['0', () => 0],
     ["''", () => ''],
+    // Claims that are present but cannot name one user: empty, non-primitive, boolean or NaN.
+    ['an empty id (even with a sub)', (name) => ({ id: '', sub: name })],
+    ['an empty sub', () => ({ sub: '' })],
+    ['an object id', (name) => ({ id: { name } })],
+    ['an array userId', (name) => ({ userId: [name] })],
+    ['a boolean id', () => ({ id: true })],
+    ['a NaN id', () => ({ id: Number.NaN })],
   ];
   for (const kind of keyKinds) {
     for (const [label, payload] of identityLess) {
@@ -188,6 +242,34 @@ describe('CACHE-2: authUser without an identity on a route without auth (VEC-89)
       expect(app.runs.count).toBe(4); // no authUser: anonymous, even though cacheIdentity returns undefined
       expect(bypassWarnings(app.logs)).toHaveLength(1);
     });
+  }
+
+  for (const kind of keyKinds) {
+    for (const [label, result] of [
+      ["''", ''],
+      ['an object', { tenant: 'acme' }],
+      ['NaN', Number.NaN],
+      ['true', true],
+    ] as const) {
+      // @behaviour CACHE-039 CACHE-031
+      test(`${kind.name}: cacheIdentity returning ${label} for a set authUser bypasses the cache`, async () => {
+        await using app = await profileApp({
+          cache: kind.cache,
+          payload: (name) => ({ id: name }),
+          // Typed as string | null | undefined; plain JavaScript configs can return anything.
+          cacheIdentity: (authUser) => (authUser ? result : undefined) as string | undefined,
+        });
+
+        expect(await app.send('alice')).toBe('alice');
+        expect(await app.send('bob')).toBe('bob');
+        expect(await app.send('alice')).toBe('alice');
+        expect(app.runs.count).toBe(3);
+        expect(await app.send()).toBe('-');
+        expect(await app.send()).toBe('-');
+        expect(app.runs.count).toBe(4); // anonymous requests still share an entry
+        expect(bypassWarnings(app.logs)).toHaveLength(1);
+      });
+    }
   }
 
   // @behaviour CACHE-039
@@ -291,6 +373,33 @@ describe('CACHE-3: responses that vary on a request header (VEC-89)', () => {
       expect(hit.headers.get('vary')).toBe('Accept-Encoding');
       expect(hit.headers.get('x-greeting')).toBe('hello');
       expect(app.runs.count).toBe(1); // the repeat came from the cache
+    });
+  }
+
+  for (const [lines, stored] of [
+    [['Accept-Encoding', 'Accept-Language'], false],
+    [['Accept-Encoding', 'accept-encoding'], true],
+  ] as const) {
+    // @behaviour CACHE-040 CACHE-041
+    test(`Vary sent as two header lines (${lines.join(' / ')}) is ${stored ? 'cached' : 'not stored'}`, async () => {
+      let runs = 0;
+      await using app = await startApp({
+        routes: [
+          route({ method: 'GET', path: '/two-lines', expose: true, cache: 60 }, () => {
+            runs += 1;
+            return new Response('{}', {
+              headers: [['content-type', 'application/json'], ...lines.map((line): [string, string] => ['vary', line])],
+            });
+          }),
+        ],
+      });
+
+      for (let i = 0; i < 2; i += 1) {
+        const response = await app.fetch('/two-lines');
+        expect(response.status).toBe(200);
+        expect(response.headers.get('vary')).toBe(lines.join(', '));
+      }
+      expect(runs).toBe(stored ? 1 : 2);
     });
   }
 
