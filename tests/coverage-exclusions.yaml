@@ -128,8 +128,8 @@ exclusions:
       gqlScalar() on a callable schema returns a Proxy whose target is this forwarder, only so
       that the target is a fresh extensible function (Proxy invariants then hold for frozen
       schemas). The target never escapes the Proxy, and the apply and construct traps call the
-      original function directly, so the forwarder's own body never runs. The Proxy's behaviour
-      is covered by tests/unit/graphql/scalar-tagging.test.ts.
+      original function directly, so the forwarder's own body never runs. createSchema() reading
+      a tagged callable schema is covered by tests/unit/graphql/scalar-tagging.test.ts.
     layers: [unit]
   - file: src/graphql/executor.ts
     lines: [669, 672, 705]

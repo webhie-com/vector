@@ -4390,6 +4390,12 @@ behaviours:
     source: "docs/graphql.md:377"
     layers: [unit]
     status: active
+  - id: GQL-SCALAR-008
+    area: graphql
+    statement: "`gqlId()` and `gqlScalar()` annotate any Standard JSON Schema, not only Zod v4 and ArkType v2: `createSchema()` maps a tagged schema from another library, whether a plain object or callable, to `ID` or the named scalar."
+    source: "docs/graphql.md:375"
+    layers: [unit]
+    status: active
   - id: GQL-AUTH-001
     area: graphql
     statement: "A field with `auth: true` and a missing or falsy `ctx.authUser` fails with `extensions: { code: 'UNAUTHENTICATED', http: { status: 401 } }` without running input validation or async `.refine()` callbacks."
