@@ -53,7 +53,7 @@ describe('VEC-104: vector start exposes the client IP to config middleware', () 
 });
 
 describe('VEC-104: vector dev watches the routes directory the server runs with', () => {
-  // @behaviour CLI-031 CLI-018
+  // @behaviour CLI-033 CLI-018
   test('a computed routesDir outside the project is watched, and recomputed after a restart', async () => {
     // Two routes directories outside the project; the config reads which one to use from a JSON file.
     const outside = realpathSync(await makeTempDir('vec-104-routes-'));

@@ -114,7 +114,7 @@ describe('VEC-104: the dev supervisor watches the routes directory the child run
     return { cwd, outsideA, outsideB };
   }
 
-  // @behaviour CLI-031
+  // @behaviour CLI-033
   test('original repro: a routes directory outside the project, reported by the child, is watched', async () => {
     const { cwd, outsideA } = await layout();
     const { deps, children, watched } = harness(cwd);
@@ -126,7 +126,7 @@ describe('VEC-104: the dev supervisor watches the routes directory the child run
     expect(watched()).toEqual([cwd, `${join(cwd, 'lib')} (r)`, `${outsideA} (r)`].sort());
   });
 
-  // @behaviour CLI-031
+  // @behaviour CLI-033
   test('roots are recomputed after a restart: a new top-level directory and a moved routes directory', async () => {
     const { cwd, outsideA, outsideB } = await layout();
     const { deps, children, watched, touch } = harness(cwd);
@@ -149,7 +149,7 @@ describe('VEC-104: the dev supervisor watches the routes directory the child run
     expect(watched()).not.toContain(`${outsideA} (r)`);
   });
 
-  // @behaviour CLI-031
+  // @behaviour CLI-033
   test('a routes directory inside an already watched top-level directory adds no watcher', async () => {
     const { cwd } = await layout();
     const { deps, children, watched } = harness(cwd);

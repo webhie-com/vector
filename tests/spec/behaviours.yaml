@@ -261,6 +261,33 @@ behaviours:
       - "docs/configuration.md:323"
     layers: [integration]
     status: active
+  - id: CFG-SERVER-007
+    area: config
+    statement: "A negative, `NaN` or non-number `maxRequestBodySize` fails startup with a `ConfigurationError` (`code: \"CONFIG_ERROR\"`, message `Invalid maxRequestBodySize: ...`) instead of raising the body cap to Bun's 128 MB default."
+    source:
+      - "docs/configuration.md:29"
+      - "docs/configuration.md:325"
+      - "CHANGELOG.md:208"
+    layers: [integration]
+    status: active
+  - id: CFG-SERVER-008
+    area: config
+    statement: "An `idleTimeout` that is not a whole number of seconds from 0 to 255 (negative, fractional, `NaN`, above 255 or not a number) fails startup with a `ConfigurationError` (`Invalid idleTimeout: ...`)."
+    source:
+      - "docs/configuration.md:27"
+      - "docs/configuration.md:322"
+      - "CHANGELOG.md:208"
+    layers: [integration]
+    status: active
+  - id: CFG-SERVER-009
+    area: config
+    statement: "A `routeExcludePatterns` that is not an array of strings (for example a single glob string) fails startup with a `ConfigurationError` (`Invalid routeExcludePatterns: ...`) instead of being split into one-character patterns."
+    source:
+      - "docs/configuration.md:23"
+      - "docs/configuration.md:320"
+      - "CHANGELOG.md:208"
+    layers: [integration]
+    status: active
   - id: CFG-DEV-001
     area: config
     statement: "Development mode resolves to `development ?? (NODE_ENV === \"development\")`."
@@ -932,6 +959,14 @@ behaviours:
     source: "docs/routing.md:174"
     layers: [integration]
     status: active
+  - id: MATCH-015
+    area: routing
+    statement: "A malformed percent-escape in a route param (`%ZZ`, a trailing `%`, a truncated or invalid UTF-8 sequence) decodes to `U+FFFD` the same way on routes Bun matches natively and on routes matched in JavaScript."
+    source:
+      - "docs/routing.md:80"
+      - "CHANGELOG.md:209"
+    layers: [integration]
+    status: active
   - id: METHOD-001
     area: routing
     statement: "A request whose path matches a route but whose method does not returns `405`."
@@ -1107,6 +1142,15 @@ behaviours:
       - "docs/configuration.md:236"
       - "docs/configuration.md:237"
     layers: [integration]
+    status: active
+  - id: CTX-019
+    area: context
+    statement: "`ctx.clientIp` is the IP address of the connection the request arrived on (Bun's `server.requestIP()`), available to handlers, `before`, `auth` and `after` (also on `404`/`405`) and to middleware in `vector.config.ts`; forwarding headers such as `X-Forwarded-For` never change it."
+    source:
+      - "docs/routing.md:83"
+      - "docs/configuration.md:239"
+      - "CHANGELOG.md:210"
+    layers: [integration, e2e]
     status: active
 
   # --- request-body ---
@@ -1404,6 +1448,14 @@ behaviours:
       - "docs/routing.md:276"
       - "docs/routing.md:283"
       - "docs/configuration.md:471"
+    layers: [integration]
+    status: active
+  - id: AUTH-009
+    area: auth
+    statement: "The auth handler is called as `auth(context, route)`, where `route` is `{ kind, method, path }` of the matched route: its `AuthKind` (one promoted from `defaults.route.auth` included, `undefined` for plain `auth: true`), its registered method and its path pattern."
+    source:
+      - "docs/routing.md:272"
+      - "CHANGELOG.md:211"
     layers: [integration]
     status: active
   - id: EXPOSE-001
@@ -3258,6 +3310,14 @@ behaviours:
     source: "docs/configuration.md:191"
     layers: [e2e]
     status: active
+  - id: CLI-033
+    area: cli
+    statement: "`vector dev` watches the routes directory the server runs with, also one the config computes at runtime or places outside the project, and recomputes its watch roots after every restart."
+    source:
+      - "docs/cli-and-discovery.md:20"
+      - "CHANGELOG.md:216"
+    layers: [unit, e2e]
+    status: active
 
   # --- route-discovery ---
   - id: DISC-001
@@ -4058,6 +4118,14 @@ behaviours:
     source: "docs/graphql.md:231"
     layers: [unit, integration]
     status: active
+  - id: GQL-LIMIT-024
+    area: graphql
+    statement: "A client that disconnects mid-execution, with or without `limits.executionMs`, aborts it with `extensions.code = 'CLIENT_CLOSED'` (`499` for `application/graphql-response+json`, `200` for `application/json`), and nothing is logged as a timeout."
+    source:
+      - "docs/graphql.md:216"
+      - "CHANGELOG.md:213"
+    layers: [integration]
+    status: active
   - id: GQL-SEC-001
     area: graphql
     statement: "With `introspection` at its `'development'` default, `__schema`/`__type` queries work in development and are rejected outside development unless `introspection: true`."
@@ -4179,6 +4247,14 @@ behaviours:
       - "docs/graphql.md:747"
       - "docs/graphql.md:192"
     layers: [unit, integration]
+    status: active
+  - id: GQL-ERR-011
+    area: graphql
+    statement: "An `APIError` or `VectorError` with a 4xx/5xx status thrown from the `graphql()` `context` factory sets the response status (`APIError.unauthorized()` gives `401`); any other thrown value gives `500`."
+    source:
+      - "docs/graphql.md:182"
+      - "CHANGELOG.md:212"
+    layers: [integration]
     status: active
   - id: GQL-SCHEMA-001
     area: graphql
@@ -4519,6 +4595,14 @@ behaviours:
     source: "docs/graphql.md:512"
     layers: [unit]
     status: active
+  - id: GQL-FED-015
+    area: graphql-federation
+    statement: "`createSchema()` throws a `ConfigurationError` when the schema uses a Federation directive or argument newer than the pinned `federation.version`: `@composeDirective` (2.1), `@interfaceObject` (2.3) or `@override(label:)` (2.7)."
+    source:
+      - "docs/graphql.md:510"
+      - "CHANGELOG.md:214"
+    layers: [unit]
+    status: active
 
   # --- graphql-explorer ---
   - id: GQL-EXPL-001
@@ -4624,6 +4708,14 @@ behaviours:
     statement: "A production `vector compile` binary contains no Explorer UI bytes and performs no Explorer disk reads."
     source: "docs/graphql.md:764"
     layers: [e2e]
+    status: active
+  - id: GQL-EXPL-017
+    area: graphql-explorer
+    statement: "The Explorer keeps its opt-in history and saved credentials in `localStorage` under keys scoped to its endpoint path, deletes the origin-wide keys of earlier versions, and its history toggle says that queries and variables are saved."
+    source:
+      - "docs/graphql.md:765"
+      - "CHANGELOG.md:215"
+    layers: [unit]
     status: active
 
   # --- graphql ---
