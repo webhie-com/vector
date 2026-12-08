@@ -2,7 +2,8 @@
 // Each option either accepts a value with its documented meaning or rejects it. A value the docs give no
 // meaning (a `maxEntries` of 0, say) must at least leave the feature working and bounded; one that would
 // reach a client as an invalid header is a bug:
-// - `port` (CFG-SERVER-001/002): integers 0..65535, as numbers or decimal strings; anything else throws;
+// - `port`: integers 0..65535, as numbers or decimal strings; anything else throws (the code's rule:
+//   CFG-SERVER-002 and the docs say a string is coerced with Number(), which also accepts "0x10");
 // - route `cache` TTL (CACHE-001/002/004): only a finite TTL > 0 caches, and the entry expires after it;
 // - `memoryCache.maxEntries`/`maxBytes` (MEMCACHE-001/003): at most that many entries / body bytes, evicting
 //   the oldest (reaching maxBytes exactly evicts nothing);
@@ -30,7 +31,6 @@ const SPECIAL = [Number.NaN, Number.POSITIVE_INFINITY, Number.NEGATIVE_INFINITY,
 const anyNumber = fc.oneof(fc.constantFrom(...SPECIAL), fc.double(), fc.integer({ min: -100_000, max: 100_000 }));
 
 describe('port (property)', () => {
-  // @behaviour CFG-SERVER-001
   it('accepts exactly the integers 0..65535 given as numbers, and rejects every other number', () => {
     fc.assert(
       fc.property(fc.oneof(anyNumber, fc.constantFrom(65_535, 65_536, 80, 8080.5)), (port) => {
@@ -45,7 +45,6 @@ describe('port (property)', () => {
     );
   });
 
-  // @behaviour CFG-SERVER-002
   it('accepts a decimal-digit string (surrounding whitespace allowed) in range, and rejects every other string', () => {
     const digits = fc.integer({ min: 0, max: 99_999 }).map(String);
     const port = fc.oneof(
@@ -185,7 +184,8 @@ describe('memory cache bounds (property)', () => {
           extra: true,
         });
       }),
-      params
+      // A single entry of exactly maxBytes (odd and even sizes) runs on every seed.
+      { ...params, examples: [[[1]], [[64]], [[5, 8]]] }
     );
   });
 
@@ -281,7 +281,14 @@ describe('route bodyLimit (property)', () => {
         const over = await router.handle(upload(bodyLimit + 1, chunkSize));
         expect({ ...label, status: over.status, seen }).toEqual({ ...label, status: 413, seen: [bodyLimit] });
       }),
-      params
+      {
+        ...params,
+        // The edges run on every seed, sized and chunked; the generators add the rest.
+        examples: [0, 1, 1024].flatMap((bodyLimit) => [null, 1].map((chunkSize) => [bodyLimit, chunkSize])) as [
+          number,
+          number | null,
+        ][],
+      }
     );
   });
 
@@ -358,7 +365,6 @@ describe('cors maxAge (property)', () => {
   // Fetch standard defines the header as delta-seconds (a non-negative integer); browsers ignore any
   // other value and fall back to their 5-second default, so the configured preflight caching is lost.
   // A fix may drop, round or reject the value at config time; each flips this test.
-  // @behaviour CORS-015
   test.failing('Access-Control-Max-Age is always a non-negative integer or absent, or the config is rejected', () => {
     fc.assert(
       fc.property(anyNumber, (maxAge) => {

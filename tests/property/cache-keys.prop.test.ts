@@ -122,37 +122,79 @@ describe('route cache keys (property)', () => {
     );
   });
 
+  // Identity precedence over `{ id?, sub?, userId? }`: each claim absent or holding one of a fixed set of
+  // states, every combination (11 ** 3), then a random tail. A user's key must be the key of a user with
+  // only the winning claim (the first of id, sub, userId that is not missing or null), or a bypass when
+  // that claim is unusable, and never the key of a user with only a losing claim.
+  const ABSENT = Symbol('absent');
+  const isUsable = (value: unknown) =>
+    (typeof value === 'string' && value.length > 0) ||
+    (typeof value === 'number' && Number.isFinite(value)) ||
+    typeof value === 'bigint';
+  const claimRequest = new Request('http://localhost/r/1');
+  const keyOfUser = (user: unknown) => buildRouteCacheKey(route(), ctx(user), claimRequest, deps());
+
+  function expectClaimPrecedence(id: unknown, sub: unknown, userId: unknown): void {
+    const user = Object.fromEntries(
+      Object.entries({ id, sub, userId }).filter(([, value]) => value !== ABSENT)
+    ) as Record<string, unknown>;
+    const claims = [user.id, user.sub, user.userId];
+    const winner = claims.find((claim) => claim !== undefined && claim !== null);
+    const key = keyOfUser(user);
+    expect({ user, bypass: key === null }).toEqual({ user, bypass: !isUsable(winner) });
+    if (!isUsable(winner)) return;
+    expect({ user, sameAsWinner: key === keyOfUser({ id: winner }) }).toEqual({ user, sameAsWinner: true });
+    for (const loser of claims) {
+      if (!isUsable(loser) || String(loser) === String(winner)) continue;
+      expect({ user, loser, sameAsLoser: key === keyOfUser({ id: loser }) }).toEqual({
+        user,
+        loser,
+        sameAsLoser: false,
+      });
+    }
+  }
+
   // @behaviour CACHE-030 CACHE-033 CACHE-039
-  it('identity: id, else sub, else userId (a missing or null claim falls through); an unusable winner bypasses', () => {
-    const ABSENT = Symbol('absent');
+  it('identity: id, else sub, else userId, for every combination of absent, missing, unusable and usable claims', () => {
+    // Usable values differ per claim, so the winner is always identifiable; 0 is usable but falsy.
+    const states = (claim: number): unknown[] => [
+      ABSENT,
+      undefined,
+      null,
+      '',
+      Number.NaN,
+      false,
+      {},
+      0,
+      `claim-${claim}`,
+      claim * 11,
+      BigInt(claim * 100),
+    ];
+    let combinations = 0;
+    for (const id of states(1)) {
+      for (const sub of states(2)) {
+        for (const userId of states(3)) {
+          expectClaimPrecedence(id, sub, userId);
+          combinations += 1;
+        }
+      }
+    }
+    expect(combinations).toBe(11 ** 3);
+  });
+
+  // @behaviour CACHE-030 CACHE-033 CACHE-039
+  it('identity: id, else sub, else userId, for random claim values', () => {
     const claim = fc.oneof(
       fc.constant<unknown>(ABSENT),
       fc.constantFrom<unknown>(undefined, null),
       claimValue,
-      unusableClaim
+      unusableClaim,
+      fc.string(),
+      fc.integer(),
+      fc.bigInt(),
+      fc.double()
     );
-    fc.assert(
-      fc.property(claim, claim, claim, (id, sub, userId) => {
-        const user = Object.fromEntries(
-          Object.entries({ id, sub, userId }).filter(([, value]) => value !== ABSENT)
-        ) as Record<string, unknown>;
-        const keyOf = (u: unknown) => buildRouteCacheKey(route(), ctx(u), new Request('http://localhost/r/1'), deps());
-        const winner = user.id ?? user.sub ?? user.userId;
-        const identity = modelIdentity(user, false);
-        const key = keyOf(user);
-        expect({ user, bypass: key === null }).toEqual({ user, bypass: identity === null });
-        if (identity === null) return;
-        // The same entry as a user with only the winning claim, and not one that only has a losing one.
-        expect({ user, sameAsWinner: key === keyOf({ id: winner }) }).toEqual({ user, sameAsWinner: true });
-        for (const loser of [user.sub, user.userId]) {
-          if (loser === undefined || loser === null || String(loser) === String(winner)) continue;
-          const loserKey = keyOf({ id: loser });
-          if (loserKey !== null)
-            expect({ user, loser, sameAsLoser: key === loserKey }).toEqual({ user, loser, sameAsLoser: false });
-        }
-      }),
-      params
-    );
+    fc.assert(fc.property(claim, claim, claim, expectClaimPrecedence), params);
   });
 
   // @behaviour CACHE-023
