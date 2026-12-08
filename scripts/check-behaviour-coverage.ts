@@ -43,6 +43,8 @@ const STATUS_PATTERN = /^(?:active|experimental|known-bug: VEC-\d+)$/;
 const TAG_PATTERN = /\/\/\s*@behaviour\b(.*)$/;
 const FILE_LINE_SOURCE = /^([\w./-]+\.\w+):(\d+)$/;
 const TEST_FILE_PATTERN = /[._](?:test|spec)(?:-d)?\.[cm]?[jt]sx?$/;
+/** Compile-time type tests: never executed, so they count only in tests/types (checked by typecheck). */
+const TYPE_TEST_PATTERN = /[._]test-d\.[cm]?tsx?$/;
 const ALLOWED_KEYS = new Set(['id', 'area', 'statement', 'source', 'layers', 'status', 'question']);
 
 export interface Behaviour {
@@ -223,6 +225,7 @@ export function collectTags(root: string): { tags: BehaviourTag[]; malformed: Ma
   const malformed: MalformedTag[] = [];
   for (const fullPath of walk(join(root, 'tests'))) {
     const file = relative(root, fullPath).split(sep).join('/');
+    if (TYPE_TEST_PATTERN.test(file) && !file.startsWith('tests/types/')) continue;
     const layer = layerForFile(file);
     const found = extractTags(readFileSync(fullPath, 'utf8'));
     for (const tag of found.tags) tags.push({ ...tag, file, layer });

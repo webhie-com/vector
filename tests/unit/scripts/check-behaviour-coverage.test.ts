@@ -293,6 +293,7 @@ describe('collectTags and main', () => {
       'tests/integration/nested/b.spec.ts': `\n${tag('A-001')}`,
       'tests/contract/c.test.ts': `${tag('A-001 oops')}`,
       'tests/types/d.test-d.ts': tag('A-001'),
+      'tests/integration/never-run.test-d.ts': tag('NOT-003'),
       'tests/unit/helpers.ts': tag('NOT-001'),
       'tests/unit/node_modules/x.test.ts': tag('NOT-002'),
     });
