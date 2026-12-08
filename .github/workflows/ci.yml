@@ -60,6 +60,12 @@ jobs:
         # but not src/, so this guards code-side drift.
         run: bun run docs:check
 
+      - name: Behaviour coverage (report-only)
+        # VEC-111: lists active behaviours in tests/spec/behaviours.yaml without a
+        # `// @behaviour <ID>` tagged test at each required layer. Report-only until
+        # tests are tagged; a malformed spec still fails. Add --strict to enforce.
+        run: bun run check:behaviours
+
   engines-floor:
     name: Test (Bun engines floor)
     runs-on: ubuntu-latest
