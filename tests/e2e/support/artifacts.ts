@@ -1,6 +1,7 @@
 // Small helpers shared by the e2e files that check what `vector generate`, `vector build` and
 // `vector compile` produce.
 import { expect } from 'bun:test';
+import { existsSync } from 'node:fs';
 import { rename } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tempDir, type VectorProject } from '../../harness';
@@ -64,5 +65,6 @@ export async function detach(project: VectorProject, artifact: string): Promise<
   const path = join(dir.path, `artifact${artifact.endsWith('.js') ? '.js' : EXE}`);
   await rename(join(project.dir, artifact), path);
   await project.remove();
+  expect(existsSync(project.dir)).toBe(false);
   return { path, [Symbol.asyncDispose]: dir.remove };
 }
