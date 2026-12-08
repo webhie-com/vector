@@ -7,6 +7,7 @@ import { describe, expect, test } from 'bun:test';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { type CliApp, startCli } from '../harness';
+import { startupFailure } from './support/cli';
 
 const TEST_TIMEOUT_MS = 90_000;
 const COMMANDS = ['start', 'dev'] as const;
@@ -248,17 +249,6 @@ describe('the checkpoint opt-in at startup', () => {
   /** The opt-in error names the config flag. */
   const OPT_IN_ERROR = /experimental: \{ checkpoints: true \}/;
   const checkpointConfig = (block: string) => `export default { checkpoint: ${block} };\n`;
-
-  async function startupFailure(attempt: Promise<CliApp>): Promise<string> {
-    let app: CliApp;
-    try {
-      app = await attempt;
-    } catch (error) {
-      return (error as Error).message;
-    }
-    await app.stop();
-    throw new Error(`expected startup to fail, but the CLI is listening on ${app.url}:\n${app.output}`);
-  }
 
   for (const [name, command, args] of [
     ['start', 'start', []],

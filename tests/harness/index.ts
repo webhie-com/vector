@@ -9,6 +9,8 @@ export {
   type StartCliOptions,
   startBinary,
   startCli,
+  type TempDir,
+  tempDir,
   type VectorProject,
   type VectorProjectOptions,
   vectorProject,

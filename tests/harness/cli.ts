@@ -26,11 +26,6 @@ export interface StartCliOptions {
   /** Files written into the temp project before the CLI starts, keyed by relative path. */
   files?: Record<string, string>;
   /**
-   * Packages from this repo's `node_modules` to link into the project next to `vector-framework`,
-   * e.g. `['graphql']` for project files that import the optional peer.
-   */
-  link?: string[];
-  /**
    * Extra arguments, passed after `--host 127.0.0.1 --port 0`. A repeated option wins, so
    * `['--port', '4123']` overrides the ephemeral port.
    */
@@ -163,6 +158,24 @@ async function createProject(files: Record<string, string>, link: string[] = [])
     throw error;
   }
   return dir;
+}
+
+export interface TempDir extends AsyncDisposable {
+  /** The directory's real path (on macOS temp directories are under `/var` -> `/private/var`). */
+  readonly path: string;
+  /** Remove the directory. Idempotent. */
+  remove(): Promise<void>;
+}
+
+/**
+ * A fresh temp directory for a test, removed by `remove()` (or `await using`), and by the safety
+ * net after a test that times out.
+ */
+export async function tempDir(prefix = 'vec-harness-tmp-'): Promise<TempDir> {
+  const path = realpathSync(await makeTempDir(prefix));
+  const remove = () => rm(path, { recursive: true, force: true });
+  track(remove);
+  return { path, remove, [Symbol.asyncDispose]: remove };
 }
 
 interface LaunchOptions {
@@ -335,10 +348,10 @@ async function launch(
  */
 export async function startCli(
   command: 'dev' | 'start' | null,
-  { files = {}, link, args = [], ephemeral = true, env, waitForReady = true }: StartCliOptions = {}
+  { files = {}, args = [], ephemeral = true, env, waitForReady = true }: StartCliOptions = {}
 ): Promise<CliApp> {
   assertBuilt('startCli');
-  const dir = await createProject(files, link);
+  const dir = await createProject(files);
   const argv = [
     process.execPath,
     CLI_PATH,
@@ -364,8 +377,14 @@ const RUN_TIMEOUT_MS = 90_000;
 /**
  * Run `argv` in `cwd` to completion, in its own process group, so that a run still going when the
  * test runner exits is killed with its children (the `bun build` that `vector build` started, say).
+ * The group's id is in `groups` while it runs.
  */
-async function runToCompletion(argv: string[], cwd: string, env?: Record<string, string>): Promise<RunResult> {
+async function runToCompletion(
+  argv: string[],
+  cwd: string,
+  env?: Record<string, string>,
+  groups?: Set<number>
+): Promise<RunResult> {
   killGroupsWhenRunnerExits();
   const proc = Bun.spawn(argv, {
     cwd,
@@ -376,6 +395,7 @@ async function runToCompletion(argv: string[], cwd: string, env?: Record<string,
     stderr: 'pipe',
   });
   liveGroups.add(proc.pid);
+  groups?.add(proc.pid);
   const guard = setTimeout(() => killGroup(proc.pid, 'SIGKILL'), RUN_TIMEOUT_MS);
   const [stdout, stderr, code] = await Promise.all([
     new Response(proc.stdout).text(),
@@ -384,6 +404,7 @@ async function runToCompletion(argv: string[], cwd: string, env?: Record<string,
   ]).finally(() => {
     clearTimeout(guard);
     liveGroups.delete(proc.pid);
+    groups?.delete(proc.pid);
   });
   return { code, stdout, stderr, output: stripVTControlCharacters(stdout + stderr) };
 }
@@ -403,9 +424,7 @@ export interface VectorProject extends AsyncDisposable {
   readonly dir: string;
   /** Run the built `vector` CLI with `args` in the project and wait for it to exit. */
   vector(args: string[], options?: { env?: Record<string, string> }): Promise<RunResult>;
-  /** Run any command in the project (an artifact the CLI built, say) and wait for it to exit. */
-  run(argv: string[], options?: { env?: Record<string, string> }): Promise<RunResult>;
-  /** Remove the project. Idempotent. */
+  /** Kill any run still going, then remove the project. Idempotent. */
   remove(): Promise<void>;
 }
 
@@ -417,13 +436,18 @@ export interface VectorProject extends AsyncDisposable {
 export async function vectorProject({ files = {}, link }: VectorProjectOptions = {}): Promise<VectorProject> {
   assertBuilt('vectorProject');
   const dir = realpathSync(await createProject(files, link));
-  const remove = () => rm(dir, { recursive: true, force: true });
+  // Runs still going when the project is removed (after a timed-out test, say) are killed first.
+  const runs = new Set<number>();
+  const remove = async () => {
+    for (const pid of runs) {
+      killGroup(pid, 'SIGKILL');
+    }
+    await rm(dir, { recursive: true, force: true });
+  };
   track(remove);
-  const run = (argv: string[], { env }: { env?: Record<string, string> } = {}) => runToCompletion(argv, dir, env);
   return {
     dir,
-    run,
-    vector: (args, options) => run([process.execPath, CLI_PATH, ...args], options),
+    vector: (args, { env } = {}) => runToCompletion([process.execPath, CLI_PATH, ...args], dir, env, runs),
     remove,
     [Symbol.asyncDispose]: remove,
   };
@@ -432,16 +456,12 @@ export async function vectorProject({ files = {}, link }: VectorProjectOptions =
 export interface BuildBinaryOptions {
   /** Files written into the temp project before the build runs, keyed by relative path. */
   files?: Record<string, string>;
-  /** As for `startCli`: packages from this repo's `node_modules` to link into the project. */
-  link?: string[];
-  /** The command that builds the binary (default `build`). */
-  command?: 'build' | 'compile';
   /** Extra arguments, passed after `--outfile <project>/server`. */
   args?: string[];
 }
 
 export interface BuiltBinary extends AsyncDisposable {
-  /** The standalone executable `vector build` (or `vector compile`) produced. */
+  /** The standalone executable `vector build` produced. */
   readonly path: string;
   /** What the build printed. */
   readonly output: string;
@@ -450,30 +470,25 @@ export interface BuiltBinary extends AsyncDisposable {
 }
 
 /**
- * Run the built CLI's `vector build` (or `vector compile`) in a fresh temp project (set up as for
+ * Run the built CLI's `vector build` in a fresh temp project (set up as for
  * `startCli`) and resolve with the standalone executable it compiled. Rejects with the build output
  * if the build fails. The binary listens where the project's `vector.config.ts` says, so give it
  * `port: 0` and `hostname: '127.0.0.1'`.
  */
-export async function buildBinary({
-  files = {},
-  link,
-  command = 'build',
-  args = [],
-}: BuildBinaryOptions = {}): Promise<BuiltBinary> {
+export async function buildBinary({ files = {}, args = [] }: BuildBinaryOptions = {}): Promise<BuiltBinary> {
   assertBuilt('buildBinary');
-  const dir = await createProject(files, link);
+  const dir = await createProject(files);
   const path = join(dir, process.platform === 'win32' ? 'server.exe' : 'server');
   const remove = () => rm(dir, { recursive: true, force: true });
   track(remove);
 
   const { code, output } = await runToCompletion(
-    [process.execPath, CLI_PATH, command, '--outfile', path, ...args],
+    [process.execPath, CLI_PATH, 'build', '--outfile', path, ...args],
     dir
   );
   if (code !== 0 || !existsSync(path)) {
     await remove();
-    throw new Error(`buildBinary: vector ${command} exited (${code}):\n${output}`);
+    throw new Error(`buildBinary: vector build exited (${code}):\n${output}`);
   }
 
   return { path, output, remove, [Symbol.asyncDispose]: remove };

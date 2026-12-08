@@ -6,14 +6,10 @@
 //   not picked up. It now watches the routes directory the server actually runs with, recomputed after
 //   every restart (docs/cli-and-discovery.md).
 import { describe, expect, test } from 'bun:test';
-import { realpathSync } from 'node:fs';
-import { mkdir, rm, writeFile } from 'node:fs/promises';
+import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { startCli } from '../harness';
-import { makeTempDir } from '../helpers/tmp';
-
-const versionRoute = (version: string) =>
-  `export default async () => Response.json({ version: ${JSON.stringify(version)} });\n`;
+import { startCli, tempDir } from '../harness';
+import { versionRoute } from './support/cli';
 
 async function getVersion(url: string): Promise<unknown> {
   return ((await (await fetch(`${url}/version`)).json()) as { version: unknown }).version;
@@ -43,15 +39,15 @@ describe('VEC-104: vector dev watches the routes directory the server runs with'
   // @behaviour CLI-033 CLI-018
   test('a computed routesDir outside the project is watched, and recomputed after a restart', async () => {
     // Two routes directories outside the project; the config reads which one to use from a JSON file.
-    const outside = realpathSync(await makeTempDir('vec-104-routes-'));
-    const dirA = join(outside, 'a');
-    const dirB = join(outside, 'b');
+    await using outside = await tempDir('vec-104-routes-');
+    const dirA = join(outside.path, 'a');
+    const dirB = join(outside.path, 'b');
     await mkdir(dirA);
     await mkdir(dirB);
     await writeFile(join(dirA, 'version.ts'), versionRoute('a1'));
     await writeFile(join(dirB, 'version.ts'), versionRoute('b1'));
 
-    try {
+    {
       await using app = await startCli('dev', {
         files: {
           'routes-dir.json': JSON.stringify({ dir: dirA }),
@@ -79,8 +75,6 @@ export default { routesDir: dir };
       reloaded = app.nextReady();
       await writeFile(join(dirB, 'version.ts'), versionRoute('b2'));
       expect(await getVersion(await reloaded)).toBe('b2');
-    } finally {
-      await rm(outside, { recursive: true, force: true });
     }
   }, 180_000);
 });

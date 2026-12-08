@@ -15,9 +15,10 @@ import { authenticate, routerMatrix, startApp, users } from '../harness'; // adj
 | `users`, `user(id)`, `authenticate` | Distinct authenticated identities |
 | `acceptNeverReply()`, `refuseConnections()`, `closeMidResponse()` | Misbehaving Redis servers or upstreams |
 | `fakeRedis()`, `tcpProxy(target)` | A working Redis, and taking it (or a live one) down and back up |
-| `startCli(command, { files, link, args, ephemeral, env, waitForReady })` | The built `vector` CLI serving a temp project (e2e only) |
+| `startCli(command, { files, args, ephemeral, env, waitForReady })` | The built `vector` CLI serving a temp project (e2e only) |
 | `vectorProject({ files, link })` | A temp project to run `vector generate`, `build`, `--help` and the like to completion in (e2e only) |
-| `buildBinary({ files, link, command, args })`, `startBinary(path, { args, cwd, env })` | A binary built by `vector build` (or `compile`), run like `startCli` (e2e only) |
+| `buildBinary({ files, args })`, `startBinary(path, { args, cwd, env })` | A binary built by `vector build`, run like `startCli` (e2e only) |
+| `tempDir(prefix)` | A temp directory removed after the test, even one that times out (e2e only) |
 
 The harness's own tests are in this directory (`bun run test` runs them) and in
 `tests/e2e/harness-cli.e2e.test.ts`.
@@ -173,8 +174,6 @@ to this repo's built package.
 - **`ephemeral: false`** leaves out `--host 127.0.0.1 --port 0`, for tests of where the CLI listens
   by default or by config. Give the host and port another way (config, `args`), or the CLI binds
   port 3000.
-- **`link`** names packages from this repo's `node_modules` to symlink into the project's
-  `node_modules` (say `['graphql']`), for project files that import them.
 - **`command: null`** runs `vector` with only `args`, for a CLI started with no command.
 - **`env`** sets variables for the CLI on top of the test process's `process.env`. Without it the
   CLI inherits the environment `bun test` was started with (`Bun.spawn` ignores later changes to
@@ -234,8 +233,7 @@ expect(await app.exited).toBe(130);
 ```
 
 `buildBinary({ files, args })` runs the built CLI's `vector build --outfile <project>/server` in a
-temp project set up as for `startCli` (`command: 'compile'` runs `vector compile` instead), and
-rejects with the build output if the build fails. The build runs in its own process group, like a
+temp project set up as for `startCli`, and rejects with the build output if the build fails. The build runs in its own process group, like a
 CLI, so one still running when the test runner exits (after a timed-out `beforeAll`, say) is killed
 along with its `bun build` child. The binary listens where the project's `vector.config.ts` says,
 so give it `port: 0` and `hostname: '127.0.0.1'`. `startBinary(path, { env })` runs it in a fresh,
@@ -259,13 +257,13 @@ test('...', async () => {
 
 `vectorProject({ files, link })` is for commands that run to completion: `--help`, `generate`,
 `build`, a usage error. It writes the files into a temp project (its `dir` has symlinks resolved,
-so it matches paths the CLI prints on macOS) and returns a handle whose `vector(args, { env })`
-runs the built CLI there and resolves with `{ code, stdout, stderr, output }` once it exits
-(`output` is stdout then stderr with ANSI codes stripped). `run(argv)` does the same for any command, such as a generated entry run with
-`process.execPath`. Each run has its own process group, killed after 90 s or if the test runner is
-interrupted. `remove()` (or `await using`) deletes the project; the safety net deletes one a
-timed-out test leaves behind. One project can serve many runs that don't change it, so share one in
-`beforeAll` where you can:
+so it matches paths the CLI prints on macOS), with each package named in `link` (say
+`['graphql']`) symlinked from this repo's `node_modules`. Its `vector(args, { env })` runs the
+built CLI there and resolves with `{ code, stdout, stderr, output }` once it exits (`output` is
+stdout then stderr with ANSI codes stripped). Each run has its own process group, killed after
+90 s or if the test runner is interrupted. `remove()` (or `await using`) kills any run still going
+and deletes the project; the safety net does the same after a test that times out. One project can
+serve many runs that don't change it, so share one in `beforeAll` where you can:
 
 ```ts
 await using project = await vectorProject({ files: { 'routes/hello.ts': hello } });
@@ -276,6 +274,10 @@ await using app = await startBinary(process.execPath, {
   cwd: project.dir,
 });
 ```
+
+`tempDir(prefix)` makes a temp directory (`path` is its real path) for files a test keeps outside a
+project, such as a routes directory several CLIs share. Remove it with `await using`; the safety
+net removes it after a test that times out.
 
 ## Safety net
 

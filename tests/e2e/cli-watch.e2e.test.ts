@@ -8,18 +8,15 @@
 // "Does not reload" is shown against a control: a watching `vector dev` serving the same routes
 // directory reloads, twice, while the process under test keeps its first answer.
 import { describe, expect, test } from 'bun:test';
-import { readFileSync, realpathSync } from 'node:fs';
-import { rm, writeFile } from 'node:fs/promises';
+import { readFileSync } from 'node:fs';
+import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
-import { startCli } from '../harness';
-import { makeTempDir } from '../helpers/tmp';
+import { startCli, tempDir } from '../harness';
+import { versionRoute } from './support/cli';
 
 const TEST_TIMEOUT_MS = 180_000;
 const RELOADS = 20;
 const RSS_GROWTH_BUDGET_KB = 30 * 1024;
-
-const versionRoute = (version: string) =>
-  `export default async () => Response.json({ version: ${JSON.stringify(version)} });\n`;
 
 async function version(url: string): Promise<unknown> {
   const res = await fetch(`${url}/version`);
@@ -91,8 +88,9 @@ describe('dev --no-watch and start never reload', () => {
   test(
     'while a watching dev on the same routes reloads twice, dev --no-watch, start -w and start --watch keep serving the first version',
     async () => {
-      const routesDir = realpathSync(await makeTempDir('vec-watch-routes-'));
-      try {
+      await using routes = await tempDir('vec-watch-routes-');
+      const routesDir = routes.path;
+      {
         await writeFile(join(routesDir, 'version.ts'), versionRoute('v1'));
         const args = ['--routes', routesDir];
         await using control = await startCli('dev', { args });
@@ -116,8 +114,6 @@ describe('dev --no-watch and start never reload', () => {
         for (const app of subjects) {
           expect(app.output.match(/Listening on /g)).toHaveLength(1);
         }
-      } finally {
-        await rm(routesDir, { recursive: true, force: true });
       }
     },
     TEST_TIMEOUT_MS
