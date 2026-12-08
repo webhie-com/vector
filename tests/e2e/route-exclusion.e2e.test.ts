@@ -146,7 +146,7 @@ const PROBED = ['/public', '/internal/admin', '/other', '/another'];
 
 describe('vector generate --entry: the entry serves only routes neither the config nor -e excludes', () => {
   for (const shape of CONFIG_SHAPES) {
-    // @behaviour GEN-010 GEN-011 GEN-012
+    // @behaviour GEN-006 GEN-010 GEN-011 GEN-012
     test(
       `a config that ${shape.name}, with -e other.ts -e=another.ts`,
       async () => {
@@ -212,7 +212,7 @@ describe('vector build and vector compile accept the same option forms', () => {
   ];
 
   for (const build of BUILDS) {
-    // @behaviour BUILD-011 GEN-010
+    // @behaviour BUILD-006 BUILD-011 COMPILE-009 GEN-010
     test(
       `${build.name} -c= -r= -o= --out= -e= -e -e<glob>: the artifact serves only the routes left in`,
       async () => {

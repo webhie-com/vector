@@ -102,7 +102,7 @@ jobs:
 
       # `continue-on-error: true` keeps the leg non-blocking: the step `outcome`
       # genuinely records failure for observability, while the job result stays
-      # green so `status` (which fails on failure/cancelled) is not blocked by
+      # green so `status` (which needs every job to succeed) is not blocked by
       # the engines floor.
       - name: Run tests on engines floor
         continue-on-error: true
@@ -261,10 +261,15 @@ jobs:
         run: bun test ./tests/integration/graphql ./tests/integration/checkpoint/graphql.test.ts
 
   e2e:
-    name: E2E Tests
-    runs-on: ubuntu-latest
+    name: E2E Tests (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
     timeout-minutes: 30
     needs: [lint, test]
+    # The CLI, binaries and signal handling behave per platform (process groups, temp-dir symlinks).
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
 
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
@@ -402,10 +407,17 @@ jobs:
     if: always()
 
     steps:
+      # Passes only if every needed job's result is `success`. Any other result fails it,
+      # including `skipped` (a job whose own needs did not succeed), which a failure/cancelled
+      # check let through. Checking for success also catches results outside the documented
+      # success/failure/cancelled/skipped. No needed job is skipped by design: all of them run
+      # on both push and pull_request, and paths-ignore skips the whole workflow.
       - name: Check status
+        env:
+          NEEDS: ${{ toJSON(needs) }}
         run: |
-          success=${{ !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') }}
-          if [ "$success" == "true" ]; then
+          echo "$NEEDS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
+          if echo "$NEEDS" | jq -e 'all(.[]; .result == "success")' > /dev/null; then
             echo "CI passed successfully!"
           else
             echo "CI failed"
