@@ -20,13 +20,13 @@ interface VectorConfigSchema {
   // NODE_ENV === "development" (unset or "test" NODE_ENV is production-safe).
   development?: boolean;
   routesDir?: string;
-  routeExcludePatterns?: string[];
+  routeExcludePatterns?: string[]; // an array; a single string fails startup
   // boolean: fail startup when a route file throws at import, listing every
   // failing file. Default: !development (true outside development).
   strictRouteLoading?: boolean;
-  idleTimeout?: number;
-  // number (bytes): max request body size enforced by Bun.serve.
-  // Default: 10485760 (10 MB). 0 or Infinity restores Bun's own default (128 MB).
+  idleTimeout?: number; // whole seconds, 0-255 (Bun's range); other values fail startup
+  // number (bytes): max request body size enforced by Bun.serve. Default: 10485760 (10 MB).
+  // 0 or Infinity restores Bun's own default (128 MB); a negative or NaN value fails startup.
   maxRequestBodySize?: number;
   defaults?: {
     route?: {
@@ -236,7 +236,7 @@ GraphQL route groups created with `graphql()` explicitly set `rawRequest: true`,
 - Route handlers, `before`, `after`, and `auth` all receive `context` (not a mutable request object).
 - Use `context.request` for the native `Request`.
 - Use `context.params`, `context.query`, and `context.cookies` for baseline route/query/cookie access. Repeated query keys become arrays, cookies keep the last duplicate, and prototype-named keys (`__proto__`, `constructor`, `toString`) are plain own properties.
-- Use `context.content`, `context.validatedInput`, `context.authUser`, `context.state`, and `context.metadata` for framework values (`state` and `metadata` always exist and default to `{}`).
+- Use `context.content`, `context.validatedInput`, `context.authUser`, `context.state`, and `context.metadata` for framework values (`state` and `metadata` always exist and default to `{}`), and `context.clientIp` for the IP address of the connection (`null` when unknown; `X-Forwarded-For` and other forwarding headers are never read).
 - Body parsing by media type: `application/json` and `*/*+json` parse as JSON (empty body → `content: undefined`, malformed → `400 "Malformed JSON body"`), urlencoded repeats become arrays, `multipart/form-data` stays a `FormData`, `text/*` or missing content types become text, and any other type (e.g. `application/octet-stream`) is left **unread** (`content: undefined`; read `context.request` in the handler) so binary data is never corrupted.
 - `maxRequestBodySize` (default 10 MB) rejects oversized requests with `413` before any handler runs; per-route `bodyLimit` adds a tighter cap (`Content-Length` is checked up front, chunked bodies while reading). GraphQL routes additionally apply `limits.bodyBytes` (default 1 MB; see [GraphQL Request Body Limits](./graphql.md#request-body-limits-vs-server-max-body-size)).
 - Do not mutate `context.request`; store per-request middleware values in `context.state` (for example, `context.state.startTime`), and reserve `context.metadata` for static route metadata declared in route options.
@@ -317,12 +317,12 @@ const config: VectorConfigSchema = {
   development: process.env.NODE_ENV === "development",
   // string: directory scanned for route files
   routesDir: "./routes",
-  // string[]: glob patterns skipped by route discovery
+  // string[]: glob patterns skipped by route discovery (always an array)
   routeExcludePatterns: ["*.test.ts", "*.spec.ts", "**/__tests__/**"],
-  // number (seconds): keep-alive timeout for idle connections
+  // number (whole seconds, 0-255): keep-alive timeout for idle connections
   idleTimeout: 60,
   // number (bytes): request body cap enforced by Bun.serve
-  // (default: 10485760 = 10 MB; 0 or Infinity → Bun's 128 MB default)
+  // (default: 10485760 = 10 MB; 0 or Infinity → Bun's 128 MB default; negative or NaN fails startup)
   maxRequestBodySize: 10 * 1024 * 1024,
   // boolean: enables SO_REUSEPORT when supported (default: false;
   // without it a second server on the same port throws

@@ -375,6 +375,12 @@ function normalizeRoutePath(path: string): string {
 }
 
 /**
+ * The `localStorage` key for one persisted Explorer setting (`history`, `auth`, ...), scoped to the
+ * GraphQL endpoint so that two Explorers on one origin never share history or saved credentials.
+ */
+export const explorerStorageKey = (name: string, endpoint: string): string => `vector-gql-${name}-v1:${endpoint}`;
+
+/**
  * Resolves the GraphQL endpoint URL relative to `window.location.pathname`,
  * preserving reverse-proxy path prefixes and normalizing trailing slashes.
  */

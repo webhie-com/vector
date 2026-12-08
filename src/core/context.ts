@@ -14,12 +14,19 @@ export interface VectorContextCacheRuntime {
   get<T>(request: Request, key: string, factory: () => Promise<T>, ttl: number): Promise<T>;
 }
 
+/** The Bun server a request arrived on, as far as `ctx.clientIp` needs it (`Server#requestIP`). */
+export interface RequestIPSource {
+  requestIP(request: Request): { address: string } | null;
+}
+
 export interface VectorRequestContextOptions<TTypes extends VectorTypes = DefaultVectorTypes> {
   metadata?: GetMetadataType<TTypes>;
   params?: Record<string, string>;
   query?: Record<string, string | string[]>;
   cookies?: Record<string, string>;
   cacheRuntime?: VectorContextCacheRuntime;
+  /** The server the request arrived on; `ctx.clientIp` is `null` without one. */
+  server?: RequestIPSource;
   development?: boolean;
 }
 
@@ -122,6 +129,10 @@ export class VectorRequestContext<TTypes extends VectorTypes = DefaultVectorType
   readonly #cacheRuntime: VectorContextCacheRuntime | undefined;
   #boundCache: VectorContextCacheFn | undefined;
   readonly #development: boolean | undefined;
+  readonly #server: RequestIPSource | undefined;
+  /** The request as received: a bounded body may replace `request` later, but the server only knows this one. */
+  readonly #receivedRequest: Request;
+  #clientIp: string | null | undefined;
 
   constructor(request: VectorRequest<TTypes, TValidatedInput>, options?: VectorRequestContextOptions<TTypes>) {
     this.request = request;
@@ -136,6 +147,9 @@ export class VectorRequestContext<TTypes extends VectorTypes = DefaultVectorType
     this.validatedInput = undefined as InferValidatedInputValue<TValidatedInput>;
     this.#cacheRuntime = options?.cacheRuntime;
     this.#development = options?.development;
+    this.#server = options?.server;
+    this.#receivedRequest = request;
+    this.#clientIp = undefined;
   }
 
   /** `true` once `setContent()` parsed a body, so a parsed `undefined` ≠ "unparsed". */
@@ -165,6 +179,22 @@ export class VectorRequestContext<TTypes extends VectorTypes = DefaultVectorType
       this.#boundCache = bound;
     }
     return bound;
+  }
+
+  /**
+   * Non-enumerable prototype accessor for the client's IP address: read from the server the request
+   * arrived on (`server.requestIP()`) on first access, `null` when there is none (a checkpoint child).
+   * Assigning it (say, from a header a trusted proxy sets) overrides it for the rest of the request.
+   */
+  get clientIp(): string | null {
+    if (this.#clientIp === undefined) {
+      this.#clientIp = this.#server?.requestIP(this.#receivedRequest)?.address ?? null;
+    }
+    return this.#clientIp;
+  }
+
+  set clientIp(value: string | null) {
+    this.#clientIp = value;
   }
 
   /** Non-enumerable cross-bundle symbol exposing explicit router `development` mode. */

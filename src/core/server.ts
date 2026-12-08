@@ -131,7 +131,7 @@ export class VectorServer<TTypes extends VectorTypes = DefaultVectorTypes> {
 
     this.validateOpenAPIAtStartup();
 
-    const appFetch = async (request: Request): Promise<Response> => {
+    const appFetch = async (request: Request, server?: Server<undefined>): Promise<Response> => {
       try {
         // Handle CORS preflight for any path (only true preflights; bare OPTIONS goes to the router)
         if (this.corsHandler && this.isCorsPreflightRequest(request)) {
@@ -158,7 +158,7 @@ export class VectorServer<TTypes extends VectorTypes = DefaultVectorTypes> {
         }
 
         // Route through Vector router (includes middleware/auth/validation + CORS).
-        return await this.router.handle(request, routing);
+        return await this.router.handle(request, routing, server);
       } catch (error) {
         logger.error('Server error:', error);
         return this.applyCorsSafe(new Response('Internal Server Error', { status: 500 }), request);
@@ -250,15 +250,15 @@ export class VectorServer<TTypes extends VectorTypes = DefaultVectorTypes> {
 
   private createNativeOpenAPIHandler(
     path: string,
-    appFetch: (request: Request) => Promise<Response>
-  ): (request: Request) => Response | Promise<Response> {
-    return (request: Request) => {
+    appFetch: (request: Request, server?: Server<undefined>) => Promise<Response>
+  ): (request: Request, server?: Server<undefined>) => Response | Promise<Response> {
+    return (request: Request, server?: Server<undefined>) => {
       try {
         const response = this.openapi.handleReservedPath(path, request);
         if (response) {
           return this.applyCors(response, request);
         }
-        return appFetch(request);
+        return appFetch(request, server);
       } catch (error) {
         logger.error('Server error:', error);
         return this.applyCorsSafe(new Response('Internal Server Error', { status: 500 }), request);
@@ -266,7 +266,9 @@ export class VectorServer<TTypes extends VectorTypes = DefaultVectorTypes> {
     };
   }
 
-  private buildNativeRoutes(appFetch: (request: Request) => Promise<Response>): BunNativeRouteTable {
+  private buildNativeRoutes(
+    appFetch: (request: Request, server?: Server<undefined>) => Promise<Response>
+  ): BunNativeRouteTable {
     const routes = this.router.getNativeRoutes({ corsEnabled: this.corsHandler !== null });
     // The built-in OpenAPI endpoints answer GET/HEAD before any user route, as they do in appFetch.
     // Binding them directly to `handleReservedPath` avoids `appFetch` URL parsing on every hit while

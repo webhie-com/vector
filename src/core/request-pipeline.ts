@@ -12,6 +12,7 @@ import { isVectorError } from '../errors';
 import { APIError, createResponse } from '../http';
 import type { MiddlewareManager } from '../middleware/manager';
 import {
+  type AuthRouteInfo,
   type CheckpointGatewayLike,
   type DefaultVectorTypes,
   type RouteHandler,
@@ -24,7 +25,12 @@ import { buildRouteRegex } from '../utils/path';
 import { assertContentLengthWithinLimit, createBoundedRequest, hasBodyLimit } from '../utils/request-input';
 import { parseUrl } from '../utils/url-parse';
 import { buildCheckpointContextPayload, getRequestedCheckpointVersion } from './checkpoint-bridge';
-import { type VectorContextCacheRuntime, VectorRequestContext, type VectorRequestContextOptions } from './context';
+import {
+  type RequestIPSource,
+  type VectorContextCacheRuntime,
+  VectorRequestContext,
+  type VectorRequestContextOptions,
+} from './context';
 import { applyCors, type CorsRuntimeState } from './cors-runtime';
 import { validateInputSchema } from './input-validation';
 import {
@@ -109,20 +115,21 @@ async function finalizeUnmatchedWithMiddleware<TTypes extends VectorTypes = Defa
 
 /**
  * Runs the global `finally` middleware for a response with no matched route (404; VEC-15 will
- * reuse for 405), then applies CORS. Context is minimal (`createContext(request, {})`): no
+ * reuse for 405), then applies CORS. Context is minimal (only `ctx.clientIp` is wired): no
  * params/query/cookies parsing, no `authUser`, no route `metadata`.
  */
 export function finalizeUnmatched<TTypes extends VectorTypes = DefaultVectorTypes>(
   middlewareManager: MiddlewareManager<TTypes>,
   response: Response,
   request: Request,
-  corsState: CorsRuntimeState
+  corsState: CorsRuntimeState,
+  server?: RequestIPSource
 ): Response | Promise<Response> {
   const stripped = stripBodyForHead(response, request.method);
   if (!middlewareManager.hasFinally()) {
     return applyCorsSafe(stripped, request, corsState);
   }
-  const context = createContext(request as unknown as VectorRequest<TTypes>, {});
+  const context = createContext(request as unknown as VectorRequest<TTypes>, { server });
   return finalizeUnmatchedWithMiddleware(middlewareManager, stripped, request, context, corsState);
 }
 
@@ -349,11 +356,17 @@ export function createRequestHandler<TTypes extends VectorTypes = DefaultVectorT
   options: RouteOptions<TTypes>,
   handler: RouteHandler<TTypes>,
   deps: RequestHandlerDeps<TTypes>
-): (request: Request, routing?: RequestRoutingInfo) => Response | Promise<Response> {
+): (request: Request, routing?: RequestRoutingInfo, server?: RequestIPSource) => Response | Promise<Response> {
   const routePath = options.path;
   const routeMethod = options.method.toUpperCase();
   const isExposed = options.expose !== false;
   const needsAuth = Boolean(options.auth);
+  // What the auth handler is told about this route (VEC-104), built once per registration.
+  const authRoute: AuthRouteInfo = Object.freeze({
+    kind: typeof options.auth === 'string' ? options.auth : undefined,
+    method: routeMethod,
+    path: routePath,
+  });
   const hasSchemaValidation = Boolean(options.schema?.input) && options.validate !== false;
   const canHaveBody = routeMethod !== 'GET' && routeMethod !== 'HEAD';
   const isRawRequest = options.rawRequest === true;
@@ -379,7 +392,11 @@ export function createRequestHandler<TTypes extends VectorTypes = DefaultVectorT
   };
   const { middlewareManager } = deps;
 
-  const runFullPipeline = async (request: Request, routing?: RequestRoutingInfo): Promise<Response> => {
+  const runFullPipeline = async (
+    request: Request,
+    routing?: RequestRoutingInfo,
+    server?: RequestIPSource
+  ): Promise<Response> => {
     const vectorRequest = request as unknown as VectorRequest<TTypes>;
     const params = routeMatcher ? resolveParamRouteParams(request, routeMatcher, routing) : getRequestParams(request);
     const query = getRequestQuery(request);
@@ -391,6 +408,7 @@ export function createRequestHandler<TTypes extends VectorTypes = DefaultVectorT
       query,
       cookies,
       cacheRuntime: deps.contextCacheRuntime,
+      server,
       development: deps.getDevelopmentMode(),
     });
 
@@ -410,7 +428,7 @@ export function createRequestHandler<TTypes extends VectorTypes = DefaultVectorT
 
       if (needsAuth) {
         try {
-          await deps.authManager.authenticate(context);
+          await deps.authManager.authenticate(context, authRoute);
         } catch (error) {
           // VEC-14: auth failures run `finally` too; `context.authUser` stays unset.
           if (error instanceof Response) {
@@ -561,9 +579,9 @@ export function createRequestHandler<TTypes extends VectorTypes = DefaultVectorT
     return runFullPipeline;
   }
 
-  return (request: Request, routing?: RequestRoutingInfo): Response | Promise<Response> => {
+  return (request: Request, routing?: RequestRoutingInfo, server?: RequestIPSource): Response | Promise<Response> => {
     if (middlewareManager.hasBefore() || middlewareManager.hasFinally() || deps.getCheckpointGateway() !== null) {
-      return runFullPipeline(request, routing);
+      return runFullPipeline(request, routing, server);
     }
 
     const vectorRequest = request as unknown as VectorRequest<TTypes>;
@@ -574,6 +592,7 @@ export function createRequestHandler<TTypes extends VectorTypes = DefaultVectorT
       query: getRequestQuery(request),
       cookies: getRequestCookies(request),
       cacheRuntime: deps.contextCacheRuntime,
+      server,
       development: deps.getDevelopmentMode(),
     });
 

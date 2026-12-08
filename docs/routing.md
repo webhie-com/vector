@@ -76,11 +76,11 @@ interface RouteOptions {
 Each handler receives a `VectorContext` object:
 
 - `ctx.request`: native `Request`
-- `ctx.params`: route params object (default `{}`). Values are **fully percent-decoded**,
-  including encoded separators: `/users/..%2F..%2Fetc` yields `ctx.params.id === "../../etc"`.
+- `ctx.params`: route params object (default `{}`). Values are **fully percent-decoded**, the same way on every route,
+  including encoded separators: `/users/..%2F..%2Fetc` yields `ctx.params.id === "../../etc"`. Malformed escapes become `U+FFFD` (`%ZZ` → `"\uFFFD"`).
   Never join a raw `ctx.params` value into a filesystem path — validate the decoded value
-  (reject `..`, absolute paths, or `NUL`) or canonicalize and verify it stays inside the
-  intended directory first.
+  (reject `..`, absolute paths, or `NUL`) or canonicalize and verify it stays inside the intended directory first.
+- `ctx.clientIp`: IP address of the connection the request arrived on (Bun's `server.requestIP()`), read on first access; `null` when the server cannot tell (for example in a checkpoint child). `X-Forwarded-For` and other forwarding headers are never read, so behind a proxy this is the proxy's address. Assign it (for example in a `before` middleware, from a header your trusted proxy sets) to override it for the rest of the request
 - `ctx.query`: parsed query object from URL (default `{}`)
 - `ctx.cookies`: parsed cookies object from `cookie` header (default `{}`)
 - `ctx.content`: parsed request body (non-raw, non-GET/HEAD)
@@ -269,7 +269,7 @@ Development mode is `development ?? (NODE_ENV === "development")` (see [Configur
 
 ## Authentication
 
-When `auth` is truthy (`true` or an `AuthKind` enum value), Vector invokes your configured auth handler before running the route.
+When `auth` is truthy (`true` or an `AuthKind` enum value), Vector invokes your configured auth handler before running the route, as `auth(context, route)`: `route` is `{ kind, method, path }` of the matched route (`kind` is its `AuthKind`, also one inherited from `defaults.route.auth`, or `undefined` for plain `auth: true`; `method` and `path` are the registered method and path pattern), so one handler can check an API key on `ApiKey` routes and a bearer token on `HttpBearer` routes.
 If `defaults.route.auth` is an `AuthKind`, `auth: true` routes inherit that kind for OpenAPI security generation.
 Startup fails fast with `Route GET /x has auth enabled but no auth handler is configured (vector.config.ts → auth)` when a registered `auth` route has no `auth` handler configured; routes added after startup fall back to a per-request `401`.
 
