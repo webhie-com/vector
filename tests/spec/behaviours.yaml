@@ -4120,7 +4120,7 @@ behaviours:
     status: active
   - id: GQL-LIMIT-024
     area: graphql
-    statement: "A client that disconnects mid-execution, with or without `limits.executionMs`, aborts it with `extensions.code = 'CLIENT_CLOSED'` (`499` for `application/graphql-response+json`, `200` for `application/json`), and nothing is logged as a timeout."
+    statement: "A client that disconnects mid-execution, with or without `limits.executionMs`, aborts it with `extensions.code = 'CLIENT_CLOSED'` (`499` for `application/graphql-response+json`, `200` for `application/json`), and nothing is logged as a timeout; a timeout that fired first stays `TIMEOUT`."
     source:
       - "docs/graphql.md:216"
       - "CHANGELOG.md:213"

@@ -922,8 +922,10 @@ export function createGraphQLHandler<TExtra = Record<string, never>, TTypes exte
     includeVary: boolean
   ): Response | Promise<Response> => {
     if (isAbortedExecutionError(error, gql)) {
-      // A client that disconnected aborted `request.signal`: that is not a timeout (VEC-104).
-      const clientClosed = ctx.request.signal?.aborted === true;
+      // A client that disconnected aborted `request.signal`, and execution stopped for that reason
+      // (the abort error's cause), not for a timeout that fired first (VEC-104).
+      const requestSignal = ctx.request.signal;
+      const clientClosed = requestSignal?.aborted === true && (error as Error).cause === requestSignal.reason;
       const abortError = clientClosed
         ? new GraphQLError('Client closed the request', { extensions: { code: 'CLIENT_CLOSED' } })
         : new GraphQLError('GraphQL execution timed out', { extensions: { code: 'TIMEOUT' } });
