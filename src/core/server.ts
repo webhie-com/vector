@@ -287,7 +287,7 @@ export class VectorServer<TTypes extends VectorTypes = DefaultVectorTypes> {
       // return the promise so `Vector.shutdown()` can await it before hooks.
       const drain = this.server.stop();
       this.server = null;
-      this.openapi.reset();
+      this.openapi.invalidateOpenAPICaches();
       logger.debug('Server stopped');
       return drain;
     }

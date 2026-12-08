@@ -260,7 +260,7 @@ export class OpenAPIEndpoints {
   private openapiJsonCache: OpenAPICacheEntry | null = null;
   private openapiDocsJsonCache: OpenAPICacheEntry | null = null;
   private openapiDocsHtmlCache: OpenAPICacheEntry | null = null;
-  private openapiWarningsLogged = false;
+  private openapiWarningsLogged = new Set<string>();
   private openapiMissingAssetLogged = new Set<string>();
 
   constructor(
@@ -323,13 +323,20 @@ export class OpenAPIEndpoints {
     return this.config.docs.path === '/' ? '/openapi.json' : `${this.config.docs.path}/openapi.json`;
   }
 
-  private shouldLogOpenAPIConversionWarnings(): boolean {
+  /**
+   * Generation warnings are for developers: logged at `warn` (so `VECTOR_LOG_LEVEL` applies) in
+   * development only, each distinct one once, so a rebuild after routes change logs only new ones.
+   */
+  private logOpenAPIConversionWarnings(warnings: readonly string[]): void {
     if (!resolveDevelopmentMode(this.development)) {
-      return false;
+      return;
     }
-
-    const logLevel = process.env.LOG_LEVEL;
-    return typeof logLevel === 'string' && logLevel.toLowerCase() === 'debug';
+    for (const warning of warnings) {
+      if (!this.openapiWarningsLogged.has(warning)) {
+        this.openapiWarningsLogged.add(warning);
+        logger.warn(warning);
+      }
+    }
   }
 
   private getOpenAPIDocument(): Record<string, unknown> {
@@ -348,14 +355,7 @@ export class OpenAPIEndpoints {
       auth: this.config.auth,
     });
 
-    if (!this.openapiWarningsLogged && result.warnings.length > 0) {
-      if (this.shouldLogOpenAPIConversionWarnings()) {
-        for (const warning of result.warnings) {
-          logger.warn(warning);
-        }
-      }
-      this.openapiWarningsLogged = true;
-    }
+    this.logOpenAPIConversionWarnings(result.warnings);
 
     this.openapiDocCache = result.document;
     return this.openapiDocCache;
@@ -445,11 +445,6 @@ export class OpenAPIEndpoints {
     this.openapiJsonCache = null;
     this.openapiDocsJsonCache = null;
     this.openapiDocsHtmlCache = null;
-  }
-  /** Server `stop()` state reset: drop caches and allow conversion warnings once more. */
-  reset(): void {
-    this.invalidateOpenAPICaches();
-    this.openapiWarningsLogged = false;
   }
 
   private requestAcceptsGzip(request: Request): boolean {

@@ -12,24 +12,55 @@ export interface NormalizeOptions {
   hint: string;
   target: string;
   warnings: string[];
+  /** Route named in openapi-3.0 "dropped keyword" warnings (one per keyword and route); defaults to `hint`. */
+  routePath?: string;
 }
 
 const SAFE_NAME_PATTERN = /^[A-Za-z0-9._-]+$/;
 const UNSAFE_NAME_CHARS = /[^A-Za-z0-9._-]+/g;
 const ROOT_SELF_REF = '#';
 const DEFS_PREFIXES = ['#/$defs/', '#/definitions/'];
-const DROPPED_30_KEYWORDS = [
-  '$comment',
-  'if',
-  'then',
-  'else',
-  'dependentSchemas',
-  'unevaluatedProperties',
-  'propertyNames',
-  'contains',
-] as const;
-const SCHEMA_MAP_KEYWORDS = new Set(['properties', 'patternProperties', '$defs', 'definitions', 'dependentSchemas']);
-const LITERAL_VALUE_KEYWORDS = new Set(['default', 'example', 'examples', 'enum', 'const']);
+// Fields of the OpenAPI 3.0.3 Schema Object (plus `$ref`). openapi-3.0 output keeps only these and
+// `x-` extensions, so keywords from newer JSON Schema drafts (or future ones) cannot leak into it.
+const OPENAPI_30_SCHEMA_KEYWORDS = new Set([
+  '$ref',
+  'title',
+  'description',
+  'type',
+  'format',
+  'default',
+  'enum',
+  'example',
+  'multipleOf',
+  'maximum',
+  'exclusiveMaximum',
+  'minimum',
+  'exclusiveMinimum',
+  'maxLength',
+  'minLength',
+  'pattern',
+  'maxItems',
+  'minItems',
+  'uniqueItems',
+  'maxProperties',
+  'minProperties',
+  'required',
+  'properties',
+  'additionalProperties',
+  'items',
+  'allOf',
+  'oneOf',
+  'anyOf',
+  'not',
+  'nullable',
+  'discriminator',
+  'readOnly',
+  'writeOnly',
+  'deprecated',
+  'xml',
+  'externalDocs',
+]);
+const LITERAL_VALUE_KEYWORDS = new Set(['default', 'example', 'enum']);
 const NON_SCHEMA_OBJECT_KEYWORDS = new Set(['required', 'discriminator', 'xml', 'externalDocs']);
 const ROOT_NODE_ID = Symbol('root');
 type LocalNodeId = string | typeof ROOT_NODE_ID;
@@ -250,18 +281,16 @@ function applyDownleveledTuple(
   }
 }
 
-export function downlevelTo30(value: unknown, dropped: { current: boolean } = { current: false }): unknown {
+/**
+ * Rewrites a JSON Schema in place into an OpenAPI 3.0.3 Schema Object: converts what has a 3.0
+ * equivalent (type arrays, `const`, tuples, `examples`, numeric exclusive bounds) and deletes every
+ * other keyword outside the 3.0 allow-list, adding its name to `dropped`.
+ */
+export function downlevelTo30(value: unknown, dropped: Set<string> = new Set()): unknown {
   if (Array.isArray(value)) {
     return value.map((item) => downlevelTo30(item, dropped));
   }
   if (!isPlainObject(value)) return value;
-
-  for (const keyword of DROPPED_30_KEYWORDS) {
-    if (keyword in value) {
-      delete value[keyword];
-      dropped.current = true;
-    }
-  }
 
   if (Array.isArray(value.type)) {
     const nonNull = value.type.filter((entry) => entry !== 'null');
@@ -381,6 +410,13 @@ export function downlevelTo30(value: unknown, dropped: { current: boolean } = { 
   }
 
   for (const key of Object.keys(value)) {
+    if (!OPENAPI_30_SCHEMA_KEYWORDS.has(key) && !key.startsWith('x-')) {
+      delete value[key];
+      dropped.add(key);
+    }
+  }
+
+  for (const key of Object.keys(value)) {
     if (LITERAL_VALUE_KEYWORDS.has(key) || NON_SCHEMA_OBJECT_KEYWORDS.has(key) || key.startsWith('x-')) {
       continue;
     }
@@ -388,7 +424,7 @@ export function downlevelTo30(value: unknown, dropped: { current: boolean } = { 
       continue;
     }
     const entry = value[key];
-    if (SCHEMA_MAP_KEYWORDS.has(key)) {
+    if (key === 'properties') {
       if (isPlainObject(entry)) {
         for (const [entryKey, entrySchema] of Object.entries(entry)) {
           if (Array.isArray(entrySchema) || isPlainObject(entrySchema)) {
@@ -587,7 +623,7 @@ function findExistingCyclicAssignment(
 }
 
 export function normalizeConvertedSchema(schema: unknown, options: NormalizeOptions): JsonSchema {
-  const { registry, hint, target, warnings } = options;
+  const { registry, hint, target, warnings, routePath = hint } = options;
   const root = cloneJson(isPlainObject(schema) ? schema : {});
   const definitions = collectRootDefinitions(root);
 
@@ -601,15 +637,16 @@ export function normalizeConvertedSchema(schema: unknown, options: NormalizeOpti
   }
 
   if (target === 'openapi-3.0') {
-    const dropped = { current: false };
+    const dropped = new Set<string>();
     downlevelTo30(root, dropped);
     for (const definition of definitions.values()) {
       downlevelTo30(definition, dropped);
     }
-    if (dropped.current) {
-      warnings.push(
-        `[OpenAPI] ${hint}: dropped JSON Schema keywords unsupported by OpenAPI 3.0 ($comment, if/then/else, dependentSchemas, unevaluatedProperties, propertyNames, contains).`
-      );
+    for (const keyword of dropped) {
+      const warning = `[OpenAPI] ${routePath}: dropped JSON Schema keyword "${keyword}" (not supported by OpenAPI 3.0).`;
+      if (!warnings.includes(warning)) {
+        warnings.push(warning);
+      }
     }
   }
 

@@ -267,7 +267,7 @@ behaviours:
     source:
       - "docs/configuration.md:206"
       - "docs/routing.md:268"
-      - "CHANGELOG.md:76"
+      - "CHANGELOG.md:81"
     layers: [integration]
     status: active
   - id: CFG-DEV-002
@@ -982,7 +982,7 @@ behaviours:
     statement: "`?constructor=a&toString=b&__proto__=c` yields exactly those three own string properties on `ctx.query`, and `Object.getPrototypeOf(ctx.query) === Object.prototype`."
     source:
       - "docs/routing.md:154"
-      - "CHANGELOG.md:96"
+      - "CHANGELOG.md:101"
     layers: [integration]
     status: active
   - id: CTX-006
@@ -1002,7 +1002,7 @@ behaviours:
     statement: "Cookies named `__proto__` or `constructor` become plain own properties of `ctx.cookies` and never touch its prototype."
     source:
       - "docs/routing.md:158"
-      - "CHANGELOG.md:96"
+      - "CHANGELOG.md:101"
     layers: [integration]
     status: active
   - id: CTX-009
@@ -1093,7 +1093,7 @@ behaviours:
     statement: "`+json` structured suffixes (`application/vnd.api+json`, `application/problem+json`, `application/merge-patch+json`) are parsed as JSON."
     source:
       - "docs/routing.md:202"
-      - "CHANGELOG.md:94"
+      - "CHANGELOG.md:99"
     layers: [integration]
     status: active
   - id: BODY-003
@@ -1109,7 +1109,7 @@ behaviours:
     statement: "An empty JSON body gives `ctx.content === undefined` (not a `400`)."
     source:
       - "docs/routing.md:195"
-      - "CHANGELOG.md:93"
+      - "CHANGELOG.md:98"
     layers: [integration]
     status: active
   - id: BODY-005
@@ -1125,7 +1125,7 @@ behaviours:
     statement: "An `application/x-www-form-urlencoded` body becomes an object whose repeated fields are arrays (`a=1&a=2` gives `{ a: [\"1\", \"2\"] }`)."
     source:
       - "docs/routing.md:196"
-      - "CHANGELOG.md:99"
+      - "CHANGELOG.md:104"
     layers: [integration]
     status: active
   - id: BODY-007
@@ -1151,7 +1151,7 @@ behaviours:
     statement: "A body of any other type (e.g. `application/octet-stream`, `image/*`) is not read: `ctx.content` is `undefined` and the handler can read the original bytes from `ctx.request` unchanged."
     source:
       - "docs/routing.md:199"
-      - "CHANGELOG.md:94"
+      - "CHANGELOG.md:99"
     layers: [integration]
     status: active
   - id: BODY-011
@@ -1175,7 +1175,7 @@ behaviours:
     statement: "For a streaming request with `schema.input`, in every other case (including success without the body) the body is read and validated, so an optional `body` schema still receives `ctx.validatedInput.body` and `ctx.content`."
     source:
       - "docs/routing.md:203"
-      - "CHANGELOG.md:95"
+      - "CHANGELOG.md:100"
     layers: [integration]
     status: active
   - id: LIMIT-001
@@ -1206,7 +1206,7 @@ behaviours:
   - id: LIMIT-004
     area: request-body
     statement: "Chunked bodies exceeding `maxRequestBodySize` are rejected with `413`."
-    source: "CHANGELOG.md:98"
+    source: "CHANGELOG.md:103"
     layers: [integration]
     status: active
   - id: LIMIT-005
@@ -1290,7 +1290,7 @@ behaviours:
     statement: "An error carrying the `Symbol.for('vector-framework.error')` brand from another bundle copy maps like a local `VectorError` (no `instanceof` needed)."
     source:
       - "docs/routing.md:262"
-      - "CHANGELOG.md:78"
+      - "CHANGELOG.md:83"
     layers: [integration]
     status: active
   - id: ERR-009
@@ -1348,7 +1348,7 @@ behaviours:
     source:
       - "docs/routing.md:274"
       - "docs/configuration.md:220"
-      - "CHANGELOG.md:80"
+      - "CHANGELOG.md:85"
     layers: [integration]
     status: active
   - id: AUTH-006
@@ -1509,7 +1509,7 @@ behaviours:
     statement: "`cors: true` sends `Access-Control-Allow-Origin: *` and no `Access-Control-Allow-Credentials` header."
     source:
       - "docs/configuration.md:50"
-      - "CHANGELOG.md:84"
+      - "CHANGELOG.md:89"
     layers: [integration]
     status: active
   - id: CORS-002
@@ -1534,21 +1534,21 @@ behaviours:
     source:
       - "docs/configuration.md:53"
       - "docs/graphql.md:711"
-      - "CHANGELOG.md:83"
+      - "CHANGELOG.md:88"
     layers: [integration]
     status: active
   - id: CORS-005
     area: cors
     statement: "With an explicit `origin` list, a request whose `Origin` is in the list gets `Access-Control-Allow-Origin: <that origin>` and `Vary: Origin`, plus `Access-Control-Allow-Credentials: true` when `credentials: true`."
     source:
-      - "CHANGELOG.md:87"
+      - "CHANGELOG.md:92"
       - "docs/configuration.md:353"
     layers: [integration]
     status: active
   - id: CORS-006
     area: cors
     statement: "With an explicit `origin` list, a request whose `Origin` is not in the list gets no `Access-Control-Allow-Origin` header."
-    source: "CHANGELOG.md:87"
+    source: "CHANGELOG.md:92"
     layers: [integration]
     status: active
     question: "Behaviour for disallowed origins (omit only ACAO vs omit all CORS headers) is not spelled out."
@@ -1557,7 +1557,7 @@ behaviours:
     statement: "With an origin predicate, an `Origin` for which the predicate returns `true` is reflected; one for which it returns `false` is not."
     source:
       - "docs/configuration.md:58"
-      - "CHANGELOG.md:87"
+      - "CHANGELOG.md:92"
     layers: [integration]
     status: active
   - id: CORS-008
@@ -1660,7 +1660,7 @@ behaviours:
     statement: "`cache` on a non-`GET`/`HEAD` route without a function `key` is ignored (handler runs every time) and a one-time `[vector] cache ignored for ...` warning is logged at registration."
     source:
       - "docs/routing.md:216"
-      - "CHANGELOG.md:107"
+      - "CHANGELOG.md:112"
     layers: [integration]
     status: active
   - id: CACHE-006
@@ -1699,7 +1699,7 @@ behaviours:
     source:
       - "docs/routing.md:225"
       - "docs/routing.md:248"
-      - "CHANGELOG.md:110"
+      - "CHANGELOG.md:115"
     layers: [integration]
     status: active
   - id: CACHE-011
@@ -1707,7 +1707,7 @@ behaviours:
     statement: "Responses carrying `Set-Cookie` are never stored: the handler runs for every request and each client receives its own cookie."
     source:
       - "docs/routing.md:226"
-      - "CHANGELOG.md:111"
+      - "CHANGELOG.md:116"
     layers: [integration]
     status: active
   - id: CACHE-012
@@ -1797,7 +1797,7 @@ behaviours:
     statement: "A string `key` is a namespace of method, route path, the key, sorted path params and identity; the query string is not part of it."
     source:
       - "docs/routing.md:246"
-      - "CHANGELOG.md:105"
+      - "CHANGELOG.md:110"
     layers: [integration]
     status: active
   - id: CACHE-025
@@ -1829,7 +1829,7 @@ behaviours:
     statement: "A request failing body parsing or `schema.input` validation gets its error response even when a cached entry exists for its key (e.g. `?page=abc` with a string key)."
     source:
       - "docs/routing.md:248"
-      - "CHANGELOG.md:110"
+      - "CHANGELOG.md:115"
     layers: [integration]
     status: active
   - id: CACHE-030
@@ -1859,8 +1859,8 @@ behaviours:
     statement: "Requests without an `authUser` (`null` or `undefined`), such as those to a route without auth, share one `anonymous` entry, which no user shares: a user whose `id`, `sub`, `userId` or `cacheIdentity` result is the string `anonymous` gets their own entry."
     source:
       - "docs/routing.md:254"
-      - "CHANGELOG.md:135"
-      - "CHANGELOG.md:138"
+      - "CHANGELOG.md:140"
+      - "CHANGELOG.md:143"
     layers: [integration]
     status: active
   - id: CACHE-034
@@ -1868,7 +1868,7 @@ behaviours:
     statement: "On an `auth` route with no derivable identity (and `shared` not `true`), every request runs the handler and a warning is logged once per route."
     source:
       - "docs/routing.md:255"
-      - "CHANGELOG.md:106"
+      - "CHANGELOG.md:111"
     layers: [integration]
     status: active
   - id: CACHE-035
@@ -1905,8 +1905,8 @@ behaviours:
     source:
       - "docs/routing.md:253"
       - "docs/routing.md:255"
-      - "CHANGELOG.md:135"
-      - "CHANGELOG.md:138"
+      - "CHANGELOG.md:140"
+      - "CHANGELOG.md:143"
     layers: [integration]
     status: active
   - id: CACHE-040
@@ -1914,7 +1914,7 @@ behaviours:
     statement: "A response whose `Vary` contains `*` or names any header other than `Accept-Encoding` (case-insensitive, e.g. `Cookie`, `Authorization`, `Accept-Language`) is returned to the caller but not stored: the next identical request runs the handler again."
     source:
       - "docs/routing.md:227"
-      - "CHANGELOG.md:136"
+      - "CHANGELOG.md:141"
     layers: [integration]
     status: active
   - id: CACHE-041
@@ -1922,7 +1922,7 @@ behaviours:
     statement: "A response whose `Vary` names only `Accept-Encoding` is still cached, and so is one whose `Vary` is added after the cache (the `Vary: Origin` from CORS, or `Vary` set in `after` middleware)."
     source:
       - "docs/routing.md:227"
-      - "CHANGELOG.md:136"
+      - "CHANGELOG.md:141"
     layers: [integration]
     status: active
   - id: MEMCACHE-001
@@ -2259,7 +2259,7 @@ behaviours:
     source:
       - "docs/configuration.md:69"
       - "docs/configuration.md:213"
-      - "CHANGELOG.md:79"
+      - "CHANGELOG.md:84"
     layers: [integration]
     status: active
   - id: OAS-005
@@ -2444,8 +2444,10 @@ behaviours:
     status: active
   - id: OAS-029
     area: openapi
-    statement: "`GET`, `HEAD` and `DELETE` operations never get a `requestBody` from an unsplit input root (a warning is logged)."
-    source: "docs/openapi.md:208"
+    statement: "`GET`, `HEAD` and `DELETE` operations never get a `requestBody` from an unsplit input root (a warning is logged in development)."
+    source:
+      - "docs/openapi.md:208"
+      - "docs/openapi.md:216"
     layers: [integration]
     status: active
   - id: OAS-030
@@ -2476,10 +2478,12 @@ behaviours:
     status: active
   - id: OAS-060
     area: openapi
-    statement: "A converter failure that falls back to `{}` logs a warning."
-    source: "docs/openapi.md:214"
+    statement: "In development, a converter failure that falls back to `{}` logs a warning naming the route."
+    source:
+      - "docs/openapi.md:214"
+      - "docs/openapi.md:216"
     layers: [integration]
-    status: "known-bug: VEC-100"
+    status: active
   - id: OAS-034
     area: openapi
     statement: "For validators without `~standard.jsonSchema`, OpenAPI uses best-effort introspection or omits the schema, while runtime validation still works."
@@ -2561,8 +2565,10 @@ behaviours:
     status: active
   - id: OAS-045
     area: openapi
-    statement: "A route `auth` value that is not `true`, `false` or an `AuthKind` falls back to the default kind and logs a generation warning."
-    source: "docs/openapi.md:80"
+    statement: "A route `auth` value that is not `true`, `false` or an `AuthKind` falls back to the default kind and, in development, logs a generation warning."
+    source:
+      - "docs/openapi.md:80"
+      - "docs/openapi.md:216"
     layers: [integration]
     status: active
   - id: OAS-046
@@ -2595,10 +2601,24 @@ behaviours:
     status: active
   - id: OAS-061
     area: openapi
-    statement: "Generation logs a warning when `OAuth2`/`OpenIdConnect` placeholder URLs are emitted without an override."
-    source: "docs/openapi.md:110"
+    statement: "In development, generation logs a warning when `OAuth2`/`OpenIdConnect` placeholder URLs are emitted without an override."
+    source:
+      - "docs/openapi.md:110"
+      - "docs/openapi.md:216"
     layers: [integration]
-    status: "known-bug: VEC-100"
+    status: active
+  - id: OAS-062
+    area: openapi
+    statement: "With `target: \"openapi-3.0\"`, every schema keeps only OpenAPI 3.0.3 Schema Object fields and `x-` extensions, so those keywords never make the document fail OpenAPI 3.0.3 validation: any other JSON Schema keyword (e.g. `contentEncoding` from zod `z.base64url()`/`z.file()`, `dependentRequired`, `patternProperties`, `$comment`, nested `$defs`, or an unknown future keyword) is dropped at any depth (properties, items, `allOf`/`anyOf`/`oneOf`, `not`, `additionalProperties`, lifted `$defs` components, parameters) with one warning per keyword and route; `draft-2020-12` and `draft-07` documents keep those keywords."
+    source: "docs/openapi.md:215"
+    layers: [unit, integration]
+    status: active
+  - id: OAS-063
+    area: openapi
+    statement: "Generation warnings are logged at `warn` through Vector's logger in development only: when the document is first generated and again after routes change, each distinct warning once per server; `VECTOR_LOG_LEVEL` `error`/`silent` hides them, `LOG_LEVEL` has no effect, and outside development none are logged."
+    source: "docs/openapi.md:216"
+    layers: [unit, integration]
+    status: active
   - id: OAS-050
     area: openapi
     statement: "`openapi.auth` only affects the document; it never changes runtime authentication."
@@ -2751,7 +2771,7 @@ behaviours:
     statement: "The deprecated `handleError()` returns the same response as `mapErrorToResponse()` for the same input."
     source:
       - "type vector-framework/errors#handleError"
-      - "CHANGELOG.md:78"
+      - "CHANGELOG.md:83"
     layers: [unit]
     status: active
 
@@ -3068,7 +3088,7 @@ behaviours:
     statement: "`vector dev` without a `cors` entry answers with `Access-Control-Allow-Origin: *` and never sends `Access-Control-Allow-Credentials: true`."
     source:
       - "docs/cli-and-discovery.md:21"
-      - "CHANGELOG.md:86"
+      - "CHANGELOG.md:91"
     layers: [e2e]
     status: active
   - id: CLI-020
@@ -3100,7 +3120,7 @@ behaviours:
     source:
       - "docs/cli-and-discovery.md:21"
       - "docs/cli-and-discovery.md:61"
-      - "CHANGELOG.md:86"
+      - "CHANGELOG.md:91"
     layers: [e2e]
     status: active
   - id: CLI-024
@@ -4691,14 +4711,14 @@ behaviours:
       - "docs/checkpoints.md:117"
       - "docs/checkpoints.md:82"
       - "docs/routing.md:249"
-      - "CHANGELOG.md:108"
-      - "CHANGELOG.md:137"
+      - "CHANGELOG.md:113"
+      - "CHANGELOG.md:142"
     layers: [integration]
     status: experimental
   - id: CKPT-CACHE-004
     area: checkpoints
     statement: "Checkpoint gateway `503` responses are never cached; once the version is available, a later request within the TTL gets the cached `200`."
-    source: "CHANGELOG.md:111"
+    source: "CHANGELOG.md:116"
     layers: [integration]
     status: experimental
   - id: CKPT-CLI-001
@@ -4859,7 +4879,7 @@ behaviours:
     statement: "Every checkpoint subcommand rejects an invalid version string with exit `1` and touches nothing outside the storage directory (e.g. `--version ../escaped`)."
     source:
       - "docs/checkpoints.md:216"
-      - "CHANGELOG.md:112"
+      - "CHANGELOG.md:117"
     layers: [e2e]
     status: experimental
   - id: CKPT-CLI-023
@@ -5043,7 +5063,7 @@ behaviours:
     statement: "Before spawning, the entrypoint's size and SHA-256 are checked against the manifest; on mismatch no child is spawned (`Checkpoint bundle hash mismatch for <version>`) and the request gets `503`."
     source:
       - "docs/checkpoints.md:311"
-      - "CHANGELOG.md:113"
+      - "CHANGELOG.md:118"
     layers: [integration]
     status: experimental
   - id: CKPT-STORE-003
@@ -5191,7 +5211,7 @@ behaviours:
     statement: "Client-supplied `x-vector-checkpoint-auth`, `x-vector-checkpoint-context` and `x-vector-checkpoint-context-frame` headers are stripped before forwarding, so a forged context never reaches the child."
     source:
       - "docs/checkpoints.md:369"
-      - "CHANGELOG.md:114"
+      - "CHANGELOG.md:119"
     layers: [integration]
     status: experimental
   - id: CKPT-AUTH-002
