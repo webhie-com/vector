@@ -403,7 +403,8 @@ describe('compiled execution matches graphql-js execute()', () => {
     );
   });
 
-  test('an execution aborted at any resolver call answers TIMEOUT or the complete response, never a partial one', async () => {
+  // @behaviour GQL-LIMIT-024
+  test('a client that disconnects at any resolver call gets CLIENT_CLOSED or the complete response, never a partial one', async () => {
     await fc.assert(
       fc.asyncProperty(
         operation,
@@ -429,9 +430,9 @@ describe('compiled execution matches graphql-js execute()', () => {
             query,
             at,
             compiled,
-            status: 504,
+            status: 499,
             data: undefined,
-            codes: ['TIMEOUT'],
+            codes: ['CLIENT_CLOSED'],
           });
         }
       ),

@@ -225,15 +225,16 @@ describe.each(executors)('execution contract (compiledExecution: %p)', (compiled
       }),
     });
 
-    const cases: [string, string[]][] = [
-      ['mutation { slow sync }', ['slow']],
-      ['mutation { sync slow async }', ['sync', 'slow']],
-      ['mutation { abortNow sync }', ['abortNow']],
-      ['mutation { async abortNow sync }', ['async', 'abortNow']],
-      ['mutation { async abortLater sync }', ['async', 'abortLater']],
-      ['mutation { abortLater sync }', ['abortLater']],
+    // The timeout answers 504 TIMEOUT; a client disconnect answers 499 CLIENT_CLOSED (GQL-LIMIT-024).
+    const cases: [string, string[], number][] = [
+      ['mutation { slow sync }', ['slow'], 504],
+      ['mutation { sync slow async }', ['sync', 'slow'], 504],
+      ['mutation { abortNow sync }', ['abortNow'], 499],
+      ['mutation { async abortNow sync }', ['async', 'abortNow'], 499],
+      ['mutation { async abortLater sync }', ['async', 'abortLater'], 499],
+      ['mutation { abortLater sync }', ['abortLater'], 499],
     ];
-    for (const [query, expected] of cases) {
+    for (const [query, expected, status] of cases) {
       started.length = 0;
       controller.current = new AbortController();
       const response = await post(schema, query, {
@@ -244,7 +245,7 @@ describe.each(executors)('execution contract (compiledExecution: %p)', (compiled
         signal: controller.current.signal,
       });
       await sleep(query.includes('slow') ? 350 : 50);
-      expect({ query, status: response.status, started }).toEqual({ query, status: 504, started: expected });
+      expect({ query, status: response.status, started }).toEqual({ query, status, started: expected });
     }
   });
 

@@ -1,5 +1,5 @@
 // GraphQL-over-HTTP edge cases of `createGraphQLHandler` (src/graphql/handler.ts) at the unit layer:
-// Accept and Content-Type parameter parsing, streamed bodies, aborted and timed-out executions,
+// Accept and Content-Type parameter parsing, streamed bodies, client disconnects,
 // failing hooks, and results that cannot be serialized. The HTTP-level promises (GQL-HTTP-*,
 // GQL-LIMIT-008, GQL-ROUTE-022/024) are tested through a real server at the integration layer.
 import { describe, expect, it, spyOn } from 'bun:test';
@@ -258,12 +258,16 @@ describe('suggestions when introspection is off', () => {
   });
 });
 
-describe('aborted and timed-out executions (limits.executionMs)', () => {
+// A disconnect mid-execution on the compiled path, with and without executionMs, and a timeout
+// racing a disconnect are tested by VEC-104 (tests/integration/graphql/vec-104-status-codes.test.ts,
+// tests/unit/graphql/vec-104-abort-classification.test.ts). These add the other two inputs.
+describe('client disconnects (CLIENT_CLOSED)', () => {
   for (const [accept, status] of [
-    [GQL_RESPONSE, 504],
+    [GQL_RESPONSE, 499],
     ['application/json', 200],
   ] as const) {
-    it(`answers TIMEOUT (${status} for ${accept}) when the request is already aborted`, async () => {
+    // @behaviour GQL-LIMIT-024
+    it(`answers CLIENT_CLOSED (${status} for ${accept}) when the request is already aborted, on both execution paths`, async () => {
       for (const compiledExecution of [true, false]) {
         const handler = createGraphQLHandler({
           schema: buildSchema(),
@@ -277,26 +281,27 @@ describe('aborted and timed-out executions (limits.executionMs)', () => {
         });
         expect({ compiledExecution, status: response.status }).toEqual({ compiledExecution, status });
         const body = (await response.json()) as { errors: { message: string; extensions: { code: string } }[] };
-        expect(body.errors).toEqual([
-          expect.objectContaining({ message: 'GraphQL execution timed out', extensions: { code: 'TIMEOUT' } }),
-        ]);
+        expect(body.errors).toEqual([expect.objectContaining({ extensions: { code: 'CLIENT_CLOSED' } })]);
       }
     });
   }
 
-  it('answers TIMEOUT when the request is aborted during execution', async () => {
-    for (const compiledExecution of [true, false]) {
-      const handler = createGraphQLHandler({ schema: buildSchema(), limits: { executionMs: 5000 }, compiledExecution });
-      const controller = new AbortController();
-      const pending = handler({
-        request: post({ query: '{ slow }' }, { headers: { accept: GQL_RESPONSE }, signal: controller.signal }),
-      });
-      setTimeout(() => controller.abort(new Error('client went away')), 20);
-      const response = await pending;
-      expect({ compiledExecution, status: response.status }).toEqual({ compiledExecution, status: 504 });
-      const body = (await response.json()) as { errors: { extensions: { code: string } }[] };
-      expect(body.errors[0]?.extensions.code).toBe('TIMEOUT');
-    }
+  // @behaviour GQL-LIMIT-024
+  it('answers CLIENT_CLOSED when the request is aborted during graphql-js execution (compiledExecution: false)', async () => {
+    const handler = createGraphQLHandler({
+      schema: buildSchema(),
+      limits: { executionMs: 5000 },
+      compiledExecution: false,
+    });
+    const controller = new AbortController();
+    const pending = handler({
+      request: post({ query: '{ slow }' }, { headers: { accept: GQL_RESPONSE }, signal: controller.signal }),
+    });
+    setTimeout(() => controller.abort(new Error('client went away')), 20);
+    const response = await pending;
+    expect(response.status).toBe(499);
+    const body = (await response.json()) as { errors: { extensions: { code: string } }[] };
+    expect(body.errors.map((error) => error.extensions.code)).toEqual(['CLIENT_CLOSED']);
   });
 });
 
