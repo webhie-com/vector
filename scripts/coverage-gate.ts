@@ -14,9 +14,10 @@ import ts from 'typescript';
  * - tests/coverage-exclusions.yaml: reasoned line/function exclusions; stale ones fail.
  * - tests/coverage-baseline.json: the per-file and tier floor, rewritten by `--update-baseline`.
  *
- * `--runs=N` re-runs `bun run test:coverage:<layer>` N times and gates every run; with
- * `--update-baseline` it writes the lowest value seen per file and tier, so one lucky run
- * of a nondeterministic path never raises the floor.
+ * Without `--runs`, the gate reads the existing lcov once. `--runs=N` (N >= 1) first runs
+ * `bun run test:coverage:<layer>` and gates the result, N times; with `--update-baseline` it
+ * writes the lowest value seen per file and tier, so one lucky run of a nondeterministic
+ * path never raises the floor.
  *
  * Bun's lcov has DA (line) records and FNF/FNH (function) counts only, so lines and
  * functions are the two gated metrics. Only `src/**` records are read.
@@ -393,7 +394,7 @@ export function evaluateLayer(input: {
   const { layer, config, coverage, baseline } = input;
   const gates = config.layers[layer];
   if (!gates) throw new Error(`unknown layer "${layer}" (known: ${Object.keys(config.layers).join(', ')})`);
-  const update = `run \`bun run coverage:gate ${layer} --update-baseline --runs=10\``;
+  const updateHint = `run \`bun run coverage:gate ${layer} --update-baseline --runs=10\``;
   const failures: string[] = [];
   const notes: string[] = [];
   const snapshot: LayerBaseline = { tiers: {}, files: {} };
@@ -401,7 +402,7 @@ export function evaluateLayer(input: {
   const byTier = new Map<Tier, string[]>(TIERS.map((tier) => [tier, []]));
   for (const file of [...coverage.keys()].sort()) byTier.get(tierOf(file, config))?.push(file);
   if (baseline === undefined && TIERS.some((tier) => gates[tier].mode !== 'off')) {
-    failures.push(`no baseline for layer "${layer}": ${update}`);
+    failures.push(`no baseline for layer "${layer}": ${updateHint}`);
   }
   const pick = (values: Record<Metric, number>, metrics: Metric[]): Percentages =>
     Object.fromEntries(metrics.map((metric) => [metric, values[metric]]));
@@ -436,7 +437,7 @@ export function evaluateLayer(input: {
       summary.baseline = baseline?.tiers[tier];
       // A tier with no files has nothing to ratchet yet.
       if (baseline && !summary.baseline && files.length > 0) {
-        failures.push(`[ratchet] no baseline for the ${tier} tier: ${update}`);
+        failures.push(`[ratchet] no baseline for the ${tier} tier: ${updateHint}`);
       }
       compare(`${tier} tier`, metrics, current, summary.baseline);
     }
@@ -538,7 +539,9 @@ export function runGate(
   const layer = argv.find((arg) => !arg.startsWith('--'));
   const update = argv.includes('--update-baseline');
   const runsArg = argv.find((arg) => arg.startsWith('--runs='));
-  const runs = runsArg === undefined ? 1 : Number(runsArg.slice('--runs='.length));
+  // With --runs (even --runs=1) the tests run first; without it, the existing lcov is read.
+  const rerun = runsArg !== undefined;
+  const runs = rerun ? Number(runsArg.slice('--runs='.length)) : 1;
   const paths = {
     lcov: join(root, 'coverage', layer ?? '', 'lcov.info'),
     config: join(root, 'tests', 'critical-modules.yaml'),
@@ -575,8 +578,8 @@ export function runGate(
   const results: GateResult[] = [];
 
   for (let run = 1; run <= runs; run += 1) {
-    const runLabel = runs > 1 ? `${layer} run ${run}/${runs}` : layer;
-    if (runs > 1 && !runTests(layer, root)) {
+    const runLabel = rerun ? `${layer} run ${run}/${runs}` : layer;
+    if (rerun && !runTests(layer, root)) {
       // A failed run's coverage is incomplete. When updating, skip it (an unrelated timing
       // flake should not throw away the other runs); when checking, a failing test fails.
       if (!update) return fail(`${runLabel}: \`bun run test:coverage:${layer}\` failed`);
@@ -600,7 +603,7 @@ export function runGate(
       ...stale.map((message) => `[stale exclusion] ${message}`),
       ...result.failures.filter((failure) => !update || failure.startsWith('[target]')),
     ];
-    failures.push(...runFailures.map((failure) => (runs > 1 ? `run ${run}: ${failure}` : failure)));
+    failures.push(...runFailures.map((failure) => (rerun ? `run ${run}: ${failure}` : failure)));
 
     log(`[coverage-gate] ${runLabel}: ${relative(root, paths.lcov)} (${resolved.length} exclusion(s) applied)`);
     log(`  ${'tier'.padEnd(13)} ${'mode'.padEnd(8)} files  ${'lines'.padEnd(30)} functions`);

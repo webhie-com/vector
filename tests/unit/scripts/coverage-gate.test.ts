@@ -416,6 +416,49 @@ layers:
     );
   });
 
+  test('--update-baseline still fails on a stale exclusion and writes nothing', () => {
+    withRepo(
+      {
+        'src/auth/protected.ts': 'export const a = 1;\n',
+        'tests/critical-modules.yaml': gateConfig,
+        'tests/coverage-exclusions.yaml':
+          'exclusions:\n  - file: src/auth/protected.ts\n    lines: 1\n    reason: once unreachable\n',
+        'coverage/unit/lcov.info': record('src/auth/protected.ts', [1, 0]),
+      },
+      (root, logs) => {
+        expect(runGate(['unit', '--update-baseline'], root, (line) => logs.push(line))).toBe(1);
+        expect(logs.join('\n')).toContain(
+          '[stale exclusion] exclusion #1 (src/auth/protected.ts) [unit]: is now covered (line 1 hit); remove it'
+        );
+        expect(existsSync(join(root, 'tests/coverage-baseline.json'))).toBe(false);
+      }
+    );
+  });
+
+  test('--runs=1 runs the layer tests once; without --runs the existing lcov is read', () => {
+    withRepo(
+      {
+        'src/auth/protected.ts': 'export const a = 1;\n',
+        'tests/critical-modules.yaml': gateConfig,
+        'tests/coverage-exclusions.yaml': 'exclusions: []\n',
+        'coverage/unit/lcov.info': record('src/auth/protected.ts', [1, 1]),
+      },
+      (root, logs) => {
+        let calls = 0;
+        const runTests = (): boolean => {
+          calls += 1;
+          return true;
+        };
+        const log = (line: string) => logs.push(line);
+        expect(runGate(['unit', '--update-baseline'], root, log, runTests)).toBe(0);
+        expect(calls).toBe(0);
+        expect(runGate(['unit', '--runs=1'], root, log, runTests)).toBe(0);
+        expect(calls).toBe(1);
+        expect(logs.join('\n')).toContain('[coverage-gate] unit run 1/1: coverage/unit/lcov.info');
+      }
+    );
+  });
+
   test('--runs=N re-runs the layer and the baseline keeps the lowest value seen per file and tier', () => {
     withRepo(
       {

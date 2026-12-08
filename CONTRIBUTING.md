@@ -23,7 +23,7 @@ Thank you for your interest in contributing to `vector-framework`!
 | `bun run test` | Run the unit test suite (`bun test ./tests/*.test.ts`). |
 | `bun run test:coverage` | Run the unit and integration layers with coverage (`test:coverage:unit` + `test:coverage:integration`). |
 | `bun run test:coverage:<layer>` | Run one layer (`unit` = `tests/unit` + `tests/property`; `integration` = `tests/integration` + the harness's own real-server tests in `tests/harness`; `e2e`) with coverage, writing lcov to `coverage/<layer>/lcov.info`. `e2e` needs `bun run build` first. |
-| `bun run coverage:gate <layer>` | Enforce the risk-based coverage gate for a layer's lcov (see [Coverage gate](#coverage-gate)). `--runs=N` re-runs the layer's tests N times and gates every run; `--update-baseline --runs=10` rewrites that layer's baseline from the lowest value of 10 runs. |
+| `bun run coverage:gate <layer>` | Enforce the risk-based coverage gate for a layer's lcov (see [Coverage gate](#coverage-gate)). Without `--runs` it reads the existing lcov; `--runs=N` runs the layer's tests first and gates the result, N times (`--runs=1` is one fresh run); `--update-baseline --runs=10` rewrites that layer's baseline from the lowest value of 10 runs. |
 | `bun run test:e2e` | Run the end-to-end suite (sequential, `--max-concurrency 1`). |
 | `bun run test:all` | `test` + `build` + `test:e2e`. |
 | `bun run lint` | Lint the repository with oxlint using [`.oxlintrc.json`](.oxlintrc.json). `--max-warnings` equals the current warning count (21) and only ever goes down, towards 0. |
@@ -66,8 +66,6 @@ Some covered lines depend on timing or on the machine: a concurrency race, or wh
 - **Prefer a CI-like environment.** CI's gates run on a checkout without a built `dist/` and without `REDIS_URL` set (the live Redis tests run in their own job). Match that: run `rm -rf dist` first and don't set `REDIS_URL`. A built `dist/` lowers coverage: `src/graphql/explorer.ts` then serves the prebuilt assets, and the gate prints a note when `dist/` exists. Some paths only run on fresh machines. For example, `src/checkpoint/process-manager.ts` covers its missing-socket-directory path on CI runners but not on a machine that has run the tests before. A local minimum is lower than CI, which makes it a safe floor.
 
 Commit the baseline diff for review.
-
-CI runs the unit and integration gates on every PR.
 
 ## Commit conventions
 
