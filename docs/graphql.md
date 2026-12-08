@@ -398,7 +398,7 @@ export const scalarSchema = createSchema({
 
 ### Field-Level Auth and Exposure
 
-- Setting `auth: true` on a `query()`, `mutation()`, or `object().fields` entry checks `ctx.authUser` **strictly before `withArgs` runs**. Unauthenticated callers immediately receive a `GraphQLError` with `extensions: { code: 'UNAUTHENTICATED', http: { status: 401 } }` without invoking input validation or async `.refine()` callbacks.
+- Setting `auth: true` on a `query()`, `mutation()`, or `object().fields` entry checks `ctx.authUser` **strictly before `withArgs` runs**. Unauthenticated callers (a missing or falsy `ctx.authUser`, such as `null` or `false`) immediately receive a `GraphQLError` with `extensions: { code: 'UNAUTHENTICATED', http: { status: 401 } }` without invoking input validation or async `.refine()` callbacks.
 - `ctx.authUser` is populated either by route-level `graphql({ auth: true })` (using Vector's `auth` hook in `vector.config.ts`) or, for mixed public/private GraphQL endpoints, by a `before` middleware that inspects optional credentials and assigns `ctx.authUser`.
 - Setting `expose: false` on a `query()`, `mutation()`, or object field omits it completely from the compiled schema and introspection.
 

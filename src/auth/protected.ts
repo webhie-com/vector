@@ -34,7 +34,8 @@ export class AuthManager<TTypes extends VectorTypes = DefaultVectorTypes> {
       throw new Error(`Authentication failed: ${error instanceof Error ? error.message : String(error)}`);
     }
 
-    if (authUser === null || authUser === undefined) {
+    // VEC-91: any falsy result (`false`, `0`, `''`, `NaN`, nullish, ...) denies; truthy values, `true` included, pass.
+    if (!authUser) {
       throw new Error('Authentication failed: no user returned');
     }
 

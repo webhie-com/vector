@@ -196,5 +196,6 @@ too, so that drift fails visibly instead of counting as the expected failure. Th
 fixes the bug changes `test.failing` to `test`. Bun then reports a `test.failing` that starts
 passing as a failure, so a fix can't land without that change.
 
-Current repros: `tests/integration/audit/vec-88-cache-keys.test.ts` (CORE-1, CACHE-1, GAP-2) and
-`tests/integration/audit/vec-91-falsy-auth.test.ts` (CORE-2).
+Current repros: `tests/integration/audit/vec-88-cache-keys.test.ts` (CORE-1, CACHE-1, GAP-2).
+`tests/integration/audit/vec-91-falsy-auth.test.ts` (CORE-2) was one until VEC-91 fixed it; its
+tests are plain `test`s now.

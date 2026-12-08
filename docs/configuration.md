@@ -432,7 +432,7 @@ const config: VectorConfigSchema = {
   },
 
   // (context) => Promise<AuthUser> | AuthUser
-  // Runtime auth resolver for protected routes; return user-like data for context.authUser.
+  // Runtime auth resolver for protected routes; return user-like data for context.authUser (throw or return a falsy value to answer 401).
   auth: async (context) => {
     const authHeader = context.request.headers.get("Authorization") ?? "";
     const token = authHeader.startsWith("Bearer ")

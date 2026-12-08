@@ -98,13 +98,23 @@ describe('AuthManager', () => {
       expect((result as any).id).toBe('new');
     });
 
-    it('throws when the protected handler returns null or undefined without setting context.authUser', async () => {
-      for (const returned of [null, undefined]) {
+    it('throws for every falsy handler result (VEC-91) without setting context.authUser', async () => {
+      for (const returned of [false, 0, -0, 0n, '', Number.NaN, null, undefined]) {
         auth.setProtectedHandler(async () => returned as any);
         const ctx = makeContext();
 
         await expect(auth.authenticate(ctx)).rejects.toThrow('Authentication failed: no user returned');
         expect(ctx.authUser).toBeUndefined();
+      }
+    });
+
+    it('accepts truthy primitives such as true as the user', async () => {
+      for (const returned of [true, 1, -1, 1n, '0', 'false', [], {}]) {
+        auth.setProtectedHandler(async () => returned as any);
+        const ctx = makeContext();
+
+        expect(await auth.authenticate(ctx)).toBe(returned as any);
+        expect(ctx.authUser).toBe(returned as any);
       }
     });
 
