@@ -115,9 +115,6 @@ export function cors(config: CorsConfig) {
     corsify(response: Response, request: Request): Response {
       const origin = request.headers.get('origin') ?? undefined;
       const allowed = getAllowedOrigin(origin, config, originSet);
-      if (!allowed && !varyByOriginConfig) {
-        return response;
-      }
       return withMutableHeaders(response, (headers) => {
         if (allowed) {
           headers.set('access-control-allow-origin', allowed);

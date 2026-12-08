@@ -82,7 +82,32 @@ describe('gate config', () => {
     expect(() => parseGateConfig(layers({ fast: { mode: 'off' } }))).toThrow('unknown tier "fast"');
     expect(() => parseGateConfig(layers({ runtime: { mode: 'strict' } }))).toThrow('mode must be one of');
     expect(() => parseGateConfig(layers({ runtime: { mode: 'target', lines: 120 } }))).toThrow('between 0 and 100');
+    // `lines: .nan` in the YAML parses to NaN, which every < and > comparison lets through.
+    const nanTarget = Bun.YAML.parse('critical: []\nlayers:\n  unit:\n    runtime: { mode: target, lines: .nan }\n');
+    expect(() => parseGateConfig(nanTarget)).toThrow('runtime.lines must be a percentage between 0 and 100');
+    expect(() => parseGateConfig(layers({ runtime: { mode: 'ratchet', functions: Number.NaN } }))).toThrow(
+      'runtime.functions must be a percentage between 0 and 100'
+    );
     expect(() => parseGateConfig(layers({ runtime: { mode: 'ratchet' } }))).toThrow('has no lines/functions target');
+  });
+
+  test('accepts `pending` globs on a target tier only', () => {
+    const layers = (gate: unknown) => ({ critical: [], layers: { unit: { runtime: gate } } });
+    expect(
+      parseGateConfig(layers({ mode: 'target', lines: 95, pending: ['src/graphql/**'] })).layers.unit?.runtime
+    ).toEqual({ mode: 'target', lines: 95, pending: ['src/graphql/**'] });
+    expect(() => parseGateConfig(layers({ mode: 'ratchet', lines: 95, pending: ['src/x/**'] }))).toThrow(
+      'pending only applies to target mode'
+    );
+    expect(() => parseGateConfig(layers({ mode: 'off', pending: ['src/x/**'] }))).toThrow(
+      'pending only applies to target mode'
+    );
+    expect(() => parseGateConfig(layers({ mode: 'target', lines: 95, pending: 'src/x/**' }))).toThrow(
+      'must be a list of non-empty strings'
+    );
+    expect(() => parseGateConfig(layers({ mode: 'target', lines: 95, pending: [''] }))).toThrow(
+      'must be a list of non-empty strings'
+    );
   });
 
   test('reports a tier glob that matches no source file', () => {
@@ -143,6 +168,87 @@ describe('evaluateLayer: target mode', () => {
     expect(result.snapshot).toEqual({
       tiers: {},
       files: { 'src/auth/a.ts': { lines: 50 }, 'src/auth/b.ts': { lines: 100 } },
+    });
+  });
+
+  describe('pending files', () => {
+    const pendingConfig = parseGateConfig({
+      critical: ['src/auth/**', 'src/checkpoint/gateway.ts'],
+      layers: {
+        unit: { critical: { mode: 'target', lines: 100, functions: 100, pending: ['src/checkpoint/**'] } },
+      },
+    });
+    const coverage = lcov(
+      record('src/auth/protected.ts', [1, 1], [1, 1]),
+      record('src/checkpoint/gateway.ts', [1, 0, 0, 0], [2, 1])
+    );
+
+    test('leave the target, so the tier passes on its other files', () => {
+      const result = evaluateLayer({
+        layer: 'unit',
+        config: pendingConfig,
+        coverage,
+        baseline: { tiers: {}, files: { 'src/checkpoint/gateway.ts': { lines: 25, functions: 50 } } },
+      });
+      expect(result.failures).toEqual([]);
+      expect(result.tiers[0]).toMatchObject({ files: 1, pending: 1, current: { lines: 100, functions: 100 } });
+    });
+
+    test('keep the per-file ratchet', () => {
+      const result = evaluateLayer({
+        layer: 'unit',
+        config: pendingConfig,
+        coverage,
+        baseline: { tiers: {}, files: { 'src/checkpoint/gateway.ts': { lines: 50, functions: 50 } } },
+      });
+      expect(result.failures).toEqual(['[ratchet] src/checkpoint/gateway.ts lines 25% < baseline 50%']);
+      expect(result.snapshot.files['src/checkpoint/gateway.ts']).toEqual({ lines: 25, functions: 50 });
+    });
+
+    test('do not hide a gap in a file that is not pending', () => {
+      const result = evaluateLayer({
+        layer: 'unit',
+        config: pendingConfig,
+        coverage: lcov(record('src/auth/protected.ts', [1, 0]), record('src/checkpoint/gateway.ts', [1])),
+        baseline: { tiers: {}, files: { 'src/checkpoint/gateway.ts': { lines: 100 } } },
+      });
+      expect(result.failures).toEqual(['[target] critical tier lines 50% < target 100%']);
+    });
+
+    test('a pending file without a baseline floor fails, so a new file cannot join a pending glob untested', () => {
+      const result = evaluateLayer({
+        layer: 'unit',
+        config: pendingConfig,
+        coverage: lcov(record('src/auth/protected.ts', [1]), record('src/checkpoint/gateway.ts', [0, 0], [1, 0])),
+        baseline: { tiers: {}, files: {} },
+      });
+      expect(result.failures).toEqual([
+        '[ratchet] src/checkpoint/gateway.ts is pending in the critical tier but has no baseline floor: ' +
+          'run `bun run coverage:gate unit --update-baseline --runs=10`',
+      ]);
+      // Updating the baseline (no baseline passed) records its floor instead of failing.
+      const update = evaluateLayer({
+        layer: 'unit',
+        config: pendingConfig,
+        coverage: lcov(record('src/auth/protected.ts', [1]), record('src/checkpoint/gateway.ts', [0, 0], [1, 0])),
+      });
+      expect(update.snapshot.files['src/checkpoint/gateway.ts']).toEqual({ lines: 0, functions: 0 });
+    });
+
+    test('a pending glob that matches no file of the tier fails, so a finished one is removed', () => {
+      const stale = parseGateConfig({
+        critical: ['src/auth/**'],
+        layers: { unit: { critical: { mode: 'target', lines: 100, pending: ['src/auth/**', 'src/graphql/**'] } } },
+      });
+      const result = evaluateLayer({
+        layer: 'unit',
+        config: stale,
+        coverage: lcov(record('src/auth/protected.ts', [1]), record('src/graphql/handler.ts', [1])),
+        baseline: { tiers: {}, files: { 'src/auth/protected.ts': { lines: 100 } } },
+      });
+      expect(result.failures).toEqual([
+        '[config] critical tier: pending "src/graphql/**" matches no critical file; remove it',
+      ]);
     });
   });
 });

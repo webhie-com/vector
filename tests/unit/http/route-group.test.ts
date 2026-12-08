@@ -25,6 +25,7 @@ import {
 } from '../../../src/types';
 
 describe('routeGroup & isRouteGroup', () => {
+  // @behaviour ROUTE-GROUP-001
   it('exposes the exact same brand, helper, and guard across all public entrypoints', () => {
     expect(ROUTE_GROUP_KIND).toBe('vector:route-group');
     expect(HTTP_ROUTE_GROUP_KIND).toBe(ROUTE_GROUP_KIND);
@@ -40,6 +41,7 @@ describe('routeGroup & isRouteGroup', () => {
     expect(staticIsRouteGroup).toBe(isRouteGroup);
   });
 
+  // @behaviour ROUTE-GROUP-002
   it('copies and freezes the input routes array so external mutation cannot corrupt the group', () => {
     const getRoute = route({ method: 'GET', path: '/graphql' }, () => ({ method: 'GET' }));
     const postRoute = route({ method: 'POST', path: '/graphql' }, () => ({ method: 'POST' }));
@@ -60,6 +62,7 @@ describe('routeGroup & isRouteGroup', () => {
     expect(Object.isFrozen(group.routes)).toBe(true);
   });
 
+  // @behaviour ROUTE-GROUP-003
   it('returns true for routeGroup(...) and cross-bundle duck-typed route group objects', () => {
     const getRoute = route({ method: 'GET', path: '/items' }, () => []);
     const postRoute = route({ method: 'POST', path: '/items' }, () => ({ id: 1 }));
@@ -81,6 +84,7 @@ describe('routeGroup & isRouteGroup', () => {
     expect(isRouteGroup(nullProtoGroup)).toBe(true);
   });
 
+  // @behaviour ROUTE-GROUP-003
   it('returns false for plain RouteDefinition, arrays, legacy tuples, primitives, null/undefined, wrong kind, and non-array routes', () => {
     const plainRoute = route({ method: 'GET', path: '/plain' }, () => 'ok');
     const deprecated = depRoute({ method: 'GET', path: '/old' }, () => 'old');

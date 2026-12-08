@@ -222,6 +222,38 @@ describe('createRedisCache', () => {
     expect(second).toEqual({ items: [1, 2] });
   });
 
+  it('still serves concurrent waiters a factory value that cannot be cloned (functions), by reference', async () => {
+    let releaseGet!: (value: string | null) => void;
+    const client: MockRedisClient = {
+      ...createMockClient(),
+      get: () =>
+        new Promise<string | null>((resolve) => {
+          releaseGet = resolve;
+        }),
+    };
+    const handler = createRedisCache({ client: asClient(client) });
+    const value = { compute: () => 42 };
+
+    const p1 = handler('fn-key', async () => value, 60);
+    const p2 = handler('fn-key', async () => ({ compute: () => 0 }), 60);
+    releaseGet(null);
+
+    expect(await p1).toBe(value);
+    expect(await p2).toBe(value);
+  });
+
+  it('handler.set() fails open: a Redis write error resolves and goes to onError', async () => {
+    const failure = new Error('READONLY');
+    const errors: unknown[] = [];
+    const client = createMockClient({ throwOnSet: failure });
+    const handler = createRedisCache({ client: asClient(client), onError: (error) => errors.push(error) });
+
+    await expect(handler.set('k', envelope, 30)).resolves.toBeUndefined();
+
+    expect(client.setCalls).toHaveLength(1);
+    expect(errors).toEqual([failure]);
+  });
+
   it('exposes set() for direct writes and close() as a safe no-op for caller-owned clients', async () => {
     let closeCalled = false;
     const client = {
@@ -244,6 +276,42 @@ describe('createRedisCache', () => {
     // Externally provided client is not closed by handler.close()
     await handler.close();
     expect(closeCalled).toBe(false);
+  });
+
+  // @behaviour PKG-BUNDLE-004
+  it('makes no Redis connection or command until the handler is first used', async () => {
+    let connections = 0;
+    const listener = Bun.listen({
+      hostname: '127.0.0.1',
+      port: 0,
+      socket: {
+        open(socket) {
+          connections++;
+          socket.end();
+        },
+        data() {},
+      },
+    });
+    try {
+      const supplied = createMockClient();
+      createRedisCache({ client: asClient(supplied) });
+      const owned = createRedisCache({
+        url: `redis://127.0.0.1:${listener.port}`,
+        options: { connectionTimeout: 500, autoReconnect: false, maxRetries: 0 },
+        onError: () => {},
+      });
+      await Bun.sleep(50);
+      expect(supplied.getCalls).toEqual([]);
+      expect(supplied.setCalls).toEqual([]);
+      expect(connections).toBe(0);
+
+      // First use connects (and fails open: the listener hangs up).
+      expect(await owned('first-use', async () => envelope, 60)).toEqual(envelope);
+      expect(connections).toBeGreaterThan(0);
+      await owned.close();
+    } finally {
+      listener.stop(true);
+    }
   });
 
   it('closes a lazily created owned RedisClient via handler.close()', async () => {

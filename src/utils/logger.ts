@@ -44,10 +44,6 @@ export function setLogSink(next: LogSink | null): void {
   sink = next ?? consoleSink;
 }
 
-export function getLevel(): LogLevel {
-  return resolveLevel();
-}
-
 function enabled(messageLevel: LogLevel): boolean {
   return LEVEL_WEIGHT[resolveLevel()] <= LEVEL_WEIGHT[messageLevel];
 }

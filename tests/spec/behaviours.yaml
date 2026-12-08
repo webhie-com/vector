@@ -19,8 +19,9 @@
 #   question  optional open question for the maintainer
 #
 # Tests cite IDs in a `//` line comment: `// @behaviour CACHE-001 CACHE-002` (block comments
-# are not recognised). Layers come from the test directory: tests/unit and tests/property ->
-# unit, tests/integration -> integration, tests/e2e and tests/contract -> e2e.
+# are not recognised). Layers come from the test directory: tests/unit, tests/property and the
+# compile-time tests/types (`*.test-d.ts`) -> unit, tests/integration -> integration, tests/e2e and
+# tests/contract -> e2e.
 # scripts/check-behaviour-coverage.ts reports active behaviours without a tagged test at
 # each required layer.
 
@@ -924,7 +925,7 @@ behaviours:
     area: routing
     statement: "`ctx.params` values are fully percent-decoded, including encoded separators: `/users/..%2F..%2Fetc` gives `ctx.params.id === \"../../etc\"`."
     source: "docs/routing.md:79"
-    layers: [integration]
+    layers: [unit, integration]
     status: active
   - id: MATCH-010
     area: routing
@@ -1032,7 +1033,7 @@ behaviours:
     area: context
     statement: "`ctx.query` holds the parsed URL query and is `{}` when there is none."
     source: "docs/routing.md:84"
-    layers: [integration]
+    layers: [unit, integration]
     status: active
   - id: CTX-004
     area: context
@@ -1040,7 +1041,7 @@ behaviours:
     source:
       - "docs/routing.md:154"
       - "docs/configuration.md:238"
-    layers: [integration]
+    layers: [unit, integration]
     status: active
   - id: CTX-005
     area: context
@@ -1048,19 +1049,19 @@ behaviours:
     source:
       - "docs/routing.md:154"
       - "CHANGELOG.md:132"
-    layers: [integration]
+    layers: [unit, integration]
     status: active
   - id: CTX-006
     area: context
     statement: "`ctx.cookies` is parsed from the `cookie` header without decoding (a percent-encoded value stays encoded)."
     source: "docs/routing.md:157"
-    layers: [integration]
+    layers: [unit, integration]
     status: active
   - id: CTX-007
     area: context
     statement: "When a cookie name repeats, the later value wins."
     source: "docs/routing.md:157"
-    layers: [integration]
+    layers: [unit, integration]
     status: active
   - id: CTX-008
     area: context
@@ -1105,7 +1106,7 @@ behaviours:
     source:
       - "docs/routing.md:88"
       - "docs/configuration.md:463"
-    layers: [integration]
+    layers: [unit, integration]
     status: active
   - id: CTX-014
     area: context
@@ -1160,7 +1161,7 @@ behaviours:
     source:
       - "docs/routing.md:195"
       - "docs/configuration.md:240"
-    layers: [integration]
+    layers: [unit, integration]
     status: active
   - id: BODY-002
     area: request-body
@@ -1168,7 +1169,7 @@ behaviours:
     source:
       - "docs/routing.md:202"
       - "CHANGELOG.md:130"
-    layers: [integration]
+    layers: [unit, integration]
     status: active
   - id: BODY-003
     area: request-body
@@ -1176,7 +1177,7 @@ behaviours:
     source:
       - "docs/routing.md:190"
       - "docs/routing.md:202"
-    layers: [integration]
+    layers: [unit, integration]
     status: active
   - id: BODY-004
     area: request-body
@@ -1200,7 +1201,7 @@ behaviours:
     source:
       - "docs/routing.md:196"
       - "CHANGELOG.md:135"
-    layers: [integration]
+    layers: [unit, integration]
     status: active
   - id: BODY-007
     area: request-body
@@ -1212,7 +1213,7 @@ behaviours:
     area: request-body
     statement: "A `text/*` body becomes the raw text string."
     source: "docs/routing.md:198"
-    layers: [integration]
+    layers: [unit, integration]
     status: active
   - id: BODY-009
     area: request-body
@@ -1289,19 +1290,19 @@ behaviours:
     source:
       - "docs/routing.md:208"
       - "docs/configuration.md:241"
-    layers: [integration]
+    layers: [unit, integration]
     status: active
   - id: LIMIT-006
     area: request-body
     statement: "With `bodyLimit`, a chunked body is counted while streaming and aborted with `413` as soon as it crosses the limit; the handler never runs."
     source: "docs/routing.md:208"
-    layers: [integration]
+    layers: [unit, integration]
     status: active
   - id: LIMIT-007
     area: request-body
     statement: "A body exactly `bodyLimit` bytes long is accepted."
     source: "docs/routing.md:208"
-    layers: [integration]
+    layers: [unit, integration]
     status: active
 
   # --- errors ---
@@ -1608,7 +1609,7 @@ behaviours:
     source:
       - "docs/configuration.md:52"
       - "docs/configuration.md:59"
-    layers: [integration]
+    layers: [unit, integration]
     status: active
   - id: CORS-004
     area: cors
@@ -1625,13 +1626,13 @@ behaviours:
     source:
       - "CHANGELOG.md:123"
       - "docs/configuration.md:353"
-    layers: [integration]
+    layers: [unit, integration]
     status: active
   - id: CORS-006
     area: cors
     statement: "With an explicit `origin` list, a request whose `Origin` is not in the list gets no `Access-Control-Allow-Origin` header."
     source: "CHANGELOG.md:123"
-    layers: [integration]
+    layers: [unit, integration]
     status: active
     question: "Behaviour for disallowed origins (omit only ACAO vs omit all CORS headers) is not spelled out."
   - id: CORS-007
@@ -1640,13 +1641,13 @@ behaviours:
     source:
       - "docs/configuration.md:58"
       - "CHANGELOG.md:123"
-    layers: [integration]
+    layers: [unit, integration]
     status: active
   - id: CORS-008
     area: cors
     statement: "`origin` given as a single non-`*` string allows that origin."
     source: "type vector-framework#CorsOptions.origin"
-    layers: [integration]
+    layers: [unit, integration]
     status: active
     question: "Is a single string matched against the request `Origin` (reflect on match) or always sent verbatim?"
   - id: CORS-009
@@ -1715,13 +1716,13 @@ behaviours:
     area: cache
     statement: "`cache: 60` on a `GET` route serves repeated identical requests within 60 seconds from the cache without re-running the handler."
     source: "docs/routing.md:213"
-    layers: [integration]
+    layers: [unit, integration]
     status: active
   - id: CACHE-002
     area: cache
     statement: "`cache: { ttl: 60 }` behaves exactly like `cache: 60`."
     source: "docs/routing.md:214"
-    layers: [integration]
+    layers: [unit, integration]
     status: active
   - id: CACHE-003
     area: cache
@@ -1735,7 +1736,7 @@ behaviours:
     area: cache
     statement: "After the TTL elapses, the next request re-runs the handler."
     source: "docs/routing.md:213"
-    layers: [integration]
+    layers: [unit, integration]
     status: active
   - id: CACHE-005
     area: cache
@@ -1743,7 +1744,7 @@ behaviours:
     source:
       - "docs/routing.md:216"
       - "CHANGELOG.md:143"
-    layers: [integration]
+    layers: [unit, integration]
     status: active
   - id: CACHE-006
     area: cache
@@ -1796,7 +1797,7 @@ behaviours:
     area: cache
     statement: "Responses whose `cache-control` contains `no-store` or `private` are never stored."
     source: "docs/routing.md:227"
-    layers: [integration]
+    layers: [unit, integration]
     status: active
   - id: CACHE-013
     area: cache
@@ -1846,7 +1847,7 @@ behaviours:
     source:
       - "docs/routing.md:235"
       - "type vector-framework#CachedResponseEnvelope.bodyEncoding"
-    layers: [integration]
+    layers: [unit, integration]
     status: active
   - id: CACHE-020
     area: cache
@@ -1872,7 +1873,7 @@ behaviours:
     area: cache
     statement: "Default keys include the method, registered route path, request pathname, sorted query string and identity: `?b=2&a=1` and `?a=1&b=2` share one entry, while different pathnames or query values get separate entries."
     source: "docs/routing.md:245"
-    layers: [integration]
+    layers: [unit, integration]
     status: active
   - id: CACHE-024
     area: cache
@@ -1880,7 +1881,7 @@ behaviours:
     source:
       - "docs/routing.md:246"
       - "CHANGELOG.md:141"
-    layers: [integration]
+    layers: [unit, integration]
     status: active
   - id: CACHE-025
     area: cache
@@ -1892,13 +1893,13 @@ behaviours:
     area: cache
     statement: "`/users/:id` with `key: 'user'` keeps one entry per `id` value."
     source: "docs/routing.md:246"
-    layers: [integration]
+    layers: [unit, integration]
     status: active
   - id: CACHE-027
     area: cache
     statement: "A function `key` result is prefixed with method and route path, so two routes returning the same function key never collide."
     source: "docs/routing.md:247"
-    layers: [integration]
+    layers: [unit, integration]
     status: active
   - id: CACHE-028
     area: cache
@@ -1918,7 +1919,7 @@ behaviours:
     area: cache
     statement: "Identity defaults to `authUser.id`, falling back to `authUser.sub` then `authUser.userId`, stringified: users with different identities get separate entries."
     source: "docs/routing.md:253"
-    layers: [integration]
+    layers: [unit, integration]
     status: active
   - id: CACHE-031
     area: cache
@@ -1943,7 +1944,7 @@ behaviours:
       - "docs/routing.md:254"
       - "CHANGELOG.md:171"
       - "CHANGELOG.md:174"
-    layers: [integration]
+    layers: [unit, integration]
     status: active
   - id: CACHE-034
     area: cache
@@ -1959,7 +1960,7 @@ behaviours:
     source:
       - "docs/routing.md:256"
       - "SECURITY.md:31"
-    layers: [integration]
+    layers: [unit, integration]
     status: active
   - id: CACHE-036
     area: cache
@@ -1971,7 +1972,7 @@ behaviours:
     area: cache
     statement: "A function `key` that returns anything other than a non-empty string or a finite number (e.g. `undefined`, `null`, `''`, an object or a Promise) skips the cache for that request, with no read or write, and logs a `[vector] cache bypassed for <METHOD> <path>` warning once per route."
     source: "docs/routing.md:247"
-    layers: [integration]
+    layers: [unit, integration]
     status: active
   - id: CACHE-038
     area: cache
@@ -1979,7 +1980,7 @@ behaviours:
     source:
       - "docs/routing.md:247"
       - "docs/routing.md:256"
-    layers: [integration]
+    layers: [unit, integration]
     status: active
   - id: CACHE-039
     area: cache
@@ -1989,7 +1990,7 @@ behaviours:
       - "docs/routing.md:255"
       - "CHANGELOG.md:171"
       - "CHANGELOG.md:174"
-    layers: [integration]
+    layers: [unit, integration]
     status: active
   - id: CACHE-040
     area: cache
@@ -1997,7 +1998,7 @@ behaviours:
     source:
       - "docs/routing.md:227"
       - "CHANGELOG.md:172"
-    layers: [integration]
+    layers: [unit, integration]
     status: active
   - id: CACHE-041
     area: cache
@@ -2005,7 +2006,7 @@ behaviours:
     source:
       - "docs/routing.md:227"
       - "CHANGELOG.md:172"
-    layers: [integration]
+    layers: [unit, integration]
     status: active
   - id: MEMCACHE-001
     area: cache
@@ -2013,7 +2014,7 @@ behaviours:
     source:
       - "docs/routing.md:239"
       - "docs/configuration.md:164"
-    layers: [integration]
+    layers: [unit, integration]
     status: active
   - id: MEMCACHE-002
     area: cache
@@ -2027,7 +2028,7 @@ behaviours:
     source:
       - "docs/configuration.md:165"
       - "docs/routing.md:239"
-    layers: [integration]
+    layers: [unit, integration]
     status: active
   - id: MEMCACHE-004
     area: cache

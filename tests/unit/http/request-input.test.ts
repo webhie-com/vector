@@ -1,5 +1,12 @@
 import { describe, expect, it } from 'bun:test';
-import { getMediaType, isJsonMediaType, parseBody, parseCookies, parseQuery } from '../../../src/utils/request-input';
+import {
+  createBoundedRequest,
+  getMediaType,
+  isJsonMediaType,
+  parseBody,
+  parseCookies,
+  parseQuery,
+} from '../../../src/utils/request-input';
 
 function chunkedStream(chunks: string[]): ReadableStream<Uint8Array> {
   const encoder = new TextEncoder();
@@ -336,5 +343,122 @@ describe('parseBody', () => {
     }).catch((caught) => caught);
     expect((chunkedErr as Response).status).toBe(413);
     expect((chunkedErr as Response).headers.get('content-type')).toBe('text/plain');
+  });
+
+  it('returns undefined for a JSON request with a bodyLimit and no body, or a body stream with no chunks', async () => {
+    const noBody = new Request('http://localhost/', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+    });
+    expect(await parseBody(noBody, { mode: 'content', bodyLimit: 100 })).toBeUndefined();
+
+    const emptyStream = streamRequest('http://localhost/', chunkedStream([]), { 'content-type': 'application/json' });
+    expect(await parseBody(emptyStream, { mode: 'content', bodyLimit: 100 })).toBeUndefined();
+  });
+
+  it('skips the empty chunks a body stream can yield while counting bytes against bodyLimit', async () => {
+    const encoder = new TextEncoder();
+    const gappyStream = () =>
+      new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(new Uint8Array(0));
+          controller.enqueue(encoder.encode('{"a":'));
+          controller.enqueue(new Uint8Array(0));
+          controller.enqueue(encoder.encode('1}'));
+          controller.close();
+        },
+      });
+    const json = streamRequest('http://localhost/', gappyStream(), { 'content-type': 'application/json' });
+    expect(await parseBody(json, { mode: 'content', bodyLimit: 7 })).toEqual({ a: 1 });
+
+    const overLimit = streamRequest('http://localhost/', gappyStream(), { 'content-type': 'application/json' });
+    const error = await parseBody(overLimit, { mode: 'content', bodyLimit: 6 }).catch((caught) => caught);
+    expect((error as Response).status).toBe(413);
+  });
+
+  it('still answers 413 when cancelling an over-limit upstream body fails', async () => {
+    const request = streamRequest(
+      'http://localhost/',
+      failingCancelStream(['x'.repeat(80), 'y'.repeat(80), 'z'.repeat(80), 'w'.repeat(80)]),
+      {
+        'content-type': 'text/plain',
+      }
+    );
+    const error = await parseBody(request, { mode: 'content', bodyLimit: 100 }).catch((caught) => caught);
+    expect((error as Response).status).toBe(413);
+  });
+});
+
+/** A source stream whose `cancel` records its reason and then fails, as a broken upstream might. */
+function failingCancelStream(chunks: string[], cancelled: unknown[] = []): ReadableStream<Uint8Array> {
+  const encoder = new TextEncoder();
+  let index = 0;
+  return new ReadableStream({
+    pull(controller) {
+      const chunk = chunks[index++];
+      if (chunk === undefined) controller.close();
+      else controller.enqueue(encoder.encode(chunk));
+    },
+    cancel(reason) {
+      cancelled.push(reason);
+      throw new Error('upstream cancel failed');
+    },
+  });
+}
+
+describe('createBoundedRequest', () => {
+  it('returns a request without a body unchanged', () => {
+    const request = new Request('http://localhost/', { method: 'GET' });
+    expect(createBoundedRequest(request, 10)).toBe(request);
+  });
+
+  it('streams a body within the limit unchanged, keeping method, URL and headers', async () => {
+    const encoder = new TextEncoder();
+    const source = new ReadableStream<Uint8Array>({
+      start(controller) {
+        for (const chunk of ['', 'ab', '', 'cd']) controller.enqueue(encoder.encode(chunk));
+        controller.close();
+      },
+    });
+    const bounded = createBoundedRequest(streamRequest('http://localhost/upload?x=1', source, { 'x-trace': 't1' }), 4);
+
+    expect(bounded.method).toBe('POST');
+    expect(bounded.url).toBe('http://localhost/upload?x=1');
+    expect(bounded.headers.get('x-trace')).toBe('t1');
+    expect(await bounded.text()).toBe('abcd');
+  });
+
+  it('errors the body with a 413 Response once more than bodyLimit bytes are read, even if the upstream cancel fails', async () => {
+    const cancelled: unknown[] = [];
+    const bounded = createBoundedRequest(
+      streamRequest('http://localhost/', failingCancelStream(['abc', 'def', 'ghi', 'jkl'], cancelled), {}),
+      5,
+      'text/plain'
+    );
+
+    const error = await bounded.text().catch((caught) => caught);
+    expect(error).toBeInstanceOf(Response);
+    expect((error as Response).status).toBe(413);
+    expect((error as Response).headers.get('content-type')).toBe('text/plain');
+    expect(cancelled).toHaveLength(1);
+  });
+
+  it('passes a consumer cancel to the upstream body, before or after reading starts', async () => {
+    for (const readFirst of [false, true]) {
+      const cancelled: unknown[] = [];
+      const bounded = createBoundedRequest(
+        streamRequest('http://localhost/', failingCancelStream(['abc', 'def', 'ghi'], cancelled), {}),
+        100
+      );
+      const reader = (bounded.body as ReadableStream<Uint8Array>).getReader();
+      if (readFirst) {
+        expect(new TextDecoder().decode((await reader.read()).value)).toBe('abc');
+      }
+
+      // A failing upstream cancel does not surface to the consumer.
+      await reader.cancel('client went away');
+
+      expect(cancelled).toEqual(['client went away']);
+    }
   });
 });

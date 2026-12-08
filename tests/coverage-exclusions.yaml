@@ -20,4 +20,37 @@
 #     lines: ["120-124"]
 #     reason: Bun.serve never rejects with a non-Error; defensive rethrow only.
 #     layers: [unit]
-exclusions: []
+exclusions:
+  # --- Critical modules: core, cache, CORS, request input (VEC-114) ---
+  - file: src/cache/manager.ts
+    lines: [215, 228]
+    reason: >-
+      evict() stops if the key iterator is exhausted, but each loop only runs while the map is non-empty
+      (size > maxEntries >= 1, or size > 0), so keys().next() always yields a key.
+    layers: [unit]
+  - file: src/core/route-cache.ts
+    lines: [135]
+    reason: >-
+      The catch around parsing request.url when no routing state is passed in. A Request can only be
+      built from a valid absolute URL, so parsing it again cannot throw.
+    layers: [unit]
+  - file: src/core/route-cache.ts
+    lines: [197]
+    reason: >-
+      getSortedRouteCacheParams() returns [] when ctx.params is missing. The context constructor always
+      sets ctx.params (to {} for a route without params); only middleware that breaks its declared type
+      (ctx.params = undefined) could reach this, and that is not a supported input.
+    layers: [unit]
+  - file: src/utils/request-input.ts
+    lines: [114, 132, 275]
+    reason: >-
+      Catches around reader.releaseLock() after cancel() or a finished read. Bun's releaseLock() rejects
+      pending reads instead of throwing, and none is pending at these points, so the catch never runs.
+    layers: [unit]
+  - file: src/utils/request-input.ts
+    lines: [263]
+    reason: >-
+      readBodyBytes() skips a read that yields no chunk. A request body only yields Uint8Array chunks
+      (an empty one is still a Uint8Array and is counted as 0 bytes); only a hand-built stream that
+      enqueues undefined, which is not a valid body and is not documented input, could reach it.
+    layers: [unit]

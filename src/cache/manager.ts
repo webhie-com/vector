@@ -1,7 +1,6 @@
 import { DEFAULT_CONFIG } from '../constants';
 import type { CacheHandler, DefaultVectorTypes, GetCacheType, MemoryCacheOptions, VectorTypes } from '../types';
 import { logger } from '../utils/logger';
-import { parseUrl } from '../utils/url-parse';
 import { isCachedResponseEnvelope, isInternalResponseEnvelope } from './envelope';
 
 interface CacheEntry<T = unknown> {
@@ -58,29 +57,6 @@ function estimateEntryBytes(value: unknown, isInternalEnvelope: boolean): number
   } catch {
     return 0;
   }
-}
-
-/**
- * Derives a cache identity from an auth user payload: `id`, then `sub`, then `userId`, stringified.
- * Returns `null` when none of those claims is present, so callers can distinguish
- * "no identity" from `anonymous`.
- */
-export function identifyCacheUser(authUser: unknown): string | null {
-  if (!authUser || typeof authUser !== 'object') {
-    return null;
-  }
-
-  const user = authUser as { id?: unknown; sub?: unknown; userId?: unknown };
-  if (user.id !== null && user.id !== undefined) {
-    return String(user.id);
-  }
-  if (user.sub !== null && user.sub !== undefined) {
-    return String(user.sub);
-  }
-  if (user.userId !== null && user.userId !== undefined) {
-    return String(user.userId);
-  }
-  return null;
 }
 
 export class CacheManager<TTypes extends VectorTypes = DefaultVectorTypes> {
@@ -202,11 +178,8 @@ export class CacheManager<TTypes extends VectorTypes = DefaultVectorTypes> {
     this.memoryCache.set(key, entry);
   }
 
+  /** Callers (get() and set()) only call this with a valid TTL. */
   private setInMemoryCache(key: string, value: unknown, ttl: number): void {
-    if (!isValidTtl(ttl)) {
-      return;
-    }
-
     const isInternalEnvelope = isInternalResponseEnvelope(value);
     const bytes = estimateEntryBytes(value, isInternalEnvelope);
     const previous = this.memoryCache.get(key);
@@ -400,24 +373,5 @@ export class CacheManager<TTypes extends VectorTypes = DefaultVectorTypes> {
     }
 
     return true;
-  }
-
-  generateKey(
-    request: Request & { _parsedUrl?: URL },
-    options?: { authUser?: unknown; routing?: { pathname: string; search: string } }
-  ): string {
-    // VEC-16: honor `_parsedUrl` or pre-parsed routing info before reaching for `new URL`.
-    let pathname: string;
-    let search: string;
-    if (options?.routing) {
-      pathname = options.routing.pathname;
-      search = options.routing.search;
-    } else {
-      const url = request._parsedUrl ?? parseUrl(request.url);
-      pathname = url.pathname;
-      search = url.search;
-    }
-    const userId = identifyCacheUser(options?.authUser) ?? 'anonymous';
-    return `${request.method}:${pathname}:${search}:${userId}`;
   }
 }

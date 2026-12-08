@@ -9,7 +9,7 @@ import { applyCors, buildStaticCorsEntries, normalizeCorsOptions } from '../../.
 import { VectorRouter } from '../../../src/core/router';
 import { VectorServer } from '../../../src/core/server';
 import { MiddlewareManager } from '../../../src/middleware/manager';
-import { cors } from '../../../src/utils/cors';
+import { cors, withMutableHeaders } from '../../../src/utils/cors';
 
 let router: VectorRouter;
 let middlewareManager: MiddlewareManager;
@@ -597,6 +597,51 @@ describe('CORS behavior', () => {
     expect(preflightRes.headers.get('access-control-expose-headers')).toBe('');
     expect(preflightRes.headers.get('access-control-allow-headers')).toBe('');
     expect(preflightRes.headers.get('access-control-allow-methods')).toBe('');
+  });
+
+  it('sends array allowHeaders, allowMethods and exposeHeaders as comma-separated header values', () => {
+    const config = normalizeCorsOptions({
+      origin: 'https://app.example',
+      allowHeaders: ['Content-Type', 'X-Trace-Id'],
+      allowMethods: ['GET', 'POST'],
+      exposeHeaders: ['X-Request-Id', 'ETag'],
+    });
+    const request = new Request('http://localhost/x', {
+      method: 'OPTIONS',
+      headers: { origin: 'https://app.example', 'access-control-request-method': 'GET' },
+    });
+
+    for (const headers of [
+      cors(config).preflight(request).headers,
+      applyCors(new Response('ok'), request, { entries: buildStaticCorsEntries(config), handler: null }).headers,
+    ]) {
+      expect(headers.get('access-control-allow-headers')).toBe('Content-Type, X-Trace-Id');
+      expect(headers.get('access-control-allow-methods')).toBe('GET, POST');
+      expect(headers.get('access-control-expose-headers')).toBe('X-Request-Id, ETag');
+    }
+  });
+
+  it('fails closed for an origin option of an unsupported type (e.g. a number from a JS config)', () => {
+    for (const origin of [123, { allowed: 'https://app.example' }, true]) {
+      const { preflight, corsify } = cors(normalizeCorsOptions({ origin: origin as never }));
+      const request = new Request('http://localhost/x', {
+        method: 'OPTIONS',
+        headers: { origin: 'https://app.example', 'access-control-request-method': 'GET' },
+      });
+      expect(preflight(request).headers.get('access-control-allow-origin')).toBeNull();
+      const response = corsify(new Response('ok'), request);
+      expect(response.headers.get('access-control-allow-origin')).toBeNull();
+      expect(response.headers.get('vary')).toBe('Origin');
+    }
+  });
+
+  it('withMutableHeaders rethrows an error that is not a TypeError instead of copying the headers', () => {
+    const failure = new RangeError('not a header problem');
+    expect(() =>
+      withMutableHeaders(new Response('ok'), () => {
+        throw failure;
+      })
+    ).toThrow(failure);
   });
 
   it('clears stale CORS state on a reused router when cors is false or omitted', async () => {

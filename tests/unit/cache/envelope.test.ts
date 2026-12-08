@@ -163,6 +163,8 @@ describe('responseToEnvelope / envelopeToResponse', () => {
       'text/plain; charset=iso-8859-1',
       'text/plain; charset="ISO-8859-1"',
       'text/html; format=flowed; charset=utf-16le',
+      // A parameter without `=` before the charset does not hide it.
+      'text/plain; flowed; charset=iso-8859-1',
     ]) {
       const make = () =>
         new Response(latin1Bytes, {
@@ -181,6 +183,12 @@ describe('responseToEnvelope / envelopeToResponse', () => {
     );
     expect(utf8Envelope.bodyEncoding).toBe('utf8');
     expect(utf8Envelope.body).toBe('café');
+
+    const valuelessParam = await responseToEnvelope(
+      new Response('café', { headers: { 'content-type': 'text/plain; flowed; charset=utf-8' } })
+    );
+    expect(valuelessParam.bodyEncoding).toBe('utf8');
+    expect(valuelessParam.body).toBe('café');
   });
 
   it('preserves a leading UTF-8 BOM without stripping bytes', async () => {

@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'bun:test';
+import { describe, expect, it, test } from 'bun:test';
 import {
   AuthenticationError,
   ConfigurationError,
@@ -19,16 +19,21 @@ async function loadErrorsCopy() {
 }
 
 describe('VectorError brand', () => {
+  // @behaviour ERRMOD-007
   it('identifies VectorError subclasses created by the same module', () => {
     expect(isVectorError(new AuthenticationError('nope'))).toBe(true);
     expect(isVectorError(new ValidationError('x'))).toBe(true);
     expect(isVectorError(new ConfigurationError('cfg'))).toBe(true);
+    expect(isVectorError(new RouteNotFoundError('/x'))).toBe(true);
+    expect(isVectorError(new ServerError())).toBe(true);
+    expect(isVectorError(new VectorError('base', 'CODE'))).toBe(true);
     expect(isVectorError(new Error('plain'))).toBe(false);
     expect(isVectorError(null)).toBe(false);
     expect(isVectorError('nope')).toBe(false);
     expect(isVectorError(undefined)).toBe(false);
   });
 
+  // @behaviour ERRMOD-007
   it('identifies VectorError instances built by a second module copy', async () => {
     const copy = await loadErrorsCopy();
     const foreign = new copy.AuthenticationError('foreign') as InstanceType<typeof AuthenticationError>;
@@ -40,6 +45,7 @@ describe('VectorError brand', () => {
 });
 
 describe('status codes per class', () => {
+  // @behaviour ERRMOD-002 ERRMOD-003 ERRMOD-004 ERRMOD-005 ERRMOD-006
   it('maps each VectorError class to its documented status code', () => {
     expect(new AuthenticationError('nope').statusCode).toBe(401);
     expect(new ValidationError('x').statusCode).toBe(400);
@@ -48,12 +54,15 @@ describe('status codes per class', () => {
     expect(new ServerError('boom').statusCode).toBe(500);
   });
 
+  // @behaviour ERRMOD-002 ERRMOD-005
   it('keeps codes and defaults on each class', () => {
     expect(new AuthenticationError('nope').code).toBe('AUTH_ERROR');
     expect(new ValidationError('x', 'email').code).toBe('VALIDATION_ERROR');
     expect(new RouteNotFoundError('/ghost').code).toBe('ROUTE_NOT_FOUND');
     expect(new ConfigurationError('cfg').code).toBe('CONFIG_ERROR');
     expect(new ServerError().message).toBe('Internal server error');
+    expect(new AuthenticationError('token expired').message).toBe('token expired');
+    expect(new ServerError('db down').message).toBe('db down');
   });
 });
 
@@ -114,6 +123,7 @@ describe('handleError', () => {
 });
 
 describe('mapErrorToResponse', () => {
+  // @behaviour ERRMOD-006 ERRMOD-008 ERRMOD-010
   it('honors responseContentType and missing statusCode (ConfigurationError)', async () => {
     const plain = mapErrorToResponse(new ConfigurationError('missing DATABASE_URL'), {
       development: true,
@@ -174,6 +184,7 @@ describe('VectorError subclass identity', () => {
     expect(new ServerError().name).toBe('ServerError');
   });
 
+  // @behaviour ERRMOD-001 ERRMOD-002 ERRMOD-003 ERRMOD-004 ERRMOD-005 ERRMOD-006
   it('every subclass is an `instanceof` its class, VectorError and Error', () => {
     const errors = [
       new VectorError('base', 'CODE'),
@@ -193,11 +204,13 @@ describe('VectorError subclass identity', () => {
     expect(new ValidationError('x') instanceof ServerError).toBe(false);
   });
 
+  // @behaviour ERRMOD-001 ERRMOD-003 ERRMOD-004
   it('carries constructor fields: base code/statusCode, ValidationError.field, RouteNotFoundError path', () => {
     const base = new VectorError('manual message', 'MANUAL_CODE', 418);
     expect(base.message).toBe('manual message');
     expect(base.code).toBe('MANUAL_CODE');
     expect(base.statusCode).toBe(418);
+    expect(new VectorError('no status', 'NO_STATUS').statusCode).toBeUndefined();
 
     expect(new ValidationError('invalid email', 'email').field).toBe('email');
     expect(new ValidationError('invalid email').field).toBeUndefined();
@@ -207,9 +220,100 @@ describe('VectorError subclass identity', () => {
     expect(new ServerError('custom').message).toBe('custom');
   });
 
+  // @behaviour ERRMOD-007
   it('isVectorError rejects prototype-polluted lookalikes without the brand symbol', () => {
     expect(isVectorError({ name: 'VectorError', code: 'FAKE', statusCode: 400 })).toBe(false);
+    for (const name of ['VectorError', 'AuthenticationError', 'ValidationError', 'ServerError']) {
+      const imitation = Object.assign(new Error('imitation'), { name, code: 'FAKE', statusCode: 401 });
+      expect(isVectorError(imitation)).toBe(false);
+    }
     expect(isVectorError(0)).toBe(false);
     expect(isVectorError({})).toBe(false);
+  });
+});
+
+describe('mapErrorToResponse contract', () => {
+  type Body = { error: boolean; message: string; statusCode: number; timestamp: string };
+  const read = async (response: Response) => ({
+    status: response.status,
+    contentType: response.headers.get('content-type'),
+    body: (await response.json()) as Body,
+  });
+
+  // @behaviour ERRMOD-008
+  it('answers with the standard error body: a VectorError keeps its statusCode, anything else is a 500', async () => {
+    const cases: [unknown, number][] = [
+      [new VectorError('teapot', 'TEAPOT', 418), 418],
+      [new AuthenticationError(), 401],
+      [new RouteNotFoundError('/x'), 404],
+      [new ConfigurationError('missing'), 500],
+      [new Error('plain'), 500],
+      ['a string', 500],
+      [{ statusCode: 403, message: 'not branded' }, 500],
+      [undefined, 500],
+    ];
+    for (const [error, status] of cases) {
+      const { status: actual, body } = await read(mapErrorToResponse(error, { development: true }));
+      expect(actual).toBe(status);
+      expect(body).toEqual({
+        error: true,
+        message: expect.any(String),
+        statusCode: status,
+        timestamp: expect.any(String),
+      });
+      expect(Number.isNaN(Date.parse(body.timestamp))).toBe(false);
+    }
+  });
+
+  // Known bug (VEC-122): in development the 500 message is String(error), which throws for a value
+  // without a usable toString, so mapErrorToResponse() itself throws instead of answering. Outside
+  // development the message is fixed and the response is built.
+  // @behaviour ERRMOD-008
+  test.failing('answers 500 in development for a thrown value String() cannot convert', async () => {
+    for (const error of [Object.create(null), { toString: null, valueOf: null }]) {
+      const { status, body } = await read(mapErrorToResponse(error, { development: true }));
+      expect(status).toBe(500);
+      expect(body.statusCode).toBe(500);
+    }
+  });
+
+  // @behaviour ERRMOD-009
+  it('keeps 4xx messages and replaces 5xx messages unless development is true', async () => {
+    for (const development of [false, true]) {
+      const clientError = await read(
+        mapErrorToResponse(new ValidationError('email is invalid', 'email'), { development })
+      );
+      expect(clientError.body.message).toBe('email is invalid');
+
+      for (const serverError of [
+        new ServerError('db password wrong'),
+        new VectorError('db password wrong', 'X', 503),
+      ]) {
+        const { body } = await read(mapErrorToResponse(serverError, { development }));
+        expect(body.message).toBe(development ? 'db password wrong' : 'Internal Server Error');
+      }
+    }
+  });
+
+  // @behaviour ERRMOD-010
+  it('sets the Content-Type given as contentType, and JSON otherwise', async () => {
+    expect((await read(mapErrorToResponse(new AuthenticationError()))).contentType).toBe('application/json');
+    const html = mapErrorToResponse(new AuthenticationError(), { contentType: 'text/html' });
+    expect(html.headers.get('content-type')).toBe('text/html');
+  });
+
+  // @behaviour ERRMOD-011
+  it('the deprecated handleError() answers exactly like mapErrorToResponse()', async () => {
+    const inputs: unknown[] = [new ValidationError('bad'), new ServerError('secret'), new Error('x'), 'thrown string'];
+    for (const error of inputs) {
+      for (const options of [undefined, { development: true }, { development: false, contentType: 'text/plain' }]) {
+        const viaHandle = await read(handleError(error, options));
+        const viaMap = await read(mapErrorToResponse(error, options));
+        expect({ ...viaHandle, body: { ...viaHandle.body, timestamp: '' } }).toEqual({
+          ...viaMap,
+          body: { ...viaMap.body, timestamp: '' },
+        });
+      }
+    }
   });
 });

@@ -10,7 +10,8 @@ import ts from 'typescript';
  * Reads coverage/<layer>/lcov.info plus three reviewed files:
  * - tests/critical-modules.yaml: risk tiers, per-layer targets and the mode of each tier
  *   (`ratchet`: no per-file or tier decrease from the baseline; `target`: tier at or above
- *   its target, and still no per-file decrease; `off`: reported only).
+ *   its target, and still no per-file decrease, except the files its `pending` globs list,
+ *   which only keep the per-file ratchet and so must have a baseline floor; `off`: reported only).
  * - tests/coverage-exclusions.yaml: reasoned line/function exclusions; stale ones fail.
  * - tests/coverage-baseline.json: the per-file and tier floor, rewritten by `--update-baseline`.
  *
@@ -43,6 +44,11 @@ export interface TierGate {
   mode: Mode;
   lines?: number;
   functions?: number;
+  /**
+   * Target mode only: globs of the tier's files whose layer ticket is not Done yet. They are
+   * left out of the tier's target and keep the per-file ratchet.
+   */
+  pending?: string[];
 }
 export interface GateConfig {
   /** Tier globs in precedence order; files matching none are `runtime`. */
@@ -78,7 +84,10 @@ export type Baseline = Record<string, LayerBaseline>;
 export interface TierSummary {
   tier: Tier;
   gate: TierGate;
+  /** Files measured in `current`: in target mode, the tier's files that are not pending. */
   files: number;
+  /** Pending files of a target tier, gated by the per-file ratchet only. */
+  pending: number;
   current: Record<Metric, number>;
   baseline?: Percentages;
 }
@@ -160,13 +169,17 @@ export function parseGateConfig(raw: unknown): GateConfig {
       for (const metric of METRICS) {
         const target = gate[metric];
         if (target === undefined) continue;
-        if (typeof target !== 'number' || target < 0 || target > 100) {
+        if (typeof target !== 'number' || !(target >= 0 && target <= 100)) {
           throw new Error(`${where}.${tier}.${metric} must be a percentage between 0 and 100`);
         }
         result[metric] = target;
       }
       if (result.mode !== 'off' && gatedMetrics(result).length === 0) {
         throw new Error(`${where}.${tier} is ${result.mode} but has no lines/functions target`);
+      }
+      if (gate.pending !== undefined) {
+        if (result.mode !== 'target') throw new Error(`${where}.${tier}.pending only applies to target mode`);
+        result.pending = stringList(gate.pending, `${where}.${tier}.pending`);
       }
       parsed[tier] = result;
     }
@@ -419,9 +432,31 @@ export function evaluateLayer(input: {
   for (const tier of TIERS) {
     const gate = gates[tier];
     const files = byTier.get(tier) ?? [];
-    const current = measure(files.map((file) => coverage.get(file) as FileCoverage));
+    const pendingGlobs = (gate.pending ?? []).map((pattern) => new Bun.Glob(pattern));
+    for (const [i, glob] of pendingGlobs.entries()) {
+      if (!files.some((file) => glob.match(file))) {
+        failures.push(`[config] ${tier} tier: pending "${gate.pending?.[i]}" matches no ${tier} file; remove it`);
+      }
+    }
+    // Pending files keep the per-file ratchet below but stay out of the tier's target. A pending file
+    // without a floor (a new one) would be gated by nothing, so it needs a baseline entry first.
+    const measured = files.filter((file) => !pendingGlobs.some((glob) => glob.match(file)));
+    if (baseline && gate.mode === 'target') {
+      for (const file of files) {
+        if (!measured.includes(file) && !baseline.files[file]) {
+          failures.push(`[ratchet] ${file} is pending in the ${tier} tier but has no baseline floor: ${updateHint}`);
+        }
+      }
+    }
+    const current = measure(measured.map((file) => coverage.get(file) as FileCoverage));
     const metrics = gatedMetrics(gate);
-    const summary: TierSummary = { tier, gate, files: files.length, current };
+    const summary: TierSummary = {
+      tier,
+      gate,
+      files: measured.length,
+      pending: files.length - measured.length,
+      current,
+    };
     tiers.push(summary);
     if (gate.mode === 'off') continue;
 
@@ -516,7 +551,8 @@ function formatTier(summary: TierSummary): string {
     return `${summary.current[metric].toFixed(2)}%${gated ? floor : ' (not gated)'}`.padEnd(30);
   };
   const row = `  ${summary.tier.padEnd(13)} ${summary.gate.mode.padEnd(8)} ${String(summary.files).padStart(5)}`;
-  return `${row}  ${cell('lines')} ${cell('functions')}`.trimEnd();
+  const pending = summary.pending > 0 ? ` (+${summary.pending} pending: per-file ratchet only)` : '';
+  return `${row}  ${cell('lines')} ${cell('functions')}${pending}`.trimEnd();
 }
 
 /** Runs `bun run test:coverage:<layer>` (test output on stderr); true when it passed. */

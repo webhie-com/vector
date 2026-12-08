@@ -11,6 +11,8 @@ import {
 } from '../../src/http';
 import type {
   DefaultVectorTypes,
+  RouteSchemaOutputMap,
+  RouteSchemaStatusCode,
   StandardSchemaV1,
   StaticRouteInput,
   VectorContext,
@@ -162,6 +164,40 @@ interface AppTypes extends VectorTypes {
 
 // @ts-expect-error — `method` is required in options
 route({ path: '/users' }, () => ({}));
+
+// schema.output map keys: numeric codes, numeric strings, 1XX–5XX ranges and "default"
+// @behaviour VALID-017
+{
+  route(
+    {
+      method: 'GET',
+      path: '/statuses',
+      schema: {
+        output: {
+          200: outputSchema,
+          '201': outputSchema,
+          '1XX': outputSchema,
+          '2XX': outputSchema,
+          '3XX': outputSchema,
+          '4XX': outputSchema,
+          '5XX': outputSchema,
+          default: outputSchema,
+        },
+      },
+    },
+    () => ({ id: 1, name: 'a' })
+  );
+  expectTypeOf<RouteSchemaStatusCode>().toEqualTypeOf<
+    number | `${number}` | '1XX' | '2XX' | '3XX' | '4XX' | '5XX' | 'default'
+  >();
+  // Outside the generic route() position the map type rejects other keys.
+  const ranges: RouteSchemaOutputMap = { 204: outputSchema, '404': outputSchema, '5XX': outputSchema };
+  // @ts-expect-error — '6XX' is not a status range
+  const badRange: RouteSchemaOutputMap = { '6XX': outputSchema };
+  // @ts-expect-error — 'ok' is not a status code
+  const badName: RouteSchemaOutputMap = { ok: outputSchema };
+  void [ranges, badRange, badName];
+}
 
 // routeGroup(): mixes plain and schema-validated routes, infers custom VectorTypes, and satisfies StaticRouteInput
 {
