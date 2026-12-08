@@ -31,13 +31,35 @@ For multi-instance deployments, the built-in LRU can be replaced with the option
 native `Bun.redis` / `RedisClient` (zero npm dependencies, no connection at import time, tree-shakes
 when unused). It stores serializable response envelopes with a native `EX`/`PX` TTL, deduplicates
 concurrent misses per key (singleflight), and fails open to `factory()` on Redis outages so cache
-availability never blocks the request path.
+availability never blocks the request path:
+
+- `commandTimeoutMs` (default `250`): each Redis command is capped at this. A slower command counts
+  as a failure: the request is served by `factory()` and the timeout error goes to `onError`. A
+  cache miss can send two commands (`GET`, then `SET`), and each has its own cap.
+- `retryAfterMs` (default `1000`): any Redis error opens a circuit, whether a timeout, a lost
+  connection, or an error reply such as `WRONGTYPE` or `OOM`. While it is open, Redis is skipped
+  entirely: lookups go straight to `factory()` and their writes are dropped. After `retryAfterMs`, a
+  single command probes Redis. Success closes the circuit; failure reopens it for twice as long,
+  capped at 30 seconds. A `retryAfterMs` above 30 seconds is used for every wait and never doubles.
+- Before each probe, a client the adapter created from `url`/`options` is closed and replaced, so
+  caching resumes once Redis is back, without restarting the process. With none of `client`, `url`
+  or `options`, the adapter starts on `Bun.redis` and moves to its own `new RedisClient()` (same
+  `REDIS_URL` defaults), leaving `Bun.redis` open for the rest of the app. A `client` you pass in is
+  never closed or replaced; it only gets the timeout and the circuit.
+- Both options must be numbers greater than 0 and at most 2 147 483 647 (the largest timer delay).
+  Anything else, such as `0`, `NaN` or `Infinity`, makes `createRedisCache()` throw a `RangeError`.
 
 ```ts
 import { createRedisCache } from 'vector-framework/cache/redis';
 
 const config = {
-  cache: createRedisCache({ url: process.env.REDIS_URL, keyPrefix: 'vector:' }),
+  cache: createRedisCache({
+    url: process.env.REDIS_URL,
+    keyPrefix: 'vector:',
+    commandTimeoutMs: 250, // the default
+    retryAfterMs: 1000, // the default
+    onError: (error) => console.warn('[redis cache]', error),
+  }),
 };
 ```
 

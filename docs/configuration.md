@@ -250,6 +250,20 @@ one `factory()` call, and fails open: any Redis error invokes `factory()` and se
 response (reported via `onError`) instead of crashing the request. Nothing is stored when the
 factory throws `UncacheableResult` (non-2xx, `Set-Cookie`, `no-store`/`private`).
 
+Redis outages are bounded and recover on their own:
+
+- `commandTimeoutMs` (default `250`) caps each Redis command. A slower command counts as a
+  failure.
+- Any Redis error (a timeout, a lost connection, or a reply such as `WRONGTYPE`) skips Redis
+  entirely for `retryAfterMs` (default `1000`). Then a single command probes it, and each failed
+  probe doubles the wait, capped at 30 seconds.
+- Before each probe, a client the adapter created is closed and replaced, so caching resumes on
+  its own once Redis is back. A supplied `client` is never closed or replaced.
+- Both options must be greater than 0 and at most 2 147 483 647 ms, or `createRedisCache()` throws
+  a `RangeError`.
+
+See [Distributed caching](./performance.md#distributed-caching-with-bunredis) for the details.
+
 ```ts
 import type { VectorConfigSchema } from 'vector-framework';
 import { createRedisCache } from 'vector-framework/cache/redis';
@@ -260,6 +274,9 @@ const config: VectorConfigSchema = {
 
   // ...or let the adapter lazily create one from a URL/options (no connection at import time):
   // cache: createRedisCache({ url: 'redis://127.0.0.1:6379' }),
+
+  // Outage handling (defaults shown): per-command timeout, then how long Redis is skipped.
+  // cache: createRedisCache({ url: 'redis://127.0.0.1:6379', commandTimeoutMs: 250, retryAfterMs: 1000 }),
 };
 ```
 

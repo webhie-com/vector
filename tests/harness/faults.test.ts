@@ -1,6 +1,7 @@
 import { describe, expect, test } from 'bun:test';
+import { RedisClient } from 'bun';
 import { waitFor } from '../helpers/wait';
-import { acceptNeverReply, closeMidResponse, refuseConnections } from './faults';
+import { acceptNeverReply, closeMidResponse, fakeRedis, refuseConnections, tcpProxy } from './faults';
 
 /** Connect raw TCP, send `request`, and resolve everything received once the peer closes. */
 function exchange(address: string, request: string): Promise<string> {
@@ -75,5 +76,49 @@ describe('closeMidResponse', () => {
     await using server = closeMidResponse('$100\r\nonly part');
 
     await expect(exchange(server.address, '*1\r\n$4\r\nPING\r\n')).resolves.toBe('$100\r\nonly part');
+  });
+});
+
+describe('fakeRedis', () => {
+  test('a real RedisClient can SET and GET through it', async () => {
+    await using redis = fakeRedis();
+    const client = new RedisClient(`redis://${redis.address}`);
+    try {
+      expect(await client.get('missing')).toBeNull();
+      expect(await client.set('k', 'v é', 'EX', 60)).toBe('OK');
+      expect(await client.get('k')).toBe('v é');
+      expect(redis.store.get('k')).toBe(Buffer.from('v é').toString('latin1'));
+      expect(redis.connections).toBe(1);
+    } finally {
+      client.close();
+    }
+  });
+});
+
+describe('tcpProxy', () => {
+  test('proxies to its target, drops every connection while down, and proxies again once up', async () => {
+    await using redis = fakeRedis();
+    await using link = await tcpProxy(redis.address);
+    const url = `redis://${link.address}`;
+    const options = { autoReconnect: false, connectionTimeout: 1000 };
+
+    const before = new RedisClient(url, options);
+    const during = new RedisClient(url, options);
+    const after = new RedisClient(url, options);
+    try {
+      expect(await before.set('k', 'v')).toBe('OK');
+
+      link.down();
+      await expect(before.get('k')).rejects.toMatchObject({ code: 'ERR_REDIS_CONNECTION_CLOSED' });
+      await expect(during.get('k')).rejects.toMatchObject({ code: 'ERR_REDIS_CONNECTION_CLOSED' });
+
+      link.up();
+      expect(await after.get('k')).toBe('v');
+      expect(link.connections).toBe(3);
+    } finally {
+      for (const client of [before, during, after]) {
+        client.close();
+      }
+    }
   });
 });
