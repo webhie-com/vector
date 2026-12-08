@@ -42,6 +42,7 @@ import {
   type ObjectFieldDef,
   type QueryDef,
 } from './define';
+import { resolveDevFlag } from './env';
 import { GRAPHQL_NO_INFO_SYMBOL } from './executor';
 import {
   buildFederationArtifacts,
@@ -565,7 +566,8 @@ function isEmptyUnconstrainedSchema(node: JsonSchema): boolean {
 
 /**
  * True when the declared bounds of an integer schema keep every allowed value within GraphQL `Int`.
- * Without bounds on both sides it does not fit: `z.number().int()` allows +-2^53.
+ * A side with no bound, or with a bound past the 32-bit range, does not fit: `z.number().int()`
+ * declares +-2^53 (`Number.MAX_SAFE_INTEGER`).
  */
 function fitsGraphQLInt(node: JsonSchema): boolean {
   const bound = (value: unknown, fallback: number) => (typeof value === 'number' ? value : fallback);
@@ -603,8 +605,8 @@ class SchemaCompiler {
 
   private readonly customDirectives: GraphQLDirective[] = [];
   private readonly directiveNames = new Set<string>();
-  /** Locations of integer schemas mapped to `Float` because they do not fit `Int` (one warning each). */
-  private readonly floatIntegerLocations = new Set<string>();
+  /** Locations of integer schemas mapped to `Float` because they do not fit `Int`, warned about after the build. */
+  private readonly floatIntegerLocations: string[] = [];
 
   constructor(gql: GraphQLPeerModule, options: CreateSchemaOptions<unknown, unknown>) {
     this.gql = gql;
@@ -1555,7 +1557,7 @@ class SchemaCompiler {
     if (fitsGraphQLInt(node)) {
       return this.gql.GraphQLInt;
     }
-    this.floatIntegerLocations.add(location);
+    this.floatIntegerLocations.push(location);
     return this.gql.GraphQLFloat;
   }
 
@@ -2309,11 +2311,15 @@ class SchemaCompiler {
       });
     }
 
-    for (const location of this.floatIntegerLocations) {
-      logger.warn(
-        `[createSchema] ${location}: integer schema allows values outside the 32-bit GraphQL Int range (${GRAPHQL_INT_MIN}..${GRAPHQL_INT_MAX}), so it maps to Float. ` +
-          'Declare minimum/maximum within that range (e.g. z.int32()) to get Int, or choose the type with gqlScalar().'
-      );
+    // Development only, like the other `'development'`-gated GraphQL defaults. There is no request
+    // context at build time, so this resolves to `NODE_ENV === 'development'`.
+    if (resolveDevFlag('development')) {
+      for (const location of this.floatIntegerLocations) {
+        logger.warn(
+          `[createSchema] ${location}: integer schema allows values outside the 32-bit GraphQL Int range (${GRAPHQL_INT_MIN}..${GRAPHQL_INT_MAX}), so it maps to Float. ` +
+            'Declare minimum/maximum within that range (e.g. z.int32()) to get Int, or choose the type with gqlScalar().'
+        );
+      }
     }
 
     return schema;

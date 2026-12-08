@@ -3,7 +3,7 @@
 //
 // Documented contract (docs/graphql.md, "Custom Scalars ..."): an integer maps to `Int` only when its
 // declared bounds or `const` lie within -2^31..2^31-1 (GraphQL `Int` is 32-bit); any other integer maps to
-// `Float`, and `createSchema()` logs a warning naming the field. `gqlScalar()`, `fieldTypes` and `argTypes`
+// `Float`, and in development `createSchema()` logs a warning naming the field. `gqlScalar()`, `fieldTypes` and `argTypes`
 // still choose the type explicitly. The HTTP round trip is covered by
 // tests/integration/graphql/integer-mapping.test.ts.
 import { afterEach, beforeEach, describe, expect, type Mock, spyOn, test } from 'bun:test';
@@ -11,6 +11,7 @@ import * as fc from 'fast-check';
 import {
   type GraphQLField,
   type GraphQLInputType,
+  GraphQLInt,
   type GraphQLNamedType,
   type GraphQLOutputType,
   type GraphQLSchema,
@@ -94,25 +95,33 @@ function fieldTypes(
 }
 
 /**
- * While set, Vector's logger prints warnings (the `bun test` preload sets `VECTOR_LOG_LEVEL=silent`) and
- * `warnings()` returns what reached `console.warn`.
+ * Each test runs in development (`NODE_ENV=development`) with Vector's logger printing warnings (the
+ * `bun test` preload sets `VECTOR_LOG_LEVEL=silent`); `warnings()` returns what reached `console.warn`.
  */
+const ENV_KEYS = ['NODE_ENV', 'VECTOR_LOG_LEVEL'] as const;
+let envBefore: Record<string, string | undefined>;
 let warn: Mock<typeof console.warn>;
-let levelBefore: string | undefined;
 const warnings = () => warn.mock.calls.map((args) => args.map(String).join(' '));
 
+function setEnv(name: (typeof ENV_KEYS)[number], value: string | undefined): void {
+  if (value === undefined) {
+    delete process.env[name];
+  } else {
+    process.env[name] = value;
+  }
+}
+
 beforeEach(() => {
-  levelBefore = process.env.VECTOR_LOG_LEVEL;
-  process.env.VECTOR_LOG_LEVEL = 'warn';
+  envBefore = Object.fromEntries(ENV_KEYS.map((name) => [name, process.env[name]]));
+  setEnv('NODE_ENV', 'development');
+  setEnv('VECTOR_LOG_LEVEL', 'warn');
   warn = spyOn(console, 'warn').mockImplementation(() => {});
 });
 
 afterEach(() => {
   warn.mockRestore();
-  if (levelBefore === undefined) {
-    delete process.env.VECTOR_LOG_LEVEL;
-  } else {
-    process.env.VECTOR_LOG_LEVEL = levelBefore;
+  for (const name of ENV_KEYS) {
+    setEnv(name, envBefore[name]);
   }
 });
 
@@ -178,20 +187,70 @@ describe('VEC-97: integer -> Int only within the 32-bit range', () => {
   });
 
   // @behaviour GQL-SCALAR-006
-  test('property: Int exactly when every integer the bounds allow fits 32 bits, in output and argument position', () => {
+  test('property: Int exactly when graphql-js Int can serialize both extreme integers the schema allows', () => {
+    // The schema is generated from its extreme allowed integers (`lowest` <= `highest`). Each side is absent
+    // (unbounded) or spelled with the inclusive keyword (`minimum`/`maximum`), the exclusive one, or both
+    // with one of them looser. The expected type comes from graphql-js's own `Int`, not from Vector's
+    // bound arithmetic.
+    const intCanSerialize = (value: number) => {
+      try {
+        GraphQLInt.serialize(value);
+        return true;
+      } catch {
+        return false;
+      }
+    };
     const edges = [INT_MIN - 2, INT_MIN - 1, INT_MIN, INT_MIN + 1, INT_MAX - 1, INT_MAX, INT_MAX + 1, INT_MAX + 2];
-    const bound = fc.oneof(fc.constantFrom(...edges), fc.integer(), fc.maxSafeInteger());
-    const bounds = fc.record(
-      { minimum: bound, exclusiveMinimum: bound, maximum: bound, exclusiveMaximum: bound },
-      { requiredKeys: [] }
+    // Mostly the integers next to the 32-bit bounds, where an off-by-one would show.
+    const extreme = fc.oneof(
+      { arbitrary: fc.constantFrom(...edges), weight: 3 },
+      { arbitrary: fc.integer(), weight: 1 },
+      { arbitrary: fc.integer({ min: -(2 ** 50), max: 2 ** 50 }), weight: 1 }
     );
+    // How a side is declared, and by how much the looser of two keywords overshoots the extreme.
+    const spelling = fc.record({
+      kind: fc.constantFrom(
+        'absent',
+        'inclusive',
+        'exclusive',
+        'inclusive+looser-exclusive',
+        'exclusive+looser-inclusive'
+      ),
+      slack: fc.integer({ min: 0, max: 2 ** 33 }),
+    });
+    type Spelling = { kind: string; slack: number };
+    /** Keywords whose tightest bound allows exactly `n` as the extreme; `toward` is -1 below, +1 above. */
+    const side = (n: number, toward: -1 | 1, { kind, slack }: Spelling, [inclusive, exclusive]: [string, string]) => {
+      const inc = { [inclusive]: n };
+      const exc = { [exclusive]: n + toward };
+      switch (kind) {
+        case 'inclusive':
+          return inc;
+        case 'exclusive':
+          return exc;
+        case 'inclusive+looser-exclusive':
+          return { ...inc, [exclusive]: n + toward * (1 + slack) };
+        case 'exclusive+looser-inclusive':
+          return { ...exc, [inclusive]: n + toward * slack };
+        default:
+          return {};
+      }
+    };
 
     fc.assert(
-      fc.property(bounds, (b) => {
-        const lowest = Math.max(b.minimum ?? -Infinity, (b.exclusiveMinimum ?? -Infinity) + 1);
-        const highest = Math.min(b.maximum ?? Infinity, (b.exclusiveMaximum ?? Infinity) - 1);
-        const expected = lowest >= INT_MIN && highest <= INT_MAX ? 'Int' : 'Float';
-        expect(mappedScalars({ type: 'integer', ...b })).toEqual({ output: expected, argument: expected });
+      fc.property(fc.tuple(extreme, extreme), spelling, spelling, ([a, b], lower, upper) => {
+        const [lowest, highest] = a <= b ? [a, b] : [b, a];
+        const json = {
+          type: 'integer',
+          ...side(lowest, -1, lower, ['minimum', 'exclusiveMinimum']),
+          ...side(highest, 1, upper, ['maximum', 'exclusiveMaximum']),
+        };
+        const bounded = lower.kind !== 'absent' && upper.kind !== 'absent';
+        const expected = bounded && intCanSerialize(lowest) && intCanSerialize(highest) ? 'Int' : 'Float';
+        expect({ json, mapped: mappedScalars(json) }).toEqual({
+          json,
+          mapped: { output: expected, argument: expected },
+        });
       }),
       { numRuns }
     );
@@ -327,6 +386,22 @@ describe('VEC-97: build warning for integers mapped to Float', () => {
       expect(line).toContain('-2147483648..2147483647');
       expect(line).toContain('gqlScalar(');
     }
+  });
+
+  // @behaviour GQL-SCALAR-007
+  test.each([
+    { label: 'NODE_ENV unset', nodeEnv: undefined },
+    { label: 'NODE_ENV=production', nodeEnv: 'production' },
+    { label: 'NODE_ENV=test', nodeEnv: 'test' },
+  ])('logs nothing outside development ($label)', ({ nodeEnv }) => {
+    setEnv('NODE_ENV', nodeEnv);
+
+    const schema = createSchema({
+      query: { now: query({ schema: { output: z.number().int() }, handler: () => Date.now() }) },
+    });
+
+    expect(getNamedType(queryField(schema, 'now').type).name).toBe('Float');
+    expect(warnings()).toEqual([]);
   });
 
   // @behaviour GQL-SCALAR-007

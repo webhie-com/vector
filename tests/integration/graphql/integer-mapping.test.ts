@@ -144,8 +144,24 @@ function acceptedBy(schema: StandardSchemaV1, extra: readonly number[] = []): nu
   });
 }
 
+/** Both executors: Vector's compiled plan (the default) and graphql-js `execute()`. */
+const ENGINES = [
+  { engine: 'compiled', compiledExecution: true },
+  { engine: 'graphql-js execute()', compiledExecution: false },
+] as const;
+type Engine = (typeof ENGINES)[number];
+
+/** Every case once per executor. */
+const withEngines = <T extends object>(cases: readonly T[]) =>
+  cases.flatMap((c) => ENGINES.map((engine) => ({ ...c, ...engine })));
+
+/** Serve `schema` at `/graphql` with introspection on, using the given executor. */
+function serve(schema: ReturnType<typeof createSchema>, { compiledExecution }: Engine): Promise<TestApp> {
+  return startApp({ routes: [graphql({ schema, compiledExecution, explorer: false, introspection: true })] });
+}
+
 /** A GraphQL app with `value: <scalar>` (returns `app.state.next`) and `echo(n: <scalar>): <scalar>`. */
-async function integerApp(source: Source): Promise<TestApp & { state: { next: number } }> {
+async function integerApp(source: Source & Engine): Promise<TestApp & { state: { next: number } }> {
   const state = { next: 0 };
   const schema = createSchema({
     query: {
@@ -156,8 +172,7 @@ async function integerApp(source: Source): Promise<TestApp & { state: { next: nu
       }),
     },
   });
-  const app = await startApp({ routes: [graphql({ schema, explorer: false, introspection: true })] });
-  return Object.assign(app, { state });
+  return Object.assign(await serve(schema, source), { state });
 }
 
 interface GraphQLResult {
@@ -217,8 +232,10 @@ async function queryFieldTypes(app: TestApp): Promise<Record<string, string>> {
 }
 
 describe('VEC-97: GraphQL integer mapping over HTTP', () => {
-  // @behaviour GQL-SCALAR-006
-  test.each(UNBOUNDED)('$label maps to Float and round-trips integers beyond 32 bits', async (source) => {
+  // @behaviour GQL-SCALAR-006 GQL-ROUTE-016
+  test.each(
+    withEngines(UNBOUNDED)
+  )('$label, $engine: maps to Float and round-trips integers beyond 32 bits', async (source) => {
     await using app = await integerApp(source);
 
     expect(await queryFieldTypes(app)).toEqual({ value: 'Float!', echo: 'Float!', 'echo(n)': 'Float!' });
@@ -242,8 +259,20 @@ describe('VEC-97: GraphQL integer mapping over HTTP', () => {
     }
   });
 
-  // @behaviour GQL-SCALAR-006
-  test.each(BOUNDED)('$label still maps to Int and accepts its bounds', async (source) => {
+  // @behaviour GQL-SCALAR-006 GQL-ROUTE-016
+  test.each(
+    withEngines(UNBOUNDED)
+  )('$label, $engine: a non-integer argument still fails validation with BAD_USER_INPUT', async (source) => {
+    await using app = await integerApp(source);
+    // `Float` coercion accepts 1.5, so the source's own validation is what rejects it.
+    const rejected = { data: null, errors: [{ extensions: { code: 'BAD_USER_INPUT' } }] };
+
+    expect(await post(app, '{ echo(n: 1.5) }')).toMatchObject(rejected);
+    expect(await post(app, 'query ($n: Float!) { echo(n: $n) }', { n: 1.5 })).toMatchObject(rejected);
+  });
+
+  // @behaviour GQL-SCALAR-006 GQL-ROUTE-016
+  test.each(withEngines(BOUNDED))('$label, $engine: still maps to Int and accepts its bounds', async (source) => {
     await using app = await integerApp(source);
 
     expect(await queryFieldTypes(app)).toEqual({ value: 'Int!', echo: 'Int!', 'echo(n)': 'Int!' });
@@ -261,12 +290,14 @@ describe('VEC-97: GraphQL integer mapping over HTTP', () => {
     }
   });
 
-  // @behaviour GQL-SCALAR-006
-  test('original repro: a z.number().int() field returning Date.now() serializes', async () => {
+  // @behaviour GQL-SCALAR-006 GQL-ROUTE-016
+  test.each(
+    ENGINES
+  )('original repro, $engine: a z.number().int() field returning Date.now() serializes', async (engine) => {
     const schema = createSchema({
       query: { now: query({ schema: { output: z.number().int() }, handler: () => Date.now() }) },
     });
-    await using app = await startApp({ routes: [graphql({ schema, explorer: false })] });
+    await using app = await serve(schema, engine);
 
     const before = Date.now();
     const result = await post(app, '{ now }');
@@ -275,33 +306,36 @@ describe('VEC-97: GraphQL integer mapping over HTTP', () => {
     expect(result.data?.now).toBeGreaterThanOrEqual(before);
   });
 
-  // @behaviour GQL-SCALAR-006
-  test.each([
-    {
-      label: 'zod z.literal(3000000000)',
-      value: 3_000_000_000,
-      literal: z.literal(3_000_000_000),
-      args: z.object({ n: z.literal(3_000_000_000) }),
-    },
-    {
-      label: "arktype type('3000000000')",
-      value: 3_000_000_000,
-      literal: type('3000000000'),
-      args: type({ n: '3000000000' }),
-    },
-    {
-      label: 'JSON Schema { const: -2147483649 }',
-      value: INT_MIN - 1,
-      literal: rawJsonSchema({ const: INT_MIN - 1 }, (value) => value === INT_MIN - 1),
-      args: rawJsonSchema(
-        { type: 'object', properties: { n: { const: INT_MIN - 1 } }, required: ['n'] },
-        (value) => (value as { n?: unknown } | null)?.n === INT_MIN - 1
-      ),
-    },
-  ] as const)('$label (an integer literal outside 32 bits) maps to Float and works on every request', async ({
+  // @behaviour GQL-SCALAR-006 GQL-ROUTE-016
+  test.each(
+    withEngines([
+      {
+        label: 'zod z.literal(3000000000)',
+        value: 3_000_000_000,
+        literal: z.literal(3_000_000_000),
+        args: z.object({ n: z.literal(3_000_000_000) }),
+      },
+      {
+        label: "arktype type('3000000000')",
+        value: 3_000_000_000,
+        literal: type('3000000000'),
+        args: type({ n: '3000000000' }),
+      },
+      {
+        label: 'JSON Schema { const: -2147483649 }',
+        value: INT_MIN - 1,
+        literal: rawJsonSchema({ const: INT_MIN - 1 }, (value) => value === INT_MIN - 1),
+        args: rawJsonSchema(
+          { type: 'object', properties: { n: { const: INT_MIN - 1 } }, required: ['n'] },
+          (value) => (value as { n?: unknown } | null)?.n === INT_MIN - 1
+        ),
+      },
+    ] as const)
+  )('$label, $engine: an integer literal outside 32 bits maps to Float and works on every request', async ({
     value,
     literal,
     args,
+    ...engine
   }) => {
     const schema = createSchema({
       query: {
@@ -312,7 +346,7 @@ describe('VEC-97: GraphQL integer mapping over HTTP', () => {
         }),
       },
     });
-    await using app = await startApp({ routes: [graphql({ schema, explorer: false, introspection: true })] });
+    await using app = await serve(schema, engine);
 
     expect(await queryFieldTypes(app)).toEqual({ value: 'Float!', echo: 'Float!', 'echo(n)': 'Float!' });
     for (let request = 0; request < 2; request += 1) {
@@ -322,12 +356,12 @@ describe('VEC-97: GraphQL integer mapping over HTTP', () => {
     }
   });
 
-  // @behaviour GQL-SCALAR-006
-  test('an integer literal inside 32 bits still maps to Int', async () => {
+  // @behaviour GQL-SCALAR-006 GQL-ROUTE-016
+  test.each(ENGINES)('$engine: an integer literal inside 32 bits still maps to Int', async (engine) => {
     const schema = createSchema({
       query: { value: query({ schema: { output: z.literal(INT_MAX) }, handler: () => INT_MAX }) },
     });
-    await using app = await startApp({ routes: [graphql({ schema, explorer: false, introspection: true })] });
+    await using app = await serve(schema, engine);
 
     expect(await queryFieldTypes(app)).toEqual({ value: 'Int!' });
     expect(await post(app, '{ value }')).toEqual({ data: { value: INT_MAX } });

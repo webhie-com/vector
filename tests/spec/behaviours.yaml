@@ -4098,13 +4098,13 @@ behaviours:
     status: active
   - id: GQL-SCALAR-006
     area: graphql
-    statement: "A JSON Schema `integer` (output field, argument, input field or list item) maps to `Int` only when its declared bounds (`minimum`/`exclusiveMinimum` and `maximum`/`exclusiveMaximum`) or its `const` lie within -2^31..2^31-1 (e.g. `z.int32()`, `z.number().int().min(0).max(1000)`); any other integer (unbounded or one-sided, e.g. `z.number().int()`, or a `const` such as `z.literal(3000000000)`) maps to `Float`, so values up to +-2^53 round-trip in output and input. `gqlScalar()`, `fieldTypes` and `argTypes` still choose the type explicitly."
+    statement: "A JSON Schema `integer` (output field, argument, input field or list item) maps to `Int` only when its declared bounds (`minimum`/`exclusiveMinimum` and `maximum`/`exclusiveMaximum`) or its `const` lie within -2^31..2^31-1 (e.g. `z.int32()`, `z.number().int().min(0).max(1000)`); any other integer (unbounded or one-sided, e.g. `z.number().int()`, or a `const` such as `z.literal(3000000000)`) maps to `Float`, so values up to +-2^53 round-trip in output and input, while a non-integer argument is still rejected by the schema's own validation with `BAD_USER_INPUT`. `gqlScalar()`, `fieldTypes` and `argTypes` still choose the type explicitly."
     source: "docs/graphql.md:333"
     layers: [unit, integration]
     status: active
   - id: GQL-SCALAR-007
     area: graphql
-    statement: "`createSchema()` logs one warning per field, argument or input field whose integer schema was mapped to `Float` for range reasons, naming it and suggesting bounds or `gqlScalar()`; integers mapped to `Int` and explicit `gqlScalar()`/`fieldTypes`/`argTypes` choices log nothing, and the warning goes through Vector's logger (`VECTOR_LOG_LEVEL` applies)."
+    statement: "In development (`NODE_ENV=development`), `createSchema()` logs one warning per field, argument or input field whose integer schema was mapped to `Float` for range reasons, naming it and suggesting bounds or `gqlScalar()`; integers mapped to `Int` and explicit `gqlScalar()`/`fieldTypes`/`argTypes` choices log nothing, the warning goes through Vector's logger (`VECTOR_LOG_LEVEL` applies), and outside development (`NODE_ENV` unset, `production` or `test`) nothing is logged."
     source: "docs/graphql.md:333"
     layers: [unit]
     status: active
