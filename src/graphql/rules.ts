@@ -458,7 +458,8 @@ function computeCyclicSccAdditiveMetric(
   }
 
   // 3. Iterative forward-DAG DFS DP seeded from external entries first, then
-  //    nodes furthest from `S` (reverse `bfsOrder`), then any remaining nodes.
+  //    nodes furthest from `S` (reverse `bfsOrder`). Every member reaches `S` (the component is
+  //    strongly connected and `S` is non-empty), so the reverse BFS has queued all of them.
   const startOrder: number[] = [];
   const queued = new Uint8Array(k);
   for (let i = 0; i < k; i += 1) {
@@ -473,12 +474,6 @@ function computeCyclicSccAdditiveMetric(
     if (li !== undefined && queued[li] === 0) {
       queued[li] = 1;
       startOrder.push(li);
-    }
-  }
-  for (let i = 0; i < k; i += 1) {
-    if (queued[i] === 0) {
-      queued[i] = 1;
-      startOrder.push(i);
     }
   }
 

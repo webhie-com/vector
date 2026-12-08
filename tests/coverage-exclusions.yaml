@@ -117,16 +117,8 @@ exclusions:
       defensive.
     layers: [unit]
   - file: src/graphql/rules.ts
-    lines: ["480-481"]
-    reason: >-
-      computeCyclicSccAdditiveMetric returns early when no member of the strongly connected
-      component has a positive base. Otherwise every member reaches a positive-base member
-      (that is what strongly connected means), so the reverse BFS queues every member and no
-      member is left for this last start-order pass.
-    layers: [unit]
-  - file: src/graphql/rules.ts
-    lines: [196, 203, 294, 332, 373, 377, 407, 412, 427, 431, "504-506", 533, 602, 679, "710-711", 742, 774,
-            778, "820-822", 829, 866, 885, 911, 932, 943, 980, 994, 1059, 1076, 1086, 1122, 1137, 1157]
+    lines: [196, 203, 294, 332, 373, 377, 407, 412, 427, 431, "499-501", 528, 597, 674, "705-706", 737, 769,
+            773, "815-817", 824, 861, 880, 906, 927, 938, 975, 989, 1054, 1071, 1081, 1117, 1132, 1152]
     reason: >-
       Guards that exist for noUncheckedIndexedAccess (`if (x === undefined) continue`,
       `if (!e) continue`, an empty-stack `pop()` check). Each one reads a dense array the
