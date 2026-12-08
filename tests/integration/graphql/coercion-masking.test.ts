@@ -106,6 +106,13 @@ const Shape = new GraphQLUnionType({
   resolveType: (value: { code: unknown }) => value.code as string,
 });
 
+/** Its `resolveType` returns the value's `kind`, a data field that names no type in the schema. */
+const Named = new GraphQLUnionType({
+  name: 'Named',
+  types: [Circle, Square],
+  resolveType: (value: { kind: string }) => value.kind,
+});
+
 /**
  * A record its field's type rejects. `toString` makes the compiled executor, which prints values with
  * `String()`, show the secret in development too; graphql-js shows `passwordHash`.
@@ -139,6 +146,7 @@ const schema = new GraphQLSchema({
       strict: { type: Strict, resolve: () => rejected({ kind: 'Z' }) },
       strictString: { type: Strict, resolve: () => SECRET },
       shape: { type: Shape, resolve: () => rejected({ code: 7 }) },
+      named: { type: Named, resolve: () => ({ kind: SECRET }) },
       // A custom scalar's own serialize: deliberate GraphQLError vs foreign throw.
       dateGraphQLError: {
         type: new GraphQLScalarType({
@@ -265,6 +273,13 @@ const OUTPUT_CASES: readonly OutputCase[] = [
     query: '{ shape { ... on Circle { radius } } }',
     path: ['shape'],
     data: { shape: null },
+    shown: SECRET,
+  },
+  {
+    label: 'resolveType returns a type name the schema lacks',
+    query: '{ named { ... on Circle { radius } } }',
+    path: ['named'],
+    data: { named: null },
     shown: SECRET,
   },
 ];

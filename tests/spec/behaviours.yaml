@@ -3961,7 +3961,7 @@ behaviours:
     status: active
   - id: GQL-ERR-009
     area: graphql
-    statement: "With masking on, a resolver value that its field's type rejects with a message embedding it (a built-in scalar or enum that cannot serialize it, an `isTypeOf` that rejects it, a `resolveType` that returns no type name for it) gives `\"Internal server error\"` with `extensions.code = INTERNAL_SERVER_ERROR` and the field `path`, the response contains no part of the value, and the original is logged; with masking off (development or `maskErrors: false`) the message showing the value is kept."
+    statement: "With masking on, a resolver value that its field's type rejects with a message embedding it (a built-in scalar or enum that cannot serialize it, an `isTypeOf` that rejects it, a `resolveType` that returns no type name, or one the schema lacks, for it) gives `\"Internal server error\"` with `extensions.code = INTERNAL_SERVER_ERROR` and the field `path`, the response contains no part of the value, and the original is logged; with masking off (development or `maskErrors: false`) the message showing the value is kept."
     source:
       - "docs/graphql.md:702"
       - "docs/graphql.md:192"

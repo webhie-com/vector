@@ -10,12 +10,13 @@ const MASKED_OUTPUT_VALUE_MESSAGE = 'Internal server error';
 
 // GraphQLErrors from graphql-js (16 and 17) and the compiled executor that embed a resolver's value:
 // a built-in scalar or enum that cannot serialize it (`String cannot represent value: { passwordHash:
-// "..." }`), an `isTypeOf` that rejects it, or a `resolveType` that returns no type name for it.
+// "..." }`), an `isTypeOf` that rejects it, or a `resolveType` that returns no type name or one the schema lacks.
 const OUTPUT_VALUE_ERROR = new RegExp(
   `^(?:${[
     '(?:String|Int|Float|Boolean|ID|Enum "\\w+") cannot represent ',
     'Expected value of type "\\w+" but got: ',
     'Abstract type "\\w+" must resolve to an Object type at runtime for field "[^"]*" with value ',
+    'Abstract type "\\w+" was resolved to a type "',
   ].join('|')})`
 );
 
