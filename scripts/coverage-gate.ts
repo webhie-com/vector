@@ -576,7 +576,13 @@ export function runGate(
 
   for (let run = 1; run <= runs; run += 1) {
     const runLabel = runs > 1 ? `${layer} run ${run}/${runs}` : layer;
-    if (runs > 1 && !runTests(layer, root)) return fail(`${runLabel}: \`bun run test:coverage:${layer}\` failed`);
+    if (runs > 1 && !runTests(layer, root)) {
+      // A failed run's coverage is incomplete. When updating, skip it (an unrelated timing
+      // flake should not throw away the other runs); when checking, a failing test fails.
+      if (!update) return fail(`${runLabel}: \`bun run test:coverage:${layer}\` failed`);
+      log(`[coverage-gate] ${runLabel}: \`bun run test:coverage:${layer}\` failed; skipping this run`);
+      continue;
+    }
     if (!existsSync(paths.lcov)) {
       return fail(`missing ${relative(root, paths.lcov)}: run \`bun run test:coverage:${layer}\` first`);
     }
@@ -610,11 +616,14 @@ export function runGate(
     log(`\n[coverage-gate] ${layer} has no gated tier; nothing to write to the baseline.`);
     return 0;
   }
+  if (results.length === 0) return fail(`${layer}: every run failed; nothing to gate`);
   if (update) {
     const snapshot = minBaseline(results.map((result) => result.snapshot));
     writeFileSync(paths.baseline, formatBaseline({ ...baselines, [layer]: snapshot }));
-    log(`\n[coverage-gate] wrote the ${layer} baseline (lowest of ${runs} run(s)) to tests/coverage-baseline.json.`);
-    if (runs < 10) log('  Coverage can vary between runs: generate baselines with --runs=10 (see CONTRIBUTING.md).');
+    const used = results.length === runs ? `${runs}` : `${results.length} of ${runs}`;
+    log(`\n[coverage-gate] wrote the ${layer} baseline (lowest of ${used} run(s)) to tests/coverage-baseline.json.`);
+    if (results.length < 10)
+      log('  Coverage can vary between runs: generate baselines with --runs=10 (see CONTRIBUTING.md).');
     return 0;
   }
   // Only increases seen in every run are worth mentioning; a one-off rise is noise.

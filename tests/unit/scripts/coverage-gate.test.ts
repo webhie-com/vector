@@ -454,6 +454,25 @@ layers:
         expect(logs.join('\n')).not.toContain('above the baseline');
         expect(runGate(['unit', '--runs=3'], root, log, () => false)).toBe(1);
         expect(logs.at(-1)).toContain('unit run 1/3: `bun run test:coverage:unit` failed');
+
+        // When updating, a failed test run is skipped rather than recorded or aborting the rest.
+        logs.length = 0;
+        let attempt = 0;
+        const flaky = (layer: string, cwd: string): boolean => {
+          attempt += 1;
+          if (attempt === 2) return false;
+          mkdirSync(join(cwd, 'coverage', layer), { recursive: true });
+          writeFileSync(join(cwd, 'coverage', layer, 'lcov.info'), runs[2] as string);
+          return true;
+        };
+        expect(runGate(['unit', '--update-baseline', '--runs=3'], root, log, flaky)).toBe(0);
+        expect(logs.join('\n')).toContain('unit run 2/3: `bun run test:coverage:unit` failed; skipping this run');
+        expect(logs.join('\n')).toContain('lowest of 2 of 3 run(s)');
+        expect(JSON.parse(readFileSync(join(root, 'tests/coverage-baseline.json'), 'utf8')).unit.tiers).toEqual({
+          critical: { lines: 100, functions: 100 },
+        });
+        expect(runGate(['unit', '--update-baseline', '--runs=2'], root, log, () => false)).toBe(1);
+        expect(logs.at(-1)).toContain('unit: every run failed; nothing to gate');
       }
     );
   });
