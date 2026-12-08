@@ -3,7 +3,9 @@
 // nullable values, unions and objects with optional keys, some named like JSON Schema keywords) is
 // built with each library and used as a route's request body and 200 response. The generated
 // document must validate as OpenAPI 3.0.3 (`openapi-3.0`) and 3.1.0 (`draft-2020-12`), every local
-// `$ref` must resolve, and the top-level object must keep its property names and required keys.
+// `$ref` must resolve, and every node must admit exactly the JSON types of its tree node, with
+// arrays, records and objects checked down to their items, values and properties (object keys and
+// required keys included).
 import { describe, expect, test } from 'bun:test';
 import { Validator } from '@seriousme/openapi-schema-validator';
 import { type as arktype, type Type } from 'arktype';
@@ -190,9 +192,104 @@ function deref(document: Json, schema: Json): Json {
   return current;
 }
 
+/** The JSON types a node's values have (`integer` stands for whole numbers, so `number` covers it). */
+function expectedTypes(n: Node): Set<string> {
+  const types = nodeTypes(n);
+  if (types.has('number')) types.delete('integer');
+  return types;
+}
+
+function nodeTypes(n: Node): Set<string> {
+  switch (n.kind) {
+    case 'literal':
+    case 'enum':
+      return new Set(['string']);
+    case 'record':
+      return new Set(['object']);
+    case 'nullable':
+      return new Set([...nodeTypes(n.inner), 'null']);
+    case 'union':
+      return new Set(n.options.flatMap((option) => [...nodeTypes(option)]));
+    default:
+      return new Set([n.kind]);
+  }
+}
+
+const jsonType = (value: unknown): string =>
+  value === null ? 'null' : Array.isArray(value) ? 'array' : Number.isInteger(value) ? 'integer' : typeof value;
+
+/** The JSON types a generated schema admits: `type` (string or list), 3.0 `nullable`, `const`, `enum`, unions. */
+function admittedTypes(document: Json, located: Json): Set<string> {
+  const schema = deref(document, located);
+  const types = new Set<string>();
+  for (const key of ['anyOf', 'oneOf'] as const) {
+    for (const branch of schema[key] ?? []) for (const type of admittedTypes(document, branch)) types.add(type);
+  }
+  if (typeof schema.type === 'string') types.add(schema.type);
+  if (Array.isArray(schema.type)) for (const type of schema.type) types.add(type);
+  if ('const' in schema) types.add(jsonType(schema.const));
+  if (Array.isArray(schema.enum))
+    for (const value of schema.enum) if (value !== null || !schema.nullable) types.add(jsonType(value));
+  if (schema.nullable === true) types.add('null');
+  // A whole number is also a number.
+  if (types.has('number')) types.delete('integer');
+  return types;
+}
+
+/**
+ * Checks a generated schema against its tree node: the same JSON types at every node reached, and
+ * for an array, record or object (not inside a union, whose branches libraries may merge or reorder)
+ * its items, values, property names, required keys and properties. With `loose` (a schema without
+ * a JSON Schema converter, documented as best-effort introspection) a node may admit more than its
+ * values, never less: no type, or more types, but every expected type.
+ */
+function checkNode(document: Json, located: Json, n: Node, at: string, problems: string[], loose: boolean): void {
+  const want = [...expectedTypes(n)].sort();
+  const admitted = admittedTypes(document, located);
+  const got = [...admitted].sort();
+  if (loose) {
+    if (admitted.size === 0) return;
+    const missing = want.filter((type) => !admitted.has(type) && !(type === 'integer' && admitted.has('number')));
+    if (missing.length > 0) {
+      problems.push(`${at}: admits ${JSON.stringify(got)}, which leaves out ${JSON.stringify(missing)}`);
+      return;
+    }
+  } else if (JSON.stringify(want) !== JSON.stringify(got)) {
+    problems.push(`${at}: admits ${JSON.stringify(got)}, expected ${JSON.stringify(want)}`);
+    return;
+  }
+  const schema = deref(document, located);
+  if (n.kind === 'array') {
+    // Loose: no `items` admits any item.
+    if (schema.items === undefined) {
+      if (!loose) problems.push(`${at}: array without items`);
+    } else checkNode(document, schema.items, n.item, `${at}[]`, problems, loose);
+  } else if (n.kind === 'record') {
+    // Loose: no `additionalProperties` schema admits any value.
+    if (typeof schema.additionalProperties !== 'object') {
+      if (!loose) problems.push(`${at}: record without additionalProperties`);
+    } else checkNode(document, schema.additionalProperties, n.value, `${at}{}`, problems, loose);
+  } else if (n.kind === 'object') {
+    const names = Object.keys(schema.properties ?? {}).sort();
+    const required = [...(schema.required ?? [])].sort();
+    const wantNames = n.props.map((p) => p.name).sort();
+    const wantRequired = n.props
+      .filter((p) => !p.optional)
+      .map((p) => p.name)
+      .sort();
+    if (JSON.stringify(names) !== JSON.stringify(wantNames)) problems.push(`${at}: properties ${names}`);
+    if (JSON.stringify(required) !== JSON.stringify(wantRequired)) problems.push(`${at}: required ${required}`);
+    for (const p of n.props) {
+      if (schema.properties?.[p.name] !== undefined) {
+        checkNode(document, schema.properties[p.name], p.node, `${at}.${p.name}`, problems, loose);
+      }
+    }
+  }
+}
+
 describe('OpenAPI documents from random Zod, Valibot and ArkType schemas', () => {
   // @behaviour OAS-062
-  test('validate as OpenAPI 3.0.3 and 3.1.0, resolve every $ref and keep the top-level object keys', async () => {
+  test('validate as OpenAPI 3.0.3 and 3.1.0, resolve every $ref and keep the type of every node', async () => {
     await fc.assert(
       fc.asyncProperty(
         object,
@@ -202,7 +299,6 @@ describe('OpenAPI documents from random Zod, Valibot and ArkType schemas', () =>
           // The request input puts the tree under `body`; the response is the tree itself.
           const input = build({ kind: 'object', props: [{ name: 'body', node: tree, optional: false }] });
           const output = build(tree);
-          const props = (tree as Extract<Node, { kind: 'object' }>).props;
           for (const target of TARGETS) {
             const { document } = generateOpenAPIDocument([routeWith(input, output)], { target });
             const label = { library, target };
@@ -231,23 +327,15 @@ describe('OpenAPI documents from random Zod, Valibot and ArkType schemas', () =>
             }
 
             const operation = (document.paths as Json)['/items'].post;
-            for (const located of [
-              operation.requestBody.content['application/json'].schema,
-              operation.responses['200'].content['application/json'].schema,
-            ]) {
-              const root = deref(document as Json, located);
-              expect({ ...label, properties: Object.keys(root.properties ?? {}).sort() }).toEqual({
-                ...label,
-                properties: props.map((p) => p.name).sort(),
-              });
-              expect({ ...label, required: [...(root.required ?? [])].sort() }).toEqual({
-                ...label,
-                required: props
-                  .filter((p) => !p.optional)
-                  .map((p) => p.name)
-                  .sort(),
-              });
-            }
+            const problems: string[] = [];
+            // The request body is the input's `body` key, so both schemas are the tree. Valibot has no
+            // JSON Schema converter of its own, so it gets the documented best-effort introspection.
+            const loose = library === 'valibot';
+            const body = operation.requestBody.content['application/json'].schema;
+            checkNode(document as Json, body, tree, 'input', problems, loose);
+            const response = operation.responses['200'].content['application/json'].schema;
+            checkNode(document as Json, response, tree, 'output', problems, loose);
+            expect({ ...label, tree, problems }).toEqual({ ...label, tree, problems: [] });
           }
         }
       ),
