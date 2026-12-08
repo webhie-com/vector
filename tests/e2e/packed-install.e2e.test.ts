@@ -1,7 +1,9 @@
-// VEC-119: the package as a user gets it. The built package is packed with `npm pack` (as the release
-// workflow publishes it) and installed with `bun install` into clean projects outside the repo, which
-// then import every documented subpath through ESM and CJS, type-check against the published
-// declarations, run the `vector` bin and bundle an app. Written from package.json (`exports`, `bin`,
+// VEC-119: the package as a user gets it. The built package is packed with `bun pm pack
+// --ignore-scripts` (the same files as the `npm publish --ignore-scripts` the release workflow runs,
+// and Bun is the one tool every e2e environment has, the Docker test image included) and installed
+// with `bun install` into clean projects outside the repo, which then import every documented
+// subpath through ESM and CJS, type-check against the published declarations, run the `vector` bin
+// and bundle an app. Written from package.json (`exports`, `bin`,
 // `dependencies`, `peerDependencies`, `engines`), the published declarations, README.md,
 // docs/graphql.md (Install and Compatibility) and docs/performance.md.
 //
@@ -177,10 +179,13 @@ beforeAll(async () => {
   }
   root = realpathSync(await makeTempDir('vec-packed-'));
   await mkdir(join(root, 'pack'));
-  await mustRun(['npm', 'pack', '--silent', '--pack-destination', join(root, 'pack')], REPO_ROOT);
+  await mustRun(
+    [process.execPath, 'pm', 'pack', '--ignore-scripts', '--quiet', '--destination', join(root, 'pack')],
+    REPO_ROOT
+  );
   const packed = readdirSync(join(root, 'pack')).filter((name) => name.endsWith('.tgz'));
   if (packed.length !== 1) {
-    throw new Error(`npm pack produced ${packed.length} tarballs`);
+    throw new Error(`bun pm pack produced ${packed.length} tarballs`);
   }
   tarball = join(root, 'pack', packed[0] ?? '');
 
