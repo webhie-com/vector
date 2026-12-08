@@ -240,6 +240,27 @@ function validateDirectivesList(
   return validated;
 }
 
+/**
+ * A field's `extensions`: its directives and its query cost overrides, which `graphql()` reads
+ * (and validates) as `extensions.cost` / `extensions.listSize`.
+ */
+function fieldExtensions(
+  directives: readonly DirectiveApplication[],
+  def: { readonly cost?: number; readonly listSize?: number } | undefined
+): Record<string, unknown> | undefined {
+  const extensions: Record<string, unknown> = {};
+  if (directives.length > 0) {
+    extensions.directives = directives;
+  }
+  if (def?.cost !== undefined) {
+    extensions.cost = def.cost;
+  }
+  if (def?.listSize !== undefined) {
+    extensions.listSize = def.listSize;
+  }
+  return Object.keys(extensions).length > 0 ? extensions : undefined;
+}
+
 function extractTopLevelKeyFields(keys: readonly NormalizedFederationKey[]): string[] {
   const fields: string[] = [];
   const seen = new Set<string>();
@@ -1108,7 +1129,7 @@ class SchemaCompiler {
         resolve,
         description: field.description,
         deprecationReason: field.deprecationReason,
-        extensions: field.directives.length > 0 ? { directives: field.directives } : undefined,
+        extensions: fieldExtensions(field.directives, field.override),
       };
     }
 
@@ -1248,7 +1269,7 @@ class SchemaCompiler {
       resolve,
       description: def.description,
       deprecationReason: resolveDeprecationReason(def.deprecation),
-      extensions: directives.length > 0 ? { directives } : undefined,
+      extensions: fieldExtensions(directives, def),
     };
   }
 

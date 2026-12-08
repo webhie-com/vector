@@ -20,7 +20,13 @@ import {
 } from './executor';
 import { LruCache } from './lru';
 import { type GraphQLPeerModule, requireGraphqlPeer } from './require-peer';
-import { analyzeDocumentLimits, createNoIntrospectionRule, resolveGraphQLLimits } from './rules';
+import {
+  analyzeDocumentLimits,
+  analyzeOperationCost,
+  assertValidCostOverrides,
+  createNoIntrospectionRule,
+  resolveGraphQLLimits,
+} from './rules';
 import type { GraphQLHandlerContext, GraphQLHandlerOptions, GraphQLRequestHandler } from './types';
 
 const MEDIA_TYPE_GRAPHQL_RESPONSE = 'application/graphql-response+json';
@@ -79,6 +85,8 @@ interface CachedValidDocument {
   readonly operationsByName: Map<string, OperationDefinitionNode>;
   readonly compiledPlans: Map<string, CompiledOperationPlan | null>;
   defaultCompiledPlan: CompiledOperationPlan | null | undefined;
+  /** Operation costs that do not depend on the request's variables (VEC-98). */
+  readonly costs: Map<OperationDefinitionNode, number>;
 }
 
 interface ValidationPipeline {
@@ -603,6 +611,7 @@ function buildCachedDocument(document: DocumentNode): CachedValidDocument {
     operationsByName,
     compiledPlans: new Map<string, CompiledOperationPlan | null>(),
     defaultCompiledPlan: undefined,
+    costs: new Map<OperationDefinitionNode, number>(),
   };
 }
 
@@ -742,6 +751,9 @@ export function createGraphQLHandler<TExtra = Record<string, never>, TTypes exte
     resolvedLimits.aliases !== false ||
     resolvedLimits.directives !== false ||
     resolvedLimits.selections !== false;
+  const maxCost = resolvedLimits.maxCost;
+  const defaultListSize = resolvedLimits.defaultListSize;
+  assertValidCostOverrides(schema, gql);
   const maxCacheQueryBytes = options.documentCacheMaxQueryBytes ?? DEFAULT_MAX_CACHE_QUERY_BYTES;
 
   const validCacheSize = options.documentCache ?? DEFAULT_DOCUMENT_CACHE_SIZE;
@@ -1211,6 +1223,31 @@ export function createGraphQLHandler<TExtra = Record<string, never>, TTypes exte
         true,
         'POST'
       );
+    }
+
+    // Reject an operation whose estimated cost is over the limit before any resolver or the
+    // context factory runs (VEC-98). The cost is cached unless it depends on the variables.
+    if (maxCost !== false) {
+      let cost = cachedDoc.costs.get(operation);
+      if (cost === undefined) {
+        const result = analyzeOperationCost(schema, cachedDoc.document, operation, {
+          maxCost,
+          defaultListSize,
+          variables: params.variables,
+          graphql: gql,
+        });
+        cost = result.cost;
+        if (result.cacheable) {
+          cachedDoc.costs.set(operation, cost);
+        }
+      }
+      if (cost > maxCost) {
+        const costError = new GraphQLError(`Query exceeds maximum allowed cost of ${maxCost}.`, {
+          nodes: operation,
+          extensions: { code: 'COST_LIMIT_EXCEEDED' },
+        });
+        return respondWithGraphQLErrors([costError], ctx, mediaType, isHead, isGetOrHead);
+      }
     }
 
     const selectedOperation = operation;

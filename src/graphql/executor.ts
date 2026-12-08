@@ -146,7 +146,7 @@ type CompatVariableValuesResult =
   | { readonly coerced: Readonly<Record<string, unknown>>; readonly errors?: undefined }
   | { readonly errors: readonly GraphQLError[] };
 
-type GraphQLPeerWithCompat = GraphQLPeerModule & {
+export type GraphQLPeerWithCompat = GraphQLPeerModule & {
   getVariableValues: (
     schema: GraphQLSchema,
     varDefNodes: readonly VariableDefinitionNode[],
@@ -345,7 +345,7 @@ export function isAbortedExecutionError(error: unknown, gql?: GraphQLPeerModule)
   return error instanceof Error && error.name === 'AbortedGraphQLExecutionError';
 }
 
-function coerceVariablesCompat(
+export function coerceVariablesCompat(
   gql: GraphQLPeerModule,
   schema: GraphQLSchema,
   variableDefinitions: readonly VariableDefinitionNode[],

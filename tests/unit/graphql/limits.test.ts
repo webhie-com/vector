@@ -863,6 +863,8 @@ describe('VEC-51 GraphQL security limits, introspection, suggestion hiding, and 
       selections: 1000,
       bodyBytes: 1_000_000,
       executionMs: undefined,
+      maxCost: 10_000,
+      defaultListSize: 10,
     });
 
     // 2. All limits disabled returns [] immediately
