@@ -9,8 +9,9 @@ Vector is a Bun-first framework for building HTTP APIs with declarative route fi
 - **Zero Dependencies**: No runtime routing dependency
 - **Bun Native**: TypeScript-first workflow with the Bun runtime
 - **Type Safe**: Typed request/auth/context with schema-driven validation
-- **Built In**: Middleware, auth hooks, caching, CORS, OpenAPI generation, and [versioned checkpoints](docs/checkpoints.md)
+- **Built In**: Middleware, auth hooks, caching, CORS, and OpenAPI generation
 - **Optional GraphQL**: Code-first schemas, batching loaders, Federation v2 subgraphs, and a zero-CDN Query Explorer via [`vector-framework/graphql`](docs/graphql.md) (zero impact on REST bundles)
+- **Experimental**: [Versioned checkpoints](docs/checkpoints.md), off unless you set `experimental: { checkpoints: true }`. They may change or break in any release and are not covered by the [security policy](SECURITY.md).
 
 ## Installation
 
@@ -193,7 +194,7 @@ const schema = createSchema({
 export const graphqlApi = graphql({ schema });
 ```
 
-See the [GraphQL Guide](docs/graphql.md) for `object()`, `defineLoaders()`, Apollo Federation v2 subgraphs, the zero-CDN Query Explorer, security defaults, standalone `vector compile` binaries, and checkpoints.
+See the [GraphQL Guide](docs/graphql.md) for `object()`, `defineLoaders()`, Apollo Federation v2 subgraphs, the zero-CDN Query Explorer, security defaults, standalone `vector compile` binaries, and (experimental) checkpoints.
 
 ## Documentation
 
@@ -207,8 +208,8 @@ Start here for deeper guides:
 - [Schema Validation](docs/schema-validation.md)
 - [OpenAPI and Docs UI](docs/openapi.md)
 - [CLI and Route Discovery](docs/cli-and-discovery.md)
-- [Checkpoints](docs/checkpoints.md)
-- [Checkpoints Architecture](docs/checkpoints-architecture.md)
+- [Checkpoints](docs/checkpoints.md) (experimental)
+- [Checkpoints Architecture](docs/checkpoints-architecture.md) (experimental)
 - [Error Reference](docs/errors.md)
 - [Migration Notes](docs/migration.md)
 - [Performance Notes](docs/performance.md)

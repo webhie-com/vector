@@ -210,7 +210,10 @@ describe('cli main(): dispatch and argument resolution (injected deps)', () => {
   it('checkpoint list returns runCheckpointCli code 0 on empty storage', async () => {
     const { deps, lines } = makeDeps();
 
-    const code = await main(['checkpoint', 'list', '--storage', './.vector/nonexistent-vec41-test'], deps);
+    const code = await main(
+      ['checkpoint', 'list', '--experimental', '--storage', './.vector/nonexistent-vec41-test'],
+      deps
+    );
 
     expect(code).toBe(0);
     expect(lines.some((l) => l.message.includes('No checkpoints found.'))).toBe(true);

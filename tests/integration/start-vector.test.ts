@@ -294,6 +294,7 @@ describe('startVector', () => {
       tempPath,
       `
       export default {
+        experimental: { checkpoints: true },
         checkpoint: {
           enabled: true,
           versionHeader: "x-custom-checkpoint-version"
@@ -521,6 +522,7 @@ describe('VectorServer port binding', () => {
           hostname: '127.0.0.1',
           autoDiscover: false,
           openapi: false,
+          experimental: { checkpoints: true },
           checkpoint: { enabled: true },
         })
       ).rejects.toThrow('gateway failed');

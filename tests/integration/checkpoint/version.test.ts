@@ -56,7 +56,17 @@ describe('CLI version rejection', async () => {
     }
 
     const proc = Bun.spawn(
-      [process.execPath, 'src/cli/index.ts', 'checkpoint', 'publish', '--version', '../x', '--storage', STORAGE_DIR],
+      [
+        process.execPath,
+        'src/cli/index.ts',
+        'checkpoint',
+        '--experimental',
+        'publish',
+        '--version',
+        '../x',
+        '--storage',
+        STORAGE_DIR,
+      ],
       {
         stdout: 'pipe',
         stderr: 'pipe',
@@ -73,7 +83,16 @@ describe('CLI version rejection', async () => {
 
   it('remove ../x exits 1 with a usage error', async () => {
     const proc = Bun.spawn(
-      [process.execPath, 'src/cli/index.ts', 'checkpoint', 'remove', '../x', '--storage', STORAGE_DIR],
+      [
+        process.execPath,
+        'src/cli/index.ts',
+        'checkpoint',
+        '--experimental',
+        'remove',
+        '../x',
+        '--storage',
+        STORAGE_DIR,
+      ],
       {
         stdout: 'pipe',
         stderr: 'pipe',
@@ -89,7 +108,16 @@ describe('CLI version rejection', async () => {
 
   it('rollback ../x exits 1 with a usage error', async () => {
     const proc = Bun.spawn(
-      [process.execPath, 'src/cli/index.ts', 'checkpoint', 'rollback', '../x', '--storage', STORAGE_DIR],
+      [
+        process.execPath,
+        'src/cli/index.ts',
+        'checkpoint',
+        '--experimental',
+        'rollback',
+        '../x',
+        '--storage',
+        STORAGE_DIR,
+      ],
       {
         stdout: 'pipe',
         stderr: 'pipe',

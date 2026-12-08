@@ -775,7 +775,7 @@ z.config({ jitless: true });
 
 ### Checkpoints (`'js'` and `'aot'`)
 
-`graphql()` routes work with [Checkpoints](./checkpoints.md) in both `compileMode: "js"` and `compileMode: "aot"` (`bun vector checkpoint publish --version 1.0.0 --aot`):
+`graphql()` routes work with [Checkpoints](./checkpoints.md) (experimental; requires `experimental: { checkpoints: true }`) in both `compileMode: "js"` and `compileMode: "aot"` (`bun vector checkpoint publish --version 1.0.0 --aot`):
 
 - **`VECTOR_CHECKPOINT_DEVELOPMENT` propagation:** when the parent server spawns a checkpoint child, `CheckpointProcessManager` forwards the parent's explicit `development` flag via `VECTOR_CHECKPOINT_DEVELOPMENT` (`'true'` / `'false'`, or strips it when unset). The child reads and caches it once at startup, ensuring `introspection: 'development'`, `maskErrors: 'development'`, `explorer: 'development'`, and `withArgs` `raw` issues match the parent gateway regardless of inherited `NODE_ENV`.
 - **Single-realm bundling:** both `checkpoint.js` (`'js'`) and compiled `checkpoint` (`'aot'`) bundles preserve a single `graphql` module realm.

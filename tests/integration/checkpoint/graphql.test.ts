@@ -172,6 +172,7 @@ describe('GraphQL checkpoint integration (compileMode: "js" & "aot")', () => {
             }
             return { id: AUTH_USER_ID, role: 'admin' };
           },
+          experimental: { checkpoints: true },
           checkpoint: {
             enabled: true,
             storageDir,

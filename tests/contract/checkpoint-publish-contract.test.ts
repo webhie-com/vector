@@ -67,6 +67,7 @@ describe('checkpoint publish contract (extracted tarball)', () => {
         join(consumerDir, 'node_modules', '.bin', 'vector'),
         'checkpoint',
         'publish',
+        '--experimental',
         '--version',
         version,
         '--routes',

@@ -125,6 +125,9 @@ export function normalizeVectorConfig<TTypes extends VectorTypes = DefaultVector
   if (schema.checkpoint !== undefined) {
     config.checkpoint = schema.checkpoint;
   }
+  if (schema.experimental !== undefined) {
+    config.experimental = schema.experimental;
+  }
 
   const normalizedCors = normalizeCorsConfig(schema.cors);
   if (normalizedCors !== undefined) {

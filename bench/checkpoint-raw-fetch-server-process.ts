@@ -18,6 +18,7 @@ const app = await startVector({
     hostname,
     development: false,
     routesDir,
+    experimental: { checkpoints: true },
     checkpoint: {
       enabled: true,
       storageDir,

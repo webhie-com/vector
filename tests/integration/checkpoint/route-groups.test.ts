@@ -142,6 +142,7 @@ export const plain = route({ method: 'GET', path: '/plain-ckpt', auth: false }, 
             return copy;
           },
         ],
+        experimental: { checkpoints: true },
         checkpoint: {
           enabled: true,
           storageDir,

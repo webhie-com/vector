@@ -646,6 +646,7 @@ describe('vector-framework/static entrypoint', () => {
           port: 0,
           hostname: '127.0.0.1',
           openapi: false,
+          experimental: { checkpoints: true },
           checkpoint: { enabled: true },
         },
         routes: [],

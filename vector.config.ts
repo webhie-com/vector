@@ -47,8 +47,9 @@ const config: VectorConfigSchema = {
     },
   },
 
-  // Checkpoints are disabled by default so a fresh clone never spawns checkpoint
-  // machinery (storage dirs, idle timers, cache-key overrides). Uncomment to try:
+  // Checkpoints are experimental and disabled by default so a fresh clone never spawns
+  // checkpoint machinery (storage dirs, idle timers, cache-key overrides). Uncomment to try:
+  // experimental: { checkpoints: true },
   // checkpoint: {
   //   enabled: true,
   //   storageDir: './.vector/checkpoints',

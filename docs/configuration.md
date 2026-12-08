@@ -131,7 +131,12 @@ interface VectorConfigSchema {
   startup?: () => Promise<void> | void;
   shutdown?: () => Promise<void> | void;
 
-  // Checkpoints
+  // Experimental features (may change or break in any release; outside SECURITY.md)
+  experimental?: {
+    checkpoints?: boolean; // default: false; required for `checkpoint` / `checkpointGateway`
+  };
+
+  // Checkpoints (experimental: requires `experimental: { checkpoints: true }`)
   checkpoint?: {
     enabled?: boolean; // default: true when checkpoint config is present
     storageDir?: string;
@@ -381,8 +386,13 @@ const config: VectorConfigSchema = {
     },
   },
 
+  // Experimental opt-ins. Checkpoints fail startup without `checkpoints: true`.
+  experimental: {
+    checkpoints: true,
+  },
+
   checkpoint: {
-    // boolean: enable checkpoint gateway
+    // boolean: enable checkpoint gateway (experimental; see `experimental.checkpoints`)
     enabled: true,
     // string: root directory for checkpoint artifacts
     storageDir: "./.vector/checkpoints",

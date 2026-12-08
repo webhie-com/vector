@@ -27,6 +27,8 @@ import { CheckpointResolver } from './resolver';
  * Can be called directly with a `CheckpointConfig` or passed as a factory
  * (`checkpointGateway: createCheckpointGateway`) so Vector initializes it lazily
  * from the resolved `config.checkpoint` when checkpoints are enabled.
+ *
+ * @experimental Passing it to `startVector()` requires `experimental: { checkpoints: true }` in the config.
  */
 export function createCheckpointGateway(config?: CheckpointConfig): ManagedCheckpointGateway {
   const manager = new CheckpointManager(config);

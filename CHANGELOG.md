@@ -11,6 +11,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/);
 
 ### Changed
 
+_Breaking: checkpoints are experimental and opt-in (VEC-108)._
+
+- Checkpoints start only with `experimental: { checkpoints: true }` (new `experimental` config option); previously `checkpoint: {}` alone turned them on. Without the flag, an enabled `checkpoint` block or an explicit `checkpointGateway` instance fails startup with an error naming the flag, before the port is bound or any child is spawned: `startVector()` rejects and `vector start` / `vector dev --no-watch` exit `1`. With the flag, startup logs one warning.
+- `checkpoint.enabled: false`, `checkpointGateway: null`, and a gateway factory without a `checkpoint` block start nothing and need no flag.
+- `vector checkpoint <command>` requires `--experimental` or the config flag in `./vector.config.ts` (otherwise exit `1`; `--help` always works). Checkpoints are labelled experimental in the README, docs, and CLI help, and SECURITY.md lists experimental features as out of scope until they graduate.
+
 _Breaking (CLI): `-h`, exit codes, and negated flags._
 
 - `-h` is now `--help` (short for `--host` moved to `-H`); `--version`/`-v` prints the installed package version. `--no-watch` and `--no-cors` are accepted (`allowNegative`), `--no-watch` also disables the dev supervisor (no reloading), and `--no-cors` sets `cors: false` **even when the config file defines `cors`** — the explicit CLI flag wins. `-p8080`, `--port=8080` and `-p 8080` all override the config `port` (explicit-flag detection moved to token-based `parseCliArgs` in `src/cli/option-resolution.ts` instead of string matching).
