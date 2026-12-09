@@ -48,15 +48,32 @@ export function getIssueRootPath(issue: unknown): string | null {
 }
 
 /**
- * The `422` for `schema.input` issues. Outside development, an issue about the whole input or its `headers`
- * or `cookies` gets a generic message: a validator may echo the failing value in its message (ArkType's
- * root-level `.narrow()` prints the whole input), and those values include `Authorization` and HttpOnly cookies.
+ * The `422` for `schema.input` issues. Outside development, an issue gets a generic message when it is about
+ * the whole input, its `headers` or its `cookies`, or when its message contains a header or cookie value of 8+
+ * characters: a validator may echo the failing value in its message (ArkType's root-level `.narrow()` prints the
+ * whole input, whatever path it reports), and those values include `Authorization` and HttpOnly cookies.
  */
-function validationFailure(issues: readonly unknown[], isDevelopmentMode: boolean, contentType?: string): Response {
+function validationFailure(
+  issues: readonly unknown[],
+  isDevelopmentMode: boolean,
+  contentType: string | undefined,
+  request: Request,
+  cookies: Record<string, string>
+): Response {
   const normalized = normalizeValidationIssues(issues, isDevelopmentMode);
   if (!isDevelopmentMode) {
+    // Each value as printed raw and as JSON (ArkType prints the input as JSON).
+    const secrets = [...request.headers.values(), ...Object.values(cookies)]
+      .filter((value) => value.length >= 8)
+      .flatMap((value) => [value, JSON.stringify(value).slice(1, -1)]);
     for (const issue of normalized) {
-      if (issue.path.length === 0 || issue.path[0] === 'headers' || issue.path[0] === 'cookies') {
+      const [root] = issue.path;
+      if (
+        root === undefined ||
+        root === 'headers' ||
+        root === 'cookies' ||
+        secrets.some((secret) => issue.message.includes(secret))
+      ) {
         issue.message = 'Invalid value';
       }
     }
@@ -162,6 +179,14 @@ export async function validateInputSchema<TTypes extends VectorTypes = DefaultVe
   const payload = await buildInputValidationPayload(context, options, requestInputs, {
     includeBody: validationOptions?.includeBody,
   });
+  const failure = (issues: readonly unknown[]) =>
+    validationFailure(
+      issues,
+      isDevelopmentMode,
+      options.responseContentType,
+      context.request as unknown as Request,
+      requestInputs.cookies
+    );
 
   try {
     const validation = await runStandardValidation(inputSchema, payload);
@@ -171,7 +196,7 @@ export async function validateInputSchema<TTypes extends VectorTypes = DefaultVe
       }
 
       return {
-        response: validationFailure(validation.issues, isDevelopmentMode, options.responseContentType),
+        response: failure(validation.issues),
         requiresBody: false,
       };
     }
@@ -188,7 +213,7 @@ export async function validateInputSchema<TTypes extends VectorTypes = DefaultVe
       }
 
       return {
-        response: validationFailure(thrownIssues, isDevelopmentMode, options.responseContentType),
+        response: failure(thrownIssues),
         requiresBody: false,
       };
     }

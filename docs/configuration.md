@@ -222,7 +222,7 @@ Outside development:
 - Handler and validator failures return `500` with `message: "Internal Server Error"`; the real error is always logged server-side (`console.error`).
 - Auth failures return `401` with `message: "Unauthorized"` (the inner message is only exposed in development).
 - `422` validation bodies omit per-issue `raw` details.
-- `422` issues about the whole input, `headers` or `cookies` have the message `"Invalid value"`, since a validator may print the failing value, credentials included (see [Validation Error Shape](./schema-validation.md#validation-error-shape)).
+- `422` issues about the whole input, `headers` or `cookies`, and issues whose message contains a header or cookie value of 8 or more characters, have the message `"Invalid value"`, since a validator may print the failing value, credentials included (see [Validation Error Shape](./schema-validation.md#validation-error-shape)).
 - `/openapi.json` is not published unless `openapi: true` or `openapi: { enabled: true }` forces it on (a startup warning notes the public surface when `development` is not `true`).
 - GraphQL endpoints from `vector-framework/graphql` default `introspection`, `explorer`, and `maskErrors` to `'development'` (off/masked outside development; see [GraphQL Security](./graphql.md#error-mapping-and-production-security-checklist)).
 

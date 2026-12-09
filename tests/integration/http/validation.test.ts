@@ -590,9 +590,44 @@ describe('422 issue messages that could echo headers or cookies (VEC-138)', () =
   const rootSchema = arktype({ body: 'object' }).narrow(() => false);
   const credentialSchema = arktype({ headers: { authorization: "'Bearer ok'" }, cookies: { session: "'ok'" } });
   const bodySchema = arktype({ body: { name: 'string > 0' } });
-  const routes = Object.entries({ root: rootSchema, credentials: credentialSchema, body: bodySchema }).map(
-    ([name, schema]) =>
-      route({ method: 'POST', path: `/${name}`, expose: true, schema: { input: schema } }, () => 'never')
+  /** ArkType's cross-field pattern: a root `.narrow()` that reports on `path` but prints the whole input. */
+  const crossField = (path: string[]) =>
+    arktype({ body: { password: 'string', confirm: 'string' } }).narrow(
+      (d, ctx) => d.body.password === d.body.confirm || ctx.reject({ expected: 'identical to password', path })
+    );
+  const pipeError = arktype({ body: 'object' }).pipe((_d, ctx) =>
+    ctx.error({ expected: 'a valid order', path: ['body'] })
+  );
+  /** A body issue that prints the `x-client-cert` header as JSON, as a validator printing its input does. */
+  const printsCert = standardSchema((value) => {
+    const cert = (value as { headers: Record<string, string> }).headers['x-client-cert'];
+    return { issues: [{ message: `body must match the client (was ${JSON.stringify(cert)})`, path: ['body'] }] };
+  });
+  /** Throws an issue on `headers.authorization` or `body` whose message is the bearer token. */
+  const throwsToken = standardSchema((value) => {
+    const { where } = (value as { params: { where: string } }).params;
+    const path = where === 'headers' ? ['headers', 'authorization'] : ['body'];
+    throw Object.assign(new Error('invalid'), { issues: [{ message: TOKEN, path }] });
+  });
+  /** Zod messages that hold no request value, so only the issue's path decides. */
+  const zodRoot = z.object({}).refine(() => false, 'Never valid');
+  const zodCredentials = z.object({
+    headers: z.object({ 'x-api-key': z.literal('expected-key') }),
+    cookies: z.object({ session: z.literal('ok') }),
+  });
+  const routes = Object.entries({
+    'zod/root': zodRoot,
+    'zod/credentials': zodCredentials,
+    root: rootSchema,
+    credentials: credentialSchema,
+    body: bodySchema,
+    'cross-field/body': crossField(['body', 'confirm']),
+    'cross-field/query': crossField(['query', 'x']),
+    'pipe-error': pipeError,
+    'prints-cert': printsCert,
+    'thrown/:where': throwsToken,
+  }).map(([name, schema]) =>
+    route({ method: 'POST', path: `/${name}`, expose: true, schema: { input: schema } }, () => 'never')
   );
 
   let prod: TestApp;
@@ -629,8 +664,52 @@ describe('422 issue messages that could echo headers or cookies (VEC-138)', () =
   });
 
   // @behaviour VALID-018
+  test('outside development, zod issues at the root or under headers or cookies say "Invalid value"', async () => {
+    const root = await issuesOf(await prod.fetch('/zod/root', jsonPost({}, credentials)));
+    const res = await prod.fetch('/zod/credentials', jsonPost({}, { ...credentials, 'x-api-key': 'wrong' }));
+    expect([...root, ...(await issuesOf(res))].map(({ message, path }) => ({ message, path }))).toEqual([
+      { message: 'Invalid value', path: [] },
+      { message: 'Invalid value', path: ['headers', 'x-api-key'] },
+      { message: 'Invalid value', path: ['cookies', 'session'] },
+    ]);
+  });
+
+  // A root `.narrow()` or `.pipe()` failure reported on another path still prints the whole input.
+  // @behaviour VALID-018
+  test.each([
+    ['a root .narrow() rejecting on body.confirm', '/cross-field/body', ['body', 'confirm']],
+    ['a root .narrow() rejecting on query.x', '/cross-field/query', ['query', 'x']],
+    ['a root .pipe() erroring on body', '/pipe-error', ['body']],
+  ])('outside development, %s keeps its path, not a message with header or cookie values', async (_label, url, path) => {
+    const res = await prod.fetch(url as string, jsonPost({ password: 'a', confirm: 'b' }, credentials));
+    const issues = await credentialFreeIssues(res);
+    expect(issues.map((issue) => ({ message: issue.message, path: issue.path }))).toEqual([
+      { message: 'Invalid value', path },
+    ]);
+  });
+
+  // @behaviour VALID-018
+  test('outside development, a message holding a header value in its JSON-escaped form says "Invalid value"', async () => {
+    const res = await prod.fetch('/prints-cert', jsonPost({}, { 'x-client-cert': 'Subject="CN=vault-7f3a91"' }));
+    expect(res.status).toBe(422);
+    const text = await res.text();
+    expect(text).not.toContain('vault-7f3a91');
+    expect((JSON.parse(text) as { issues: Issue[] }).issues).toEqual([{ message: 'Invalid value', path: ['body'] }]);
+  });
+
+  // @behaviour VALID-018
+  test.each([
+    ['headers', ['headers', 'authorization']],
+    ['body', ['body']],
+  ])('outside development, a thrown issue on %s whose message is the token says "Invalid value"', async (where, path) => {
+    const issues = await credentialFreeIssues(await prod.fetch(`/thrown/${where}`, jsonPost({}, credentials)));
+    expect(issues).toEqual([{ message: 'Invalid value', path }]);
+  });
+
+  // @behaviour VALID-018
   test('outside development, a body issue keeps its message', async () => {
-    const res = await prod.fetch('/body', jsonPost({ name: '' }, credentials));
+    // The message contains `name`, a header value too short (under 8 characters) to count.
+    const res = await prod.fetch('/body', jsonPost({ name: '' }, { ...credentials, 'x-field': 'name' }));
     expect(await issuesOf(res)).toEqual(arktypeIssues(bodySchema, { body: { name: '' } }));
   });
 
