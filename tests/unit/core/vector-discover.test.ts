@@ -203,7 +203,9 @@ export const b = ['POST', /^\\/legacy-b$/, [() => new Response('b')], '/legacy-b
     expect(await text('/legacy-a')).toBe('a');
     expect(await text('/legacy-b', 'POST')).toBe('b');
     expect(await text('/legacy-default')).toBe('default');
-    expect(warnings.filter((message) => /legacy tuple/i.test(message))).toHaveLength(1);
+    expect(warnings.filter((message) => /legacy tuple/i.test(message))).toEqual([
+      expect.stringMatching(/\(first: GET \/legacy-(a|default)\)/),
+    ]);
   });
 });
 

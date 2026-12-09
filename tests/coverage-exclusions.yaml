@@ -329,7 +329,7 @@ exclusions:
       CFG-DEFAULTS-007 is covered through those routes.
     layers: [integration]
   - file: src/core/router.ts
-    lines: [338]
+    lines: [339]
     reason: >-
       Serving a static Response route. Static routes are registered only through
       VectorRouter.addStaticRoute(), which nothing in src/ calls: no public API creates one.

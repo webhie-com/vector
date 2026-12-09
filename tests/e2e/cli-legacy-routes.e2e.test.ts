@@ -36,6 +36,8 @@ async function servesInPriorityOrder(url: string): Promise<void> {
 
 /** Output lines about legacy tuples. Counted after the CLI stopped, once everything it printed was read. */
 const legacyWarnings = (output: string) => output.split('\n').filter((line) => /legacy/i.test(line));
+/** The warning names the first tuple registered. */
+const WARNING = expect.stringMatching(/\(first: GET \/(items\/special|things\/:id)\)/);
 
 describe('legacy tuple exports under dev and start', () => {
   // @behaviour DISC-006
@@ -46,7 +48,7 @@ describe('legacy tuple exports under dev and start', () => {
       await servesInPriorityOrder(app.url);
 
       await app.stop();
-      expect(legacyWarnings(app.output)).toHaveLength(1);
+      expect(legacyWarnings(app.output)).toEqual([WARNING]);
     },
     TEST_TIMEOUT_MS
   );
@@ -69,7 +71,7 @@ export const extra = route({ method: 'GET', path: '/extra' }, () => ({ extra: tr
       await servesInPriorityOrder(url);
 
       await app.stop();
-      expect(legacyWarnings(app.output)).toHaveLength(2);
+      expect(legacyWarnings(app.output)).toEqual([WARNING, WARNING]);
     },
     TEST_TIMEOUT_MS
   );

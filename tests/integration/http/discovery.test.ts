@@ -41,7 +41,7 @@ async function answer(
 
 const errorLines = (logs: LogEntry[]) => logs.filter((entry) => entry.level === 'error').map((entry) => entry.text);
 const legacyWarnings = (logs: LogEntry[]) =>
-  logs.filter((entry) => entry.level === 'warn' && /legacy/i.test(entry.text));
+  logs.filter((entry) => entry.level === 'warn' && /legacy/i.test(entry.text)).map((entry) => entry.text);
 
 describe('discovering route files', () => {
   // @behaviour DISC-001 ROUTE-DEF-003 DISC-005 ROUTE-GROUP-004
@@ -190,7 +190,8 @@ export const thing = ['GET', /^\\/legacy-things\\/([^/]+)$/, [() => new Response
     ] as const) {
       expect({ path, ...(await answer(app, path)) }).toEqual({ path, status: 200, body: { route: served } });
     }
-    expect(legacyWarnings(app.logs)).toHaveLength(1);
+    // The warning names the first tuple registered; the order files are discovered in is not specified.
+    expect(legacyWarnings(app.logs)).toEqual([expect.stringMatching(/\(first: GET \/legacy-(a|default)\)/)]);
   });
 
   // Static routes, which is also how the servers `vector build` and `vector compile` produce register them.
@@ -204,7 +205,7 @@ export const thing = ['GET', /^\\/legacy-things\\/([^/]+)$/, [() => new Response
 
     expect(await (await app.fetch('/legacy-static-a')).text()).toBe('legacy static a');
     expect(await (await app.fetch('/legacy-static-b')).text()).toBe('legacy static b');
-    expect(legacyWarnings(app.logs)).toHaveLength(1);
+    expect(legacyWarnings(app.logs)).toEqual([expect.stringContaining('(first: GET /legacy-static-a)')]);
   });
 });
 
