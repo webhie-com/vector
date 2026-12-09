@@ -1286,7 +1286,7 @@ behaviours:
     status: active
   - id: LIMIT-005
     area: request-body
-    statement: "With `bodyLimit`, a request whose `Content-Length` exceeds the limit gets `413` before the body is read, and the handler never runs."
+    statement: "With `bodyLimit` on a route that takes a body (not `GET` or `HEAD`), a request whose `Content-Length` exceeds the limit gets `413` before the body is read, and the handler never runs."
     source:
       - "docs/routing.md:208"
       - "docs/configuration.md:241"
@@ -1294,7 +1294,7 @@ behaviours:
     status: active
   - id: LIMIT-006
     area: request-body
-    statement: "With `bodyLimit`, a chunked body is counted as it is read and reading it fails with `413` as soon as the count crosses the limit. When Vector reads the body before the handler (a parsed media type, or `schema.input` validation on a `rawRequest: true` route) the handler never runs. When the handler reads it (`rawRequest: true` without input validation, or a media type Vector leaves unread), the handler runs, its read rejects with the `413` response (sent as-is if not caught), and a handler that never reads the body answers as usual."
+    statement: "With `bodyLimit`, a chunked body is counted as it is read and reading it fails with `413` as soon as the count crosses the limit. When Vector reads the body before the handler (a parsed media type, or `schema.input` validation on a `rawRequest: true` route) the handler never runs. When the handler reads it (`rawRequest: true` without `schema.input` or with `validate: false`, or a media type Vector leaves unread), the handler runs, its read rejects with the `413` response (sent as-is if not caught), and a handler that never reads the body answers as usual."
     source: "docs/routing.md:208"
     layers: [unit, integration]
     status: active
