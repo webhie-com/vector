@@ -211,7 +211,7 @@ exclusions:
       never undefined.
     layers: [unit, integration]
   - file: src/openapi/generator.ts
-    lines: ["149-151"]
+    lines: ["154-156"]
     reason: >-
       The `default` branch of the switch over AuthKind is a compile-time exhaustiveness check
       (`const exhaustiveCheck: never = kind`). Route auth values that are not an AuthKind are
