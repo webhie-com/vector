@@ -554,7 +554,7 @@ describe('dev supervisor: the port a child got for port 0', () => {
       current.resolveExit(143);
       await pollUntil(() => children.length === count + 1);
     };
-    return { deps: created.deps, portEnv, send, reload };
+    return { deps: created.deps, children, logLines: created.logLines, portEnv, send, reload };
   }
 
   const portReport = (port: unknown) => ({ type: DEV_CHILD_PORT_MESSAGE, port });
@@ -605,5 +605,34 @@ describe('dev supervisor: the port a child got for port 0', () => {
     send(1, portReport(50001));
     await reload();
     expect([portEnv(2), portEnv(3)]).toEqual(['65535', '65535']);
+  });
+
+  // @behaviour CLI-034
+  it('names the kept port and how to get a new one when a child exits on its own, not when a reload stops it', async () => {
+    const { deps, children, logLines, send, reload } = setup();
+    const exitLines = () => logLines.filter((line) => line.includes('dev child exited'));
+    const hint = '(if port 41234 is taken, restart vector dev to pick a new port)';
+
+    await runDevSupervisor(deps);
+    send(0, portReport(41234));
+    await reload();
+    expect(exitLines()).toHaveLength(1);
+    expect(exitLines()[0]).not.toContain('restart vector dev');
+
+    children[1]!.resolveExit(1);
+    await pollUntil(() => exitLines().length === 2);
+    expect(exitLines()[1]).toBe(
+      `info:[vector] dev child exited with code 1; waiting for a file change to start a new one ${hint}`
+    );
+  });
+
+  // @behaviour CLI-034
+  it('gives no port hint before any child has reported a port', async () => {
+    const { deps, children, logLines } = setup();
+
+    await runDevSupervisor(deps);
+    children[0]!.resolveExit(1);
+    await pollUntil(() => logLines.some((line) => line.includes('dev child exited')));
+    expect(logLines.filter((line) => line.includes('restart vector dev'))).toEqual([]);
   });
 });

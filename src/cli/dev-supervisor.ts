@@ -208,7 +208,14 @@ export async function runDevSupervisor(deps: SupervisorDeps): Promise<void> {
         if (child === next) {
           child = null;
         }
-        logger.info(`[vector] dev child exited with code ${code}; waiting for a file change to start a new one`);
+        // A child that exits on its own may have failed to start because another process took the pinned port.
+        const portHint =
+          pinnedPort !== undefined && !stopPromises.has(next)
+            ? ` (if port ${pinnedPort} is taken, restart vector dev to pick a new port)`
+            : '';
+        logger.info(
+          `[vector] dev child exited with code ${code}; waiting for a file change to start a new one${portHint}`
+        );
       },
       (error: unknown) => {
         liveChildren.delete(next);
