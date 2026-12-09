@@ -225,6 +225,10 @@ _Path-less legacy tuple routes log a warning instead of being dropped silently (
 
 - A deprecated legacy tuple without a non-empty `path` (4th element) — such as `['GET', /^\/foo$/, [handler]]` or `['GET', /^\/foo$/, [handler], '']` — now logs a warning naming its method and regex (`[vector] Skipping legacy tuple route (GET /^\/foo$/): missing path (4th tuple element); add a path or migrate to route(options, handler).`) instead of being dropped silently. This applies consistently on every entry point: route discovery (`startVector()`, `vector start`, `vector dev`), `startVector({ routes })` from both `vector-framework` and `vector-framework/static`, and the servers `vector build` and `vector compile` produce, without affecting valid sibling routes or the once-per-app legacy deprecation warning.
 
+_Reused `Response` objects get a full Vector `500` with per-request CORS and matching `HEAD` (VEC-150)._
+
+- Returning or throwing a `Response` whose body has already been used (for example, keeping one `Response` in a variable across requests, or consuming a response body in `after`/`finally` middleware without cloning) is now caught in Vector's response finalization instead of reaching Bun's request-less `error` handler. The request receives a standard `500` error response (`"Internal Server Error"` outside development, the `Response body already used` message in development) with the request's full CORS headers (`cors: true`, fixed origin, origin list, or origin predicate), the error is logged, and `HEAD` requests receive the same `500` status and headers (including `Content-Length`) without a body instead of an empty `200` with `content-length: 0`.
+
 ### Security
 
 _BREAKING (security)._

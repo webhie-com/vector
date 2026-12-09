@@ -32,7 +32,7 @@ exclusions:
       (size > maxEntries >= 1, or size > 0), so keys().next() always yields a key.
     layers: [unit, integration]
   - file: src/core/request-pipeline.ts
-    lines: [493]
+    lines: [531]
     reason: >-
       The 'Authentication failed' message for a failed authentication that threw something other than
       an Error. AuthManager.authenticate() rethrows only a Response or a VectorError and wraps anything
@@ -430,6 +430,14 @@ exclusions:
     reason: >-
       Not called anywhere in src/, and VectorServer is not exported.
     layers: [integration]
+  - file: src/core/server.ts
+    lines: ["169-170"]
+    reason: >-
+      Bun.serve's last-resort `error` handler. Every route handler, `appFetch`, and the native
+      OpenAPI handlers wrap their own work in try/catch, and `finalizeResponse` /
+      `finalizeUnmatched` reject already-used `Response` bodies before returning to Bun
+      (VEC-150), so no normal request reaches Bun's request-less `error` callback.
+    layers: [unit, integration]
   - file: src/core/server.ts
     lines: [196, "199-201", 204, "207-215"]
     reason: >-

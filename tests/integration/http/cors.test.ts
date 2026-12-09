@@ -274,6 +274,23 @@ describe('origin predicate and single origin string', () => {
     expect(asked).toEqual(['https://a.trusted.example', EVIL]);
   });
 
+  // @behaviour CORS-007
+  test('a throwing predicate answers 500 on both preflight and route requests', async () => {
+    await using app = await corsApp({
+      origin: () => {
+        throw new Error('predicate failed');
+      },
+    });
+
+    const pre = await app.fetch('/items', preflight(APP));
+    expect(pre.status).toBe(500);
+    expect(pre.headers.get('access-control-allow-origin')).toBeNull();
+
+    const res = await app.fetch('/items', { headers: { origin: APP } });
+    expect(res.status).toBe(500);
+    expect(res.headers.get('access-control-allow-origin')).toBeNull();
+  });
+
   // @behaviour CORS-008
   test('a single non-* origin string allows that origin', async () => {
     await using app = await corsApp({ origin: APP, credentials: true });

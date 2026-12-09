@@ -284,16 +284,36 @@ describe('errors from another bundle copy', () => {
 });
 
 describe('a Response sent twice', () => {
-  // The server's error handler builds the 500 without the request, so only request-independent CORS applies.
-  const corsCases: [string, boolean | CorsOptions, string | null][] = [
-    ['cors: true', true, '*'],
-    ['an origin list', { origin: ['https://app.example'] }, null],
+  const ALLOWED_ORIGIN = 'https://app.example';
+  const DISALLOWED_ORIGIN = 'https://evil.invalid';
+  const CORS_HEADERS = [
+    'access-control-allow-origin',
+    'access-control-allow-methods',
+    'access-control-allow-headers',
+    'access-control-expose-headers',
+    'access-control-max-age',
+    'access-control-allow-credentials',
+    'vary',
+  ] as const;
+
+  const pickCorsHeaders = (res: Response) =>
+    Object.fromEntries(CORS_HEADERS.map((name) => [name, res.headers.get(name)]));
+  const headersWithoutDate = (res: Response) =>
+    Object.fromEntries([...res.headers].filter(([name]) => name !== 'date'));
+
+  const corsCases: [string, boolean | CorsOptions, string, boolean][] = [
+    ['cors: true', true, '*', false],
+    ['a fixed origin', { origin: ALLOWED_ORIGIN }, ALLOWED_ORIGIN, false],
+    ['an origin list', { origin: [ALLOWED_ORIGIN] }, ALLOWED_ORIGIN, true],
+    ['an origin predicate', { origin: (origin) => origin.endsWith('.example') }, ALLOWED_ORIGIN, true],
   ];
+
   for (const variant of routerMatrix('/once').filter(({ method }) => method === 'GET')) {
+    const controlRoute = routerMatrix('/boom').find((v) => v.method === 'GET' && v.router === variant.router)!;
     for (const how of ['returns', 'throws'] as const) {
-      for (const [corsName, cors, allowOrigin] of corsCases) {
+      for (const [corsName, cors, expectedAllowOrigin, checksDisallowed] of corsCases) {
         // @behaviour ERR-012
-        test(`${variant.name}, ${corsName}: a route that ${how} one Response object twice answers the second GET with a plain-text 500`, async () => {
+        test(`${variant.name}, ${corsName}: a route that ${how} one Response twice answers GET and HEAD with a 500 carrying per-request CORS`, async () => {
           const reused = new Response('first and only', { headers: { 'content-type': 'text/plain' } });
           await using app = await startApp({
             routes: [
@@ -301,23 +321,228 @@ describe('a Response sent twice', () => {
                 if (how === 'throws') throw reused;
                 return reused;
               }),
+              route({ method: 'GET', path: controlRoute.route, expose: true }, () => {
+                throw new Error('control failure');
+              }),
             ],
-            config: { cors },
+            config: { cors, development: false },
           });
-          const send = () => app.fetch(variant.path('1'), { headers: { origin: 'https://app.example' } });
+          const send = (method: 'GET' | 'HEAD' = 'GET', origin = ALLOWED_ORIGIN) =>
+            app.fetch(variant.path('1'), { method, headers: { origin } });
 
           const first = await send();
           expect(first.status).toBe(200);
           expect(await first.text()).toBe('first and only');
 
+          const control = await app.fetch(controlRoute.path('1'), { headers: { origin: ALLOWED_ORIGIN } });
+          expect(control.status).toBe(500);
+          await control.text();
+
           const second = await send();
           expect(second.status).toBe(500);
-          expect(await second.text()).toBe('Internal Server Error');
-          expect(second.headers.get('access-control-allow-origin')).toBe(allowOrigin);
+          const secondText = await second.text();
+          expect(JSON.parse(secondText)).toMatchObject({
+            error: true,
+            statusCode: 500,
+            message: 'Internal Server Error',
+          });
+          expect(second.headers.get('access-control-allow-origin')).toBe(expectedAllowOrigin);
+          expect(pickCorsHeaders(second)).toEqual(pickCorsHeaders(control));
+
+          const head = await send('HEAD');
+          expect(head.status).toBe(500);
+          expect(await head.text()).toBe('');
+          expect(head.headers.get('content-length')).toBe(String(Buffer.byteLength(secondText)));
+          expect(headersWithoutDate(head)).toEqual(headersWithoutDate(second));
+
+          if (checksDisallowed) {
+            const disallowed = await send('GET', DISALLOWED_ORIGIN);
+            expect(disallowed.status).toBe(500);
+            expect(disallowed.headers.get('access-control-allow-origin')).toBeNull();
+            expect(disallowed.headers.get('vary')).toContain('Origin');
+            await disallowed.text();
+          }
+
           const logged = app.logs.filter(({ level }) => level === 'error').map(({ text }) => text);
-          expect(logged).toContainEqual(expect.stringMatching(/Server error:.*Response body already used/s));
+          expect(logged).toContainEqual(expect.stringMatching(/Route handler error:.*Response body already used/s));
         });
       }
     }
   }
+
+  for (const variant of routerMatrix('/head-first').filter(({ method }) => method === 'GET')) {
+    // @behaviour ERR-012
+    test(`${variant.name}: a HEAD consumes a Response so a following GET or HEAD answers 500 with per-request CORS`, async () => {
+      for (const secondMethod of ['GET', 'HEAD'] as const) {
+        const reused = new Response('first and only', { headers: { 'content-type': 'text/plain' } });
+        await using app = await startApp({
+          routes: [route({ method: 'GET', path: variant.route, expose: true }, () => reused)],
+          config: { cors: { origin: [ALLOWED_ORIGIN] }, development: false },
+        });
+        const first = await app.fetch(variant.path('1'), {
+          method: 'HEAD',
+          headers: { origin: ALLOWED_ORIGIN },
+        });
+        expect(first.status).toBe(200);
+        expect(first.headers.get('content-length')).toBe(String(Buffer.byteLength('first and only')));
+        expect(await first.text()).toBe('');
+
+        const second = await app.fetch(variant.path('1'), {
+          method: secondMethod,
+          headers: { origin: ALLOWED_ORIGIN },
+        });
+        expect(second.status).toBe(500);
+        expect(second.headers.get('access-control-allow-origin')).toBe(ALLOWED_ORIGIN);
+        expect(second.headers.get('content-type')).toContain('application/json');
+        const body = await second.text();
+        if (secondMethod === 'HEAD') {
+          expect(body).toBe('');
+          expect(Number(second.headers.get('content-length'))).toBeGreaterThan(0);
+        } else {
+          expect(JSON.parse(body)).toMatchObject({ error: true, statusCode: 500, message: 'Internal Server Error' });
+        }
+        expect(errorLogs(app)).toContainEqual(expect.stringMatching(/Response body already used/));
+      }
+    });
+  }
+
+  // @behaviour ERR-012
+  test('in development mode, a reused Response exposes the Response body already used message on GET and matches Content-Length on HEAD', async () => {
+    const reused = new Response('once');
+    await using app = await startApp({
+      routes: [route({ method: 'GET', path: '/dev-once', expose: true }, () => reused)],
+      config: { development: true, cors: { origin: [ALLOWED_ORIGIN] } },
+    });
+
+    const first = await app.fetch('/dev-once', { headers: { origin: ALLOWED_ORIGIN } });
+    expect(first.status).toBe(200);
+    expect(await first.text()).toBe('once');
+
+    const second = await app.fetch('/dev-once', { headers: { origin: ALLOWED_ORIGIN } });
+    expect(second.status).toBe(500);
+    const secondText = await second.text();
+    expect(JSON.parse(secondText)).toMatchObject({
+      error: true,
+      statusCode: 500,
+      message: expect.stringContaining('Response body already used'),
+    });
+    expect(second.headers.get('access-control-allow-origin')).toBe(ALLOWED_ORIGIN);
+
+    const head = await app.fetch('/dev-once', { method: 'HEAD', headers: { origin: ALLOWED_ORIGIN } });
+    expect(head.status).toBe(500);
+    expect(await head.text()).toBe('');
+    expect(head.headers.get('content-length')).toBe(String(Buffer.byteLength(secondText)));
+    expect(headersWithoutDate(head)).toEqual(headersWithoutDate(second));
+  });
+
+  // @behaviour ERR-012
+  test('streamed, pre-consumed, custom content-type, before and after middleware reused Responses all answer 500 with per-request CORS', async () => {
+    const streamed = new Response(
+      new ReadableStream({
+        start(controller) {
+          controller.enqueue(new TextEncoder().encode('streamed'));
+          controller.close();
+        },
+      }),
+      { headers: { 'content-type': 'text/plain' } }
+    );
+    const textOnce = new Response('plain');
+    const beforeOnce = new Response('from before', { status: 403 });
+    const afterSeenStatuses: number[] = [];
+
+    await using app = await startApp({
+      config: {
+        development: false,
+        cors: { origin: [ALLOWED_ORIGIN] },
+        before: [
+          (ctx) => {
+            if (ctx.request.headers.has('x-before-once')) return beforeOnce;
+            return undefined;
+          },
+        ],
+        after: [
+          async (res, ctx) => {
+            afterSeenStatuses.push(res.status);
+            if (ctx.request.headers.has('x-after-consume')) {
+              await res.text();
+              return res;
+            }
+            res.headers.set('x-after', 'ran');
+            return res;
+          },
+        ],
+      },
+      routes: [
+        route({ method: 'GET', path: '/stream-once', expose: true }, () => streamed),
+        route({ method: 'GET', path: '/pre-consumed', expose: true }, async () => {
+          const res = new Response('already read');
+          await res.text();
+          return res;
+        }),
+        route({ method: 'GET', path: '/text-once', expose: true, responseContentType: 'text/plain' }, () => textOnce),
+        route({ method: 'GET', path: '/normal', expose: true }, () => ({ ok: true })),
+      ],
+    });
+
+    // Streamed Response reused across GET -> GET and HEAD
+    expect(await (await app.fetch('/stream-once', { headers: { origin: ALLOWED_ORIGIN } })).text()).toBe('streamed');
+    const streamSecond = await app.fetch('/stream-once', { headers: { origin: ALLOWED_ORIGIN } });
+    expect(streamSecond.status).toBe(500);
+    expect(streamSecond.headers.get('access-control-allow-origin')).toBe(ALLOWED_ORIGIN);
+    expect(streamSecond.headers.get('x-after')).toBe('ran');
+    const streamSecondText = await streamSecond.text();
+    // `after` middleware saw the 500 response, not the stale 200.
+    expect(afterSeenStatuses.at(-1)).toBe(500);
+
+    const streamHead = await app.fetch('/stream-once', { method: 'HEAD', headers: { origin: ALLOWED_ORIGIN } });
+    expect(streamHead.status).toBe(500);
+    expect(await streamHead.text()).toBe('');
+    expect(streamHead.headers.get('content-length')).toBe(String(Buffer.byteLength(streamSecondText)));
+    expect(streamHead.headers.get('x-after')).toBe('ran');
+    expect(streamHead.headers.get('access-control-allow-origin')).toBe(ALLOWED_ORIGIN);
+
+    // Pre-consumed Response fails on the very first request
+    const preConsumed = await app.fetch('/pre-consumed', { headers: { origin: ALLOWED_ORIGIN } });
+    expect(preConsumed.status).toBe(500);
+    expect(preConsumed.headers.get('access-control-allow-origin')).toBe(ALLOWED_ORIGIN);
+    expect(await preConsumed.json()).toMatchObject({ error: true, statusCode: 500, message: 'Internal Server Error' });
+
+    // Custom responseContentType respected
+    expect(await (await app.fetch('/text-once', { headers: { origin: ALLOWED_ORIGIN } })).text()).toBe('plain');
+    const textSecond = await app.fetch('/text-once', { headers: { origin: ALLOWED_ORIGIN } });
+    expect(textSecond.status).toBe(500);
+    expect(textSecond.headers.get('content-type')).toContain('text/plain');
+    expect(textSecond.headers.get('access-control-allow-origin')).toBe(ALLOWED_ORIGIN);
+
+    // `before` middleware returning a reused Response
+    const beforeFirst = await app.fetch('/normal', {
+      headers: { origin: ALLOWED_ORIGIN, 'x-before-once': '1' },
+    });
+    expect(beforeFirst.status).toBe(403);
+    expect(await beforeFirst.text()).toBe('from before');
+    const beforeSecond = await app.fetch('/normal', {
+      headers: { origin: ALLOWED_ORIGIN, 'x-before-once': '1' },
+    });
+    expect(beforeSecond.status).toBe(500);
+    expect(beforeSecond.headers.get('access-control-allow-origin')).toBe(ALLOWED_ORIGIN);
+
+    // `after` middleware consuming the response body without cloning (matched route + unmatched 404)
+    const afterMatched = await app.fetch('/normal', {
+      headers: { origin: ALLOWED_ORIGIN, 'x-after-consume': '1' },
+    });
+    expect(afterMatched.status).toBe(500);
+    expect(afterMatched.headers.get('access-control-allow-origin')).toBe(ALLOWED_ORIGIN);
+    expect(await afterMatched.json()).toMatchObject({ error: true, statusCode: 500, message: 'Internal Server Error' });
+
+    const afterUnmatched = await app.fetch('/does-not-exist', {
+      headers: { origin: ALLOWED_ORIGIN, 'x-after-consume': '1' },
+    });
+    expect(afterUnmatched.status).toBe(500);
+    expect(afterUnmatched.headers.get('access-control-allow-origin')).toBe(ALLOWED_ORIGIN);
+    expect(await afterUnmatched.json()).toMatchObject({
+      error: true,
+      statusCode: 500,
+      message: 'Internal Server Error',
+    });
+  });
 });

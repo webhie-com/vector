@@ -240,4 +240,65 @@ describe('Router — error handling', () => {
     expect(res.headers.get('x-finally-ran')).toBe('1');
     expect(res.headers.get('access-control-allow-origin')).toBe('*');
   });
+
+  it('turns an already-used Response into a 500 with per-request CORS, both before and after finally middleware', async () => {
+    expect.hasAssertions();
+    const { router, middleware } = makeRouter();
+    router.setDevelopmentMode(true);
+    router.setCorsHandler((response, request) => {
+      const origin = request.headers.get('origin');
+      if (origin === 'https://app.example') {
+        response.headers.set('access-control-allow-origin', origin);
+      }
+      return response;
+    });
+
+    router.route({ method: 'GET', path: '/consumed', expose: true }, async () => {
+      const res = new Response('used');
+      await res.text();
+      return res;
+    });
+    const fastRes = await router.handle(
+      new Request('http://localhost/consumed', { headers: { origin: 'https://app.example' } })
+    );
+    expect(fastRes.status).toBe(500);
+    expect(fastRes.headers.get('access-control-allow-origin')).toBe('https://app.example');
+    expect((await json<{ message: string }>(fastRes)).message).toContain('Response body already used');
+
+    middleware.addFinally(async (response, ctx) => {
+      if (ctx.request.headers.has('x-consume-in-after')) {
+        await response.text();
+        return response;
+      }
+      response.headers.set('x-after-status', String(response.status));
+      return response;
+    });
+    router.route({ method: 'GET', path: '/ok', expose: true }, () => ({ ok: true }));
+
+    // Consumed before finally: finally sees 500
+    const beforeFinallyRes = await router.handle(
+      new Request('http://localhost/consumed', { headers: { origin: 'https://app.example' } })
+    );
+    expect(beforeFinallyRes.status).toBe(500);
+    expect(beforeFinallyRes.headers.get('x-after-status')).toBe('500');
+    expect(beforeFinallyRes.headers.get('access-control-allow-origin')).toBe('https://app.example');
+
+    // Consumed inside finally on a matched route
+    const afterMatchedRes = await router.handle(
+      new Request('http://localhost/ok', {
+        headers: { origin: 'https://app.example', 'x-consume-in-after': '1' },
+      })
+    );
+    expect(afterMatchedRes.status).toBe(500);
+    expect(afterMatchedRes.headers.get('access-control-allow-origin')).toBe('https://app.example');
+
+    // Consumed inside finally on an unmatched 404 route
+    const afterUnmatchedRes = await router.handle(
+      new Request('http://localhost/missing', {
+        headers: { origin: 'https://app.example', 'x-consume-in-after': '1' },
+      })
+    );
+    expect(afterUnmatchedRes.status).toBe(500);
+    expect(afterUnmatchedRes.headers.get('access-control-allow-origin')).toBe('https://app.example');
+  });
 });

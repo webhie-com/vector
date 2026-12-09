@@ -79,6 +79,15 @@ export function createContext<TTypes extends VectorTypes = DefaultVectorTypes>(
   return new VectorRequestContext<TTypes>(request, options);
 }
 
+const BODY_ALREADY_USED_MESSAGE =
+  'Response body already used. A Response body can only be sent once; create a new Response for each request.';
+
+function createBodyUsedErrorResponse(development: boolean | undefined, responseContentType?: string): Response {
+  const error = new TypeError(BODY_ALREADY_USED_MESSAGE);
+  logger.error('Route handler error:', error);
+  return errorToResponse(error, { development, responseContentType });
+}
+
 function applyCorsSafe(response: Response, request: Request, corsState: CorsRuntimeState): Response {
   try {
     return applyCors(response, request, corsState);
@@ -93,10 +102,12 @@ async function finalizeUnmatchedWithMiddleware<TTypes extends VectorTypes = Defa
   response: Response,
   request: Request,
   context: VectorRequestContext<TTypes>,
-  corsState: CorsRuntimeState
+  corsState: CorsRuntimeState,
+  development?: boolean
 ): Promise<Response> {
   const finalized = await middlewareManager.executeFinally(response, context);
-  return applyCorsSafe(finalized, request, corsState);
+  const usable = finalized.bodyUsed ? createBodyUsedErrorResponse(development) : finalized;
+  return applyCorsSafe(usable, request, corsState);
 }
 
 /**
@@ -110,29 +121,40 @@ export function finalizeUnmatched<TTypes extends VectorTypes = DefaultVectorType
   response: Response,
   request: Request,
   corsState: CorsRuntimeState,
-  server?: RequestIPSource
+  server?: RequestIPSource,
+  development?: boolean
 ): Response | Promise<Response> {
   if (!middlewareManager.hasFinally()) {
     return applyCorsSafe(response, request, corsState);
   }
   const context = createContext(request as unknown as VectorRequest<TTypes>, { server });
-  return finalizeUnmatchedWithMiddleware(middlewareManager, response, request, context, corsState);
+  return finalizeUnmatchedWithMiddleware(middlewareManager, response, request, context, corsState, development);
 }
 
 async function finalizeWithMiddleware<TTypes extends VectorTypes = DefaultVectorTypes>(
   deps: RequestHandlerDeps<TTypes>,
   response: Response,
   request: Request,
-  context: VectorRequestContext<TTypes>
+  context: VectorRequestContext<TTypes>,
+  responseContentType?: string
 ): Promise<Response> {
   const finalized = await deps.middlewareManager.executeFinally(response, context);
-  return applyCorsSafe(finalized, request, deps.getCorsState());
+  const usable = finalized.bodyUsed
+    ? createBodyUsedErrorResponse(deps.getDevelopmentMode(), responseContentType)
+    : finalized;
+  return applyCorsSafe(usable, request, deps.getCorsState());
 }
 
 /**
  * Runs `finally` middleware (when registered) then applies CORS for a matched route's response.
  * VEC-16/VEC-65: hoisted out of `wrapHandler` and stays synchronous when no `finally` middleware
  * is registered so the fast path avoids an extra Promise hop.
+ *
+ * A `Response` whose body has already been used (e.g. the same object returned or thrown across
+ * two requests) is replaced here with a fresh 500 error response so Vector logs the error,
+ * applies per-request CORS, and lets Bun answer `HEAD` with the matching `GET` status and headers
+ * instead of falling through to Bun's request-less `error` handler or an empty 200 on `HEAD`
+ * (VEC-150).
  *
  * A `HEAD` response keeps the body the `GET` route made (RFC 9110 §9.3.2): Bun's server leaves it
  * off the wire, sends the Content-Length of a known-length body, sends none for a stream and
@@ -141,13 +163,17 @@ async function finalizeWithMiddleware<TTypes extends VectorTypes = DefaultVector
 function finalizeResponse<TTypes extends VectorTypes = DefaultVectorTypes>(
   deps: RequestHandlerDeps<TTypes>,
   response: Response,
-  context: VectorRequestContext<TTypes>
+  context: VectorRequestContext<TTypes>,
+  responseContentType?: string
 ): Response | Promise<Response> {
+  const usable = response.bodyUsed
+    ? createBodyUsedErrorResponse(deps.getDevelopmentMode(), responseContentType)
+    : response;
   const request = context.request as unknown as Request;
   if (!deps.middlewareManager.hasFinally()) {
-    return applyCorsSafe(response, request, deps.getCorsState());
+    return applyCorsSafe(usable, request, deps.getCorsState());
   }
-  return finalizeWithMiddleware(deps, response, request, context);
+  return finalizeWithMiddleware(deps, usable, request, context, responseContentType);
 }
 
 function finalizeError<TTypes extends VectorTypes = DefaultVectorTypes>(
@@ -157,7 +183,7 @@ function finalizeError<TTypes extends VectorTypes = DefaultVectorTypes>(
   context: VectorRequestContext<TTypes>
 ): Response | Promise<Response> {
   if (isResponse(error)) {
-    return finalizeResponse(deps, error, context);
+    return finalizeResponse(deps, error, context, options.responseContentType);
   }
 
   logger.error('Route handler error:', error);
@@ -167,7 +193,8 @@ function finalizeError<TTypes extends VectorTypes = DefaultVectorTypes>(
       development: deps.getDevelopmentMode(),
       responseContentType: options.responseContentType,
     }),
-    context
+    context,
+    options.responseContentType
   );
 }
 
@@ -230,7 +257,12 @@ async function resolveFastAsyncResult<TTypes extends VectorTypes = DefaultVector
 ): Promise<Response> {
   try {
     const result = await resultPromise;
-    return await finalizeResponse(deps, convertRouteResult(result, options, isSimpleJsonResponse), context);
+    return await finalizeResponse(
+      deps,
+      convertRouteResult(result, options, isSimpleJsonResponse),
+      context,
+      options.responseContentType
+    );
   } catch (error) {
     return await finalizeError(deps, error, options, context);
   }
@@ -455,14 +487,19 @@ export function createRequestHandler<TTypes extends VectorTypes = DefaultVectorT
     try {
       if (!isExposed) {
         // VEC-14: short-circuit responses run `finally` too; `context.authUser` stays unset.
-        return await finalizeResponse(deps, APIError.forbidden('Forbidden', options.responseContentType), context);
+        return await finalizeResponse(
+          deps,
+          APIError.forbidden('Forbidden', options.responseContentType),
+          context,
+          options.responseContentType
+        );
       }
 
       if (middlewareManager.hasBefore()) {
         const beforeResponse = await middlewareManager.executeBefore(context);
         if (beforeResponse instanceof Response) {
           // VEC-14: before short-circuits run `finally` too; `context.authUser` stays unset.
-          return await finalizeResponse(deps, beforeResponse, context);
+          return await finalizeResponse(deps, beforeResponse, context, options.responseContentType);
         }
       }
 
@@ -472,7 +509,7 @@ export function createRequestHandler<TTypes extends VectorTypes = DefaultVectorT
         } catch (error) {
           // VEC-14: auth failures run `finally` too; `context.authUser` stays unset.
           if (error instanceof Response) {
-            return await finalizeResponse(deps, error, context);
+            return await finalizeResponse(deps, error, context, options.responseContentType);
           }
           if (isVectorError(error)) {
             return await finalizeResponse(
@@ -481,7 +518,8 @@ export function createRequestHandler<TTypes extends VectorTypes = DefaultVectorT
                 development: deps.getDevelopmentMode(),
                 responseContentType: options.responseContentType,
               }),
-              context
+              context,
+              options.responseContentType
             );
           }
           return await finalizeResponse(
@@ -494,7 +532,8 @@ export function createRequestHandler<TTypes extends VectorTypes = DefaultVectorT
                 : 'Unauthorized',
               options.responseContentType
             ),
-            context
+            context,
+            options.responseContentType
           );
         }
       }
@@ -538,7 +577,7 @@ export function createRequestHandler<TTypes extends VectorTypes = DefaultVectorT
               }
             );
             if (validationWithoutBody.response) {
-              return await finalizeResponse(deps, validationWithoutBody.response, context);
+              return await finalizeResponse(deps, validationWithoutBody.response, context, options.responseContentType);
             }
 
             if (validationWithoutBody.requiresBody) {
@@ -555,7 +594,7 @@ export function createRequestHandler<TTypes extends VectorTypes = DefaultVectorT
                 deps.isDevelopmentMode()
               );
               if (fullValidation.response) {
-                return await finalizeResponse(deps, fullValidation.response, context);
+                return await finalizeResponse(deps, fullValidation.response, context, options.responseContentType);
               }
             }
           } else {
@@ -566,7 +605,7 @@ export function createRequestHandler<TTypes extends VectorTypes = DefaultVectorT
               deps.isDevelopmentMode()
             );
             if (inputValidation.response) {
-              return await finalizeResponse(deps, inputValidation.response, context);
+              return await finalizeResponse(deps, inputValidation.response, context, options.responseContentType);
             }
           }
         }
@@ -602,7 +641,7 @@ export function createRequestHandler<TTypes extends VectorTypes = DefaultVectorT
               isSimpleJsonResponse
             );
 
-      return await finalizeResponse(deps, response, context);
+      return await finalizeResponse(deps, response, context, options.responseContentType);
     } catch (error) {
       return await finalizeError(deps, error, options, context);
     }
@@ -641,7 +680,12 @@ export function createRequestHandler<TTypes extends VectorTypes = DefaultVectorT
       if (isThenable(result)) {
         return resolveFastAsyncResult(result, context, options, deps, isSimpleJsonResponse);
       }
-      return finalizeResponse(deps, convertRouteResult(result, options, isSimpleJsonResponse), context);
+      return finalizeResponse(
+        deps,
+        convertRouteResult(result, options, isSimpleJsonResponse),
+        context,
+        options.responseContentType
+      );
     } catch (error) {
       return finalizeError(deps, error, options, context);
     }
