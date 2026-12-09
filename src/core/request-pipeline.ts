@@ -77,23 +77,6 @@ export function createContext<TTypes extends VectorTypes = DefaultVectorTypes>(
   return new VectorRequestContext<TTypes>(request, options);
 }
 
-/**
- * Strips any response body for `HEAD` requests (RFC 9110 §9.3.2) while preserving
- * status, statusText, and headers so neither `finally` middleware nor `router.handle()`
- * callers receive a non-null body on `HEAD`.
- */
-function stripBodyForHead(response: Response, method: string): Response {
-  if (method !== 'HEAD' || response.body === null) {
-    return response;
-  }
-  void response.body.cancel().catch(() => {});
-  return new Response(null, {
-    status: response.status,
-    statusText: response.statusText,
-    headers: response.headers,
-  });
-}
-
 function applyCorsSafe(response: Response, request: Request, corsState: CorsRuntimeState): Response {
   try {
     return applyCors(response, request, corsState);
@@ -105,19 +88,20 @@ function applyCorsSafe(response: Response, request: Request, corsState: CorsRunt
 
 async function finalizeUnmatchedWithMiddleware<TTypes extends VectorTypes = DefaultVectorTypes>(
   middlewareManager: MiddlewareManager<TTypes>,
-  stripped: Response,
+  response: Response,
   request: Request,
   context: VectorRequestContext<TTypes>,
   corsState: CorsRuntimeState
 ): Promise<Response> {
-  const finalized = await middlewareManager.executeFinally(stripped, context);
+  const finalized = await middlewareManager.executeFinally(response, context);
   return applyCorsSafe(finalized, request, corsState);
 }
 
 /**
  * Runs the global `finally` middleware for a response with no matched route (404; VEC-15 will
  * reuse for 405), then applies CORS. Context is minimal (only `ctx.clientIp` is wired): no
- * params/query/cookies parsing, no `authUser`, no route `metadata`.
+ * params/query/cookies parsing, no `authUser`, no route `metadata`. Like `finalizeResponse`, it
+ * leaves a `HEAD` response's body to Bun's server.
  */
 export function finalizeUnmatched<TTypes extends VectorTypes = DefaultVectorTypes>(
   middlewareManager: MiddlewareManager<TTypes>,
@@ -126,21 +110,20 @@ export function finalizeUnmatched<TTypes extends VectorTypes = DefaultVectorType
   corsState: CorsRuntimeState,
   server?: RequestIPSource
 ): Response | Promise<Response> {
-  const stripped = stripBodyForHead(response, request.method);
   if (!middlewareManager.hasFinally()) {
-    return applyCorsSafe(stripped, request, corsState);
+    return applyCorsSafe(response, request, corsState);
   }
   const context = createContext(request as unknown as VectorRequest<TTypes>, { server });
-  return finalizeUnmatchedWithMiddleware(middlewareManager, stripped, request, context, corsState);
+  return finalizeUnmatchedWithMiddleware(middlewareManager, response, request, context, corsState);
 }
 
 async function finalizeWithMiddleware<TTypes extends VectorTypes = DefaultVectorTypes>(
   deps: RequestHandlerDeps<TTypes>,
-  stripped: Response,
+  response: Response,
   request: Request,
   context: VectorRequestContext<TTypes>
 ): Promise<Response> {
-  const finalized = await deps.middlewareManager.executeFinally(stripped, context);
+  const finalized = await deps.middlewareManager.executeFinally(response, context);
   return applyCorsSafe(finalized, request, deps.getCorsState());
 }
 
@@ -148,6 +131,10 @@ async function finalizeWithMiddleware<TTypes extends VectorTypes = DefaultVector
  * Runs `finally` middleware (when registered) then applies CORS for a matched route's response.
  * VEC-16/VEC-65: hoisted out of `wrapHandler` and stays synchronous when no `finally` middleware
  * is registered so the fast path avoids an extra Promise hop.
+ *
+ * A `HEAD` response keeps the body the `GET` route made (RFC 9110 §9.3.2): Bun's server leaves it
+ * off the wire, sends the Content-Length of a known-length body, sends none for a stream and
+ * cancels the stream. Replacing the body with `null` here made Bun send `content-length: 0` (VEC-130).
  */
 function finalizeResponse<TTypes extends VectorTypes = DefaultVectorTypes>(
   deps: RequestHandlerDeps<TTypes>,
@@ -155,11 +142,10 @@ function finalizeResponse<TTypes extends VectorTypes = DefaultVectorTypes>(
   context: VectorRequestContext<TTypes>
 ): Response | Promise<Response> {
   const request = context.request as unknown as Request;
-  const stripped = stripBodyForHead(response, request.method);
   if (!deps.middlewareManager.hasFinally()) {
-    return applyCorsSafe(stripped, request, deps.getCorsState());
+    return applyCorsSafe(response, request, deps.getCorsState());
   }
-  return finalizeWithMiddleware(deps, stripped, request, context);
+  return finalizeWithMiddleware(deps, response, request, context);
 }
 
 function finalizeError<TTypes extends VectorTypes = DefaultVectorTypes>(

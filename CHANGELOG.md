@@ -134,6 +134,11 @@ _Thrown values that `String()` cannot convert (VEC-122)._
   - `isVectorError()` now returns `false` for such a Proxy instead of throwing.
   - Development messages show these values as `[Object: null prototype]`, `[Object]` or `function`.
 
+_HEAD responses carry the `GET` Content-Length (VEC-130)._
+
+- A `HEAD` request answered by a `GET` route now gets the `Content-Length` a `GET` gets, as RFC 9110 §9.3.2 asks. Before, it got `content-length: 0`, on routes Bun matches natively and on routes the JS router matches, cached or not, and for `404`, `405` and error responses too. A streamed body is still not read for a `HEAD`: its response has no `Content-Length`, and the stream is cancelled.
+- `after` middleware now gets the `GET` route's response with its body on a `HEAD` request, instead of a copy without the body. The server still sends no body.
+
 ### Security
 
 _BREAKING (security)._

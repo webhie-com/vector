@@ -764,14 +764,14 @@ describe('Router — caching integration', () => {
       expect(handlerCalls).toBe(badValues.length);
     });
 
-    it('shares GET cache entries with HEAD fallback and strips body before finally middleware', async () => {
+    it('shares GET cache entries with HEAD fallback, body included (VEC-130)', async () => {
       expect.hasAssertions();
       const { router, middleware } = makeRouter();
       let callCount = 0;
-      const finallyBodyNullFlags: boolean[] = [];
+      const finallyBodies: unknown[] = [];
 
-      middleware.addFinally((response) => {
-        finallyBodyNullFlags.push(response.body === null);
+      middleware.addFinally(async (response) => {
+        finallyBodies.push(await response.clone().json());
         return response;
       });
 
@@ -780,12 +780,13 @@ describe('Router — caching integration', () => {
         return createResponse(200, { value: callCount }, { headers: { 'x-item': 'yes' } });
       });
 
-      // Warm cache via HEAD first, then hit via GET, then hit via HEAD again
+      // Warm cache via HEAD first, then hit via GET, then hit via HEAD again. A HEAD response keeps the
+      // GET body: Bun's server leaves it off the wire and sends its Content-Length (VEC-130).
       const head1 = await router.handle(new Request('http://localhost/head-cached', { method: 'HEAD' }));
       expect(head1.status).toBe(200);
       expect(head1.headers.get('x-item')).toBe('yes');
       expect(head1.headers.get('content-type')).toBe('application/json');
-      expect(head1.body).toBeNull();
+      expect(await head1.json()).toEqual({ value: 1 });
 
       const get1 = await router.handle(new Request('http://localhost/head-cached', { method: 'GET' }));
       expect(get1.status).toBe(200);
@@ -794,11 +795,11 @@ describe('Router — caching integration', () => {
       const head2 = await router.handle(new Request('http://localhost/head-cached', { method: 'HEAD' }));
       expect(head2.status).toBe(200);
       expect(head2.headers.get('x-item')).toBe('yes');
-      expect(head2.body).toBeNull();
+      expect(await head2.json()).toEqual({ value: 1 });
 
       expect(callCount).toBe(1);
-      // HEAD1 -> null body in finally, GET1 -> non-null body, HEAD2 -> null body
-      expect(finallyBodyNullFlags).toEqual([true, false, true]);
+      // finally middleware sees the same cached response for HEAD as for GET.
+      expect(finallyBodies).toEqual([{ value: 1 }, { value: 1 }, { value: 1 }]);
     });
 
     it('keeps explicit HEAD route cache keys separate from GET routes on the same path', async () => {
@@ -817,7 +818,7 @@ describe('Router — caching integration', () => {
 
       const headRes = await router.handle(new Request('http://localhost/split-head', { method: 'HEAD' }));
       expect(headRes.headers.get('x-from')).toBe('explicit-head');
-      expect(headRes.body).toBeNull();
+      expect(await headRes.text()).toBe('');
 
       const getRes = await router.handle(new Request('http://localhost/split-head', { method: 'GET' }));
       expect(await getRes.json()).toEqual({ from: 'get' });

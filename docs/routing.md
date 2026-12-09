@@ -185,6 +185,9 @@ Cookie objects are validated so user-controlled data cannot inject attributes in
 - With CORS enabled, a request is treated as a preflight (answered `204` with CORS headers,
   bypassing routes) only when it is `OPTIONS` and carries **both** `Origin` and
   `Access-Control-Request-Method`; other `OPTIONS` requests follow the router rules above.
+- `HEAD` to a path with a `GET` route is answered by that route, with the status and headers a
+  `GET` gets, its `Content-Length` included, and no body. A streamed body is not read to measure
+  it, so the `HEAD` response for one has no `Content-Length`.
 
 ## Request Body Parsing
 
