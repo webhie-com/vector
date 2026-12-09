@@ -363,12 +363,20 @@ export class VectorRouter<TTypes extends VectorTypes = DefaultVectorTypes> {
           new Response(null, { status: 204, headers: { Allow: allow } }),
           request,
           this.corsState,
-          server
+          server,
+          this.developmentMode
         );
       }
       const methodNotAllowed = APIError.methodNotAllowed();
       methodNotAllowed.headers.set('Allow', allow);
-      return await finalizeUnmatched(this.middlewareManager, methodNotAllowed, request, this.corsState, server);
+      return await finalizeUnmatched(
+        this.middlewareManager,
+        methodNotAllowed,
+        request,
+        this.corsState,
+        server,
+        this.developmentMode
+      );
     }
 
     // STATIC_RESPONSES are shared singletons; clone before per-request header mutation.
@@ -378,7 +386,8 @@ export class VectorRouter<TTypes extends VectorTypes = DefaultVectorTypes> {
       STATIC_RESPONSES.NOT_FOUND.clone() as unknown as Response,
       request,
       this.corsState,
-      server
+      server,
+      this.developmentMode
     );
   }
 

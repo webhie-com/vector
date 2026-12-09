@@ -165,9 +165,9 @@ export class VectorServer<TTypes extends VectorTypes = DefaultVectorTypes> {
       }
     };
 
-    const errorHandler = (error: Error, request?: Request): Response => {
+    const errorHandler = (error: Error): Response => {
       logger.error('[ERROR] Server error:', error);
-      return this.applyCorsSafe(new Response('Internal Server Error', { status: 500 }), request);
+      return this.applyCorsSafe(new Response('Internal Server Error', { status: 500 }));
     };
 
     try {
