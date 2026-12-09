@@ -186,7 +186,7 @@ export const typedRoute = route<AppTypes>(
     method: 'GET',
     path: '/me',
     metadata: { traceId: 'trace-1' },
-    cache: { ttl: 60, key: (ctx) => \`\${ctx.authUser?.role ?? 'anon'}:\${ctx.metadata.traceId}\` },
+    cache: { ttl: 60, key: (ctx) => \`\${typeof ctx.authUser === 'object' ? ctx.authUser.role : 'anon'}:\${ctx.metadata.traceId}\` },
   },
   (ctx) => ({ user: ctx.authUser, metadata: ctx.metadata, state: ctx.state })
 );
@@ -198,7 +198,7 @@ export const deprecatedRoute = depRoute<AppTypes>(
 
 export const apiOptions: ApiOptions<AppTypes> = {
   metadata: { traceId: 'opt' },
-  cache: { ttl: 15, key: (ctx) => ctx.authUser?.id ?? 'anon' },
+  cache: { ttl: 15, key: (ctx) => (typeof ctx.authUser === 'object' ? ctx.authUser.id : 'anon') },
 };
 
 export const extendedApiOptions: ExtendedApiOptions<AppTypes> = {
@@ -249,7 +249,7 @@ export const typedValidatedRoute = route<AppTypes, { input: StandardSchemaV1<{ b
   },
   (ctx) => {
     const amount: number = ctx.validatedInput.body.amount;
-    return { role: ctx.authUser?.role, amount };
+    return { role: typeof ctx.authUser === 'object' ? ctx.authUser.role : undefined, amount };
   }
 );
 export const typedRouteGroup: RouteGroupDefinition<AppTypes> = routeGroup<AppTypes>([typedRoute, typedValidatedRoute]);

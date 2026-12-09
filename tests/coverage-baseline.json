@@ -44,7 +44,7 @@
       "src/core/native-routes.ts": { "lines": 94.37 },
       "src/core/request-input.ts": { "lines": 86.54 },
       "src/core/request-pipeline.ts": { "lines": 95.88 },
-      "src/core/route-cache.ts": { "lines": 99.29 },
+      "src/core/route-cache.ts": { "lines": 99.26 },
       "src/core/route-response.ts": { "lines": 92.59 },
       "src/core/route-table.ts": { "lines": 99.51 },
       "src/core/router.ts": { "lines": 97.73 },

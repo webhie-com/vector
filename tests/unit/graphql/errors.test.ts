@@ -869,7 +869,7 @@ describe('createGraphQLHandler error mapping integration', () => {
             message: err.message,
             code: err.extensions?.code,
             traceId: ctx.state?.traceId,
-            userId: ctx.authUser?.id,
+            userId: ctx.authUser === true ? undefined : ctx.authUser?.id,
           });
           return {
             message: `[${String(ctx.state?.traceId ?? 'none')}] ${err.message}`,

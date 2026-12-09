@@ -72,7 +72,9 @@ describe('Vector Config Defaults Wiring', () => {
       return factory(); // never stores, so every request runs the handler
     };
     let runs = 0;
-    vector.addRoute({ method: 'GET', path: '/me', auth: true }, (ctx) => ({ id: ctx.authUser?.id }));
+    vector.addRoute({ method: 'GET', path: '/me', auth: true }, (ctx) => ({
+      id: ctx.authUser === true ? undefined : ctx.authUser?.id,
+    }));
     vector.addRoute({ method: 'GET', path: '/runs', cache: 60 }, () => ({ runs: ++runs }));
     const get = async (path: string) => {
       const res = await vector.getRouter().handle(new Request(`http://localhost${path}`));

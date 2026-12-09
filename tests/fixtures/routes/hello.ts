@@ -22,7 +22,7 @@ export const protectedHello = route(
     auth: true,
   },
   async (req) => ({
-    message: `Hello ${req.authUser?.email}!`,
+    message: `Hello ${req.authUser === true ? undefined : req.authUser?.email}!`,
     user: req.authUser,
     timestamp: new Date().toISOString(),
   })

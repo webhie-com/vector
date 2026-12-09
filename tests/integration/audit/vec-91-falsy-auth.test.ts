@@ -93,12 +93,12 @@ describe('VEC-91: an auth handler result is checked for truthiness', () => {
   // @behaviour AUTH-008 CTX-013
   test('original repro: auth: (ctx) => x-key === SECRET denies a request without the key', async () => {
     await using app = await protectedApp({
-      auth: () => (ctx) => (ctx.request.headers.get('x-key') === SECRET) as never,
+      auth: () => (ctx) => ctx.request.headers.get('x-key') === SECRET,
     });
 
     const denied = await app.fetch('/secret');
     expect(denied.status).toBe(401);
-    expect(app.probe.seen).toEqual([]);
+    expect(app.probe.seen).toHaveLength(0);
 
     const allowed = await app.fetch('/secret', { headers: { 'x-key': SECRET } });
     expect(allowed.status).toBe(200);
@@ -120,7 +120,7 @@ describe('VEC-91: an auth handler result is checked for truthiness', () => {
 
     expect(res.status).toBe(401);
     expect(await res.json()).toMatchObject({ error: true, message: 'Unauthorized', statusCode: 401 });
-    expect(app.probe.seen).toEqual([]);
+    expect(app.probe.seen).toHaveLength(0);
   });
 
   // @behaviour AUTH-007 AUTH-008
@@ -134,7 +134,7 @@ describe('VEC-91: an auth handler result is checked for truthiness', () => {
       app.probe.result = value;
       expect(await snapshot(await app.fetch('/secret'))).toEqual(expected);
     }
-    expect(app.probe.seen).toEqual([]);
+    expect(app.probe.seen).toHaveLength(0);
   });
 
   // @behaviour CTX-013
@@ -167,7 +167,7 @@ describe('VEC-91: an auth handler result is checked for truthiness', () => {
       const res = await request();
       expect({ label, mode, status: res.status }).toEqual({ label, mode, status: 401 });
     }
-    expect(app.probe.seen).toEqual([]);
+    expect(app.probe.seen).toHaveLength(0);
 
     const user = { id: 'alice' };
     app.probe.result = user;

@@ -85,7 +85,7 @@ Each handler receives a `VectorContext` object:
 - `ctx.cookies`: parsed cookies object from `cookie` header (default `{}`)
 - `ctx.content`: parsed request body (non-raw, non-GET/HEAD)
 - `ctx.validatedInput`: validator output (`schema.input`)
-- `ctx.authUser`: auth payload for `auth: true` routes
+- `ctx.authUser`: auth payload for `auth: true` routes: what the auth handler returned, typed as your auth user or `true` (see [Authentication](#authentication))
 - `ctx.state`: request-scoped state bag (always present; initialized to a fresh `{}` per request; recommended place for `before`/`after` middleware to store per-request values, typed via `VectorTypes["state"]`)
 - `ctx.metadata`: static route metadata from route options (cloned per request; defaults to `{}`)
 - `ctx.<customField>`: legacy top-level properties (prefer `ctx.state` for per-request values)
@@ -258,7 +258,7 @@ Keys are built as `JSON.stringify([...parts])`, so parts are encoded unambiguous
 ### Identity and `shared`
 
 - Identity defaults to `authUser.id ?? authUser.sub ?? authUser.userId`. Customize it with the `cacheIdentity(authUser)` config option. An identity must be a non-empty string, a finite number or a bigint; anything else (`null`, `undefined`, `''`, an object, a boolean, `NaN`) means "no identity". Identities are compared as strings (`1`, `'1'` and `1n` are one identity), and keys hold them as `user:<identity>`.
-- A request without `ctx.authUser` (`null` or `undefined`, as on a route without `auth` where no middleware sets it) uses `anonymous`, so all such requests share one entry. Identities are prefixed with `user:`, so no user can share that entry, not even one whose id is `"anonymous"`.
+- A request without `ctx.authUser` (`null` or `undefined`, as on a route without `auth` where no middleware sets it) uses `anonymous` without calling `cacheIdentity`, so all such requests share one entry. Identities are prefixed with `user:`, so no user can share that entry, not even one whose id is `"anonymous"`.
 - A request whose `ctx.authUser` is anything other than `null`/`undefined` but yields no identity (and `shared` not `true`) bypasses the cache on any route, and a `[vector] cache bypassed for <METHOD> <path>` warning is logged once per route. That covers `auth` routes and routes where `before` middleware sets `authUser` (e.g. optional auth): return an `id`, `sub` or `userId`, or configure `cacheIdentity`. Such a request is never served another user's entry or the anonymous one.
 - Every key kind (default, string and function) includes the identity, so users with different identities never share an entry; `cache: { ttl: 60, shared: true }` omits identity from the key so all users share one entry (explicit opt-in).
 
@@ -289,5 +289,7 @@ The auth handler's return value decides the outcome by its truthiness:
 - A truthy value (a user object, a non-empty string, a non-zero number, or `true`) authenticates the request and becomes `context.authUser`.
 - A falsy value (`false`, `0`, `-0`, `0n`, `''`, `NaN`, `null` or `undefined`) fails authentication with `401`, and the route handler does not run. A check such as `(ctx) => ctx.request.headers.get("x-api-key") === API_KEY` therefore denies requests without the right key.
 - Throwing (or rejecting) fails authentication with `401` too. A thrown `Response` (such as `APIError.forbidden(...)`) is returned as-is, and thrown `vector-framework/errors` classes keep their status codes (see [Error Handling](#error-handling)).
+
+In TypeScript the handler may return the auth user (`VectorTypes["auth"]`), a boolean, `null` or `undefined`, directly or as a promise. Other truthy values authenticate at runtime but are type errors unless your `auth` type includes them. `ctx.authUser` is therefore typed as your auth user or `true`, so narrow away `true` before reading user fields (see [TypeScript Types](./typescript.md#typed-routes)).
 
 `AuthKind` also controls OpenAPI `securitySchemes` generation for the route.

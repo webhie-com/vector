@@ -77,11 +77,11 @@ interface AppTypes extends VectorTypes {
       metadata: { feature: 'admin' },
       cache: {
         ttl: 60,
-        key: (ctx) => `${ctx.authUser?.role ?? 'anon'}:${ctx.metadata.feature}`,
+        key: (ctx) => `${typeof ctx.authUser === 'object' ? ctx.authUser.role : 'anon'}:${ctx.metadata.feature}`,
       },
     },
     (ctx) => {
-      expectTypeOf(ctx.authUser?.role).toEqualTypeOf<'admin' | 'member' | undefined>();
+      expectTypeOf(ctx.authUser).toEqualTypeOf<AppTypes['auth'] | true | undefined>();
       expectTypeOf(ctx.metadata).toEqualTypeOf<{ feature: string }>();
       return { ok: true };
     }
@@ -100,12 +100,12 @@ interface AppTypes extends VectorTypes {
       metadata: { feature: 'users' },
       cache: {
         ttl: 60,
-        key: (ctx) => `${ctx.authUser?.role ?? 'anon'}:${ctx.metadata.feature}`,
+        key: (ctx) => `${typeof ctx.authUser === 'object' ? ctx.authUser.role : 'anon'}:${ctx.metadata.feature}`,
       },
       schema,
     },
     (ctx) => {
-      expectTypeOf(ctx.authUser?.role).toEqualTypeOf<'admin' | 'member' | undefined>();
+      expectTypeOf(ctx.authUser).toEqualTypeOf<AppTypes['auth'] | true | undefined>();
       expectTypeOf(ctx.metadata).toEqualTypeOf<{ feature: string }>();
       expectTypeOf(ctx.validatedInput).toEqualTypeOf<UserInput>();
       return { ok: true };
@@ -129,7 +129,7 @@ interface AppTypes extends VectorTypes {
       method: 'post',
       path: '/users/legacy',
       metadata: { feature: 'legacy' },
-      cache: { ttl: 10, key: (ctx) => ctx.authUser?.role ?? 'anon' },
+      cache: { ttl: 10, key: (ctx) => (typeof ctx.authUser === 'object' ? ctx.authUser.role : 'anon') },
       schema,
     },
     (ctx) => {
@@ -147,7 +147,7 @@ interface AppTypes extends VectorTypes {
 {
   const opts: ApiOptions<AppTypes> = {
     metadata: { feature: 'billing' },
-    cache: { ttl: 60, key: (ctx) => ctx.authUser?.id ?? 'anon' },
+    cache: { ttl: 60, key: (ctx) => (typeof ctx.authUser === 'object' ? ctx.authUser.id : 'anon') },
   };
   expectTypeOf(opts.metadata).toEqualTypeOf<{ feature: string } | undefined>();
 }
@@ -212,11 +212,11 @@ route({ path: '/users' }, () => ({}));
 
   const typedGet = route<AppTypes>(
     { method: 'GET', path: '/typed-gql', metadata: { feature: 'gql' } },
-    (ctx) => ctx.authUser?.role
+    (ctx) => ctx.authUser
   );
   const typedPost = route<AppTypes, typeof schema>(
     { method: 'POST', path: '/typed-gql', metadata: { feature: 'gql' }, schema },
-    (ctx) => ({ role: ctx.authUser?.role, name: ctx.validatedInput.body.name })
+    (ctx) => ({ user: ctx.authUser, name: ctx.validatedInput.body.name })
   );
 
   const inferredTypedGroup = routeGroup([typedGet, typedPost]);

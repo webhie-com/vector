@@ -54,7 +54,7 @@ export class VectorRouter<TTypes extends VectorTypes = DefaultVectorTypes> {
   private corsHandler: ((response: Response, request: Request) => Response) | null = null;
   private cachedCorsState: CorsRuntimeState = { entries: null, handler: null };
   private checkpointGateway: CheckpointGatewayLike | null = null;
-  private cacheIdentityResolver: ((authUser: GetAuthType<TTypes>) => string | null | undefined) | null = null;
+  private cacheIdentityResolver: ((authUser: GetAuthType<TTypes> | true) => string | null | undefined) | null = null;
   private cacheIdentityWarningRoutes = new Set<string>();
   private cacheKeyWarningRoutes = new Set<string>();
   private routesChangedListener: (() => void) | null = null;
@@ -150,7 +150,7 @@ export class VectorRouter<TTypes extends VectorTypes = DefaultVectorTypes> {
     this.developmentMode = mode;
   }
 
-  setCacheIdentity(resolver?: ((authUser: GetAuthType<TTypes>) => string | null | undefined) | null): void {
+  setCacheIdentity(resolver?: ((authUser: GetAuthType<TTypes> | true) => string | null | undefined) | null): void {
     this.cacheIdentityResolver = resolver ?? null;
   }
 

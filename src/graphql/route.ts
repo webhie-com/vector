@@ -71,7 +71,8 @@ export interface GraphQLSchemaInfo {
 /**
  * Request context seen by `graphql()` callbacks (`context`, `formatError`, `handler`).
  * When `auth` is statically enabled (`true` or an `AuthKind`), `ctx.authUser` is
- * narrowed to be non-undefined because Vector's auth stage runs before the route handler.
+ * narrowed to be non-undefined because Vector's auth stage runs before the route handler
+ * (it is still `true` when the auth handler returned `true`).
  */
 export type GraphQLRouteContext<
   TTypes extends VectorTypes = DefaultVectorTypes,
@@ -79,8 +80,16 @@ export type GraphQLRouteContext<
 > = [TAuth] extends [never]
   ? VectorContext<TTypes>
   : [TAuth] extends [true | AuthKind]
-    ? VectorContext<TTypes> & { authUser: GetAuthType<TTypes> }
+    ? AuthenticatedVectorContext<TTypes>
     : VectorContext<TTypes>;
+
+/**
+ * `VectorContext` with a required `authUser`. `authUser` is dropped by key remapping, not
+ * intersected, because `VectorContext & { authUser: User | true }` crosses `true` with `User`.
+ */
+type AuthenticatedVectorContext<TTypes extends VectorTypes> = {
+  [K in keyof VectorContext<TTypes> as K extends 'authUser' ? never : K]: VectorContext<TTypes>[K];
+} & { authUser: GetAuthType<TTypes> | true };
 
 export type GraphQLCustomRequestHandler<
   TTypes extends VectorTypes = DefaultVectorTypes,

@@ -26,7 +26,7 @@ interface AppTypes extends VectorTypes {
 {
   const config: VectorConfigSchema<AppTypes> = { auth: () => ({ id: 'u1', tenant: 't1' }) };
   void config;
-  // @ts-expect-error: the auth handler must return AppTypes['auth'] (tenant is missing)
+  // @ts-expect-error: an object the auth handler returns must be a whole AppTypes['auth'] (tenant is missing)
   const missingField: VectorConfigSchema<AppTypes> = { auth: async () => ({ id: 'u1' }) };
   // @ts-expect-error: a wrongly typed field is rejected too
   const wrongType: VectorConfigSchema<AppTypes> = { auth: () => ({ id: 1, tenant: 't1' }) };

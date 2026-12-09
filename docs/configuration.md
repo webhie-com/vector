@@ -5,7 +5,7 @@ Vector apps are configured with `vector.config.ts` using `VectorConfigSchema`.
 ## Config Schema
 
 ```ts
-import type { VectorContext, VectorTypes } from "vector-framework";
+import type { AuthUser, ProtectedHandler, VectorContext, VectorTypes } from "vector-framework";
 
 interface VectorConfigSchema {
   // Server
@@ -149,14 +149,14 @@ interface VectorConfigSchema {
   };
 
   // Handlers
-  auth?: (context: VectorContext) => Promise<unknown> | unknown;
+  auth?: ProtectedHandler; // (context, route) => AuthUser | boolean | null | undefined, or a Promise of one
   cache?: (
     key: string,
     factory: () => Promise<unknown>,
     ttl: number,
   ) => Promise<unknown>;
   cacheIdentity?: (
-    authUser: unknown,
+    authUser: AuthUser | true, // never called for a request without an authUser
   ) => string | null | undefined; // default: id ?? sub ?? userId
 
   // Built-in in-memory cache bounds (used when no custom `cache` handler is set)
@@ -471,8 +471,8 @@ const config: VectorConfigSchema = {
     await closeOramaDatastore();
   },
 
-  // (context) => Promise<AuthUser> | AuthUser
-  // Runtime auth resolver for protected routes; return user-like data for context.authUser (throw or return a falsy value to answer 401).
+  // (context) => AuthUser | boolean | null | undefined, or a Promise of one
+  // Runtime auth resolver for protected routes; return the user (or `true`) for context.authUser (throw or return a falsy value to answer 401).
   auth: async (context) => {
     const authHeader = context.request.headers.get("Authorization") ?? "";
     const token = authHeader.startsWith("Bearer ")

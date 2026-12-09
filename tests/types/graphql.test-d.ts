@@ -80,7 +80,7 @@ type AppContext = GraphQLResolverContext<{ db: { readonly name: string } }, AppT
 
   const wrapped = withArgs(input, (_parent, args, ctx: AppContext) => {
     expectTypeOf(args).toEqualTypeOf<{ id: string; limit: number }>();
-    expectTypeOf(ctx.authUser).toEqualTypeOf<{ id: string; role: 'admin' | 'member' } | undefined>();
+    expectTypeOf(ctx.authUser).toEqualTypeOf<{ id: string; role: 'admin' | 'member' } | true | undefined>();
     expectTypeOf(ctx.loaders).toEqualTypeOf<AppLoaders>();
     return args.id;
   });
@@ -136,6 +136,7 @@ type AppContext = GraphQLResolverContext<{ db: { readonly name: string } }, AppT
 }
 
 // 4. createSchema<TLoaders, TContext> flows typed `ctx.loaders`, `ctx.authUser`, `args`, `parent`, and `resolveReference`
+// @behaviour TYPES-019
 {
   const Post = object({
     name: 'Post',
@@ -157,7 +158,7 @@ type AppContext = GraphQLResolverContext<{ db: { readonly name: string } }, AppT
             handler: ({ parent, ctx }) => {
               // Hidden field remains typed on parent
               expectTypeOf(parent.passwordHash).toEqualTypeOf<string>();
-              expectTypeOf(ctx.authUser).toEqualTypeOf<{ id: string; role: 'admin' | 'member' } | undefined>();
+              expectTypeOf(ctx.authUser).toEqualTypeOf<{ id: string; role: 'admin' | 'member' } | true | undefined>();
               expectTypeOf(ctx.loaders).toEqualTypeOf<AppLoaders>();
               expectTypeOf(ctx.db.name).toEqualTypeOf<string>();
               return `${ctx.db.name}:${parent.passwordHash}`;
@@ -168,7 +169,7 @@ type AppContext = GraphQLResolverContext<{ db: { readonly name: string } }, AppT
           expectTypeOf(ref.__typename).toEqualTypeOf<string>();
           expectTypeOf(ref.id).toEqualTypeOf<string | undefined>();
           expectTypeOf(ctx.loaders).toEqualTypeOf<AppLoaders>();
-          expectTypeOf(ctx.authUser).toEqualTypeOf<{ id: string; role: 'admin' | 'member' } | undefined>();
+          expectTypeOf(ctx.authUser).toEqualTypeOf<{ id: string; role: 'admin' | 'member' } | true | undefined>();
           return ctx.loaders.userById.load(String(ref.id));
         },
       }),
@@ -182,7 +183,7 @@ type AppContext = GraphQLResolverContext<{ db: { readonly name: string } }, AppT
         handler: ({ args, ctx }) => {
           expectTypeOf(args).toEqualTypeOf<{ id: string; includeDrafts: boolean }>();
           expectTypeOf(ctx.loaders).toEqualTypeOf<AppLoaders>();
-          expectTypeOf(ctx.authUser).toEqualTypeOf<{ id: string; role: 'admin' | 'member' } | undefined>();
+          expectTypeOf(ctx.authUser).toEqualTypeOf<{ id: string; role: 'admin' | 'member' } | true | undefined>();
           expectTypeOf(ctx.db.name).toEqualTypeOf<string>();
           return ctx.loaders.userById.load(args.id);
         },
@@ -196,7 +197,7 @@ type AppContext = GraphQLResolverContext<{ db: { readonly name: string } }, AppT
         },
         handler: ({ args, ctx }) => {
           expectTypeOf(args).toEqualTypeOf<{ id: string; name: string }>();
-          expectTypeOf(ctx.authUser?.role).toEqualTypeOf<'admin' | 'member' | undefined>();
+          expectTypeOf(ctx.authUser).toEqualTypeOf<{ id: string; role: 'admin' | 'member' } | true | undefined>();
           return { id: args.id, name: args.name, passwordHash: 'x', createdAt: '2026-01-01T00:00:00Z' };
         },
       }),

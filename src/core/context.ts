@@ -120,7 +120,7 @@ export class VectorRequestContext<TTypes extends VectorTypes = DefaultVectorType
   params: Record<string, string>;
   query: Record<string, string | string[]>;
   cookies: Record<string, string>;
-  authUser: GetAuthType<TTypes> | undefined;
+  authUser: GetAuthType<TTypes> | true | undefined;
   content: unknown;
   validatedInput: InferValidatedInputValue<TValidatedInput>;
   [key: string]: any;
