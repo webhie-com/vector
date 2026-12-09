@@ -1,9 +1,9 @@
 {
   "integration": {
     "tiers": {
-      "critical": { "lines": 81.21 },
-      "runtime": { "lines": 62.24 },
-      "experimental": { "lines": 76.53 }
+      "critical": { "lines": 81.24 },
+      "runtime": { "lines": 62.27 },
+      "experimental": { "lines": 76.76 }
     },
     "files": {
       "src/auth/protected.ts": { "lines": 100 },
@@ -20,7 +20,7 @@
       "src/checkpoint/artifacts/worker-decompressor.ts": { "lines": 100 },
       "src/checkpoint/asset-store.ts": { "lines": 76.92 },
       "src/checkpoint/bundler.ts": { "lines": 85.05 },
-      "src/checkpoint/child-runtime.ts": { "lines": 12.17 },
+      "src/checkpoint/child-runtime.ts": { "lines": 12.43 },
       "src/checkpoint/cli.ts": { "lines": 86.23 },
       "src/checkpoint/entrypoint-generator.ts": { "lines": 87.7 },
       "src/checkpoint/forwarder.ts": { "lines": 96.39 },
@@ -37,7 +37,7 @@
       "src/constants/index.ts": { "lines": 100 },
       "src/core/checkpoint-bridge.ts": { "lines": 100 },
       "src/core/config-loader.ts": { "lines": 100 },
-      "src/core/config-normalizer.ts": { "lines": 94.96 },
+      "src/core/config-normalizer.ts": { "lines": 95.16 },
       "src/core/context.ts": { "lines": 98.11 },
       "src/core/cors-runtime.ts": { "lines": 100 },
       "src/core/input-validation.ts": { "lines": 96.49 },
@@ -47,11 +47,11 @@
       "src/core/route-cache.ts": { "lines": 99.29 },
       "src/core/route-response.ts": { "lines": 92.59 },
       "src/core/route-table.ts": { "lines": 99.51 },
-      "src/core/router.ts": { "lines": 97.83 },
+      "src/core/router.ts": { "lines": 97.84 },
       "src/core/server.ts": { "lines": 92 },
       "src/core/static-routes.ts": { "lines": 85.15 },
       "src/core/vector-runtime.ts": { "lines": 96.41 },
-      "src/core/vector.ts": { "lines": 89.47 },
+      "src/core/vector.ts": { "lines": 92.11 },
       "src/errors/index.ts": { "lines": 96.49 },
       "src/graphql/context.ts": { "lines": 90 },
       "src/graphql/create-schema.ts": { "lines": 53.79 },
@@ -71,7 +71,7 @@
       "src/graphql/rules.ts": { "lines": 62.56 },
       "src/graphql/ui/lib.ts": { "lines": 5.04 },
       "src/graphql/with-args.ts": { "lines": 79.69 },
-      "src/http.ts": { "lines": 88.26 },
+      "src/http.ts": { "lines": 87.37 },
       "src/index.ts": { "lines": 100 },
       "src/middleware/manager.ts": { "lines": 92.68 },
       "src/openapi/assets.ts": { "lines": 80.56 },
@@ -89,7 +89,7 @@
       "src/utils/glob-matcher.ts": { "lines": 96.67 },
       "src/utils/logger.ts": { "lines": 94.12 },
       "src/utils/path.ts": { "lines": 94.44 },
-      "src/utils/request-input.ts": { "lines": 99.4 },
+      "src/utils/request-input.ts": { "lines": 99.42 },
       "src/utils/schema-validation.ts": { "lines": 98.67 },
       "src/utils/url-parse.ts": { "lines": 100 }
     }

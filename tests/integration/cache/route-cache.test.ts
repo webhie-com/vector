@@ -548,10 +548,10 @@ describe('concurrent requests for one key', () => {
     }
   });
 
-  // VEC-116 (new bug, ticket to be filed): the waiters are handed the one thrown Response object.
+  // VEC-137: the waiters are handed the one thrown Response object.
   // Only the first can send its body; the others get a plain-text 500 ("Response body already used").
   // @behaviour CACHE-013
-  test.failing('when the handler throws an APIError, every waiter gets the 409 (VEC-116: new bug, ticket to be filed)', async () => {
+  test.failing('when the handler throws an APIError, every waiter gets the 409 (VEC-137)', async () => {
     const { results, next } = await throwWhileCoalesced(() => APIError.conflict('version clash'));
 
     expect(next).toBe(409);

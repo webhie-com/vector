@@ -151,13 +151,12 @@ export const orders = routeGroup([
     }
   });
 
-  // VEC-116 (new bug, ticket to be filed). CHANGELOG.md: route files may still export the deprecated
-  // tuple, which is registered with a one-time warning. Discovery drops it silently instead: no route
-  // and no warning. `vector build`
+  // VEC-139. CHANGELOG.md: route files may still export the deprecated tuple, which is registered with
+  // a one-time warning. Discovery drops it silently instead: no route and no warning. `vector build`
   // and `vector compile` do serve it (tests/e2e/build-compile.e2e.test.ts), and so does
   // `startVector({ routes })` (the control below).
   // @behaviour DISC-006
-  test.failing('a legacy tuple exported from a route file is served, with one deprecation warning (VEC-116: new bug, ticket to be filed)', async () => {
+  test.failing('a legacy tuple exported from a route file is served, with one deprecation warning (VEC-139)', async () => {
     await using dir = await routesDir({
       'legacy.ts': `export const a = ['GET', /^\\/legacy-a$/, [() => new Response('legacy a')], '/legacy-a'];
 export const b = ['GET', /^\\/legacy-b$/, [() => new Response('legacy b')], '/legacy-b'];

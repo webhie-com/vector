@@ -311,12 +311,12 @@ describe('Standard Schema validators', () => {
     expect(issue?.message).not.toBe('Invalid validation result');
   });
 
-  // ArkType returns its failure as `ArkErrors`, an Array subclass that carries the Standard Schema
-  // `issues` property. Vector rejects any array result as malformed, so an ArkType failure is a 422
-  // with the single issue `{ message: 'Invalid validation result', path: [] }` instead of ArkType's
+  // VEC-138: ArkType returns its failure as `ArkErrors`, an Array subclass that carries the Standard
+  // Schema `issues` property. Vector rejects any array result as malformed, so an ArkType failure is a
+  // 422 with the single issue `{ message: 'Invalid validation result', path: [] }` instead of ArkType's
   // own issues. The controls are the zod and valibot cases above and the ArkType 422 status.
   // @behaviour VALID-001 VALID-005
-  test.failing('an arktype failure keeps the validator issues, normalized (VEC-116: new bug, ticket to be filed)', async () => {
+  test.failing('an arktype failure keeps the validator issues, normalized (VEC-138)', async () => {
     const bad = await app.fetch('/lib/arktype', jsonPost({ name: '' }));
     expect(bad.status).toBe(422);
     const [issue] = await issuesOf(bad);

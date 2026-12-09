@@ -5,6 +5,7 @@
 // always one the OS just handed out (`onFreePort`, which retries if another process takes it first),
 // never a fixed number.
 import { describe, expect, test } from 'bun:test';
+import { readFileSync } from 'node:fs';
 import { route, type StartedVectorApp, type StartVectorOptions, startVector } from '../../../src/static';
 import { onFreePort } from '../../harness';
 import { expectElapsedAtLeast, expectElapsedBelow } from '../../helpers/timing';
@@ -75,22 +76,39 @@ describe('hostname', () => {
   });
 });
 
-// A port or hostname the server cannot listen on fails startup with an error naming it. The messages
-// are not in the docs yet (only CFG-SERVER-004's "Port N is already in use" is). Linux only, where
-// the errors are known: macOS lets unprivileged processes bind low ports. Root can bind them anywhere.
+// A port or hostname the server cannot listen on fails startup with an error naming it. Untagged: the
+// messages are not a documented behaviour yet (only CFG-SERVER-004's "Port N is already in use" is;
+// VEC-133 records the question). Linux only, where the errors are known.
 describe('a port or hostname the server cannot listen on', () => {
-  const isRoot = typeof process.getuid === 'function' && process.getuid() === 0;
+  /**
+   * Whether this process may bind port 1: as root, or where `ip_unprivileged_port_start` lets anyone
+   * (Docker sets it to 0 in containers). macOS lets unprivileged processes bind low ports too.
+   */
+  function canBindPortOne(): boolean {
+    if (process.platform !== 'linux') return true;
+    if (typeof process.getuid === 'function' && process.getuid() === 0) return true;
+    try {
+      return Number(readFileSync('/proc/sys/net/ipv4/ip_unprivileged_port_start', 'utf8').trim()) <= 1;
+    } catch {
+      return false; // no such setting: ports below 1024 are privileged
+    }
+  }
 
-  // @behaviour CFG-SERVER-001
-  test.skipIf(process.platform !== 'linux' || isRoot)(
+  test.skipIf(canBindPortOne())(
     'a privileged port fails startup with "Permission denied to bind to port N"',
     async () => {
-      await expect(start({ port: 1 })).rejects.toThrow('Permission denied to bind to port 1');
+      const outcome = await start({ port: 1 }).then(
+        async (app) => {
+          await app.shutdown(); // it should not have started; free port 1 anyway
+          return 'started';
+        },
+        (error: Error) => error.message
+      );
+      expect(outcome).toContain('Permission denied to bind to port 1');
     }
   );
 
   // 192.0.2.1 is TEST-NET-1 (RFC 5737): never assigned to a local interface.
-  // @behaviour CFG-SERVER-003
   test.skipIf(process.platform !== 'linux')(
     'an address no local interface has fails startup with "Cannot bind to hostname <hostname>"',
     async () => {

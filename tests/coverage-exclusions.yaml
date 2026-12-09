@@ -298,7 +298,7 @@ exclusions:
       not exported.
     layers: [integration]
   - file: src/core/router.ts
-    lines: ["133-139", 144]
+    lines: ["134-140", 145]
     reason: >-
       Reachable only through the root entry's shared runtime (VEC-128): setRouteBooleanDefaults()
       re-wraps routes registered before it, and the only routes that can predate it are a previous
@@ -308,7 +308,7 @@ exclusions:
       runtime, this code has no public caller at all.
     layers: [integration]
   - file: src/core/router.ts
-    lines: [328]
+    lines: [330]
     reason: >-
       Serving a static Response route. Static routes are registered only through
       VectorRouter.addStaticRoute(), which nothing in src/ calls: no public API creates one.
@@ -344,17 +344,17 @@ exclusions:
       API reaches them.
     layers: [integration]
   - file: src/utils/request-input.ts
-    lines: [85]
+    lines: [99]
     reason: >-
       createBoundedRequest() returns the request unchanged when it has no body. Both callers in
       request-pipeline.ts check `request.body !== null` before calling it, so it never runs.
     layers: [integration]
   - file: src/utils/request-input.ts
-    lines: [107]
+    lines: [121]
     reason: >-
       The bounded body stream skips an empty chunk. A request body that reaches a handler never
       yields one: in chunked encoding a zero-size chunk ends the body, and Bun delivers
-      Content-Length bodies in non-empty pieces. Same reason as line 263 (readBodyBytes).
+      Content-Length bodies in non-empty pieces. Same reason as line 277 (readBodyBytes).
     layers: [integration]
   - file: src/core/server.ts
     function: VectorServer.getServer

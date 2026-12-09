@@ -85,6 +85,24 @@ describe('params, greedy params and wildcards', () => {
     expect(await routeFor(app, '/users/1/2/')).toBe(404);
   });
 
+  // Every byte of the value is percent-encoded, `/` included, and each router decodes it.
+  // @behaviour MATCH-009 MATCH-010
+  test.each(
+    routerMatrix('/decode').filter((variant) => variant.name.endsWith('percent-encoded'))
+  )('$name: a param is fully percent-decoded, encoded separators included', async (variant) => {
+    await using decoding = await startApp({
+      routes: [
+        route({ method: 'GET', path: variant.route, expose: true }, (ctx) =>
+          createResponse(200, { id: ctx.params.id }, { headers: { 'x-router': servedBy(ctx.request) } })
+        ),
+      ],
+    });
+
+    const res = await decoding.fetch(variant.path('../../etc'));
+    expect(res.headers.get('x-router')).toBe(variant.router);
+    expect(await res.json()).toEqual({ id: '../../etc' });
+  });
+
   // @behaviour MATCH-005
   test('/files/:name.:ext splits on the literal dot', async () => {
     expect(await params('/files/report.pdf')).toEqual({ name: 'report', ext: 'pdf' });
@@ -228,11 +246,10 @@ test('a legacy tuple route keeps priority over an overlapping param route, on bo
 
 // Registering the same method and path twice keeps the later route (methods compare
 // case-insensitively), whether both are in one group or a group collides with a plain route; the
-// earlier handler is gone from both routers. Not documented yet.
+// earlier handler is gone from both routers. Untagged: not a documented behaviour yet (VEC-133).
 describe.each(routerMatrix('/dup'))('a route registered twice, $name', (variant) => {
   const answer = (version: string) => () => createResponse(200, { version }, { headers: { 'x-version': version } });
 
-  // @behaviour ROUTE-GROUP-004
   test('inside one group, the later route serves', async () => {
     const group = routeGroup([
       route({ method: 'GET', path: variant.route, expose: true }, answer('first')),
@@ -245,7 +262,6 @@ describe.each(routerMatrix('/dup'))('a route registered twice, $name', (variant)
     expect(res.headers.get('x-version')).toBe('second');
   });
 
-  // @behaviour ROUTE-GROUP-004
   test('a group route colliding with an earlier plain route serves instead of it', async () => {
     const plain = route({ method: 'GET', path: variant.route, expose: true }, answer('plain'));
     const group = routeGroup([route({ method: 'GET', path: variant.route, expose: true }, answer('group'))]);
@@ -295,11 +311,10 @@ describe('unknown paths', () => {
     expect(new Date(body.timestamp).toISOString()).toBe(body.timestamp);
   });
 
-  // VEC-116 (new bug, ticket to be filed): the 404 for an unmatched path is
-  // `{ error, message, statusCode }` without the `timestamp` that docs/errors.md shows for every
-  // error payload and that 405s and thrown errors carry.
+  // VEC-106 (CORE-7): the 404 for an unmatched path is `{ error, message, statusCode }` without the
+  // `timestamp` that docs/errors.md shows for every error payload and that 405s and thrown errors carry.
   // @behaviour ERR-001 MATCH-012
-  test.failing('the 404 for an unknown path carries the ISO-8601 timestamp of the error body (VEC-116: new bug, ticket to be filed)', async () => {
+  test.failing('the 404 for an unknown path carries the ISO-8601 timestamp of the error body (VEC-106)', async () => {
     const res = await app.fetch('/unknown');
     expect(res.status).toBe(404);
     const body = (await res.json()) as { timestamp?: string };
