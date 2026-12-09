@@ -1415,10 +1415,11 @@ behaviours:
     question: "The status code (500?) and whether this fails at startup or per request are not documented."
   - id: ERR-012
     area: errors
-    statement: "A route that returns or throws a `Response` object it already sent answers that request with a plain-text `500 Internal Server Error` and logs the `Response body already used` error; the 500 gets the CORS headers that don't depend on the request (`Access-Control-Allow-Origin: *` from `cors: true`)."
+    statement: "A `GET` request to a route that returns or throws a `Response` object it already sent is answered with a plain-text `500 Internal Server Error` and the `Response body already used` error is logged; the 500 gets only the CORS headers that don't depend on the request (`Access-Control-Allow-Origin: *` from `cors: true`, none for a list of origins)."
     source: "docs/errors.md:68"
     layers: [integration]
     status: active
+    question: "Known limitation: the server's `error` handler builds this 500 and is given no request, so it cannot apply per-request CORS, and a `HEAD` request for an already-sent `Response` is answered differently (not specified here). A follow-up could have Vector detect `bodyUsed` in `finalizeResponse` and build the 500 itself, with per-request CORS and correct `HEAD` handling."
 
   # --- auth ---
   - id: AUTH-001

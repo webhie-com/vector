@@ -65,7 +65,7 @@ export const createUser = route(
 );
 ```
 
-A `Response` can be sent only once, so create a new one for each request, as each `APIError.*()` call does, rather than keeping one in a variable to return or throw again. A route that returns or throws a `Response` object it already sent answers that request with a plain-text `500 Internal Server Error` and logs a `Response body already used` server error; that 500 gets only the CORS headers that don't depend on the request, such as `Access-Control-Allow-Origin: *` from `cors: true`.
+A `Response` can be sent only once, so create a new one for each request, as each `APIError.*()` call does, rather than keeping one in a variable to return or throw again. A `GET` request to a route that returns or throws a `Response` object it already sent is answered with a plain-text `500 Internal Server Error`, and a `Response body already used` server error is logged; that 500 gets only the CORS headers that don't depend on the request, such as `Access-Control-Allow-Origin: *` from `cors: true`, and none for a list of origins.
 
 ## GraphQL Error Mapping
 
