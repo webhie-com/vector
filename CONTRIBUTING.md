@@ -61,6 +61,14 @@ CI runs the unit and integration gates on every PR.
 
 The fast-check suites in `tests/property/` run with a fixed seed (set in `tests/setup.ts`), so every PR and local run checks the same inputs. The nightly workflow `property-nightly.yml` runs them, and every unit or integration test file that uses fast-check, with `FC_SEED=random` and `FC_NUM_RUNS=1000`. A failing property prints its seed; rerun the failing file with that seed: `FC_SEED=<seed> FC_NUM_RUNS=<runs> bun test <failing file>`. New suites read `FC_NUM_RUNS` for their run count (default 100) and never set a seed themselves.
 
+### Timing, temp directories and ports
+
+Tests must pass on a busy machine, for example while another suite runs:
+
+- **Timing.** A unit, property or integration test never asserts an absolute time under a millisecond. A per-operation budget, such as VEC-51's 50 µs for the GraphQL document-limits pass, is a regression guard in `bench/` (`bun run bench:graphql`). A test may keep a generous ceiling, far above what a loaded machine takes and below the pathological case it guards against, or compare two measurements it takes together. Use `expectElapsedBelow` and `timingTest` from `tests/helpers/timing.ts`: mutation runs set `VECTOR_MUTATION_RUN=1`, which skips these checks.
+- **Temp directories.** Create them with `tempDir(prefix)` from `tests/helpers/tmp.ts` and `await using`, or with `withTempDir` for a directory a whole file shares, and give them a `vec-` prefix. CI fails when a test run leaves a new `vec-*` entry in the OS temp directory (`scripts/check-temp-dirs.ts`).
+- **Ports.** Servers listen on port `0` (an ephemeral port), never a fixed one; the harness's `startApp` does this for you.
+
 ### Updating the baseline
 
 Some covered lines depend on timing or on the machine: a concurrency race, or whether a temp directory already exists. A baseline taken from one run can then fail the next run, with every test green. So:

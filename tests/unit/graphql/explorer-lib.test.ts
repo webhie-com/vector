@@ -28,6 +28,7 @@ import {
   tokenizeGraphQL,
   unwrapTypeRef,
 } from '../../../src/graphql/ui/lib';
+import { expectElapsedBelow } from '../../helpers/timing';
 
 function makeSampleIntrospection(): IntrospectionSchema {
   return {
@@ -343,7 +344,7 @@ line2"""}`;
       expect(capped.items).toHaveLength(500);
       expect(filtered.total).toBe(1);
       expect(filtered.items[0]?.name).toBe('EntityType_0010');
-      expect(elapsedMs).toBeLessThan(250);
+      expectElapsedBelow(elapsedMs, 250);
     });
   });
 

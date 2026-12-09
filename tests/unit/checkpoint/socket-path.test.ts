@@ -3,7 +3,7 @@ import { chmod, mkdir, mkdtemp, rm, stat, symlink, writeFile } from 'node:fs/pro
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { resolveCheckpointSocketPath } from '../../../src/checkpoint/socket-path';
-import { makeTempDir } from '../../helpers/tmp';
+import { makeTempDir, tempDir } from '../../helpers/tmp';
 
 const SPAWN_ID = '1234-deadbeef';
 const SOCKET_PATH_MAX_BYTES = 103;
@@ -46,7 +46,8 @@ describe('resolveCheckpointSocketPath', () => {
 
   it('falls back to a short path under the tmp socket root for a long storage dir', async () => {
     const longDirName = 'a'.repeat(120);
-    const storageDir = join(await makeTempDir('vec-socket-long-'), longDirName, longDirName);
+    await using tmp = await tempDir('vec-socket-long-');
+    const storageDir = join(tmp.path, longDirName, longDirName);
     // The default `<storageDir>/<version>/run-<spawnId>.sock` candidate exceeds the
     // AF_UNIX limit, so the resolver must fall back to a hashed name under a short root.
     const socketPath = resolveCheckpointSocketPath(storageDir, '1.0.0', SPAWN_ID);

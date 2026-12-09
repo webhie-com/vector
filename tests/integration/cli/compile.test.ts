@@ -7,6 +7,9 @@ import { makeTempDir } from '../../helpers/tmp';
 
 const REPO_ROOT = resolve(import.meta.dir, '../../..');
 const SRC_STATIC_ENTRY = join(REPO_ROOT, 'src', 'static.ts');
+const BUN_HAS_BYTECODE_ORDER = Bun.spawnSync([process.execPath, 'build', '--help'])
+  .stdout.toString()
+  .includes('--bytecode-order');
 
 function reserveFreePort(): number {
   const probe = Bun.serve({
@@ -172,75 +175,81 @@ describe('vector compile integration', () => {
     }
   }, 60_000);
 
-  it('compiles with --order <file> using --bytecode --format esm --bytecode-order on stable Bun 1.4.5', async () => {
-    const projectDir = await makeTempDir('vec-int-compile-order-src-');
-    let isolatedDir: string | undefined;
+  // `--order` needs `bun build --bytecode-order`, which Bun 1.4.0 (the engines floor) lacks; there
+  // `vector compile --order` exits with an error naming the missing support (unit-tested).
+  it.skipIf(!BUN_HAS_BYTECODE_ORDER)(
+    'compiles with --order <file> using --bytecode --format esm --bytecode-order on stable Bun',
+    async () => {
+      const projectDir = await makeTempDir('vec-int-compile-order-src-');
+      let isolatedDir: string | undefined;
 
-    try {
-      const routesDir = join(projectDir, 'routes');
-      await mkdir(routesDir, { recursive: true });
+      try {
+        const routesDir = join(projectDir, 'routes');
+        await mkdir(routesDir, { recursive: true });
 
-      const port = reserveFreePort();
-      await writeFile(
-        join(projectDir, 'vector.config.ts'),
-        `export default { port: process.env.PORT ? Number(process.env.PORT) : ${port}, hostname: '127.0.0.1', routesDir: './routes' };\n`,
-        'utf-8'
-      );
-      await writeFile(
-        join(routesDir, 'ping.ts'),
-        `
+        const port = reserveFreePort();
+        await writeFile(
+          join(projectDir, 'vector.config.ts'),
+          `export default { port: process.env.PORT ? Number(process.env.PORT) : ${port}, hostname: '127.0.0.1', routesDir: './routes' };\n`,
+          'utf-8'
+        );
+        await writeFile(
+          join(routesDir, 'ping.ts'),
+          `
         import { route } from ${JSON.stringify(SRC_STATIC_ENTRY)};
         export const ping = route({ method: 'GET', path: '/ping' }, () => ({ ok: true, bytecodeOrder: true }));
         `,
-        'utf-8'
-      );
+          'utf-8'
+        );
 
-      // An order file exercises the `--bytecode --format esm --bytecode-order <file>` path
-      // against the generated static entrypoint (which uses top-level `await`).
-      const orderFile = join(projectDir, 'startup.order');
-      await writeFile(orderFile, '', 'utf-8');
+        // An order file exercises the `--bytecode --format esm --bytecode-order <file>` path
+        // against the generated static entrypoint (which uses top-level `await`).
+        const orderFile = join(projectDir, 'startup.order');
+        await writeFile(orderFile, '', 'utf-8');
 
-      const binaryName = process.platform === 'win32' ? 'ordered.exe' : 'ordered';
-      const binaryOut = join(projectDir, 'dist', binaryName);
+        const binaryName = process.platform === 'win32' ? 'ordered.exe' : 'ordered';
+        const binaryOut = join(projectDir, 'dist', binaryName);
 
-      const exitCode = await main(
-        ['compile', '-o', binaryOut, '--order', orderFile, '--vector-import', SRC_STATIC_ENTRY],
-        {
-          cwd: projectDir,
-          log: () => {},
+        const exitCode = await main(
+          ['compile', '-o', binaryOut, '--order', orderFile, '--vector-import', SRC_STATIC_ENTRY],
+          {
+            cwd: projectDir,
+            log: () => {},
+          }
+        );
+
+        expect(exitCode).toBe(0);
+        expect(existsSync(binaryOut)).toBe(true);
+
+        isolatedDir = await makeTempDir('vec-int-compile-order-run-');
+        const isolatedBinary = join(isolatedDir, binaryName);
+        await rename(binaryOut, isolatedBinary);
+        await rm(projectDir, { recursive: true, force: true });
+
+        const proc = Bun.spawn([isolatedBinary], {
+          cwd: isolatedDir,
+          env: { ...process.env, PORT: String(port) },
+          stdout: 'pipe',
+          stderr: 'pipe',
+        });
+
+        const baseUrl = `http://127.0.0.1:${port}`;
+        try {
+          await waitForServerReady(proc, `${baseUrl}/ping`);
+          const res = await fetch(`${baseUrl}/ping`);
+          expect(res.status).toBe(200);
+          expect(await res.json()).toEqual({ ok: true, bytecodeOrder: true });
+        } finally {
+          proc.kill('SIGTERM');
+          await proc.exited;
         }
-      );
-
-      expect(exitCode).toBe(0);
-      expect(existsSync(binaryOut)).toBe(true);
-
-      isolatedDir = await makeTempDir('vec-int-compile-order-run-');
-      const isolatedBinary = join(isolatedDir, binaryName);
-      await rename(binaryOut, isolatedBinary);
-      await rm(projectDir, { recursive: true, force: true });
-
-      const proc = Bun.spawn([isolatedBinary], {
-        cwd: isolatedDir,
-        env: { ...process.env, PORT: String(port) },
-        stdout: 'pipe',
-        stderr: 'pipe',
-      });
-
-      const baseUrl = `http://127.0.0.1:${port}`;
-      try {
-        await waitForServerReady(proc, `${baseUrl}/ping`);
-        const res = await fetch(`${baseUrl}/ping`);
-        expect(res.status).toBe(200);
-        expect(await res.json()).toEqual({ ok: true, bytecodeOrder: true });
       } finally {
-        proc.kill('SIGTERM');
-        await proc.exited;
+        await rm(projectDir, { recursive: true, force: true }).catch(() => {});
+        if (isolatedDir) {
+          await rm(isolatedDir, { recursive: true, force: true }).catch(() => {});
+        }
       }
-    } finally {
-      await rm(projectDir, { recursive: true, force: true }).catch(() => {});
-      if (isolatedDir) {
-        await rm(isolatedDir, { recursive: true, force: true }).catch(() => {});
-      }
-    }
-  }, 60_000);
+    },
+    60_000
+  );
 });

@@ -6,7 +6,7 @@ import {
   RouteGenerator,
   resolveCheckpointImportSpecifier,
 } from '../../../src/dev/route-generator';
-import { makeTempDir } from '../../helpers/tmp';
+import { tempDir } from '../../helpers/tmp';
 
 const REPO_ROOT = join(import.meta.dir, '../../..');
 const SRC_STATIC_ENTRY = join(REPO_ROOT, 'src', 'static.ts');
@@ -51,7 +51,8 @@ describe('resolveCheckpointImportSpecifier', () => {
 
 describe('static build checkpoint tree-shaking', () => {
   it('tree-shakes all checkpoint tooling out of Bun.build bundles when checkpoints are not configured or disabled', async () => {
-    const root = await makeTempDir('vec-treeshake-off-');
+    await using tmp = await tempDir('vec-treeshake-off-');
+    const root = tmp.path;
 
     const buildCase = async (name: string, configSource?: string) => {
       const dir = join(root, name);
@@ -100,7 +101,8 @@ export const ping = route({ method: 'GET', path: '/ping' }, () => ({ ok: true })
   }, 30_000);
 
   it('wires createCheckpointGateway in generated entrypoints when checkpoints are configured and passes tsc --strict --noUnusedLocals', async () => {
-    const root = await makeTempDir('vec-treeshake-on-');
+    await using tmp = await tempDir('vec-treeshake-on-');
+    const root = tmp.path;
 
     const setupCase = async (name: string, configSource: string, vectorImport: string = SRC_STATIC_ENTRY) => {
       const dir = join(root, name);

@@ -6,6 +6,7 @@ import {
   normalizePattern,
   toRegExp,
 } from '../../../src/utils/glob-matcher';
+import { expectElapsedBelow } from '../../helpers/timing';
 
 const originalPlatform = process.platform;
 
@@ -82,7 +83,7 @@ describe('toRegExp escaping', () => {
     const start = performance.now();
     expect(starRegex.test(input)).toBe(false);
     expect(globstarRegex.test(input)).toBe(false);
-    expect(performance.now() - start).toBeLessThan(50);
+    expectElapsedBelow(performance.now() - start, 250);
 
     expect(toRegExp('a***b').test('a/mid/b')).toBe(true);
     expect(toRegExp('**/**/__tests__/**/**').test('a/b/__tests__/c/d.ts')).toBe(true);

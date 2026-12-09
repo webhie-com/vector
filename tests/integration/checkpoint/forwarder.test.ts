@@ -88,7 +88,8 @@ describe('CheckpointForwarder', () => {
     const request = new Request('http://localhost/test');
     const err = await forwarder.forward(request, '/nonexistent/socket.sock').catch((e) => e);
     expect(err).toBeInstanceOf(CheckpointConnectionError);
-    expect(['ECONNREFUSED', 'ENOENT']).toContain((err as CheckpointConnectionError).code);
+    // `fetch`'s own code: `FailedToOpenSocket` on Bun 1.4.0 (the engines floor), `ENOENT` later.
+    expect(['ECONNREFUSED', 'ENOENT', 'FailedToOpenSocket']).toContain((err as CheckpointConnectionError).code);
   });
 
   it('strips hop-by-hop headers', async () => {
@@ -177,6 +178,29 @@ describe('CheckpointForwarder', () => {
     const err = await forwarder.forward(request, '/nonexistent/socket.sock').catch((e) => e);
     expect(err).toBeInstanceOf(CheckpointConnectionError);
     expect((err as CheckpointConnectionError).message).toContain('Checkpoint socket unreachable');
+  });
+
+  // VEC-131: each code a Bun release on or above the engines floor gives a `fetch` to a gone or
+  // stale unix socket. Bun 1.4.0 says `FailedToOpenSocket`, which used to become a 503 instead of
+  // reaching the gateway's invalidate-and-respawn path. This checks only that mapping; the
+  // respawn and retry itself (CKPT-PROC-002) is covered with real children in gateway.test.ts,
+  // which the engines-floor CI leg runs on Bun 1.4.0.
+  it.each([
+    'ECONNREFUSED',
+    'ENOENT',
+    'FailedToOpenSocket',
+  ])('treats a fetch rejected with code %s as an unreachable socket', async (code) => {
+    const fetchSpy = spyOn(globalThis, 'fetch').mockImplementation(
+      ((..._args: Parameters<typeof fetch>): Promise<Response> =>
+        Promise.reject(Object.assign(new TypeError('Was there a typo in the url or port?'), { code }))) as typeof fetch
+    );
+    try {
+      const err = await forwarder.forward(new Request('http://localhost/test'), '/gone/socket.sock').catch((e) => e);
+      expect(err).toBeInstanceOf(CheckpointConnectionError);
+      expect((err as CheckpointConnectionError).code).toBe(code);
+    } finally {
+      fetchSpy.mockRestore();
+    }
   });
 
   it('logs and returns 503 when forward fails with a non-unreachable error', async () => {

@@ -3,6 +3,13 @@ import { RedisClient } from 'bun';
 import { waitFor } from '../helpers/wait';
 import { acceptNeverReply, closeMidResponse, fakeRedis, refuseConnections, tcpProxy } from './faults';
 
+/**
+ * What a refused connection reports. A raw connect says `ECONNREFUSED` on every supported Bun, so
+ * refusals are checked with `exchange`; `fetch` names the same failure `ConnectionRefused` on Bun
+ * 1.4.0 (the `engines.bun` floor) and `ECONNREFUSED` on 1.4.5, so for `fetch` only the failure is.
+ */
+const REFUSED = 'ECONNREFUSED';
+
 /** Connect raw TCP, send `request`, and resolve everything received once the peer closes. */
 function exchange(address: string, request: string): Promise<string> {
   const [hostname = '', port = ''] = address.split(':');
@@ -46,7 +53,8 @@ describe('acceptNeverReply', () => {
     await server.stop();
 
     await expect(pending).resolves.toBe('');
-    await expect(fetch(`http://${server.address}/`)).rejects.toMatchObject({ code: 'ECONNREFUSED' });
+    await expect(exchange(server.address, 'PING\r\n')).rejects.toMatchObject({ code: REFUSED });
+    await expect(fetch(`http://${server.address}/`)).rejects.toThrow();
   });
 });
 
@@ -54,8 +62,8 @@ describe('refuseConnections', () => {
   test('connections are refused', async () => {
     await using server = refuseConnections();
 
-    await expect(fetch(`http://${server.address}/`)).rejects.toMatchObject({ code: 'ECONNREFUSED' });
-    await expect(exchange(server.address, 'PING\r\n')).rejects.toMatchObject({ code: 'ECONNREFUSED' });
+    await expect(exchange(server.address, 'PING\r\n')).rejects.toMatchObject({ code: REFUSED });
+    await expect(fetch(`http://${server.address}/`)).rejects.toThrow();
     expect(server.connections).toBe(0);
   });
 });

@@ -160,24 +160,6 @@ async function createProject(files: Record<string, string>, link: string[] = [])
   return dir;
 }
 
-export interface TempDir extends AsyncDisposable {
-  /** The directory's real path (on macOS temp directories are under `/var` -> `/private/var`). */
-  readonly path: string;
-  /** Remove the directory. Idempotent. */
-  remove(): Promise<void>;
-}
-
-/**
- * A fresh temp directory for a test, removed by `remove()` (or `await using`), and by the safety
- * net after a test that times out.
- */
-export async function tempDir(prefix = 'vec-harness-tmp-'): Promise<TempDir> {
-  const path = realpathSync(await makeTempDir(prefix));
-  const remove = () => rm(path, { recursive: true, force: true });
-  track(remove);
-  return { path, remove, [Symbol.asyncDispose]: remove };
-}
-
 interface LaunchOptions {
   /** The process's cwd; `stop()` removes it unless `keepDir`. */
   dir: string;

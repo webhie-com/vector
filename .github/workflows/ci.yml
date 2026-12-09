@@ -85,8 +85,8 @@ jobs:
 
       - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
         with:
-          # Non-blocking leg on the oldest Bun we claim to support
-          # (package.json engines.bun), read at runtime so the two never drift.
+          # The oldest Bun we claim to support (package.json engines.bun), read at
+          # runtime so the two never drift.
           bun-version: ${{ steps.floor.outputs.version }}
 
       - name: Cache Bun dependencies
@@ -100,13 +100,11 @@ jobs:
       - name: Install dependencies
         run: bun install --frozen-lockfile
 
-      # `continue-on-error: true` keeps the leg non-blocking: the step `outcome`
-      # genuinely records failure for observability, while the job result stays
-      # green so `status` (which needs every job to succeed) is not blocked by
-      # the engines floor.
+      # Blocking (VEC-131): `engines.bun` is a promise, so a failure on the floor
+      # fails `status`. Raise engines.bun (with a CHANGELOG note) rather than
+      # making this leg non-blocking again.
       - name: Run tests on engines floor
-        continue-on-error: true
-        run: bun run test
+        run: bun --version && bun run test
 
   test:
     name: Test (${{ matrix.os }})
@@ -137,6 +135,12 @@ jobs:
       - name: Install dependencies
         run: bun install --frozen-lockfile
 
+      # VEC-131: tests must remove the `vec-*` temp directories they create. Record
+      # the ones already in the OS temp dir ($TMPDIR, else /tmp: what os.tmpdir()
+      # and so the tests use), then fail below if the test steps left new ones.
+      - name: Snapshot vec-* temp dirs
+        run: bun run scripts/check-temp-dirs.ts snapshot "$RUNNER_TEMP/temp-dirs-before.json"
+
       # VEC-113: each layer writes its own lcov to coverage/<layer>.
       - name: Run unit tests with coverage
         if: matrix.os == 'ubuntu-latest'
@@ -149,6 +153,9 @@ jobs:
       - name: Run test suite
         if: matrix.os != 'ubuntu-latest'
         run: bun run test
+
+      - name: Check no vec-* temp dirs leaked
+        run: bun run scripts/check-temp-dirs.ts check "$RUNNER_TEMP/temp-dirs-before.json"
 
       - name: Check every src file is covered
         # VEC-41: blocking gate — every non type-only `src/**/*.ts` must appear
@@ -293,8 +300,15 @@ jobs:
       - name: Build
         run: bun run build:lib
 
+      # VEC-131: as in the test job, the e2e run must not leave `vec-*` temp dirs.
+      - name: Snapshot vec-* temp dirs
+        run: bun run scripts/check-temp-dirs.ts snapshot "$RUNNER_TEMP/temp-dirs-before.json"
+
       - name: Run E2E tests
         run: bun run test:e2e
+
+      - name: Check no vec-* temp dirs leaked
+        run: bun run scripts/check-temp-dirs.ts check "$RUNNER_TEMP/temp-dirs-before.json"
 
   docker:
     name: Docker Build & Test

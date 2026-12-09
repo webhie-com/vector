@@ -3,7 +3,7 @@ import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { getVectorInstance, Vector } from '../../src/core/vector';
 import { startVector } from '../../src/start-vector';
-import { makeTempDir } from '../helpers/tmp';
+import { tempDir } from '../helpers/tmp';
 
 const repoRoot = join(import.meta.dir, '../..');
 const httpImport = JSON.stringify(join(repoRoot, 'src', 'http.ts'));
@@ -15,7 +15,8 @@ afterEach(() => {
 
 describe('Route groups integration (autoDiscover + middleware + auth + defaults + duplicates)', () => {
   it('serves GET and POST from routeGroup, returns 405 for PUT, and applies before/after/auth/defaults/validation/cache identically to plain routes', async () => {
-    const root = await makeTempDir('vec-route-groups-int-');
+    await using tmp = await tempDir('vec-route-groups-int-');
+    const root = tmp.path;
     const routesDir = join(root, 'routes');
     await mkdir(routesDir, { recursive: true });
 
@@ -226,7 +227,8 @@ export const crossBundle = {
   });
 
   it('applies identical duplicate-route handling for duplicates inside a group and colliding with plain routes', async () => {
-    const root = await makeTempDir('vec-route-groups-dup-');
+    await using tmp = await tempDir('vec-route-groups-dup-');
+    const root = tmp.path;
     const routesDir = join(root, 'routes');
     await mkdir(routesDir, { recursive: true });
 
@@ -281,7 +283,8 @@ export const bGroupSecond = routeGroup([
   });
 
   it('fails fast at startup when a group member has auth enabled (directly or via defaults.route) without an auth handler', async () => {
-    const root = await makeTempDir('vec-route-groups-noauth-');
+    await using tmp = await tempDir('vec-route-groups-noauth-');
+    const root = tmp.path;
     const routesDir = join(root, 'routes');
     await mkdir(routesDir, { recursive: true });
 

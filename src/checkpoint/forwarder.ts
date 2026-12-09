@@ -21,7 +21,10 @@ export const LEGACY_CONTEXT_HEADER_LIMIT_BYTES = 12 * 1024;
 export type CheckpointContextPayload = Record<string, unknown>;
 
 const DEFAULT_FORWARD_TIMEOUT_MS = 30_000;
-const UNREACHABLE_CODES = new Set(['ECONNREFUSED', 'ENOENT']);
+// `fetch` error codes for a child socket that is gone or has nobody listening: Bun 1.4.5 reports
+// `ECONNREFUSED` (a stale socket file) or `ENOENT` (no socket file), Bun 1.4.0 (the `engines.bun`
+// floor) reports `FailedToOpenSocket` for both.
+const UNREACHABLE_CODES = new Set(['ECONNREFUSED', 'ENOENT', 'FailedToOpenSocket']);
 const FORWARD_FRAME_KEYS = ['metadata', 'authUser', 'validatedInput'] as const;
 const STRICT_NON_NEGATIVE_INT = /^\d+$/;
 
