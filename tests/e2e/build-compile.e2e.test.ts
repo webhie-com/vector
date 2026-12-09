@@ -462,7 +462,7 @@ describe('vector compile --bytecode', () => {
 
       expect(result.code).not.toBe(0);
       expect(result.output).toContain('"await" can only be used inside an "async" function');
-      expect(existsSync(join(project.dir, 'out', 'app'))).toBe(false);
+      expect(existsSync(join(project.dir, 'out', `app${EXE}`))).toBe(false);
     },
     TEST_TIMEOUT_MS
   );

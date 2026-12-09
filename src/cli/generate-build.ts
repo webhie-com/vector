@@ -4,6 +4,7 @@ import { parseArgs } from 'node:util';
 import { ConfigLoader } from '../core/config-loader';
 import { RouteGenerator } from '../dev/route-generator';
 import {
+  BUN_BUILD_VALUE_FLAGS,
   type BunCompilerCapabilities,
   buildCompileArgs,
   detectBunAotSupport,
@@ -103,55 +104,6 @@ are forwarded directly to Bun's compiler. Code in the output reads process.env.N
 unless you forward --define process.env.NODE_ENV=<value> (or an --env that inlines it).
 On stable Bun, a forwarded --bytecode builds ESM (--format esm) unless you also forward --format.
 `;
-
-/**
- * Known `bun build` flags that consume the following argv token as a value when passed
- * without `=`. Identifying them prevents their argument from being misread as a positional
- * entrypoint while still allowing boolean forwarded flags like `--minify` before `[entry]`.
- */
-const BUN_BUILD_VALUE_FLAGS = new Set([
-  '--external',
-  '--allow-unresolved',
-  '--asset',
-  '--outdir',
-  '--target',
-  '--format',
-  '--root',
-  '--min-chunk-size',
-  '--public-path',
-  '--define',
-  '--loader',
-  '--naming',
-  '--entry-naming',
-  '--chunk-naming',
-  '--asset-naming',
-  '--conditions',
-  '--env',
-  '--jsx',
-  '--jsx-factory',
-  '--jsx-fragment',
-  '--jsx-import-source',
-  '--jsx-runtime',
-  '--tsconfig-override',
-  '--banner',
-  '--footer',
-  '--drop',
-  '--feature',
-  '--metafile',
-  '--metafile-md',
-  '--packages',
-  '--compile-exec-argv',
-  '--compile-executable-path',
-  '--bytecode-order',
-  '--bytecode-depth',
-  '--compile-jit-policy',
-  '--windows-icon',
-  '--windows-title',
-  '--windows-publisher',
-  '--windows-version',
-  '--windows-description',
-  '--windows-copyright',
-]);
 
 function defaultLog(message: string, level: 'info' | 'error' = 'info'): void {
   if (level === 'error') {

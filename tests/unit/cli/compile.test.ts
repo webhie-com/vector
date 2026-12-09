@@ -433,6 +433,54 @@ describe('buildCompileArgs()', () => {
     const afterSeparator = compileArgs(['--bytecode', '--', '--format=cjs']);
     expect(formatBunBuilds(afterSeparator)).toBe('esm');
     expect(countFormatFlags(afterSeparator)).toBe(1);
+
+    // Values of value-taking Bun flags (e.g. `--compile-exec-argv`, `--external`, `-e`, `--outfile`, `--format`)
+    // must not be misread as `--format`, `--bytecode`, or `--no-bytecode`.
+    const injectedPrefix = (argv: string[]): string[] => argv.slice(0, argv.indexOf('--outfile'));
+
+    for (const flags of [
+      ['--bytecode', '--compile-exec-argv', '--format=json'],
+      ['--bytecode', '--external', '--format'],
+      ['--bytecode', '-e', '--format'],
+      ['--outfile', '--format', '--bytecode'],
+      ['--compile-exec-argv', '--', '--bytecode'],
+      ['--sourcemap', '--bytecode'],
+    ]) {
+      expect(injectedPrefix(compileArgs(flags))).toEqual([process.execPath, 'build', '--compile', '--format', 'esm']);
+    }
+
+    for (const flags of [
+      ['--compile-exec-argv', '--bytecode'],
+      ['--format', '--bytecode'],
+    ]) {
+      expect(injectedPrefix(compileArgs(flags))).toEqual([process.execPath, 'build', '--compile']);
+    }
+
+    const orderWithExecArgv = buildCompileArgs(
+      {
+        bunExecPath: '/bin/bun',
+        entrypoint: 'entry.ts',
+        outfile: 'dist/server',
+        orderFile: 'app.order',
+        forwardedFlags: ['--compile-exec-argv', '--no-bytecode'],
+      },
+      STABLE_BUN_CAPS
+    );
+    expect(orderWithExecArgv).toEqual([
+      '/bin/bun',
+      'build',
+      '--compile',
+      '--bytecode',
+      '--format',
+      'esm',
+      '--bytecode-order',
+      'app.order',
+      '--outfile',
+      'dist/server',
+      '--compile-exec-argv',
+      '--no-bytecode',
+      'entry.ts',
+    ]);
   });
 
   it('fails fast with clear errors on AOT-only flags, --no-aot conflicts, and disabled bytecode with --order', () => {
@@ -556,9 +604,25 @@ describe('parseCompileCliArgs()', () => {
     expect(args.customEntry).toBe('./src/custom-entry.ts');
     expect(args.forwardedFlags).toEqual(['--define', 'FOO=bar']);
 
-    const noAot = parseCompileCliArgs(['--no-aot', '--compile=true', '-o', 'dist/no-aot']);
+    const noAot = parseCompileCliArgs([
+      '--no-aot',
+      '--compile=true',
+      '--aot-record-order=true',
+      '--no-record-order',
+      '--record-order=false',
+      '--aot-order=./aot.order',
+      '--explain=true',
+      '--no-explain',
+      '--explain=false',
+      '-o',
+      'dist/no-aot',
+    ]);
     expect(noAot.ok).toBe(true);
-    expect((noAot as { ok: true; args: ParsedCompileArgs }).args.aot).toBe(false);
+    const noAotArgs = (noAot as { ok: true; args: ParsedCompileArgs }).args;
+    expect(noAotArgs.aot).toBe(false);
+    expect(noAotArgs.recordOrder).toBe(false);
+    expect(noAotArgs.orderFile).toBe('./aot.order');
+    expect(noAotArgs.explain).toBe(false);
   });
 
   it('rejects missing values, empty = values, --outdir, --no-compile, --compile=false, and conflicting flags', () => {
@@ -771,9 +835,9 @@ describe('vector compile CLI dispatch', () => {
         join(root, '.vector', 'entry.generated.ts'),
       ]);
 
-      // `vector compile -- --bytecode` forwards `--bytecode` and injects `--format esm`.
+      // `vector compile -- --bytecode` (and `-e --format` after `--`) forwards flags and injects `--format esm`.
       const bytecodeSpawned: string[][] = [];
-      const bytecodeCode = await runCompileCli(['-o', 'dist/app', '--', '--bytecode'], {
+      const bytecodeCode = await runCompileCli(['-o', 'dist/app', '--', '--bytecode', '-e', '--format'], {
         cwd: root,
         capabilities: STABLE_BUN_CAPS,
         log: () => {},
@@ -794,6 +858,8 @@ describe('vector compile CLI dispatch', () => {
         '--define',
         'process.env.NODE_ENV=process.env.NODE_ENV',
         '--bytecode',
+        '-e',
+        '--format',
         join(root, '.vector', 'entry.generated.ts'),
       ]);
     } finally {
