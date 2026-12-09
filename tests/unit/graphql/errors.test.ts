@@ -2,6 +2,7 @@ import { describe, expect, it, spyOn } from 'bun:test';
 import {
   AuthenticationError,
   ConfigurationError,
+  mapErrorToResponse,
   RouteNotFoundError,
   ServerError,
   ValidationError,
@@ -18,6 +19,7 @@ import {
 } from '../../../src/graphql';
 import { APIError } from '../../../src/http';
 import { makeRouter } from '../../helpers/router';
+import { UNPRINTABLE } from '../../helpers/unprintable';
 
 const gql = requireGraphqlPeer();
 const {
@@ -601,6 +603,47 @@ describe('toGraphQLError: non-Error throws and foreign GraphQLErrors', () => {
     }
   });
 
+  // @behaviour GQL-ERR-007 GQL-ERR-012
+  it('maps a value that throws when read like any other unexpected throw, revealing the HTTP development message', async () => {
+    const errorSpy = spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      for (const { label, value } of UNPRINTABLE) {
+        const http = (await mapErrorToResponse(value, { development: true }).json()) as { message: string };
+        const masked = await toGraphQLError(value, { maskErrors: true });
+        const revealed = await toGraphQLError(value, { maskErrors: false });
+        expect({
+          label,
+          masked: [masked.message, masked.extensions],
+          revealed: [revealed.message, revealed.extensions],
+        }).toEqual({
+          label,
+          masked: ['Unexpected error.', { code: 'INTERNAL_SERVER_ERROR' }],
+          revealed: [http.message, { code: 'INTERNAL_SERVER_ERROR' }],
+        });
+      }
+
+      // graphql-js can locate an Error whose `name` getter throws: it arrives as a GraphQLError's
+      // originalError, with the field's `path` from a resolver and without one from input coercion.
+      const nameThrows = Object.defineProperty(new Error('hidden'), 'name', {
+        get() {
+          throw new Error('name failed');
+        },
+      });
+      for (const path of [['field'], undefined]) {
+        const mapped = await toGraphQLError(new GraphQLError('hidden', { originalError: nameThrows, path }), {
+          maskErrors: false,
+        });
+        expect({ message: mapped.message, path: mapped.path, extensions: mapped.extensions }).toEqual({
+          message: 'hidden',
+          path,
+          extensions: { code: 'INTERNAL_SERVER_ERROR' },
+        });
+      }
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
+
   // @behaviour GQL-ERR-005
   it('treats a GraphQLError from another graphql-js copy (same name and tag) as a GraphQLError', async () => {
     // A second graphql-js instance (e.g. a nested node_modules copy) has its own GraphQLError class,
@@ -799,6 +842,64 @@ describe('createGraphQLHandler error mapping integration', () => {
 
         // console.error called for apiInternal, enoent, and pgPlain
         expect(errorSpy).toHaveBeenCalledTimes(3);
+      }
+    } finally {
+      errorSpy.mockRestore();
+    }
+  });
+
+  // @behaviour GQL-ERR-012
+  it('fails only the field whose resolver throws or rejects with a value that throws when read, on both engines', async () => {
+    let thrown: unknown;
+    const schema = new GraphQLSchema({
+      query: new GraphQLObjectType({
+        name: 'Query',
+        fields: {
+          ok: { type: GraphQLString, resolve: () => 'still-works' },
+          sync: { type: GraphQLString, resolve: () => throwValue(thrown) },
+          async: { type: GraphQLString, resolve: async () => throwValue(thrown) },
+          // No resolver: the default one reads the root value's getter.
+          getter: { type: GraphQLString },
+        },
+      }),
+    });
+    const rootValue = {
+      get getter(): string {
+        return throwValue(thrown);
+      },
+    };
+    const errorSpy = spyOn(console, 'error').mockImplementation(() => {});
+    try {
+      // Both handlers serve the same schema.
+      for (const compiledExecution of [true, false]) {
+        const handler = createGraphQLHandler({ schema, rootValue, maskErrors: true, compiledExecution });
+        for (const { label, value } of UNPRINTABLE) {
+          thrown = value;
+          const res = await handler({
+            request: new Request('http://localhost/graphql', {
+              method: 'POST',
+              headers: { 'content-type': 'application/json', accept: 'application/graphql-response+json' },
+              body: JSON.stringify({ query: '{ ok sync async getter }' }),
+            }),
+          });
+          const body = (await res.json()) as {
+            data: unknown;
+            errors?: { message: string; path?: string[]; extensions?: unknown }[];
+          };
+          const errors = (body.errors ?? []).map(({ message, path, extensions }) => ({ message, path, extensions }));
+          errors.sort((a, b) => String(a.path).localeCompare(String(b.path)));
+          expect({ label, compiledExecution, status: res.status, data: body.data, errors }).toEqual({
+            label,
+            compiledExecution,
+            status: 200,
+            data: { ok: 'still-works', sync: null, async: null, getter: null },
+            errors: ['async', 'getter', 'sync'].map((field) => ({
+              message: 'Unexpected error.',
+              path: [field],
+              extensions: { code: 'INTERNAL_SERVER_ERROR' },
+            })),
+          });
+        }
       }
     } finally {
       errorSpy.mockRestore();

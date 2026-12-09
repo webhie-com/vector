@@ -4421,6 +4421,15 @@ behaviours:
       - "CHANGELOG.md: 4xx/5xx status thrown from the `graphql()` `context` factory"
     layers: [integration]
     status: active
+  - id: GQL-ERR-012
+    area: graphql
+    statement: "A resolver that throws, or rejects with, a value that throws when read (a revoked Proxy, a Proxy whose traps throw, an `Error` whose `name` or `message` getter throws) gets an error on its field like any other unexpected throw, `INTERNAL_SERVER_ERROR` and `\"Unexpected error.\"` when masking is on, while the other fields resolve, on the compiled plan and on graphql-js `execute()`; with masking off the message is the one an HTTP route gets for the same value in development."
+    source:
+      - "docs/graphql.md: thrown value that throws when read (a revoked Proxy, a Proxy whose traps throw"
+      - "docs/graphql.md: with identical protocol, error-masking, and validation behavior"
+      - "CHANGELOG.md: In development its message is the one an HTTP route gets for the same value"
+    layers: [unit, integration]
+    status: active
   - id: GQL-SCHEMA-001
     area: graphql
     statement: "`createSchema({ query, mutation, objects })` returns a valid `GraphQLSchema` with the defined root fields and object types."

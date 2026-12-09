@@ -8,6 +8,7 @@ import type {
 } from 'graphql';
 import { isVectorError } from '../errors';
 import type { DefaultVectorTypes, VectorContext, VectorTypes } from '../types';
+import { isResponse } from '../utils/thrown-value';
 import { buildGraphQLResolverContext, resolveSchemaLoaderDefs } from './context';
 import { resolveDevFlag, resolveMaskErrors } from './env';
 import { maskedInputCoercionMessage, stripStackFromExtensions, toGraphQLError } from './errors';
@@ -16,6 +17,8 @@ import {
   compileOperationPlan,
   createAbortedExecutionError,
   executeCompiledPlan,
+  guardResolver,
+  guardResolvers,
   isAbortedExecutionError,
   racePromiseWithAbortSignal,
 } from './executor';
@@ -600,7 +603,7 @@ function createJsonResponse(
  * else is `500`.
  */
 function contextErrorStatus(error: unknown): number {
-  const status = error instanceof Response ? error.status : isVectorError(error) ? error.statusCode : undefined;
+  const status = isResponse(error) ? error.status : isVectorError(error) ? error.statusCode : undefined;
   return typeof status === 'number' && Number.isInteger(status) && status >= 400 && status <= 599 ? status : 500;
 }
 
@@ -765,6 +768,9 @@ export function createGraphQLHandler<TExtra = Record<string, never>, TTypes exte
 
   const schema = options.schema;
   assertValidSchema(schema);
+  // A resolver may throw a value graphql-js cannot read (VEC-148): `execute()` gets it wrapped.
+  guardResolvers(gql, schema);
+  const fieldResolver = guardResolver(gql, gql.defaultFieldResolver);
 
   const allowGet = options.allowGet !== false;
   const compiledExecution = options.compiledExecution !== false;
@@ -1090,6 +1096,7 @@ export function createGraphQLHandler<TExtra = Record<string, never>, TTypes exte
         contextValue,
         variableValues: params.variables ?? undefined,
         operationName: params.operationName ?? undefined,
+        fieldResolver,
         ...(hideSuggestions ? { hideSuggestions: true } : {}),
         ...(abortCtx.signal ? { abortSignal: abortCtx.signal } : {}),
       });

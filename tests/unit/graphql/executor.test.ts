@@ -7,10 +7,12 @@ import {
   createAbortedExecutionError,
   executeCompiledPlan,
   GRAPHQL_NO_INFO_SYMBOL,
+  guardResolver,
   isAbortedExecutionError,
 } from '../../../src/graphql/executor';
 import { requireGraphqlPeer } from '../../../src/graphql/require-peer';
 import { timingChecksEnabled } from '../../helpers/timing';
+import { UNPRINTABLE } from '../../helpers/unprintable';
 
 const gql = requireGraphqlPeer();
 
@@ -1291,5 +1293,48 @@ describe('AOT-safe precompiled GraphQL executor', () => {
         expect(compiledMs).toBeLessThan(refMs);
       }
     });
+  });
+});
+
+describe('guardResolver', () => {
+  const info = {} as GraphQLResolveInfo;
+  const raise = (value: unknown): never => {
+    throw value;
+  };
+  const caught = (fn: () => unknown): unknown => {
+    try {
+      fn();
+    } catch (error) {
+      return error;
+    }
+    throw new Error('did not throw');
+  };
+  const rejection = async (promise: unknown): Promise<unknown> => {
+    try {
+      await promise;
+    } catch (error) {
+      return error;
+    }
+    throw new Error('did not reject');
+  };
+
+  // @behaviour GQL-ERR-012
+  it('passes results through and hands graphql-js every thrown value in a form locatedError() can read', async () => {
+    expect(guardResolver(gql, () => 'value')(undefined, {}, undefined, info)).toBe('value');
+    expect(await guardResolver(gql, async () => 'value')(undefined, {}, undefined, info)).toBe('value');
+
+    for (const { label, value } of [{ label: 'an Error', value: new Error('boom') }, ...UNPRINTABLE]) {
+      const sync = caught(() => guardResolver(gql, () => raise(value))(undefined, {}, undefined, info));
+      const async = await rejection(guardResolver(gql, async () => raise(value))(undefined, {}, undefined, info));
+      for (const handed of [sync, async]) {
+        // The value itself when graphql-js can read it, or else an Error carrying it.
+        const carried = handed === value ? value : (handed as { thrownValue?: unknown }).thrownValue;
+        expect({ label, carried: carried === value }).toEqual({ label, carried: true });
+        expect(gql.locatedError(handed, undefined, ['field']).path).toEqual(['field']);
+      }
+    }
+    // An Error graphql-js can read reaches it as it was thrown.
+    const readable = new Error('boom');
+    expect(caught(() => guardResolver(gql, () => raise(readable))(undefined, {}, undefined, info))).toBe(readable);
   });
 });

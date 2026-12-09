@@ -131,20 +131,20 @@ exclusions:
       Content-Length bodies in non-empty pieces. Same reason as src/utils/request-input.ts:121.
     layers: [integration]
   - file: src/graphql/handler.ts
-    lines: [452]
+    lines: [455]
     reason: >-
       releaseLock() runs in a finally block after every read() has settled, so no read is
       pending and it does not throw (Bun and the Streams spec only reject pending reads). The
       empty catch is defensive.
     layers: [unit, integration]
   - file: src/graphql/handler.ts
-    lines: [667, 862, 878]
+    lines: [668, 866, 882]
     reason: >-
       `if (!err) continue` guards that exist for noUncheckedIndexedAccess: they index a dense
       readonly GraphQLError[] inside `for (i < errors.length)`, so the element is never undefined.
     layers: [unit, integration]
   - file: src/graphql/handler.ts
-    lines: [1210]
+    lines: [1214]
     reason: >-
       The pipeline always includes graphql-js specifiedRules. A parsed document with zero
       operations either has a non-executable definition (ExecutableDefinitionsRule) or only
@@ -152,7 +152,7 @@ exclusions:
       rejected in validation before operation selection checks operationCount === 0.
     layers: [unit, integration]
   - file: src/graphql/handler.ts
-    lines: [1234]
+    lines: [1238]
     reason: >-
       After operation selection, `operation` is set: one operation gives defaultOperation
       (that operation), zero or several operations return an error earlier, and an unknown
@@ -181,7 +181,7 @@ exclusions:
       a tagged callable schema is covered by tests/unit/graphql/scalar-tagging.test.ts.
     layers: [unit, integration]
   - file: src/graphql/executor.ts
-    lines: [831, 834, 864]
+    lines: [896, 899, 929]
     reason: >-
       The `serialize` fallbacks for scalars and enums (`: 'serialize'`, `scalar.serialize(value)`,
       `enumType.serialize(value)`) run only on graphql-js 16, whose types have no

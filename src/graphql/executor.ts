@@ -21,6 +21,7 @@ import type {
   VariableDefinitionNode,
 } from 'graphql';
 import type { Path } from 'graphql/jsutils/Path';
+import { formatUnknownErrorValue, isError } from '../utils/thrown-value';
 import type { GraphQLPeerModule } from './require-peer';
 
 /**
@@ -417,6 +418,69 @@ export function isAbortedExecutionError(error: unknown, gql?: GraphQLPeerModule)
   return error instanceof Error && error.name === 'AbortedGraphQLExecutionError';
 }
 
+/** On a resolver `guardResolver()` made: the resolver it wraps, which the compiled plan calls instead. */
+const GUARDED_RESOLVER = Symbol.for('vector-framework.graphql.guardedResolver');
+
+/** An Error shaped like graphql-js's wrapper for a thrown non-Error, which `toGraphQLError()` unwraps. */
+function nonErrorThrown(value: unknown): Error {
+  return Object.assign(new Error(`Unexpected error value: ${formatUnknownErrorValue(value)}`), {
+    name: 'NonErrorThrown',
+    thrownValue: value,
+  });
+}
+
+/**
+ * `thrown`, or `thrown` wrapped by `nonErrorThrown()` when graphql-js `locatedError()` cannot read it.
+ * It reads the value (`instanceof Error`, then `message`, `path`, `extensions` and `stack`, or every
+ * property to print a value that is not an Error), so a revoked Proxy, a Proxy whose traps throw or an
+ * Error whose `message` getter throws failed the whole operation instead of the field that threw it.
+ */
+function toLocatable(gql: GraphQLPeerModule, thrown: unknown): unknown {
+  try {
+    gql.locatedError(thrown, undefined, undefined);
+    return thrown;
+  } catch {
+    return nonErrorThrown(thrown);
+  }
+}
+
+/** `resolve`, passing what it throws or rejects with through `toLocatable()`, for graphql-js `execute()`. */
+export function guardResolver<TSource, TContext>(
+  gql: GraphQLPeerModule,
+  resolve: GraphQLFieldResolver<TSource, TContext>
+): GraphQLFieldResolver<TSource, TContext> {
+  const rethrow = (error: unknown): never => {
+    throw toLocatable(gql, error);
+  };
+  const guarded: GraphQLFieldResolver<TSource, TContext> = (source, args, context, info) => {
+    let result: unknown;
+    try {
+      result = resolve(source, args, context, info);
+    } catch (error) {
+      return rethrow(error);
+    }
+    return isPromiseLike(result) ? result.then(undefined, rethrow) : result;
+  };
+  return Object.assign(guarded, { [GUARDED_RESOLVER]: resolve });
+}
+
+/**
+ * Guards every field resolver of `schema` with `guardResolver()`, in place and once. Fields without
+ * one need `execute()`'s `fieldResolver` guarded too. The compiled plan locates thrown values itself.
+ */
+export function guardResolvers(gql: GraphQLPeerModule, schema: GraphQLSchema): void {
+  for (const type of Object.values(schema.getTypeMap())) {
+    if (!gql.isObjectType(type) || gql.isIntrospectionType(type)) {
+      continue;
+    }
+    for (const field of Object.values(type.getFields())) {
+      if (field.resolve !== undefined && !(GUARDED_RESOLVER in field.resolve)) {
+        field.resolve = guardResolver(gql, field.resolve);
+      }
+    }
+  }
+}
+
 export function coerceVariablesCompat(
   gql: GraphQLPeerModule,
   schema: GraphQLSchema,
@@ -719,7 +783,8 @@ class PlanCompiler {
         return null;
       }
 
-      const resolveFn = fieldDef.resolve;
+      const guarded = fieldDef.resolve as { [GUARDED_RESOLVER]?: GraphQLFieldResolver<unknown, unknown> } | undefined;
+      const resolveFn = guarded?.[GUARDED_RESOLVER] ?? fieldDef.resolve;
       let kind: FieldKind;
       if (resolveFn === undefined) {
         kind = FieldKind.DirectProperty;
@@ -1118,8 +1183,14 @@ class PlanRunner {
   }
 
   private locateError(rawError: unknown, fieldNodes: readonly FieldNode[], path: Array<string | number>): GraphQLError {
-    const located = this.gql.locatedError(rawError, fieldNodes, path);
-    if (!(rawError instanceof Error) && located.originalError && !('thrownValue' in located.originalError)) {
+    let located: GraphQLError;
+    try {
+      located = this.gql.locatedError(rawError, fieldNodes, path);
+    } catch {
+      // A value graphql-js cannot read (see toLocatable()).
+      return this.gql.locatedError(nonErrorThrown(rawError), fieldNodes, path);
+    }
+    if (!isError(rawError) && located.originalError && !('thrownValue' in located.originalError)) {
       Object.defineProperty(located.originalError, 'thrownValue', {
         value: rawError,
         enumerable: false,

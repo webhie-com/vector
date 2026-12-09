@@ -1,7 +1,7 @@
 import type { ASTNode, DocumentNode, GraphQLError } from 'graphql';
 import { isVectorError } from '../errors';
 import type { DefaultVectorTypes, VectorTypes } from '../types';
-import { formatUnknownErrorValue } from '../utils/thrown-value';
+import { formatThrownMessage, formatUnknownErrorValue, isError, isResponse } from '../utils/thrown-value';
 import { resolveMaskErrors } from './env';
 import { type GraphQLPeerModule, requireGraphqlPeer } from './require-peer';
 import type { GraphQLHandlerContext } from './types';
@@ -108,36 +108,51 @@ async function extractResponseMessage(response: Response): Promise<string> {
   return fallback;
 }
 
+// The three checks below read a thrown value, which can be a Proxy that throws on `instanceof` or on a
+// property read, or an Error whose `name` or `message` getter throws: a check that throws answers no.
+
 function isGraphQLErrorInstance(
   value: unknown,
   GraphQLErrorCtor: GraphQLPeerModule['GraphQLError']
 ): value is GraphQLError {
-  if (value instanceof GraphQLErrorCtor) {
-    return true;
+  try {
+    if (value instanceof GraphQLErrorCtor) {
+      return true;
+    }
+    return (
+      value instanceof Error &&
+      value.name === 'GraphQLError' &&
+      Object.prototype.toString.call(value) === '[object GraphQLError]'
+    );
+  } catch {
+    return false;
   }
-  return (
-    value instanceof Error &&
-    value.name === 'GraphQLError' &&
-    Object.prototype.toString.call(value) === '[object GraphQLError]'
-  );
 }
 
 function isNonErrorUndefinedArtifact(value: unknown): boolean {
-  return (
-    value instanceof Error &&
-    value.name === 'NonErrorThrown' &&
-    'thrownValue' in value &&
-    (value as Error & { thrownValue: unknown }).thrownValue === undefined
-  );
+  try {
+    return (
+      value instanceof Error &&
+      value.name === 'NonErrorThrown' &&
+      'thrownValue' in value &&
+      (value as Error & { thrownValue: unknown }).thrownValue === undefined
+    );
+  } catch {
+    return false;
+  }
 }
 
 function unwrapNonErrorThrown(value: unknown): unknown {
-  if (
-    value instanceof Error &&
-    (value.name === 'NonErrorThrown' || value.message.startsWith('Unexpected error value:')) &&
-    'thrownValue' in value
-  ) {
-    return (value as Error & { thrownValue: unknown }).thrownValue;
+  try {
+    if (
+      value instanceof Error &&
+      (value.name === 'NonErrorThrown' || value.message.startsWith('Unexpected error value:')) &&
+      'thrownValue' in value
+    ) {
+      return (value as Error & { thrownValue: unknown }).thrownValue;
+    }
+  } catch {
+    // Not a wrapper.
   }
   return value;
 }
@@ -187,21 +202,29 @@ function unwrapError(
   };
 }
 
+/** Keeps `originalError` when it is an Error that GraphQLError can read. */
 function buildMappedGraphQLError(
   GraphQLErrorCtor: GraphQLPeerModule['GraphQLError'],
   message: string,
   base: GraphQLError | undefined,
   extensions: Record<string, unknown>,
-  originalError?: Error
+  originalError?: unknown
 ): GraphQLError {
-  return new GraphQLErrorCtor(message, {
+  const options = {
     nodes: base?.nodes,
     source: base?.source,
     positions: base?.positions,
     path: base?.path,
-    originalError,
     extensions,
-  });
+  };
+  if (isError(originalError)) {
+    try {
+      return new GraphQLErrorCtor(message, { ...options, originalError });
+    } catch {
+      // GraphQLError reads its `extensions` and `stack`: a Proxy whose `get` trap throws.
+    }
+  }
+  return new GraphQLErrorCtor(message, options);
 }
 
 /**
@@ -238,7 +261,7 @@ export async function toGraphQLError<TTypes extends VectorTypes = DefaultVectorT
   }
 
   // 2. Response (e.g. thrown APIError.*): map HTTP status to GraphQL code and mask non-4xx when masking is on.
-  if (underlying instanceof Response) {
+  if (isResponse(underlying)) {
     const status = underlying.status;
     const isClientError = status >= 400 && status < 500;
     const code = mapHttpStatusToGraphQLCode(status);
@@ -274,30 +297,14 @@ export async function toGraphQLError<TTypes extends VectorTypes = DefaultVectorT
       code: rawCode,
       ...(typeof field === 'string' ? { field } : {}),
     });
-    return buildMappedGraphQLError(
-      GraphQLErrorCtor,
-      message,
-      base,
-      extensions,
-      underlying instanceof Error ? underlying : undefined
-    );
+    return buildMappedGraphQLError(GraphQLErrorCtor, message, base, extensions, underlying);
   }
 
   // 4. Anything else (generic Error, ENOENT, PostgresError, non-Error throw): log and mask in prod.
   console.error('GraphQL resolver error:', underlying);
-  const message = shouldMask
-    ? MASKED_ERROR_MESSAGE
-    : underlying instanceof Error
-      ? underlying.message
-      : formatUnknownErrorValue(underlying);
+  const message = shouldMask ? MASKED_ERROR_MESSAGE : formatThrownMessage(underlying);
   const extensions = stripStackFromExtensions({ code: 'INTERNAL_SERVER_ERROR' });
-  return buildMappedGraphQLError(
-    GraphQLErrorCtor,
-    message,
-    base,
-    extensions,
-    underlying instanceof Error ? underlying : undefined
-  );
+  return buildMappedGraphQLError(GraphQLErrorCtor, message, base, extensions, underlying);
 }
 
 /**
