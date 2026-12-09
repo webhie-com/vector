@@ -1059,26 +1059,253 @@ describe('validators without ~standard.jsonSchema', () => {
     expect(valid.status).toBe(200);
   });
 
-  // VEC-146: zod 3's `ZodNullable` is introspected as the `null` type (its type name contains
-  // "ZodNull"), so `z.string().nullable()` is documented as "always null" instead of "string or null".
+  // VEC-146: zod 3 `.nullable()` fields are documented as the inner type plus null across all targets,
+  // matching zod 4 output, while `z.null()` still documents as null and wrapper combinations keep `required`.
   // @behaviour OAS-034
-  test.failing('a zod 3 nullable field keeps its inner type (VEC-146)', async () => {
+  test.each([
+    'openapi-3.0',
+    'draft-2020-12',
+    'draft-07',
+  ] as const)('%s: zod 3 nullable fields keep their inner type and match zod 4 output (VEC-146)', async (target) => {
+    const is30 = target === 'openapi-3.0';
+    const parityFields = {
+      nick: [z3.string().nullable(), z.string().nullable()],
+      score: [z3.number().nullable(), z.number().nullable()],
+      flag: [z3.boolean().nullable(), z.boolean().nullable()],
+      tag: [z3.literal('ok').nullable(), z.literal('ok').nullable()],
+      role: [z3.enum(['a', 'b']).nullable(), z.enum(['a', 'b']).nullable()],
+      items: [z3.array(z3.string()).nullable(), z.array(z.string()).nullable()],
+      either: [z3.union([z3.string(), z3.number()]).nullable(), z.union([z.string(), z.number()]).nullable()],
+      maybeOpt: [z3.string().nullable().optional(), z.string().nullable().optional()],
+      optMaybe: [z3.string().optional().nullable(), z.string().optional().nullable()],
+      doubleNull: [z3.string().nullable().nullable(), z.string().nullable().nullable()],
+      anyNull: [z3.any().nullable(), z.any().nullable()],
+      unknownNull: [z3.unknown().nullable(), z.unknown().nullable()],
+    } as const;
+
+    const zod3ParityBody = z3.object(Object.fromEntries(Object.entries(parityFields).map(([k, [s3]]) => [k, s3])));
+    const zod4ParityBody = z.object(Object.fromEntries(Object.entries(parityFields).map(([k, [, s4]]) => [k, s4])));
+
+    const zod3ExtrasBody = z3.object({
+      count: z3.number().int().nullable(),
+      nested: z3.object({ id: z3.string() }).nullable(),
+      discriminated: z3
+        .discriminatedUnion('kind', [
+          z3.object({ kind: z3.literal('a'), a: z3.string() }),
+          z3.object({ kind: z3.literal('b'), b: z3.number() }),
+        ])
+        .nullable(),
+      both: z3.intersection(z3.object({ a: z3.string() }), z3.object({ b: z3.number() })).nullable(),
+      dfltNull: z3.string().nullable().default(null),
+      dfltInner: z3.string().default('x').nullable(),
+      nullNull: z3.null().nullable(),
+      onlyNull: z3.null(),
+      readonlyOpt: z3.string().optional().readonly(),
+      brandedNull: z3.string().brand<'Id'>().nullable(),
+      transformedNull: z3
+        .string()
+        .transform((s) => s.trim())
+        .nullable(),
+      pipedNull: z3.string().pipe(z3.string().min(1)).nullable(),
+      listOfOpt: z3.array(z3.string().optional()),
+    });
+
     await using app = await startApp({
       routes: [
         route(
           {
             method: 'POST',
-            path: '/zod3',
+            path: '/zod3/:id',
             expose: true,
-            schema: { input: z3.object({ body: z3.object({ nick: z3.string().nullable() }) }) },
+            schema: {
+              input: z3.object({
+                params: z3.object({ id: z3.string().nullable() }),
+                query: z3.object({
+                  q: z3.string().nullable(),
+                  opt: z3.string().nullable().optional(),
+                  rev: z3.string().optional().nullable(),
+                }),
+                headers: z3.object({ 'x-note': z3.string().nullable().optional() }),
+                cookies: z3.object({ sid: z3.string().nullable() }),
+                body: zod3ParityBody,
+              }),
+              output: {
+                200: z3.string().nullable(),
+                201: z3.object({ id: z3.string() }).nullable(),
+                202: z3.null(),
+              },
+            },
           },
-          () => ({})
+          () => null
+        ),
+        route(
+          {
+            method: 'POST',
+            path: '/zod4',
+            expose: true,
+            schema: {
+              input: z.object({ body: zod4ParityBody }),
+              output: { 200: z.string().nullable() },
+            },
+          },
+          () => null
+        ),
+        route(
+          {
+            method: 'POST',
+            path: '/zod3-extras',
+            expose: true,
+            schema: {
+              input: z3.object({ body: zod3ExtrasBody.optional().nullable() }),
+              output: z3.object({ ok: z3.boolean() }).nullable(),
+            },
+          },
+          () => ({ ok: true })
         ),
       ],
-      config: { development: true, openapi: { target: 'draft-2020-12' } },
+      config: { development: true, openapi: { target } },
     });
-    const nick = bodyOf((await fetchValidDocument(app)).paths['/zod3'].post).properties.nick;
-    expect(nick).toEqual({ anyOf: [{ type: 'string' }, { type: 'null' }] });
+
+    const doc = await fetchValidDocument(app);
+    const z3Op = doc.paths['/zod3/{id}'].post;
+    const z4Op = doc.paths['/zod4'].post;
+    const z3Body = bodyOf(z3Op);
+    const z4Body = bodyOf(z4Op);
+
+    for (const key of Object.keys(parityFields)) {
+      expect({ target, key, schema: z3Body.properties[key] }).toEqual({
+        target,
+        key,
+        schema: z4Body.properties[key],
+      });
+    }
+    expect(new Set(z3Body.required)).toEqual(new Set(z4Body.required));
+    expect(z3Body.required).toContain('nick');
+    expect(z3Body.required).not.toContain('maybeOpt');
+    expect(z3Body.required).not.toContain('optMaybe');
+
+    // Parameters and top-level response schemas preserve nullability and requiredness.
+    expect(paramsOf(z3Op)).toEqual({
+      'path:id': true,
+      'query:q': true,
+      'query:opt': false,
+      'query:rev': false,
+      'header:x-note': false,
+      'cookie:sid': true,
+    });
+    const nullableString = is30
+      ? { type: 'string', nullable: true }
+      : { anyOf: [{ type: 'string' }, { type: 'null' }] };
+    for (const param of z3Op.parameters as Json[]) {
+      expect(param.schema).toEqual(nullableString);
+    }
+    expect(z3Op.responses['200'].content['application/json'].schema).toEqual(
+      z4Op.responses['200'].content['application/json'].schema
+    );
+    expect(z3Op.responses['201'].content['application/json'].schema).toEqual(
+      is30
+        ? {
+            type: 'object',
+            properties: { id: { type: 'string' } },
+            additionalProperties: true,
+            required: ['id'],
+            nullable: true,
+          }
+        : {
+            anyOf: [
+              { type: 'object', properties: { id: { type: 'string' } }, additionalProperties: true, required: ['id'] },
+              { type: 'null' },
+            ],
+          }
+    );
+    expect(z3Op.responses['202'].content['application/json'].schema).toEqual(
+      is30 ? { nullable: true } : { type: 'null' }
+    );
+
+    // Extra inner types, wrappers, optional+nullable body, and `z.null()`.
+    const extrasOp = doc.paths['/zod3-extras'].post;
+    expect(extrasOp.requestBody.required).toBe(false);
+    const extrasBody = bodyOf(extrasOp);
+    const extrasObj = is30 ? extrasBody : extrasBody.anyOf[0];
+    if (is30) {
+      expect(extrasBody.nullable).toBe(true);
+      expect(extrasObj.properties.count).toEqual({ type: 'number', nullable: true });
+      expect(extrasObj.properties.nested).toEqual({
+        type: 'object',
+        properties: { id: { type: 'string' } },
+        additionalProperties: true,
+        required: ['id'],
+        nullable: true,
+      });
+      expect(extrasObj.properties.discriminated).toMatchObject({
+        nullable: true,
+        anyOf: [
+          expect.objectContaining({ properties: expect.objectContaining({ kind: { type: 'string', enum: ['a'] } }) }),
+          expect.objectContaining({ properties: expect.objectContaining({ kind: { type: 'string', enum: ['b'] } }) }),
+        ],
+      });
+      expect(extrasObj.properties.both).toMatchObject({
+        nullable: true,
+        allOf: [expect.objectContaining({ required: ['a'] }), expect.objectContaining({ required: ['b'] })],
+      });
+      expect(extrasObj.properties.dfltNull).toEqual({ type: 'string', nullable: true });
+      expect(extrasObj.properties.dfltInner).toEqual({ type: 'string', nullable: true });
+      expect(extrasObj.properties.nullNull).toEqual({ nullable: true });
+      expect(extrasObj.properties.onlyNull).toEqual({ nullable: true });
+      expect(extrasObj.properties.brandedNull).toEqual({ type: 'string', nullable: true });
+      expect(extrasObj.properties.transformedNull).toEqual({ type: 'string', nullable: true });
+      expect(extrasObj.properties.pipedNull).toEqual({ type: 'string', nullable: true });
+    } else {
+      expect(extrasBody.anyOf[1]).toEqual({ type: 'null' });
+      expect(extrasObj.properties.count).toEqual({ anyOf: [{ type: 'number' }, { type: 'null' }] });
+      expect(extrasObj.properties.nested).toEqual({
+        anyOf: [
+          { type: 'object', properties: { id: { type: 'string' } }, additionalProperties: true, required: ['id'] },
+          { type: 'null' },
+        ],
+      });
+      expect(extrasObj.properties.discriminated).toMatchObject({
+        anyOf: [
+          {
+            anyOf: [
+              expect.objectContaining({
+                properties: expect.objectContaining({ kind: { type: 'string', const: 'a' } }),
+              }),
+              expect.objectContaining({
+                properties: expect.objectContaining({ kind: { type: 'string', const: 'b' } }),
+              }),
+            ],
+          },
+          { type: 'null' },
+        ],
+      });
+      expect(extrasObj.properties.both).toMatchObject({
+        anyOf: [
+          { allOf: [expect.objectContaining({ required: ['a'] }), expect.objectContaining({ required: ['b'] })] },
+          { type: 'null' },
+        ],
+      });
+      expect(extrasObj.properties.dfltNull).toEqual({ anyOf: [{ type: 'string' }, { type: 'null' }] });
+      expect(extrasObj.properties.dfltInner).toEqual({ anyOf: [{ type: 'string' }, { type: 'null' }] });
+      expect(extrasObj.properties.nullNull).toEqual({ anyOf: [{ type: 'null' }, { type: 'null' }] });
+      expect(extrasObj.properties.onlyNull).toEqual({ type: 'null' });
+      expect(extrasObj.properties.brandedNull).toEqual({ anyOf: [{ type: 'string' }, { type: 'null' }] });
+      expect(extrasObj.properties.transformedNull).toEqual({ anyOf: [{ type: 'string' }, { type: 'null' }] });
+      expect(extrasObj.properties.pipedNull).toEqual({ anyOf: [{ type: 'string' }, { type: 'null' }] });
+    }
+    expect(extrasObj.required).not.toContain('dfltNull');
+    expect(extrasObj.required).not.toContain('dfltInner');
+    expect(extrasObj.required).not.toContain('readonlyOpt');
+    expect(extrasObj.required).toContain('listOfOpt');
+    expect(extrasObj.required).toContain('onlyNull');
+    expect(extrasObj.required).toContain('count');
+    expect(openapiWarnings(app)).toEqual([]);
+
+    // Runtime validation still accepts null and inner values and rejects invalid types.
+    const validNullRes = await app.fetch('/zod3-extras', post(null));
+    expect(validNullRes.status).toBe(200);
+    const invalidRes = await app.fetch('/zod3-extras', post({ count: 'nope' }));
+    expect(invalidRes.status).toBe(422);
   });
 
   // @behaviour OAS-034

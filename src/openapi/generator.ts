@@ -611,27 +611,30 @@ function pickSchemaObjectCandidate(def: Record<string, unknown>, keys: string[])
   return undefined;
 }
 
-function isOptionalWrapperKind(kind: string | null): boolean {
-  if (!kind) return false;
+const OPTIONAL_WRAPPER_KINDS = new Set(['optional', 'exact_optional', 'default', 'prefault', 'catch']);
+const TRANSPARENT_WRAPPER_KINDS = new Set(['nullable', 'readonly', 'branded', 'effects']);
+
+function normalizeSchemaKind(kind: string): string {
   const lower = kind.toLowerCase();
-  return lower.includes('optional') || lower.includes('default') || lower.includes('catch');
+  return lower.startsWith('zod') ? lower.slice(3) : lower;
 }
 
-function unwrapOptionalForRequired(schema: unknown): { schema: unknown; optional: boolean } {
+function isOptionalSchema(schema: unknown): boolean {
   let current = schema;
-  let optional = false;
   let guard = 0;
   while (guard < 8) {
     guard += 1;
     const def = getValidatorSchemaDef(current);
     const kind = getSchemaKind(def);
-    if (!def || !isOptionalWrapperKind(kind)) break;
-    optional = true;
+    if (!def || !kind) break;
+    const normalized = normalizeSchemaKind(kind);
+    if (OPTIONAL_WRAPPER_KINDS.has(normalized)) return true;
+    if (!TRANSPARENT_WRAPPER_KINDS.has(normalized)) break;
     const inner = pickSchemaChild(def);
     if (!inner) break;
     current = inner;
   }
-  return { schema: current, optional };
+  return false;
 }
 
 function getObjectShape(def: Record<string, unknown>): Record<string, unknown> {
@@ -678,16 +681,15 @@ function extractEnumValues(def: Record<string, unknown>): unknown[] {
   return [];
 }
 
-function mapPrimitiveKind(kind: string): JsonSchema | null {
-  const lower = kind.toLowerCase();
-  if (lower.includes('string')) return { type: 'string' };
-  if (lower.includes('number')) return { type: 'number' };
-  if (lower.includes('boolean')) return { type: 'boolean' };
-  if (lower.includes('bigint')) return { type: 'string' };
-  if (lower === 'null' || lower.includes('zodnull')) return { type: 'null' };
-  if (lower.includes('any') || lower.includes('unknown') || lower.includes('never')) return {};
-  if (lower.includes('date')) return { type: 'string', format: 'date-time' };
-  if (lower.includes('custom')) return { type: 'object', additionalProperties: true };
+function mapPrimitiveKind(normalized: string): JsonSchema | null {
+  if (normalized === 'string') return { type: 'string' };
+  if (normalized === 'number') return { type: 'number' };
+  if (normalized === 'boolean') return { type: 'boolean' };
+  if (normalized === 'bigint') return { type: 'string' };
+  if (normalized === 'null') return { type: 'null' };
+  if (normalized === 'any' || normalized === 'unknown' || normalized === 'never') return {};
+  if (normalized === 'date') return { type: 'string', format: 'date-time' };
+  if (normalized === 'custom') return { type: 'object', additionalProperties: true };
   return null;
 }
 
@@ -704,20 +706,19 @@ function buildIntrospectedFallbackJSONSchema(schema: unknown, active: Set<object
     const kind = getSchemaKind(def);
     if (!def || !kind) return {};
 
-    const primitive = mapPrimitiveKind(kind);
+    const normalized = normalizeSchemaKind(kind);
+
+    const primitive = mapPrimitiveKind(normalized);
     if (primitive) return primitive;
 
-    const lower = kind.toLowerCase();
-
-    if (lower.includes('object')) {
+    if (normalized.includes('object')) {
       const shape = getObjectShape(def);
       const properties: Record<string, unknown> = {};
       const required: string[] = [];
 
       for (const [key, child] of Object.entries(shape)) {
-        const unwrapped = unwrapOptionalForRequired(child);
-        properties[key] = buildIntrospectedFallbackJSONSchema(unwrapped.schema, active);
-        if (!unwrapped.optional) required.push(key);
+        properties[key] = buildIntrospectedFallbackJSONSchema(child, active);
+        if (!isOptionalSchema(child)) required.push(key);
       }
 
       const out: JsonSchema = {
@@ -733,7 +734,7 @@ function buildIntrospectedFallbackJSONSchema(schema: unknown, active: Set<object
       return out;
     }
 
-    if (lower.includes('array')) {
+    if (normalized === 'array') {
       const itemSchema = pickSchemaObjectCandidate(def, ['element', 'items', 'innerType', 'type']) ?? {};
       return {
         type: 'array',
@@ -741,7 +742,7 @@ function buildIntrospectedFallbackJSONSchema(schema: unknown, active: Set<object
       };
     }
 
-    if (lower.includes('record')) {
+    if (normalized === 'record') {
       const valueType = def.valueType ?? def.valueSchema;
       return {
         type: 'object',
@@ -749,7 +750,7 @@ function buildIntrospectedFallbackJSONSchema(schema: unknown, active: Set<object
       };
     }
 
-    if (lower.includes('tuple')) {
+    if (normalized.includes('tuple')) {
       const items = Array.isArray(def.items) ? def.items : [];
       const prefixItems = items.map((item) => buildIntrospectedFallbackJSONSchema(item, active));
       return {
@@ -760,7 +761,7 @@ function buildIntrospectedFallbackJSONSchema(schema: unknown, active: Set<object
       };
     }
 
-    if (lower.includes('union')) {
+    if (normalized.includes('union')) {
       const options = Array.isArray(def.options) ? def.options : Array.isArray(def.schemas) ? def.schemas : [];
       if (options.length === 0) return {};
       return {
@@ -768,7 +769,7 @@ function buildIntrospectedFallbackJSONSchema(schema: unknown, active: Set<object
       };
     }
 
-    if (lower.includes('intersection')) {
+    if (normalized === 'intersection') {
       const left = def.left;
       const right = def.right;
       if (!left || !right) return {};
@@ -777,7 +778,7 @@ function buildIntrospectedFallbackJSONSchema(schema: unknown, active: Set<object
       };
     }
 
-    if (lower.includes('enum')) {
+    if (normalized.includes('enum')) {
       const enumValues = extractEnumValues(def);
       if (enumValues.length > 0) {
         const allString = enumValues.every((v) => typeof v === 'string');
@@ -791,7 +792,7 @@ function buildIntrospectedFallbackJSONSchema(schema: unknown, active: Set<object
       return {};
     }
 
-    if (lower.includes('picklist')) {
+    if (normalized === 'picklist') {
       const enumValues = extractEnumValues(def);
       if (enumValues.length > 0) {
         const allString = enumValues.every((v) => typeof v === 'string');
@@ -801,7 +802,7 @@ function buildIntrospectedFallbackJSONSchema(schema: unknown, active: Set<object
       return {};
     }
 
-    if (lower.includes('literal')) {
+    if (normalized === 'literal') {
       const defValue = def.value;
       const value = defValue === undefined ? def.literal : defValue;
       if (value === undefined) return {};
@@ -812,7 +813,7 @@ function buildIntrospectedFallbackJSONSchema(schema: unknown, active: Set<object
       return { const: value };
     }
 
-    if (lower.includes('nullable')) {
+    if (normalized === 'nullable') {
       const inner = pickSchemaChild(def);
       if (!inner) return {};
       return {
@@ -820,7 +821,7 @@ function buildIntrospectedFallbackJSONSchema(schema: unknown, active: Set<object
       };
     }
 
-    if (lower.includes('lazy')) {
+    if (normalized === 'lazy') {
       const getter = def.getter;
       if (typeof getter !== 'function') return {};
       try {
