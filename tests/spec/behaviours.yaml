@@ -1120,14 +1120,14 @@ behaviours:
     area: context
     statement: "`ctx.cache(key, factory, ttl)` caches `factory()` results through the app's cache (the built-in memory cache or the configured `cache` handler)."
     source:
-      - "docs/graphql.md:700"
+      - "docs/graphql.md:713"
       - "type vector-framework#VectorContext.cache"
     layers: [integration]
     status: active
   - id: CTX-016
     area: context
     statement: "`ctx.cache` stores entries under the key `JSON.stringify([\"ctx\", key])` and does not add any user identity to the key."
-    source: "docs/graphql.md:732"
+    source: "docs/graphql.md:745"
     layers: [integration]
     status: active
   - id: CTX-017
@@ -1616,7 +1616,7 @@ behaviours:
     statement: "Combining `origin: \"*\"` with `credentials: true` throws at startup."
     source:
       - "docs/configuration.md:53"
-      - "docs/graphql.md:755"
+      - "docs/graphql.md:768"
       - "CHANGELOG.md:123"
     layers: [integration]
     status: active
@@ -2843,7 +2843,7 @@ behaviours:
     statement: "`ValidationError(message, field?)` is a `VectorError` with `statusCode` 400 that keeps `field`."
     source:
       - "type vector-framework/errors#ValidationError"
-      - "docs/graphql.md:745"
+      - "docs/graphql.md:758"
     layers: [unit]
     status: active
   - id: ERRMOD-004
@@ -3685,7 +3685,7 @@ behaviours:
   - id: COMPILE-012
     area: static-build
     statement: "`NODE_ENV` is not constant-folded into compiled output: a compiled server decides development mode from the runtime environment."
-    source: "docs/graphql.md:751"
+    source: "docs/graphql.md:764"
     layers: [e2e]
     status: active
 
@@ -3741,7 +3741,7 @@ behaviours:
     statement: "A `handler: (req, ctx) => Response` group answers through Vector's router, auth, middleware, CORS and OpenAPI pipeline."
     source:
       - "docs/graphql.md:181"
-      - "docs/graphql.md:840"
+      - "docs/graphql.md:853"
     layers: [integration]
     status: active
   - id: GQL-ROUTE-008
@@ -3803,7 +3803,7 @@ behaviours:
     statement: "`compiledExecution: false` executes with `graphql-js` `execute()` and gives the same results, errors and masking as the default compiled executor."
     source:
       - "docs/graphql.md:188"
-      - "docs/graphql.md:836"
+      - "docs/graphql.md:849"
     layers: [integration]
     status: active
   - id: GQL-ROUTE-017
@@ -3817,7 +3817,7 @@ behaviours:
     statement: "`allowGet: false` answers `GET` with `405` and `Allow: POST`, and omits `GET` from OpenAPI."
     source:
       - "docs/graphql.md:189"
-      - "docs/graphql.md:754"
+      - "docs/graphql.md:767"
     layers: [integration]
     status: active
   - id: GQL-ROUTE-019
@@ -3843,7 +3843,7 @@ behaviours:
     statement: "`formatError(error, ctx)` receives each already-sanitized `GraphQLError` and its return value is what appears in the response `errors`."
     source:
       - "docs/graphql.md:197"
-      - "docs/graphql.md:740"
+      - "docs/graphql.md:753"
     layers: [integration]
     status: active
   - id: GQL-ROUTE-023
@@ -3883,7 +3883,7 @@ behaviours:
     statement: "Query Explorer routes never appear in `/openapi.json`."
     source:
       - "docs/openapi.md:210"
-      - "docs/graphql.md:759"
+      - "docs/graphql.md:772"
     layers: [integration]
     status: active
   - id: GQL-ROUTE-029
@@ -3918,41 +3918,41 @@ behaviours:
   - id: GQL-HTTP-003
     area: graphql
     statement: "A mutation sent over `GET` is rejected with `405`."
-    source: "docs/graphql.md:859"
+    source: "docs/graphql.md:872"
     layers: [integration]
     status: active
   - id: GQL-HTTP-004
     area: graphql
     statement: "A `POST` whose body is not `application/json` (including `multipart/form-data` uploads) is rejected with `415 Unsupported Media Type`."
     source:
-      - "docs/graphql.md:755"
-      - "docs/graphql.md:859"
-      - "docs/graphql.md:757"
+      - "docs/graphql.md:768"
+      - "docs/graphql.md:872"
+      - "docs/graphql.md:770"
     layers: [integration]
     status: active
   - id: GQL-HTTP-005
     area: graphql
     statement: "`Accept` negotiation chooses `application/graphql-response+json` or `application/json` for the response, and an unacceptable `Accept` gets `406`."
-    source: "docs/graphql.md:859"
+    source: "docs/graphql.md:872"
     layers: [unit, integration]
     status: active
   - id: GQL-HTTP-006
     area: graphql
     statement: "Request bodies that are not valid UTF-8 are rejected."
-    source: "docs/graphql.md:859"
+    source: "docs/graphql.md:872"
     layers: [integration]
     status: active
     question: "The status code for invalid UTF-8 is not documented."
   - id: GQL-HTTP-007
     area: graphql
     statement: "The transport passes all 61 `graphql-http` `serverAudits` with no errors or warnings."
-    source: "docs/graphql.md:859"
+    source: "docs/graphql.md:872"
     layers: [integration]
     status: active
   - id: GQL-HTTP-008
     area: graphql
     statement: "Subscription operations over HTTP return `400`."
-    source: "docs/graphql.md:865"
+    source: "docs/graphql.md:878"
     layers: [integration]
     status: active
   - id: GQL-HTTP-009
@@ -4028,7 +4028,7 @@ behaviours:
   - id: GQL-LIMIT-010
     area: graphql
     statement: "Limits are enforced before `graphql-js` validation, so exponential or cyclic fragment-spread documents are rejected without hanging."
-    source: "docs/graphql.md:753"
+    source: "docs/graphql.md:766"
     layers: [integration]
     status: active
   - id: GQL-LIMIT-011
@@ -4145,7 +4145,7 @@ behaviours:
     area: graphql
     statement: "\"Did you mean ...?\" suggestions are removed from errors whenever introspection is disabled."
     source:
-      - "docs/graphql.md:752"
+      - "docs/graphql.md:765"
       - "docs/graphql.md:191"
     layers: [unit, integration]
     status: active
@@ -4161,7 +4161,7 @@ behaviours:
     area: graphql
     statement: "With `NODE_ENV` unset and `development` unset, GraphQL endpoints behave as production (introspection off, Explorer off, errors masked)."
     source:
-      - "docs/graphql.md:751"
+      - "docs/graphql.md:764"
       - "docs/configuration.md:214"
     layers: [integration]
     status: active
@@ -4189,48 +4189,48 @@ behaviours:
     area: graphql
     statement: "A thrown `APIError.*` maps to `extensions.code` `400 BAD_REQUEST`, `401 UNAUTHENTICATED`, `403 FORBIDDEN`, `404 NOT_FOUND`, `409 CONFLICT`, `422 BAD_USER_INPUT`, `429 RATE_LIMITED`, other 4xx `BAD_REQUEST`, 5xx `INTERNAL_SERVER_ERROR`, with `extensions.http.status` set."
     source:
-      - "docs/graphql.md:744"
+      - "docs/graphql.md:757"
       - "docs/errors.md:70"
     layers: [unit, integration]
     status: active
   - id: GQL-ERR-002
     area: graphql
     statement: "A thrown 4xx `APIError` keeps its message; a 5xx one becomes `\"Unexpected error.\"` when masking is on."
-    source: "docs/graphql.md:744"
+    source: "docs/graphql.md:757"
     layers: [unit, integration]
     status: active
   - id: GQL-ERR-003
     area: graphql
     statement: "A thrown `VectorError` maps to `extensions.code = error.code` (or `INTERNAL_SERVER_ERROR`), keeps `field`, keeps 4xx messages and masks 5xx ones (including `ConfigurationError` and `ServerError`)."
-    source: "docs/graphql.md:745"
+    source: "docs/graphql.md:758"
     layers: [unit, integration]
     status: active
   - id: GQL-ERR-004
     area: graphql
     statement: "`toGraphQLError` recognizes `VectorError`s from other bundle copies via `Symbol.for('vector-framework.error')`, and does not treat foreign errors with Vector-like names as `VectorError`s."
     source:
-      - "docs/graphql.md:745"
+      - "docs/graphql.md:758"
       - "type vector-framework/graphql#toGraphQLError"
     layers: [unit]
     status: active
   - id: GQL-ERR-005
     area: graphql
     statement: "A thrown pure `GraphQLError` keeps its message and `extensions`, except under GQL-ERR-009: with masking on, a resolver `GraphQLError` whose message starts like a graphql-js value-rejection error (e.g. `String cannot represent value: `) is masked as one."
-    source: "docs/graphql.md:746"
+    source: "docs/graphql.md:759"
     layers: [unit, integration]
     status: active
   - id: GQL-ERR-006
     area: graphql
     statement: "`extensions.stack` and `extensions.exception.stacktrace` are always removed, even with `maskErrors: false`."
     source:
-      - "docs/graphql.md:746"
+      - "docs/graphql.md:759"
       - "docs/graphql.md:192"
     layers: [unit, integration]
     status: active
   - id: GQL-ERR-007
     area: graphql
     statement: "Generic `Error`s, `ENOENT`/driver errors and non-`Error` throws map to `INTERNAL_SERVER_ERROR` and `\"Unexpected error.\"` when masking is on, and the original is logged with `console.error`."
-    source: "docs/graphql.md:747"
+    source: "docs/graphql.md:760"
     layers: [unit, integration]
     status: active
   - id: GQL-ERR-008
@@ -4243,7 +4243,7 @@ behaviours:
     area: graphql
     statement: "With masking on, a resolver value that its field's type rejects with a message embedding it (a built-in scalar or enum that cannot serialize it, an `isTypeOf` that rejects it, a `resolveType` that returns no type name, or one the schema lacks, for it) gives `\"Internal server error\"` with `extensions.code = INTERNAL_SERVER_ERROR` and the field `path`, the response contains no part of the value, and the original is logged; with masking off (development or `maskErrors: false`) the message showing the value is kept."
     source:
-      - "docs/graphql.md:746"
+      - "docs/graphql.md:759"
       - "docs/graphql.md:192"
     layers: [unit, integration]
     status: active
@@ -4251,7 +4251,7 @@ behaviours:
     area: graphql
     statement: "With masking on, a variable or argument rejected by a throw other than a `GraphQLError` (for example a custom scalar's `parseValue`/`parseLiteral` throwing an `Error`) gets the message `Variable \"$name\" got invalid value.` or `Argument \"name\" has invalid value.` with neither the thrown text nor its `extensions`, also when the validation result is cached, and the original is logged; a `GraphQLError` thrown by the scalar keeps its message, and with masking off the full message is kept."
     source:
-      - "docs/graphql.md:747"
+      - "docs/graphql.md:760"
       - "docs/graphql.md:192"
     layers: [unit, integration]
     status: active
@@ -4510,10 +4510,24 @@ behaviours:
     source: "docs/graphql.md:157"
     layers: [integration]
     status: active
+  - id: GQL-LOADER-009
+    area: graphql
+    statement: "When a batch function resolves to more or fewer entries than keys, every `load()` in that batch rejects with an `Error` naming the loader and both lengths, so no key resolves to another key's value, and the keys are evicted; with `maskErrors` on, a resolver awaiting such a load reports `\"Unexpected error.\"` (`INTERNAL_SERVER_ERROR`)."
+    source:
+      - "docs/graphql.md:686"
+    layers: [unit, integration]
+    status: active
+  - id: GQL-LOADER-010
+    area: graphql
+    statement: "When a batch function resolves to one entry per key, an `Error` instance at index `i` rejects only `keys[i]`'s `load()` with that error and evicts that key; the other keys resolve to their entries."
+    source:
+      - "docs/graphql.md:685"
+    layers: [unit, integration]
+    status: active
   - id: GQL-CACHE-001
     area: graphql
     statement: "`ctx.vector.cache(key, factory, ttl)` in resolvers caches through the app's `CacheManager`, including a custom handler such as `createRedisCache()`."
-    source: "docs/graphql.md:700"
+    source: "docs/graphql.md:713"
     layers: [integration]
     status: active
 
@@ -4622,78 +4636,78 @@ behaviours:
     area: graphql-explorer
     statement: "With `explorer` at its `'development'` default, Explorer HTML and asset routes answer `404` outside development without reading Explorer files from disk."
     source:
-      - "docs/graphql.md:763"
-      - "docs/graphql.md:773"
+      - "docs/graphql.md:776"
+      - "docs/graphql.md:786"
     layers: [integration]
     status: active
   - id: GQL-EXPL-002
     area: graphql-explorer
     statement: "In development, `GET` on the endpoint with `Accept: text/html` and no `query` parameter serves the Explorer HTML."
     source:
-      - "docs/graphql.md:769"
+      - "docs/graphql.md:782"
       - "docs/graphql.md:167"
     layers: [integration]
     status: active
   - id: GQL-EXPL-003
     area: graphql-explorer
     statement: "`GET` on the endpoint with a `query` parameter always executes GraphQL, even with `Accept: text/html`."
-    source: "docs/graphql.md:769"
+    source: "docs/graphql.md:782"
     layers: [integration]
     status: active
   - id: GQL-EXPL-004
     area: graphql-explorer
     statement: "Explorer HTML responses send `Content-Security-Policy: default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer` and `Cache-Control: no-store`."
-    source: "docs/graphql.md:766"
+    source: "docs/graphql.md:779"
     layers: [integration]
     status: active
   - id: GQL-EXPL-005
     area: graphql-explorer
     statement: "Explorer assets are served only at `${path}/_explorer/:hash/:file` for `explorer.js` and `explorer.css`; any other file name answers `404`."
-    source: "docs/graphql.md:765"
+    source: "docs/graphql.md:778"
     layers: [integration]
     status: active
   - id: GQL-EXPL-006
     area: graphql-explorer
     statement: "An asset URL whose `:hash` is not the asset's 16-hex SHA-256 content hash is rejected."
-    source: "docs/graphql.md:765"
+    source: "docs/graphql.md:778"
     layers: [integration]
     status: active
   - id: GQL-EXPL-007
     area: graphql-explorer
     statement: "Explorer assets carry an `ETag`, answer `304` to a matching `If-None-Match`, honour gzip `Accept-Encoding`, and send `Cache-Control: public, max-age=31536000, immutable`."
-    source: "docs/graphql.md:765"
+    source: "docs/graphql.md:778"
     layers: [integration]
     status: active
   - id: GQL-EXPL-008
     area: graphql-explorer
     statement: "Explorer assets are served without authentication even when the endpoint has `auth: true`."
     source:
-      - "docs/graphql.md:765"
+      - "docs/graphql.md:778"
       - "docs/graphql.md:184"
     layers: [integration]
     status: active
   - id: GQL-EXPL-009
     area: graphql-explorer
     statement: "Two GraphQL endpoints in one app (e.g. `/graphql` and `/admin/graphql`) each serve their own Explorer and assets without collisions."
-    source: "docs/graphql.md:765"
+    source: "docs/graphql.md:778"
     layers: [integration]
     status: active
   - id: GQL-EXPL-010
     area: graphql-explorer
     statement: "The Explorer HTML references no third-party script or stylesheet origins."
-    source: "docs/graphql.md:761"
+    source: "docs/graphql.md:774"
     layers: [integration]
     status: active
   - id: GQL-EXPL-011
     area: graphql-explorer
     statement: "With `explorer: { path, auth: false }` on an `auth: true` endpoint, the Explorer is served at `explorer.path` without credentials in development while the endpoint stays authenticated, and `explorer.path` answers `404` in production."
-    source: "docs/graphql.md:773"
+    source: "docs/graphql.md:786"
     layers: [integration]
     status: active
   - id: GQL-EXPL-012
     area: graphql-explorer
     statement: "Setting `explorer.auth` different from the route `auth` without a distinct `explorer.path` throws a `ConfigurationError` at startup."
-    source: "docs/graphql.md:798"
+    source: "docs/graphql.md:811"
     layers: [integration]
     status: active
   - id: GQL-EXPL-013
@@ -4719,14 +4733,14 @@ behaviours:
   - id: GQL-EXPL-016
     area: graphql-explorer
     statement: "A production `vector compile` binary contains no Explorer UI bytes and performs no Explorer disk reads."
-    source: "docs/graphql.md:764"
+    source: "docs/graphql.md:777"
     layers: [e2e]
     status: active
   - id: GQL-EXPL-017
     area: graphql-explorer
     statement: "The Explorer keeps its opt-in history and saved credentials in `localStorage` under keys scoped to its endpoint path, deletes the origin-wide keys of earlier versions, and its history toggle says that queries and variables are saved."
     source:
-      - "docs/graphql.md:765"
+      - "docs/graphql.md:778"
       - "CHANGELOG.md:219"
     layers: [unit]
     status: active
@@ -4736,22 +4750,22 @@ behaviours:
     area: graphql
     statement: "`vector compile` bundles `vector-framework/graphql` and `graphql` into one module realm without `--external graphql`, and the binary serves GraphQL requests."
     source:
-      - "docs/graphql.md:804"
-      - "docs/graphql.md:807"
+      - "docs/graphql.md:817"
+      - "docs/graphql.md:820"
     layers: [e2e]
     status: active
   - id: GQL-BIN-002
     area: graphql
     statement: "GraphQL execution works under Bun's `--disallow-code-generation-from-strings` (with Zod `jitless` enabled for Zod schemas)."
     source:
-      - "docs/graphql.md:812"
-      - "docs/graphql.md:834"
+      - "docs/graphql.md:825"
+      - "docs/graphql.md:847"
     layers: [e2e]
     status: active
   - id: GQL-BIN-003
     area: graphql
     statement: "The default compiled executor works in a binary built with Bun AOT (`vector compile --aot`)."
-    source: "docs/graphql.md:834"
+    source: "docs/graphql.md:847"
     layers: [e2e]
     status: active
     question: "AOT requires an AOT-capable Bun; should this be skipped on stable Bun?"
@@ -4759,21 +4773,21 @@ behaviours:
     area: graphql
     statement: "`createGraphQLHandler(options)` returns a function that takes `{ request }` and returns a GraphQL-over-HTTP `Response`."
     source:
-      - "docs/graphql.md:855"
+      - "docs/graphql.md:868"
       - "type vector-framework/graphql#createGraphQLHandler"
     layers: [unit]
     status: active
   - id: GQL-HANDLER-002
     area: graphql
     statement: "`createGraphQLHandler({ compiledExecution: false })` executes via `graphql-js` `execute()` with the same results."
-    source: "docs/graphql.md:836"
+    source: "docs/graphql.md:849"
     layers: [unit]
     status: active
   - id: GQL-HANDLER-003
     area: graphql
     statement: "The default compiled executor's plan compile time and memory grow with selections × possible types, not with the number of paths through a document: selections nested ten levels deep through an interface or union field with 50 implementations compile and run in well under a second and a few MB, and a document whose plan would still be too large runs on `graphql-js` `execute()` with the same response as `compiledExecution: false` instead of failing."
     source:
-      - "docs/graphql.md:835"
+      - "docs/graphql.md:848"
       - "CHANGELOG.md:225"
     layers: [unit, integration]
     status: active
@@ -5531,7 +5545,7 @@ behaviours:
     statement: "`ctx.cache` (and `ctx.vector.cache` in GraphQL resolvers) is `undefined` inside a checkpoint child."
     source:
       - "docs/checkpoints.md:356"
-      - "docs/graphql.md:734"
+      - "docs/graphql.md:747"
     layers: [integration]
     status: experimental
   - id: CKPT-CTX-006
@@ -5557,7 +5571,7 @@ behaviours:
     statement: "The parent's resolved `development` flag is forwarded to the child, so development-gated behaviour (GraphQL introspection, Explorer, masking, `raw` issues) matches the parent regardless of the child's `NODE_ENV`."
     source:
       - "docs/checkpoints.md:360"
-      - "docs/graphql.md:824"
+      - "docs/graphql.md:837"
     layers: [integration]
     status: experimental
   - id: CKPT-CTX-010
@@ -5727,13 +5741,13 @@ behaviours:
     area: checkpoints
     statement: "`graphql()` route groups are published and served by checkpoints in both `compileMode: \"js\"` and `\"aot\"`."
     source:
-      - "docs/graphql.md:822"
+      - "docs/graphql.md:835"
       - "docs/checkpoints.md:13"
     layers: [e2e]
     status: experimental
   - id: GQL-CKPT-002
     area: checkpoints
     statement: "Checkpoint bundles keep a single `graphql` module realm."
-    source: "docs/graphql.md:825"
+    source: "docs/graphql.md:838"
     layers: [e2e]
     status: experimental

@@ -209,13 +209,109 @@ describe('vector-framework/graphql defineLoaders', () => {
     expect(await loaders.buggy.load('k1')).toBe('ok:k1');
   });
 
-  it('supports loadMany for empty arrays, duplicate keys, missing/trailing/undefined values, and falsy values', async () => {
+  // A batch function resolves to one entry per key, in key order (docs/graphql.md:685-686).
+  /** Asserts that every load was rejected with an `Error` naming the loader and both lengths. */
+  const expectLengthMismatch = (
+    settled: PromiseSettledResult<unknown>[],
+    loader: string,
+    results: number,
+    keys: number
+  ) => {
+    for (const result of settled) {
+      expect(result.status).toBe('rejected');
+      const reason: unknown = (result as PromiseRejectedResult).reason;
+      expect(reason).toBeInstanceOf(Error);
+      const { message } = reason as Error;
+      expect(message).toContain(loader);
+      expect(message).toMatch(new RegExp(`\\b${results}\\b`));
+      expect(message).toMatch(new RegExp(`\\b${keys}\\b`));
+    }
+  };
+
+  // @behaviour GQL-LOADER-009
+  it("rejects every load of a batch that returns fewer results than keys, so no key gets another key's record", async () => {
+    // The VEC-96 repro: like `SELECT ... WHERE id IN (...)`, the batch has no row for a missing id.
+    const one: User = { id: '1', name: 'One' };
+    const three: User = { id: '3', name: 'Three' };
+    const rows = [one, three];
+    const calls: string[][] = [];
+    let mapToKeyOrder = false;
+    const loaders = defineLoaders({
+      userById: async (ids: readonly string[]) => {
+        calls.push([...ids]);
+        const found = rows.filter((row) => ids.includes(row.id));
+        if (!mapToKeyOrder) {
+          return found;
+        }
+        const byId = new Map(found.map((row) => [row.id, row]));
+        return ids.map((id) => byId.get(id) ?? null);
+      },
+    }).create();
+
+    const settled = await Promise.allSettled(['1', '2', '3'].map((id) => loaders.userById.load(id)));
+    expectLengthMismatch(settled, 'userById', 2, 3);
+
+    // The keys were evicted: once the rows are mapped back to key order, each key gets its own row.
+    mapToKeyOrder = true;
+    expect(await loaders.userById.loadMany(['1', '2', '3'])).toEqual([one, null, three]);
+    expect(calls).toEqual([
+      ['1', '2', '3'],
+      ['1', '2', '3'],
+    ]);
+  });
+
+  // @behaviour GQL-LOADER-009
+  it('rejects every load of a batch that returns more results than keys', async () => {
+    const loaders = defineLoaders({
+      userById: async (ids: readonly string[]) => [
+        ...ids.map((id) => ({ id, name: `User ${id}` })),
+        { id: 'extra', name: 'Extra' },
+      ],
+    }).create();
+
+    const settled = await Promise.allSettled([
+      loaders.userById.load('a'),
+      loaders.userById.load('b'),
+      loaders.userById.loadMany(['a', 'b']),
+    ]);
+    expectLengthMismatch(settled, 'userById', 3, 2);
+  });
+
+  // @behaviour GQL-LOADER-010
+  it('rejects only the key whose result is an Error, and evicts only that key', async () => {
+    const notFound = new Error('user b not found');
+    const calls: string[][] = [];
+    let failB = true;
+    const loaders = defineLoaders({
+      userById: async (ids: readonly string[]) => {
+        calls.push([...ids]);
+        return ids.map((id) => (id === 'b' && failB ? notFound : { id, name: `User ${id}` }));
+      },
+    }).create();
+
+    const [a, b, c] = await Promise.allSettled([
+      loaders.userById.load('a'),
+      loaders.userById.load('b'),
+      loaders.userById.load('c'),
+    ]);
+    expect(a).toEqual({ status: 'fulfilled', value: { id: 'a', name: 'User a' } });
+    expect(c).toEqual({ status: 'fulfilled', value: { id: 'c', name: 'User c' } });
+    expect(b?.status).toBe('rejected');
+    expect((b as PromiseRejectedResult).reason).toBe(notFound);
+
+    // 'a' stays cached; 'b' is loaded again, and loadMany rejects with its error.
+    await expect(loaders.userById.loadMany(['a', 'b'])).rejects.toBe(notFound);
+    failB = false;
+    expect(await loaders.userById.load('b')).toEqual({ id: 'b', name: 'User b' });
+    expect(calls).toEqual([['a', 'b', 'c'], ['b'], ['b']]);
+  });
+
+  it('supports loadMany for empty arrays, duplicate keys, missing/undefined values, and falsy values', async () => {
     const calls: string[][] = [];
     const defs = defineLoaders({
       values: async (keys: readonly string[]): Promise<(number | boolean | string | null | undefined)[]> => {
         calls.push([...keys]);
-        // Deliberately return fewer items than keys.length when 'trailing' is last.
-        const mapped = keys.map((key) => {
+        return keys.map((key) => {
           if (key === 'zero') return 0;
           if (key === 'empty') return '';
           if (key === 'false') return false;
@@ -224,7 +320,6 @@ describe('vector-framework/graphql defineLoaders', () => {
           if (key === 'nil') return null;
           return `val:${key}`;
         });
-        return keys[keys.length - 1] === 'trailing' ? mapped.slice(0, -1) : mapped;
       },
       sparse: async () => {
         const arr: string[] = [];
@@ -232,7 +327,6 @@ describe('vector-framework/graphql defineLoaders', () => {
         arr[0] = 'a';
         return arr;
       },
-      overlong: async (keys: readonly string[]) => [...keys.map((k) => `ok:${k}`), 'extra-1', 'extra-2'],
     });
 
     const loaders = defs.create();
@@ -241,21 +335,11 @@ describe('vector-framework/graphql defineLoaders', () => {
     expect(await loaders.values.loadMany([])).toEqual([]);
     expect(calls).toEqual([]);
 
-    // Duplicates, falsy values (including NaN), undefined, null, and missing trailing entry.
-    const result = await loaders.values.loadMany([
-      'zero',
-      'empty',
-      'false',
-      'nan',
-      'undef',
-      'nil',
-      'zero',
-      'present',
-      'trailing',
-    ]);
+    // Duplicates, falsy values (including NaN), undefined and null.
+    const result = await loaders.values.loadMany(['zero', 'empty', 'false', 'nan', 'undef', 'nil', 'zero', 'present']);
 
-    expect(calls).toEqual([['zero', 'empty', 'false', 'nan', 'undef', 'nil', 'present', 'trailing']]);
-    expect(result).toHaveLength(9);
+    expect(calls).toEqual([['zero', 'empty', 'false', 'nan', 'undef', 'nil', 'present']]);
+    expect(result).toHaveLength(8);
     expect(result[0]).toBe(0);
     expect(result[1]).toBe('');
     expect(result[2]).toBe(false);
@@ -264,13 +348,9 @@ describe('vector-framework/graphql defineLoaders', () => {
     expect(result[5]).toBeNull();
     expect(result[6]).toBe(0);
     expect(result[7]).toBe('val:present');
-    expect(result[8]).toBeNull();
 
     // Sparse array holes resolve to null.
     expect(await loaders.sparse.loadMany(['first', 'second'])).toEqual(['a', null]);
-
-    // Overlong result arrays map by index and ignore extra trailing entries.
-    expect(await loaders.overlong.loadMany(['x', 'y'])).toEqual(['ok:x', 'ok:y']);
   });
 
   it('evicts all sibling keys before rejecting and supports loadMany rejection/retry with zero unhandled rejections', async () => {

@@ -3,7 +3,8 @@
 // spread over several ticks through `load()` and `loadMany()`, and batch functions that return a
 // value, `null` or `undefined` per key, or fail (sync throw, rejection). A model of the documented
 // contract (GQL-LOADER-001..006, docs/graphql.md) predicts every batch call and every result.
-// Batch results of the wrong length or type are not documented, so they are not generated.
+// Results of the wrong length and `Error` results have their own properties at the end (GQL-LOADER-009,
+// GQL-LOADER-010, docs/graphql.md:685-686). Non-array results are not documented, so they are not generated.
 import { describe, expect, test } from 'bun:test';
 import * as fc from 'fast-check';
 import { defineLoaders } from '../../src/graphql';
@@ -166,6 +167,116 @@ describe('defineLoaders over random key and result shapes', () => {
           fail = false;
           expect(await loaders.byKey.loadMany(fresh)).toEqual(fresh.map((key) => `v:${key}`));
           expect(calls).toEqual([cachedKeys, ...(fresh.length > 0 ? [fresh, fresh] : [])]);
+        }
+      ),
+      { numRuns }
+    );
+  });
+
+  // @behaviour GQL-LOADER-009
+  test('a batch that resolves to more or fewer results than keys rejects every load of that batch and evicts its keys', async () => {
+    await fc.assert(
+      fc.asyncProperty(
+        fc.uniqueArray(fc.string(), { minLength: 1, maxLength: 8 }).chain((keys) =>
+          fc.tuple(
+            fc.constant(keys),
+            fc.nat({ max: keys.length + 4 }).filter((count) => count !== keys.length)
+          )
+        ),
+        async ([keys, resultCount]) => {
+          const calls: string[][] = [];
+          let wrongLength = true;
+          const loaders = defineLoaders({
+            byKey: async (batch: readonly string[]) => {
+              calls.push([...batch]);
+              // Records of the batch's own keys: what a key could wrongly receive if positions were trusted.
+              const length = wrongLength ? resultCount : batch.length;
+              return Array.from({ length }, (_, i) => ({ key: batch[i % batch.length] }));
+            },
+          }).create();
+
+          const settled = await Promise.all([
+            ...keys.map((key) => settle(loaders.byKey.load(key))),
+            settle(loaders.byKey.loadMany(keys)),
+          ]);
+          for (const result of settled) {
+            expect(result.ok).toBe(false);
+            const error = (result as { error: unknown }).error;
+            expect(error).toBeInstanceOf(Error);
+            const { message } = error as Error;
+            expect(message).toContain('byKey');
+            expect(message).toMatch(new RegExp(`\\b${resultCount}\\b`));
+            expect(message).toMatch(new RegExp(`\\b${keys.length}\\b`));
+          }
+
+          wrongLength = false;
+          expect(await loaders.byKey.loadMany(keys)).toEqual(keys.map((key) => ({ key })));
+          expect(calls).toEqual([keys, keys]);
+        }
+      ),
+      { numRuns }
+    );
+  });
+
+  // @behaviour GQL-LOADER-010
+  test('with one result per key, each Error result rejects only its own key and leaves only that key uncached', async () => {
+    type Entry = 'value' | 'null' | 'error' | 'typeError' | 'errorLike';
+    await fc.assert(
+      fc.asyncProperty(
+        fc.uniqueArray(fc.string(), { minLength: 1, maxLength: 8 }).chain((keys) =>
+          fc.tuple(
+            fc.constant(keys),
+            fc.array(fc.constantFrom<Entry>('value', 'null', 'error', 'typeError', 'errorLike'), {
+              minLength: keys.length,
+              maxLength: keys.length,
+            })
+          )
+        ),
+        async ([keys, entries]) => {
+          const entryOf = new Map(keys.map((key, i) => [key, entries[i]]));
+          const errorOf = new Map(
+            keys.map((key) => [
+              key,
+              entryOf.get(key) === 'typeError' ? new TypeError(`bad ${key}`) : new Error(`no ${key}`),
+            ])
+          );
+          const isError = (key: string): boolean => entryOf.get(key) === 'error' || entryOf.get(key) === 'typeError';
+          const resultOf = (key: string): unknown => {
+            const entry = entryOf.get(key);
+            if (entry === 'value') return { key };
+            if (entry === 'null') return null;
+            // Shaped like an error, but not an `Error` instance: an ordinary value.
+            if (entry === 'errorLike') return { name: 'Error', message: `no ${key}` };
+            return errorOf.get(key);
+          };
+
+          const calls: string[][] = [];
+          let failing = true;
+          const loaders = defineLoaders({
+            byKey: async (batch: readonly string[]) => {
+              calls.push([...batch]);
+              return batch.map((key) => (failing ? resultOf(key) : { key }));
+            },
+          }).create();
+
+          const settled = await Promise.all(keys.map((key) => settle(loaders.byKey.load(key))));
+          keys.forEach((key, i) => {
+            const result = settled[i] as Settled;
+            expect({ key, ok: result.ok }).toEqual({ key, ok: !isError(key) });
+            if (result.ok) {
+              expect(result.value).toEqual(resultOf(key));
+            } else {
+              expect(result.error).toBe(errorOf.get(key));
+            }
+          });
+
+          // Keys that resolved stay cached; only the rejected keys reach the batch function again.
+          failing = false;
+          const failed = keys.filter(isError);
+          expect(await loaders.byKey.loadMany(keys)).toEqual(
+            keys.map((key) => (isError(key) ? { key } : resultOf(key)))
+          );
+          expect(calls).toEqual(failed.length > 0 ? [keys, failed] : [keys]);
         }
       ),
       { numRuns }

@@ -45,7 +45,7 @@ interface PendingEntry<K, R> {
   readonly reject: (reason: unknown) => void;
 }
 
-function createLoader<K, V>(batchFn: LoaderBatchFn<K, V>): Loader<K, V> {
+function createLoader<K, V>(name: string, batchFn: LoaderBatchFn<K, V>): Loader<K, V> {
   type Result = Exclude<V, undefined> | null;
 
   const cache = new Map<K, Promise<Result>>();
@@ -86,12 +86,25 @@ function createLoader<K, V>(batchFn: LoaderBatchFn<K, V>): Loader<K, V> {
           return;
         }
 
-        let index = 0;
-        for (const entry of batch) {
-          const rawValue = index < results.length ? results[index] : undefined;
-          entry.resolve((rawValue === undefined ? null : rawValue) as Result);
-          index += 1;
+        // Results are matched to keys by position, which is only sound with exactly one result per key.
+        if (results.length !== batch.length) {
+          failBatch(
+            batch,
+            new Error(
+              `Loader "${name}" batch function returned ${results.length} results for ${batch.length} keys; it must return one result per key, in key order`
+            )
+          );
+          return;
         }
+
+        batch.forEach((entry, index) => {
+          const rawValue = results[index];
+          if (rawValue instanceof Error) {
+            failBatch([entry], rawValue);
+          } else {
+            entry.resolve((rawValue === undefined ? null : rawValue) as Result);
+          }
+        });
       },
       (error: unknown) => {
         failBatch(batch, error);
@@ -176,7 +189,7 @@ export function defineLoaders<S extends { [Name in keyof S]: LoaderBatchFn<strin
     const loaders: Record<string, Loader<unknown, unknown>> = {};
     for (const [name, batchFn] of entries) {
       Object.defineProperty(loaders, name, {
-        value: createLoader(batchFn),
+        value: createLoader(name, batchFn),
         enumerable: true,
         writable: true,
         configurable: true,
