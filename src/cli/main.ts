@@ -7,6 +7,8 @@ import type { BunCompilerCapabilities } from '../utils/bun-compiler';
 import { resolveDevelopmentMode } from '../utils/environment';
 import {
   CHILD_ENV_FLAG,
+  DEV_CHILD_PORT_ENV,
+  DEV_CHILD_PORT_MESSAGE,
   DEV_CHILD_ROUTES_DIR_MESSAGE,
   runDevSupervisor as defaultRunDevSupervisor,
   type SupervisorChild,
@@ -234,6 +236,8 @@ export async function main(argv: string[], deps: CliDeps = {}): Promise<number> 
     let configuredShutdownTimeoutMs: number | undefined;
     let shutdownRequested = false;
     let appShutdownPromise: Promise<void> | null = null;
+    // A dev child asked for port 0 tells the supervisor which port it got, for the next child.
+    let reportPortToSupervisor = false;
 
     const shutdownAppOnce = (target: StartedVectorApp): Promise<void> => {
       if (!appShutdownPromise) {
@@ -288,6 +292,12 @@ export async function main(argv: string[], deps: CliDeps = {}): Promise<number> 
             // Tell the dev supervisor which routes directory the loaded config uses, so it watches it even
             // if a route file then fails to load (VEC-104).
             process.send?.({ type: DEV_CHILD_ROUTES_DIR_MESSAGE, routesDir: resolve(config.routesDir) });
+            // For port 0, listen on the port an earlier dev child got, so a reload keeps the URL (VEC-132).
+            reportPortToSupervisor = config.port === 0;
+            const pinnedPort = process.env[DEV_CHILD_PORT_ENV];
+            if (reportPortToSupervisor && pinnedPort) {
+              config.port = Number(pinnedPort);
+            }
           }
           config.development = config.development ?? isDev;
           config.autoDiscover = true; // Always auto-discover routes
@@ -310,6 +320,10 @@ export async function main(argv: string[], deps: CliDeps = {}): Promise<number> 
       if (!startedServer || !startedServer.port) {
         await shutdownAppOnce(started).catch(() => {});
         throw new Error('Server started but is not responding correctly');
+      }
+
+      if (reportPortToSupervisor) {
+        process.send?.({ type: DEV_CHILD_PORT_MESSAGE, port: startedServer.port });
       }
 
       if (!shutdownRequested) {

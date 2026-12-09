@@ -2,7 +2,12 @@ import { afterEach, describe, expect, it, spyOn } from 'bun:test';
 import { existsSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { CHILD_ENV_FLAG, type SupervisorDeps } from '../../../src/cli/dev-supervisor';
+import {
+  CHILD_ENV_FLAG,
+  DEV_CHILD_PORT_ENV,
+  DEV_CHILD_PORT_MESSAGE,
+  type SupervisorDeps,
+} from '../../../src/cli/dev-supervisor';
 import { type CliDeps, extractStaticRoutesDir, main, resolveStartupTimeout } from '../../../src/cli/main';
 import type { StartedVectorApp, StartVectorOptions } from '../../../src/types';
 
@@ -569,6 +574,109 @@ describe('cli main(): dispatch and argument resolution (injected deps)', () => {
       expect(signalListeners.get('SIGINT')).toHaveLength(0);
     } finally {
       errorSpy.mockRestore();
+    }
+  });
+});
+
+// VEC-132: under the dev supervisor, a child asked for port 0 listens on the port an earlier child got
+// (`VECTOR_DEV_PORT`, which only the supervisor sets) and reports the port it listens on.
+describe('cli main(): a dev child asked for port 0', () => {
+  /** The port the fake server binds when asked for port 0. */
+  const EPHEMERAL_PORT = 45678;
+  const originalSend = process.send;
+
+  afterEach(() => {
+    process.send = originalSend;
+  });
+
+  interface ChildRun {
+    /** The port `main()` asked `startVector` for. */
+    requestedPort: unknown;
+    /** The port reports sent to the supervisor. */
+    portReports: unknown[];
+  }
+
+  async function run(
+    argv: string[],
+    { config = {}, pinnedPort, devChild = true }: { config?: object; pinnedPort?: string; devChild?: boolean } = {}
+  ): Promise<ChildRun> {
+    withEnv(CHILD_ENV_FLAG, devChild ? '1' : undefined);
+    withEnv(DEV_CHILD_PORT_ENV, pinnedPort);
+    withEnv('NODE_ENV', process.env.NODE_ENV); // `start` sets it.
+    const sent: unknown[] = [];
+    process.send = ((message: unknown) => {
+      sent.push(message);
+      return true;
+    }) as typeof process.send;
+    let requestedPort: unknown;
+    const code = await main(argv, {
+      log: () => {},
+      exit: () => {
+        throw new Error('exit must not be called when main() returns a code');
+      },
+      startVector: (async (options: StartVectorOptions = {}) => {
+        const loaded = { hostname: '127.0.0.1', routesDir: './routes', ...config };
+        const mutated = (await options.mutateConfig?.(loaded, { configSource: 'default' })) as { port: number };
+        requestedPort = mutated.port;
+        const port = mutated.port === 0 ? EPHEMERAL_PORT : mutated.port;
+        return {
+          server: { port, hostname: '127.0.0.1' },
+          config: { ...mutated, port },
+          stop: () => {},
+          shutdown: async () => {},
+        } as unknown as StartedVectorApp;
+      }) as CliDeps['startVector'],
+    });
+    expect(code).toBe(0);
+    const portReports = sent.filter((message) => (message as { type?: unknown }).type === DEV_CHILD_PORT_MESSAGE);
+    return { requestedPort, portReports };
+  }
+
+  const reported = (port: number) => [{ type: DEV_CHILD_PORT_MESSAGE, port }];
+
+  // @behaviour CLI-034
+  it('listens on the port the supervisor passes, for port 0 from any flag form or the config', async () => {
+    const cases: Array<[string[], object]> = [
+      [['dev', '--port', '0'], {}],
+      [['dev', '--port=0'], {}],
+      [['dev', '-p0'], {}],
+      [['dev', '--port', '0'], { port: 9999 }],
+      [['dev'], { port: 0 }],
+      [['dev'], { port: '0' }],
+    ];
+    for (const [argv, config] of cases) {
+      const result = await run(argv, { config, pinnedPort: '41234' });
+      expect({ argv, config, ...result }).toEqual({ argv, config, requestedPort: 41234, portReports: reported(41234) });
+    }
+  });
+
+  // @behaviour CLI-034
+  it('original repro: before the supervisor has a port, listens on port 0 and reports the port it got', async () => {
+    expect(await run(['dev', '--port', '0'])).toEqual({ requestedPort: 0, portReports: reported(EPHEMERAL_PORT) });
+  });
+
+  // @behaviour CLI-034
+  it('uses a non-zero port, from a flag, the config or the default, as given and reports nothing', async () => {
+    const cases: Array<[string[], object, number]> = [
+      [['dev', '--port', '8080'], {}, 8080],
+      [['dev', '-p8080'], { port: 0 }, 8080],
+      [['dev'], { port: 9999 }, 9999],
+      [['dev'], {}, 3000],
+    ];
+    for (const [argv, config, port] of cases) {
+      const result = await run(argv, { config, pinnedPort: '41234' });
+      expect({ argv, config, ...result }).toEqual({ argv, config, requestedPort: port, portReports: [] });
+    }
+  });
+
+  // @behaviour CLI-034
+  it('outside a dev child, port 0 stays 0 whatever VECTOR_DEV_PORT holds', async () => {
+    for (const argv of [
+      ['dev', '--no-watch', '--port', '0'],
+      ['start', '--port', '0'],
+    ]) {
+      const result = await run(argv, { pinnedPort: '41234', devChild: false });
+      expect({ argv, ...result }).toEqual({ argv, requestedPort: 0, portReports: [] });
     }
   });
 });

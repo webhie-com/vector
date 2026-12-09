@@ -13,6 +13,14 @@ export const CHILD_EXIT_TIMEOUT_MS = 5000;
 export const CHILD_ENV_FLAG = 'VECTOR_DEV_CHILD';
 /** IPC message type a dev child sends once it serves: `{ type, routesDir }` (absolute). */
 export const DEV_CHILD_ROUTES_DIR_MESSAGE = 'vector:dev-routes-dir';
+/**
+ * IPC message type a dev child that was asked for port 0 sends once it listens: `{ type, port }`, the port
+ * it got. The supervisor hands that port to later children in `DEV_CHILD_PORT_ENV`, so a reload keeps the
+ * URL (VEC-132).
+ */
+export const DEV_CHILD_PORT_MESSAGE = 'vector:dev-port';
+/** Env var the supervisor sets for a dev child: the port to listen on in place of port 0. */
+export const DEV_CHILD_PORT_ENV = 'VECTOR_DEV_PORT';
 
 type SignalEvent = 'SIGINT' | 'SIGTERM';
 
@@ -66,6 +74,13 @@ function isRoutesDirMessage(message: unknown): message is { routesDir: string } 
   );
 }
 
+function isPortMessage(message: unknown): message is { port: number } {
+  const { type, port } = (message ?? {}) as { type?: unknown; port?: unknown };
+  return (
+    type === DEV_CHILD_PORT_MESSAGE && typeof port === 'number' && Number.isInteger(port) && port > 0 && port <= 65535
+  );
+}
+
 function waitForExit(child: SupervisorChild, timeoutMs: number): Promise<ExitOutcome> {
   return new Promise((resolve) => {
     let settled = false;
@@ -110,6 +125,9 @@ export async function runDevSupervisor(deps: SupervisorDeps): Promise<void> {
   const openWatchers = new Map<string, { close: () => void }>();
   // The routes directory to watch: the CLI's guess at first, then what each dev child reports.
   let routesDir = deps.routesDir;
+  // The port a dev child got for port 0, which later children reuse; a reload waits for the old child to exit
+  // (`stopChild`) before it spawns the next one, so the port is free again by then.
+  let pinnedPort: number | undefined;
   const liveChildren = new Set<SupervisorChild>();
   const stopPromises = new WeakMap<SupervisorChild, Promise<ExitOutcome>>();
 
@@ -157,11 +175,17 @@ export async function runDevSupervisor(deps: SupervisorDeps): Promise<void> {
         stdin: 'inherit',
         stdout: 'inherit',
         stderr: 'inherit',
-        env: { ...process.env, [CHILD_ENV_FLAG]: '1' },
+        // `Bun.spawn` leaves out undefined variables, so before a child has reported a port none is set.
+        env: { ...process.env, [CHILD_ENV_FLAG]: '1', [DEV_CHILD_PORT_ENV]: pinnedPort?.toString() },
         ipc: (message: unknown) => {
-          if (child === next && isRoutesDirMessage(message)) {
+          if (child !== next) {
+            return;
+          }
+          if (isRoutesDirMessage(message)) {
             routesDir = message.routesDir;
             watchRoots();
+          } else if (isPortMessage(message)) {
+            pinnedPort = message.port;
           }
         },
       });

@@ -268,7 +268,7 @@ behaviours:
     source:
       - "docs/configuration.md:29"
       - "docs/configuration.md:325"
-      - "CHANGELOG.md:224"
+      - "CHANGELOG.md:228"
     layers: [integration]
     status: active
   - id: CFG-SERVER-008
@@ -277,7 +277,7 @@ behaviours:
     source:
       - "docs/configuration.md:27"
       - "docs/configuration.md:322"
-      - "CHANGELOG.md:224"
+      - "CHANGELOG.md:228"
     layers: [integration]
     status: active
   - id: CFG-SERVER-009
@@ -286,7 +286,7 @@ behaviours:
     source:
       - "docs/configuration.md:23"
       - "docs/configuration.md:320"
-      - "CHANGELOG.md:224"
+      - "CHANGELOG.md:228"
     layers: [integration]
     status: active
   - id: CFG-DEV-001
@@ -295,7 +295,7 @@ behaviours:
     source:
       - "docs/configuration.md:206"
       - "docs/routing.md:270"
-      - "CHANGELOG.md:128"
+      - "CHANGELOG.md:132"
     layers: [integration]
     status: active
   - id: CFG-DEV-002
@@ -397,7 +397,7 @@ behaviours:
     statement: "`vector dev --config <path>` and `vector start --config <path>` load the given config file."
     source:
       - "docs/configuration.md:183"
-      - "docs/cli-and-discovery.md:41"
+      - "docs/cli-and-discovery.md:42"
     layers: [e2e]
     status: active
   - id: CFG-LOAD-003
@@ -420,7 +420,7 @@ behaviours:
     source:
       - "docs/configuration.md:197"
       - "docs/configuration.md:200"
-      - "docs/cli-and-discovery.md:22"
+      - "docs/cli-and-discovery.md:23"
       - "CHANGELOG.md:16"
     layers: [e2e]
     status: active
@@ -430,7 +430,7 @@ behaviours:
     source:
       - "docs/configuration.md:199"
       - "docs/configuration.md:200"
-      - "docs/cli-and-discovery.md:22"
+      - "docs/cli-and-discovery.md:23"
       - "CHANGELOG.md:16"
     layers: [e2e]
     status: active
@@ -441,7 +441,7 @@ behaviours:
       - "docs/configuration.md:197"
       - "docs/configuration.md:199"
       - "docs/configuration.md:200"
-      - "docs/cli-and-discovery.md:90"
+      - "docs/cli-and-discovery.md:91"
     layers: [integration]
     status: active
   - id: CFG-LOAD-008
@@ -449,7 +449,7 @@ behaviours:
     statement: "Under `vector dev` with watching, a config that fails to load (an import failure, or a `--config` file that does not exist) is reported and nothing is served; the next file change that fixes it starts the server with that config."
     source:
       - "docs/configuration.md:200"
-      - "docs/cli-and-discovery.md:22"
+      - "docs/cli-and-discovery.md:23"
       - "CHANGELOG.md:16"
     layers: [e2e]
     status: active
@@ -458,7 +458,7 @@ behaviours:
     statement: "Without `--config` and without `vector.config.ts` in the working directory, `vector dev` and `vector start` start with the built-in defaults and log `No config file found at <path>; using defaults` once."
     source:
       - "docs/configuration.md:202"
-      - "docs/cli-and-discovery.md:22"
+      - "docs/cli-and-discovery.md:23"
       - "CHANGELOG.md:16"
     layers: [e2e]
     status: active
@@ -472,7 +472,7 @@ behaviours:
     area: config
     statement: "`vector generate`, `vector build` and `vector compile` exit `1` with `Config file not found: <path>` when `--config` names a missing file, and with `Failed to load config from <path>: <cause>` when a config they must import (because its `routesDir` or `routeExcludePatterns` is computed at runtime) fails to load."
     source:
-      - "docs/cli-and-discovery.md:30"
+      - "docs/cli-and-discovery.md:31"
       - "CHANGELOG.md:17"
     layers: [e2e]
     status: active
@@ -482,7 +482,7 @@ behaviours:
     source:
       - "docs/configuration.md:198"
       - "docs/configuration.md:200"
-      - "docs/cli-and-discovery.md:22"
+      - "docs/cli-and-discovery.md:23"
       - "CHANGELOG.md:16"
     layers: [e2e]
     status: active
@@ -492,7 +492,7 @@ behaviours:
     source:
       - "docs/configuration.md:198"
       - "docs/configuration.md:200"
-      - "docs/cli-and-discovery.md:90"
+      - "docs/cli-and-discovery.md:91"
     layers: [integration]
     status: active
   - id: CFG-LOAD-014
@@ -500,7 +500,7 @@ behaviours:
     statement: "With a config that does not default-export an object, `vector generate --entry` and `vector build` exit `1` with `Config file <path> must default-export a config object`, also with `--routes` and `--exclude` (which do not skip the import); when the config is changed to one without a default-exported object after `vector generate --entry`, the entry exits with that error, naming the project-relative path, when it starts, and serves nothing."
     source:
       - "docs/configuration.md:201"
-      - "docs/cli-and-discovery.md:30"
+      - "docs/cli-and-discovery.md:31"
       - "CHANGELOG.md:17"
       - "CHANGELOG.md:46"
     layers: [e2e]
@@ -546,7 +546,7 @@ behaviours:
     statement: "On `SIGINT` or `SIGTERM`, `shutdown` runs after the server stops accepting new requests and before the process exits."
     source:
       - "docs/configuration.md:191"
-      - "docs/cli-and-discovery.md:70"
+      - "docs/cli-and-discovery.md:71"
       - "docs/configuration.md:457"
     layers: [e2e]
     status: active
@@ -561,7 +561,7 @@ behaviours:
     statement: "`app.stop()` stops the server immediately."
     source:
       - "README.md:111"
-      - "docs/cli-and-discovery.md:92"
+      - "docs/cli-and-discovery.md:93"
     layers: [integration]
     status: active
     question: "Docs do not say whether `app.stop()` runs the config `shutdown` hook or stops a checkpoint gateway."
@@ -570,7 +570,7 @@ behaviours:
     statement: "With a streaming response (e.g. SSE) still open when `vector start`, `vector dev` or a built binary receives `SIGINT` or `SIGTERM`, the stream is closed once half of `shutdownTimeoutMs` has passed, the config `shutdown` hook still runs and the process exits `128 + N` within `shutdownTimeoutMs` instead of force-exiting `1` at the timeout."
     source:
       - "docs/configuration.md:191"
-      - "docs/cli-and-discovery.md:70"
+      - "docs/cli-and-discovery.md:71"
       - "CHANGELOG.md:28"
       - "CHANGELOG.md:104"
     layers: [e2e]
@@ -617,7 +617,7 @@ behaviours:
     statement: "`startVector()` does not watch files: editing a route file after start does not change responses."
     source:
       - "README.md:110"
-      - "docs/cli-and-discovery.md:91"
+      - "docs/cli-and-discovery.md:92"
     layers: [integration]
     status: active
   - id: PROG-003
@@ -872,7 +872,7 @@ behaviours:
     statement: "A cookie object's `maxAge` that is a whole number from `-Number.MAX_SAFE_INTEGER` to `Number.MAX_SAFE_INTEGER` (`0` and negatives included) is sent as `Max-Age=<that number>` in plain decimal, never with an exponent; any other value (a fraction, `NaN`, `±Infinity`, a larger magnitude, a non-number) throws `TypeError: Invalid cookie maxAge for \"<name>\"`."
     source:
       - "docs/routing.md:146"
-      - "CHANGELOG.md:252"
+      - "CHANGELOG.md:256"
     layers: [unit]
     status: active
 
@@ -973,7 +973,7 @@ behaviours:
     statement: "A malformed percent-escape in a route param (`%ZZ`, a trailing `%`, a truncated or invalid UTF-8 sequence) decodes to `U+FFFD` the same way on routes Bun matches natively and on routes matched in JavaScript."
     source:
       - "docs/routing.md:80"
-      - "CHANGELOG.md:225"
+      - "CHANGELOG.md:229"
     layers: [integration]
     status: active
   - id: METHOD-001
@@ -1056,7 +1056,7 @@ behaviours:
     statement: "`?constructor=a&toString=b&__proto__=c` yields exactly those three own string properties on `ctx.query`, and `Object.getPrototypeOf(ctx.query) === Object.prototype`."
     source:
       - "docs/routing.md:155"
-      - "CHANGELOG.md:148"
+      - "CHANGELOG.md:152"
     layers: [unit, integration]
     status: active
   - id: CTX-006
@@ -1076,7 +1076,7 @@ behaviours:
     statement: "Cookies named `__proto__` or `constructor` become plain own properties of `ctx.cookies` and never touch its prototype."
     source:
       - "docs/routing.md:159"
-      - "CHANGELOG.md:148"
+      - "CHANGELOG.md:152"
     layers: [integration]
     status: active
   - id: CTX-009
@@ -1158,7 +1158,7 @@ behaviours:
     source:
       - "docs/routing.md:83"
       - "docs/configuration.md:239"
-      - "CHANGELOG.md:226"
+      - "CHANGELOG.md:230"
     layers: [integration, e2e]
     status: active
 
@@ -1176,7 +1176,7 @@ behaviours:
     statement: "`+json` structured suffixes (`application/vnd.api+json`, `application/problem+json`, `application/merge-patch+json`) are parsed as JSON."
     source:
       - "docs/routing.md:203"
-      - "CHANGELOG.md:146"
+      - "CHANGELOG.md:150"
     layers: [unit, integration]
     status: active
   - id: BODY-003
@@ -1192,7 +1192,7 @@ behaviours:
     statement: "An empty JSON body gives `ctx.content === undefined` (not a `400`)."
     source:
       - "docs/routing.md:196"
-      - "CHANGELOG.md:145"
+      - "CHANGELOG.md:149"
     layers: [integration]
     status: active
   - id: BODY-005
@@ -1208,7 +1208,7 @@ behaviours:
     statement: "An `application/x-www-form-urlencoded` body becomes an object whose repeated fields are arrays (`a=1&a=2` gives `{ a: [\"1\", \"2\"] }`)."
     source:
       - "docs/routing.md:197"
-      - "CHANGELOG.md:151"
+      - "CHANGELOG.md:155"
     layers: [unit, integration]
     status: active
   - id: BODY-007
@@ -1234,7 +1234,7 @@ behaviours:
     statement: "A body of any other type (e.g. `application/octet-stream`, `image/*`) is not read: `ctx.content` is `undefined` and the handler can read the original bytes from `ctx.request` unchanged."
     source:
       - "docs/routing.md:200"
-      - "CHANGELOG.md:146"
+      - "CHANGELOG.md:150"
     layers: [integration]
     status: active
   - id: BODY-011
@@ -1258,7 +1258,7 @@ behaviours:
     statement: "For a streaming request with `schema.input`, in every other case (including success without the body) the body is read and validated, so an optional `body` schema still receives `ctx.validatedInput.body` and `ctx.content`."
     source:
       - "docs/routing.md:204"
-      - "CHANGELOG.md:147"
+      - "CHANGELOG.md:151"
     layers: [integration]
     status: active
   - id: LIMIT-001
@@ -1289,7 +1289,7 @@ behaviours:
   - id: LIMIT-004
     area: request-body
     statement: "Chunked bodies exceeding `maxRequestBodySize` are rejected with `413`."
-    source: "CHANGELOG.md:150"
+    source: "CHANGELOG.md:154"
     layers: [integration]
     status: active
   - id: LIMIT-005
@@ -1319,7 +1319,7 @@ behaviours:
       - "docs/routing.md:210"
       - "docs/configuration.md:241"
       - "docs/checkpoints.md:354"
-      - "CHANGELOG.md:250"
+      - "CHANGELOG.md:254"
     layers: [unit, integration]
     status: active
 
@@ -1383,7 +1383,7 @@ behaviours:
     statement: "An error carrying the `Symbol.for('vector-framework.error')` brand from another bundle copy maps like a local `VectorError` (no `instanceof` needed)."
     source:
       - "docs/routing.md:264"
-      - "CHANGELOG.md:130"
+      - "CHANGELOG.md:134"
     layers: [integration]
     status: active
   - id: ERR-009
@@ -1441,7 +1441,7 @@ behaviours:
     source:
       - "docs/routing.md:276"
       - "docs/configuration.md:220"
-      - "CHANGELOG.md:132"
+      - "CHANGELOG.md:136"
     layers: [integration]
     status: active
   - id: AUTH-006
@@ -1474,7 +1474,7 @@ behaviours:
     statement: "The auth handler is called as `auth(context, route)`, where `route` is `{ kind, method, path }` of the matched route: its `AuthKind` (one promoted from `defaults.route.auth` included, `undefined` for plain `auth: true`), its registered method and its path pattern."
     source:
       - "docs/routing.md:274"
-      - "CHANGELOG.md:227"
+      - "CHANGELOG.md:231"
     layers: [integration]
     status: active
   - id: EXPOSE-001
@@ -1610,7 +1610,7 @@ behaviours:
     statement: "`cors: true` sends `Access-Control-Allow-Origin: *` and no `Access-Control-Allow-Credentials` header."
     source:
       - "docs/configuration.md:50"
-      - "CHANGELOG.md:136"
+      - "CHANGELOG.md:140"
     layers: [integration]
     status: active
   - id: CORS-002
@@ -1618,7 +1618,7 @@ behaviours:
     statement: "`cors: false` (and `cors` unset under `startVector`/`vector start`) adds no `Access-Control-*` headers to any response."
     source:
       - "docs/configuration.md:51"
-      - "docs/cli-and-discovery.md:59"
+      - "docs/cli-and-discovery.md:60"
     layers: [integration]
     status: active
   - id: CORS-003
@@ -1635,21 +1635,21 @@ behaviours:
     source:
       - "docs/configuration.md:53"
       - "docs/graphql.md:768"
-      - "CHANGELOG.md:135"
+      - "CHANGELOG.md:139"
     layers: [integration]
     status: active
   - id: CORS-005
     area: cors
     statement: "With an explicit `origin` list, a request whose `Origin` is in the list gets `Access-Control-Allow-Origin: <that origin>` and `Vary: Origin`, plus `Access-Control-Allow-Credentials: true` when `credentials: true`."
     source:
-      - "CHANGELOG.md:139"
+      - "CHANGELOG.md:143"
       - "docs/configuration.md:353"
     layers: [unit, integration]
     status: active
   - id: CORS-006
     area: cors
     statement: "With an explicit `origin` list, a request whose `Origin` is not in the list gets no `Access-Control-Allow-Origin` header."
-    source: "CHANGELOG.md:139"
+    source: "CHANGELOG.md:143"
     layers: [unit, integration]
     status: active
     question: "Behaviour for disallowed origins (omit only ACAO vs omit all CORS headers) is not spelled out."
@@ -1658,7 +1658,7 @@ behaviours:
     statement: "With an origin predicate, an `Origin` for which the predicate returns `true` is reflected; one for which it returns `false` is not."
     source:
       - "docs/configuration.md:58"
-      - "CHANGELOG.md:139"
+      - "CHANGELOG.md:143"
     layers: [unit, integration]
     status: active
   - id: CORS-008
@@ -1734,7 +1734,7 @@ behaviours:
     source:
       - "docs/configuration.md:63"
       - "docs/configuration.md:364"
-      - "CHANGELOG.md:251"
+      - "CHANGELOG.md:255"
     layers: [unit, integration]
     status: active
 
@@ -1770,7 +1770,7 @@ behaviours:
     statement: "`cache` on a non-`GET`/`HEAD` route without a function `key` is ignored (handler runs every time) and a one-time `[vector] cache ignored for ...` warning is logged at registration."
     source:
       - "docs/routing.md:218"
-      - "CHANGELOG.md:159"
+      - "CHANGELOG.md:163"
     layers: [unit, integration]
     status: active
   - id: CACHE-006
@@ -1809,7 +1809,7 @@ behaviours:
     source:
       - "docs/routing.md:227"
       - "docs/routing.md:250"
-      - "CHANGELOG.md:162"
+      - "CHANGELOG.md:166"
     layers: [integration]
     status: active
   - id: CACHE-011
@@ -1817,7 +1817,7 @@ behaviours:
     statement: "Responses carrying `Set-Cookie` are never stored: the handler runs for every request and each client receives its own cookie."
     source:
       - "docs/routing.md:228"
-      - "CHANGELOG.md:163"
+      - "CHANGELOG.md:167"
     layers: [integration]
     status: active
   - id: CACHE-012
@@ -1907,7 +1907,7 @@ behaviours:
     statement: "A string `key` is a namespace of method, route path, the key, sorted path params and identity; the query string is not part of it."
     source:
       - "docs/routing.md:248"
-      - "CHANGELOG.md:157"
+      - "CHANGELOG.md:161"
     layers: [unit, integration]
     status: active
   - id: CACHE-025
@@ -1939,7 +1939,7 @@ behaviours:
     statement: "A request failing body parsing or `schema.input` validation gets its error response even when a cached entry exists for its key (e.g. `?page=abc` with a string key)."
     source:
       - "docs/routing.md:250"
-      - "CHANGELOG.md:162"
+      - "CHANGELOG.md:166"
     layers: [integration]
     status: active
   - id: CACHE-030
@@ -1969,8 +1969,8 @@ behaviours:
     statement: "Requests without an `authUser` (`null` or `undefined`), such as those to a route without auth, share one `anonymous` entry, which no user shares: a user whose `id`, `sub`, `userId` or `cacheIdentity` result is the string `anonymous` gets their own entry."
     source:
       - "docs/routing.md:256"
-      - "CHANGELOG.md:187"
-      - "CHANGELOG.md:190"
+      - "CHANGELOG.md:191"
+      - "CHANGELOG.md:194"
     layers: [unit, integration]
     status: active
   - id: CACHE-034
@@ -1978,7 +1978,7 @@ behaviours:
     statement: "On an `auth` route with no derivable identity (and `shared` not `true`), every request runs the handler and a warning is logged once per route."
     source:
       - "docs/routing.md:257"
-      - "CHANGELOG.md:158"
+      - "CHANGELOG.md:162"
     layers: [integration]
     status: active
   - id: CACHE-035
@@ -2015,8 +2015,8 @@ behaviours:
     source:
       - "docs/routing.md:255"
       - "docs/routing.md:257"
-      - "CHANGELOG.md:187"
-      - "CHANGELOG.md:190"
+      - "CHANGELOG.md:191"
+      - "CHANGELOG.md:194"
     layers: [unit, integration]
     status: active
   - id: CACHE-040
@@ -2024,7 +2024,7 @@ behaviours:
     statement: "A response whose `Vary` contains `*` or names any header other than `Accept-Encoding` (case-insensitive, e.g. `Cookie`, `Authorization`, `Accept-Language`) is returned to the caller but not stored: the next identical request runs the handler again."
     source:
       - "docs/routing.md:229"
-      - "CHANGELOG.md:188"
+      - "CHANGELOG.md:192"
     layers: [unit, integration]
     status: active
   - id: CACHE-041
@@ -2032,7 +2032,7 @@ behaviours:
     statement: "A response whose `Vary` names only `Accept-Encoding` is still cached, and so is one whose `Vary` is added after the cache (the `Vary: Origin` from CORS, or `Vary` set in `after` middleware)."
     source:
       - "docs/routing.md:229"
-      - "CHANGELOG.md:188"
+      - "CHANGELOG.md:192"
     layers: [unit, integration]
     status: active
   - id: MEMCACHE-001
@@ -2369,7 +2369,7 @@ behaviours:
     source:
       - "docs/configuration.md:69"
       - "docs/configuration.md:213"
-      - "CHANGELOG.md:131"
+      - "CHANGELOG.md:135"
     layers: [integration]
     status: active
   - id: OAS-005
@@ -2925,7 +2925,7 @@ behaviours:
     statement: "The deprecated `handleError()` returns the same response as `mapErrorToResponse()` for the same input."
     source:
       - "type vector-framework/errors#handleError"
-      - "CHANGELOG.md:130"
+      - "CHANGELOG.md:134"
     layers: [unit]
     status: active
 
@@ -3071,7 +3071,7 @@ behaviours:
     source:
       - "type vector-framework#VectorConfig.cors"
       - "type vector-framework#VectorConfigSchema.cors"
-      - "docs/cli-and-discovery.md:59"
+      - "docs/cli-and-discovery.md:60"
     layers: [unit]
     status: active
   - id: TYPES-015
@@ -3101,7 +3101,7 @@ behaviours:
     statement: "`vector --help` and `vector -h` print usage listing the commands `dev`, `start`, `generate`, `build`, `compile`, `checkpoint` and the global options, and exit `0`."
     source:
       - "cli: vector --help"
-      - "docs/cli-and-discovery.md:45"
+      - "docs/cli-and-discovery.md:46"
       - "docs/cli-and-discovery.md:5"
     layers: [e2e]
     status: active
@@ -3109,7 +3109,7 @@ behaviours:
     area: cli
     statement: "`vector --version` and `vector -v` print the installed package version and exit `0`."
     source:
-      - "docs/cli-and-discovery.md:46"
+      - "docs/cli-and-discovery.md:47"
       - "CHANGELOG.md:27"
       - "cli: vector --help"
     layers: [e2e]
@@ -3124,7 +3124,7 @@ behaviours:
     area: cli
     statement: "`-h <value>` exits `2` and prints the hint `-h is now --help; use -H/--host`, before or after the `dev`/`start` command (`vector -h 0.0.0.0`, `vector start -h 0.0.0.0`); a `-h` with no value after it prints the usage, and after `generate`, `build`, `compile` or `checkpoint` (no host option) `-h <value>` prints that command's usage."
     source:
-      - "docs/cli-and-discovery.md:48"
+      - "docs/cli-and-discovery.md:49"
       - "CHANGELOG.md:28"
     layers: [e2e]
     status: active
@@ -3144,7 +3144,7 @@ behaviours:
     area: cli
     statement: "`-p/--port <port>` sets the listening port for `dev`/`start`; without it (and without a config `port`) the server listens on `3000`."
     source:
-      - "docs/cli-and-discovery.md:38"
+      - "docs/cli-and-discovery.md:39"
       - "cli: vector --help"
       - "README.md:82"
     layers: [e2e]
@@ -3153,7 +3153,7 @@ behaviours:
     area: cli
     statement: "`-H/--host <host>` sets the bind hostname for `dev`/`start`; the default is `localhost`."
     source:
-      - "docs/cli-and-discovery.md:39"
+      - "docs/cli-and-discovery.md:40"
       - "cli: vector --help"
     layers: [e2e]
     status: active
@@ -3161,7 +3161,7 @@ behaviours:
     area: cli
     statement: "`-r/--routes <dir>` sets the route discovery directory for `dev`/`start` (default `./routes`)."
     source:
-      - "docs/cli-and-discovery.md:40"
+      - "docs/cli-and-discovery.md:41"
       - "cli: vector --help"
     layers: [e2e]
     status: active
@@ -3169,7 +3169,7 @@ behaviours:
     area: cli
     statement: "`-c/--config <path>` selects the config file for `dev`/`start`."
     source:
-      - "docs/cli-and-discovery.md:41"
+      - "docs/cli-and-discovery.md:42"
       - "cli: vector --help"
     layers: [e2e]
     status: active
@@ -3177,7 +3177,7 @@ behaviours:
     area: cli
     statement: "Option precedence is CLI flag, then config file, then built-in default."
     source:
-      - "docs/cli-and-discovery.md:52"
+      - "docs/cli-and-discovery.md:53"
       - "CHANGELOG.md:27"
     layers: [e2e]
     status: active
@@ -3185,7 +3185,7 @@ behaviours:
     area: cli
     statement: "`-p8080`, `-p 8080` and `--port=8080` each override a `port` set in `vector.config.ts`."
     source:
-      - "docs/cli-and-discovery.md:52"
+      - "docs/cli-and-discovery.md:53"
       - "CHANGELOG.md:27"
     layers: [e2e]
     status: active
@@ -3194,7 +3194,7 @@ behaviours:
     statement: "`vector dev` watches files by default (`-w/--watch` defaults to `true`)."
     source:
       - "docs/cli-and-discovery.md:20"
-      - "docs/cli-and-discovery.md:42"
+      - "docs/cli-and-discovery.md:43"
     layers: [e2e]
     status: active
   - id: CLI-014
@@ -3209,8 +3209,8 @@ behaviours:
     area: cli
     statement: "`--no-cors` on `dev` or `start` disables CORS even when the config defines `cors`: responses carry no `Access-Control-*` headers."
     source:
-      - "docs/cli-and-discovery.md:44"
-      - "docs/cli-and-discovery.md:58"
+      - "docs/cli-and-discovery.md:45"
+      - "docs/cli-and-discovery.md:59"
       - "CHANGELOG.md:27"
     layers: [e2e]
     status: active
@@ -3219,7 +3219,7 @@ behaviours:
     statement: "`--cors` enables the dev CORS defaults only when the config omits `cors`; `start` never injects CORS, even with `--cors`."
     source:
       - "cli: vector --help"
-      - "docs/cli-and-discovery.md:43"
+      - "docs/cli-and-discovery.md:44"
     layers: [e2e]
     status: active
     question: "`dev` already injects dev CORS defaults when the config omits `cors`, so what does `--cors` change (and does it affect `start` at all)?"
@@ -3241,14 +3241,14 @@ behaviours:
     area: cli
     statement: "`vector dev` without a `cors` entry answers with `Access-Control-Allow-Origin: *` and never sends `Access-Control-Allow-Credentials: true`."
     source:
-      - "docs/cli-and-discovery.md:21"
-      - "CHANGELOG.md:138"
+      - "docs/cli-and-discovery.md:22"
+      - "CHANGELOG.md:142"
     layers: [e2e]
     status: active
   - id: CLI-020
     area: cli
     statement: "`vector dev` with a `cors` entry in the config uses that config instead of the dev defaults."
-    source: "docs/cli-and-discovery.md:21"
+    source: "docs/cli-and-discovery.md:22"
     layers: [e2e]
     status: active
   - id: CLI-021
@@ -3272,9 +3272,9 @@ behaviours:
     area: cli
     statement: "`vector start` without a `cors` config sends no `Access-Control-*` headers."
     source:
-      - "docs/cli-and-discovery.md:21"
-      - "docs/cli-and-discovery.md:61"
-      - "CHANGELOG.md:138"
+      - "docs/cli-and-discovery.md:22"
+      - "docs/cli-and-discovery.md:62"
+      - "CHANGELOG.md:142"
     layers: [e2e]
     status: active
   - id: CLI-024
@@ -3289,8 +3289,8 @@ behaviours:
     area: cli
     statement: "`vector dev` and `vector start` handle `SIGINT` and `SIGTERM` by stopping new requests and then running the config `shutdown`."
     source:
-      - "docs/cli-and-discovery.md:69"
       - "docs/cli-and-discovery.md:70"
+      - "docs/cli-and-discovery.md:71"
     layers: [e2e]
     status: active
   - id: CLI-026
@@ -3311,14 +3311,14 @@ behaviours:
     source:
       - "CHANGELOG.md:28"
       - "docs/configuration.md:191"
-      - "docs/cli-and-discovery.md:70"
+      - "docs/cli-and-discovery.md:71"
     layers: [e2e]
     status: active
   - id: CLI-029
     area: cli
     statement: "Requests already in flight when the shutdown signal arrives complete before the process exits."
     source:
-      - "docs/cli-and-discovery.md:70"
+      - "docs/cli-and-discovery.md:71"
       - "docs/configuration.md:191"
     layers: [e2e]
     status: active
@@ -3334,7 +3334,7 @@ behaviours:
     area: cli
     statement: "Under `vector dev`, a Ctrl+C (`SIGINT` to the whole process group) counts as one signal: the `shutdown` hook finishes and the process exits `130`. `kill -INT <vector dev pid>` also stops the server gracefully. Once the first signal is handled the watcher prints `[vector] Stopping... press Ctrl+C again to force`, and a Ctrl+C after that line exits at once. A `shutdownTimeoutMs` longer than 5 s is honoured."
     source:
-      - "docs/cli-and-discovery.md:70"
+      - "docs/cli-and-discovery.md:71"
       - "CHANGELOG.md:105"
     layers: [e2e]
     status: active
@@ -3349,7 +3349,15 @@ behaviours:
     statement: "`vector dev` watches the routes directory the server runs with, also one the config computes at runtime or places outside the project, and recomputes its watch roots each time it starts the server, a failed start included."
     source:
       - "docs/cli-and-discovery.md:20"
-      - "CHANGELOG.md:232"
+      - "CHANGELOG.md:236"
+    layers: [unit, e2e]
+    status: active
+  - id: CLI-034
+    area: cli
+    statement: "With port `0` (`--port 0` or `port: 0` in the config), `vector dev` reuses the port the server first listened on each time it restarts the server, so every `Listening on` line shows the same URL and the restarted server answers there. If another process takes that port during a restart, the restart fails with `Port <n> is already in use` and the next file change binds the same port again. A non-zero port is used as given."
+    source:
+      - "docs/cli-and-discovery.md:21"
+      - "CHANGELOG.md:126"
     layers: [unit, e2e]
     status: active
 
@@ -3358,28 +3366,28 @@ behaviours:
     area: route-discovery
     statement: "Route files are discovered recursively under `routesDir` (default `./routes`), including subdirectories such as `admin/stats.ts`."
     source:
-      - "docs/cli-and-discovery.md:106"
-      - "docs/cli-and-discovery.md:142"
+      - "docs/cli-and-discovery.md:107"
+      - "docs/cli-and-discovery.md:143"
     layers: [integration]
     status: active
   - id: DISC-002
     area: route-discovery
     statement: "By default, files matching `*.test.*`, `*.spec.*` (ts/js/tsx/jsx), `*.tests.ts`, `*.tests.js`, `**/__tests__/**`, `*.interface.ts`, `*.type.ts` and `*.d.ts` are not loaded as routes."
-    source: "docs/cli-and-discovery.md:108"
+    source: "docs/cli-and-discovery.md:109"
     layers: [integration]
     status: active
   - id: DISC-003
     area: route-discovery
     statement: "Files matching a `routeExcludePatterns` glob (e.g. `_*.ts`, `*.mock.ts`) are not loaded as routes."
     source:
-      - "docs/cli-and-discovery.md:117"
+      - "docs/cli-and-discovery.md:118"
       - "docs/configuration.md:321"
     layers: [integration]
     status: active
   - id: DISC-004
     area: route-discovery
     statement: "Setting `routeExcludePatterns` changes the effective exclude list."
-    source: "docs/cli-and-discovery.md:117"
+    source: "docs/cli-and-discovery.md:118"
     layers: [integration]
     status: active
     question: "Do custom `routeExcludePatterns` replace the default excludes or add to them? The docs example re-lists `*.test.ts`, which suggests replacement."
@@ -3427,7 +3435,7 @@ behaviours:
     area: route-discovery
     statement: "The bundled `examples/routes/*.ts` files (health, events, commerce, graphql) run in-repo: using `./examples/routes` as `routesDir` registers every exported route without import errors."
     source:
-      - "docs/cli-and-discovery.md:65"
+      - "docs/cli-and-discovery.md:66"
       - "README.md:219"
     layers: [integration]
     status: active
@@ -3437,7 +3445,7 @@ behaviours:
     area: static-build
     statement: "`vector generate` writes `.vector/routes.generated.ts`, and running it twice on unchanged routes produces byte-identical output."
     source:
-      - "docs/cli-and-discovery.md:26"
+      - "docs/cli-and-discovery.md:27"
       - "cli: vector generate --help"
     layers: [e2e]
     status: active
@@ -3445,7 +3453,7 @@ behaviours:
     area: static-build
     statement: "`vector generate` does not import route modules (a route file with a throwing top-level statement does not fail generation)."
     source:
-      - "docs/cli-and-discovery.md:26"
+      - "docs/cli-and-discovery.md:27"
       - "cli: vector generate --help"
     layers: [e2e]
     status: active
@@ -3498,25 +3506,25 @@ behaviours:
       - "cli: vector generate --help"
       - "cli: vector build --help"
       - "cli: vector compile --help"
-      - "docs/cli-and-discovery.md:30"
-      - "CHANGELOG.md:207"
+      - "docs/cli-and-discovery.md:31"
+      - "CHANGELOG.md:211"
     layers: [unit, e2e]
     status: active
   - id: GEN-011
     area: static-build
     statement: "`generate`, `build` and `compile` leave out of the manifest every file the config's runtime `routeExcludePatterns` excludes, and scan its runtime `routesDir`, also when the config changes them after defining them (`cfg.routeExcludePatterns.push(...)`, through an alias, in a function the config object is passed to, by `eval`, or in CommonJS through `this`, `arguments`, `require` or `module`), sets them through a computed or escaped key, or writes them with string escapes (`\\xHH`, `\\uHHHH` and `\\u{H+}` decode as in JavaScript)."
     source:
-      - "docs/cli-and-discovery.md:30"
-      - "CHANGELOG.md:208"
-      - "CHANGELOG.md:210"
+      - "docs/cli-and-discovery.md:31"
+      - "CHANGELOG.md:212"
+      - "CHANGELOG.md:214"
     layers: [unit, e2e]
     status: active
   - id: GEN-012
     area: static-build
     statement: "`vector generate` accepts `-c=<path>`, `-r=<dir>`, `-o=<path>` and `-e=<glob>` as the long `=` forms (`-e=secret.ts` excludes `secret.ts`) and a value attached to a short flag (`-esecret.ts`); a missing or empty value, or a separate value that starts with `-`, exits `2` naming the option."
     source:
-      - "docs/cli-and-discovery.md:27"
-      - "CHANGELOG.md:211"
+      - "docs/cli-and-discovery.md:28"
+      - "CHANGELOG.md:215"
       - "CHANGELOG.md:48"
     layers: [unit, e2e]
     status: active
@@ -3524,16 +3532,16 @@ behaviours:
     area: static-build
     statement: "`generate`, `build` and `compile` import a config they cannot read statically (a malformed JSON config, JSON that is not an object, or a config path that cannot be read), so it fails the command with `Failed to load config from <path>: <cause>` or `Config file <path> must default-export a config object`, with or without `--routes` and `--exclude`. A config they import, of any type, whose `routesDir` is not a string, or whose `routeExcludePatterns` is set but is not an array of strings, fails the command with `Config file <path>: routesDir must be a string` or `Config file <path>: routeExcludePatterns must be an array of strings`. Either way the command exits `1` and nothing is generated or built."
     source:
-      - "docs/cli-and-discovery.md:30"
+      - "docs/cli-and-discovery.md:31"
       - "docs/configuration.md:201"
-      - "CHANGELOG.md:209"
+      - "CHANGELOG.md:213"
     layers: [unit, e2e]
     status: active
   - id: BUILD-001
     area: static-build
     statement: "`vector build` regenerates the manifest and produces a standalone executable (default `dist/server`) that serves the discovered routes."
     source:
-      - "docs/cli-and-discovery.md:27"
+      - "docs/cli-and-discovery.md:28"
       - "cli: vector build --help"
     layers: [e2e]
     status: active
@@ -3541,7 +3549,7 @@ behaviours:
     area: static-build
     statement: "`vector build --no-compile` produces a JS bundle instead of an executable."
     source:
-      - "docs/cli-and-discovery.md:27"
+      - "docs/cli-and-discovery.md:28"
       - "cli: vector build --help"
     layers: [e2e]
     status: active
@@ -3600,8 +3608,8 @@ behaviours:
     source:
       - "cli: vector build --help"
       - "cli: vector compile --help"
-      - "docs/cli-and-discovery.md:27"
-      - "CHANGELOG.md:211"
+      - "docs/cli-and-discovery.md:28"
+      - "CHANGELOG.md:215"
       - "CHANGELOG.md:48"
     layers: [unit, e2e]
     status: active
@@ -3609,8 +3617,8 @@ behaviours:
     area: static-build
     statement: "A binary built from the generated entrypoint (`vector build`, `vector compile`) handles `SIGINT` and `SIGTERM` like `vector start`: `128 + N` once the shutdown (with the `shutdown` hook) finishes within `shutdownTimeoutMs`, `1` with a forced-exit message when it does not, and `128 + N` at once on a second signal."
     source:
-      - "docs/cli-and-discovery.md:27"
-      - "docs/cli-and-discovery.md:69"
+      - "docs/cli-and-discovery.md:28"
+      - "docs/cli-and-discovery.md:70"
       - "CHANGELOG.md:106"
     layers: [e2e]
     status: active
@@ -3618,7 +3626,7 @@ behaviours:
     area: static-build
     statement: "A binary built from the generated entrypoint prints `Listening on <url>` once it serves requests."
     source:
-      - "docs/cli-and-discovery.md:27"
+      - "docs/cli-and-discovery.md:28"
       - "CHANGELOG.md:106"
     layers: [e2e]
     status: active
@@ -3626,7 +3634,7 @@ behaviours:
     area: static-build
     statement: "`vector compile` regenerates the manifest and compiles a standalone executable (default `dist/server`), using Bun AOT when available and `bun build --compile` on stable Bun."
     source:
-      - "docs/cli-and-discovery.md:28"
+      - "docs/cli-and-discovery.md:29"
       - "cli: vector compile --help"
     layers: [e2e]
     status: active
@@ -3635,7 +3643,7 @@ behaviours:
     statement: "`vector compile -o/--outfile <path>` writes the executable to that path."
     source:
       - "cli: vector compile --help"
-      - "docs/cli-and-discovery.md:28"
+      - "docs/cli-and-discovery.md:29"
     layers: [e2e]
     status: active
   - id: COMPILE-003
@@ -3643,7 +3651,7 @@ behaviours:
     statement: "`vector compile --out <path>` (alias `--routes-out`) writes the generated manifest to that path."
     source:
       - "cli: vector compile --help"
-      - "docs/cli-and-discovery.md:28"
+      - "docs/cli-and-discovery.md:29"
     layers: [e2e]
     status: active
   - id: COMPILE-004
@@ -3651,7 +3659,7 @@ behaviours:
     statement: "`vector compile --entry <path>` (or positional `[entry]`) compiles a custom entrypoint; otherwise `--entry-out` sets the generated entrypoint path."
     source:
       - "cli: vector compile --help"
-      - "docs/cli-and-discovery.md:28"
+      - "docs/cli-and-discovery.md:29"
     layers: [e2e]
     status: active
   - id: COMPILE-005
@@ -3659,7 +3667,7 @@ behaviours:
     statement: "`vector compile --aot` requires Bun AOT mode, and `--no-aot` forces non-AOT `bun build --compile`."
     source:
       - "cli: vector compile --help"
-      - "docs/cli-and-discovery.md:28"
+      - "docs/cli-and-discovery.md:29"
     layers: [e2e]
     status: active
     question: "Does `--aot` fail with a clear error on Bun builds without AOT support?"
@@ -3668,7 +3676,7 @@ behaviours:
     statement: "`vector compile --record-order` records an AOT execution-order profile (`--aot-record-order`; AOT Bun only)."
     source:
       - "cli: vector compile --help"
-      - "docs/cli-and-discovery.md:28"
+      - "docs/cli-and-discovery.md:29"
     layers: [e2e]
     status: active
   - id: COMPILE-007
@@ -3676,7 +3684,7 @@ behaviours:
     statement: "`vector compile --order <file>` applies an order profile: `--order` on AOT Bun, `--bytecode --format esm --bytecode-order <file>` on stable Bun."
     source:
       - "cli: vector compile --help"
-      - "docs/cli-and-discovery.md:28"
+      - "docs/cli-and-discovery.md:29"
     layers: [e2e]
     status: active
   - id: COMPILE-008
@@ -3684,7 +3692,7 @@ behaviours:
     statement: "`vector compile --explain[=<val>]` emits AOT compiler explanations (AOT Bun only)."
     source:
       - "cli: vector compile --help"
-      - "docs/cli-and-discovery.md:28"
+      - "docs/cli-and-discovery.md:29"
     layers: [e2e]
     status: active
   - id: COMPILE-009
@@ -3692,7 +3700,7 @@ behaviours:
     statement: "`vector compile -c/--config`, `-r/--routes`, repeatable `-e/--exclude` and `--vector-import` behave as for `generate`."
     source:
       - "cli: vector compile --help"
-      - "docs/cli-and-discovery.md:28"
+      - "docs/cli-and-discovery.md:29"
     layers: [e2e]
     status: active
   - id: COMPILE-010
@@ -3700,7 +3708,7 @@ behaviours:
     statement: "Extra flags (e.g. `--minify`, `--target bun-linux-x64`) are forwarded unchanged to Bun's compiler."
     source:
       - "cli: vector compile --help"
-      - "docs/cli-and-discovery.md:28"
+      - "docs/cli-and-discovery.md:29"
     layers: [e2e]
     status: active
   - id: COMPILE-011
@@ -3714,7 +3722,7 @@ behaviours:
     statement: "Unless a forwarded `--define process.env.NODE_ENV=<value>`, or an `--env` that inlines `NODE_ENV`, fixes it, `NODE_ENV` is not constant-folded into `vector build` or `vector compile` output, also with a forwarded `--production`: the server decides development mode, and the project's code and the packages bundled with it read `process.env.NODE_ENV` (dot or bracket form), from the environment the output runs in."
     source:
       - "docs/graphql.md:764"
-      - "docs/cli-and-discovery.md:27"
+      - "docs/cli-and-discovery.md:28"
       - "cli: vector build --help"
       - "cli: vector compile --help"
     layers: [e2e]
@@ -3723,7 +3731,7 @@ behaviours:
     area: static-build
     statement: "A `--define process.env.NODE_ENV=<value>` forwarded to `vector build` or `vector compile` fixes `process.env.NODE_ENV` in the project's code to `<value>` at build time."
     source:
-      - "docs/cli-and-discovery.md:27"
+      - "docs/cli-and-discovery.md:28"
       - "cli: vector build --help"
       - "cli: vector compile --help"
     layers: [e2e]
@@ -4170,7 +4178,7 @@ behaviours:
     statement: "A client that disconnects mid-execution, with or without `limits.executionMs`, aborts it with `extensions.code = 'CLIENT_CLOSED'` (`499` for `application/graphql-response+json`, `200` for `application/json`), and nothing is logged as a timeout; a timeout that fired first stays `TIMEOUT`."
     source:
       - "docs/graphql.md:216"
-      - "CHANGELOG.md:229"
+      - "CHANGELOG.md:233"
     layers: [unit, integration]
     status: active
   - id: GQL-SEC-001
@@ -4300,7 +4308,7 @@ behaviours:
     statement: "An `APIError` or `VectorError` with a 4xx/5xx status thrown from the `graphql()` `context` factory sets the response status (`APIError.unauthorized()` gives `401`); any other thrown value gives `500`."
     source:
       - "docs/graphql.md:182"
-      - "CHANGELOG.md:228"
+      - "CHANGELOG.md:232"
     layers: [integration]
     status: active
   - id: GQL-SCHEMA-001
@@ -4667,7 +4675,7 @@ behaviours:
     statement: "`createSchema()` throws a `ConfigurationError` when the schema uses a Federation directive or argument newer than the pinned `federation.version`: `@composeDirective` (2.1), `@interfaceObject` (2.3) or `@override(label:)` (2.7)."
     source:
       - "docs/graphql.md:510"
-      - "CHANGELOG.md:230"
+      - "CHANGELOG.md:234"
     layers: [unit]
     status: active
 
@@ -4781,7 +4789,7 @@ behaviours:
     statement: "The Explorer keeps its opt-in history and saved credentials in `localStorage` under keys scoped to its endpoint path, deletes the origin-wide keys of earlier versions, and its history toggle says that queries and variables are saved."
     source:
       - "docs/graphql.md:778"
-      - "CHANGELOG.md:231"
+      - "CHANGELOG.md:235"
     layers: [unit]
     status: active
 
@@ -4828,7 +4836,7 @@ behaviours:
     statement: "The default compiled executor's plan compile time and memory grow with selections × possible types, not with the number of paths through a document: selections nested ten levels deep through an interface or union field with 50 implementations compile and run in well under a second and a few MB, and a document whose plan would still be too large runs on `graphql-js` `execute()` with the same response as `compiledExecution: false` instead of failing."
     source:
       - "docs/graphql.md:848"
-      - "CHANGELOG.md:237"
+      - "CHANGELOG.md:241"
     layers: [unit, integration]
     status: active
   - id: GQL-HANDLER-004
@@ -4836,7 +4844,7 @@ behaviours:
     statement: "A handler's document cache caps the compiled plans it keeps at 1000 compile steps per cached document in total and drops its least recently used documents with plans past that, so unique documents with near-budget plans cannot fill memory: a 20-document cache filled with 60 of them keeps a few MB of plans, not the 20 plans of about 5 MB each, and every document is still answered."
     source:
       - "docs/graphql.md:194"
-      - "CHANGELOG.md:239"
+      - "CHANGELOG.md:243"
     layers: [unit, integration]
     status: active
   - id: GQL-PEER-001
@@ -5133,14 +5141,14 @@ behaviours:
       - "docs/checkpoints.md:117"
       - "docs/checkpoints.md:82"
       - "docs/routing.md:251"
-      - "CHANGELOG.md:160"
-      - "CHANGELOG.md:189"
+      - "CHANGELOG.md:164"
+      - "CHANGELOG.md:193"
     layers: [integration]
     status: experimental
   - id: CKPT-CACHE-004
     area: checkpoints
     statement: "Checkpoint gateway `503` responses are never cached; once the version is available, a later request within the TTL gets the cached `200`."
-    source: "CHANGELOG.md:163"
+    source: "CHANGELOG.md:167"
     layers: [integration]
     status: experimental
   - id: CKPT-CLI-001
@@ -5301,7 +5309,7 @@ behaviours:
     statement: "Every checkpoint subcommand rejects an invalid version string with exit `1` and touches nothing outside the storage directory (e.g. `--version ../escaped`)."
     source:
       - "docs/checkpoints.md:216"
-      - "CHANGELOG.md:164"
+      - "CHANGELOG.md:168"
     layers: [e2e]
     status: experimental
   - id: CKPT-CLI-023
@@ -5485,7 +5493,7 @@ behaviours:
     statement: "Before spawning, the entrypoint's size and SHA-256 are checked against the manifest; on mismatch no child is spawned (`Checkpoint bundle hash mismatch for <version>`) and the request gets `503`."
     source:
       - "docs/checkpoints.md:311"
-      - "CHANGELOG.md:165"
+      - "CHANGELOG.md:169"
     layers: [integration]
     status: experimental
   - id: CKPT-STORE-003
@@ -5633,7 +5641,7 @@ behaviours:
     statement: "Client-supplied `x-vector-checkpoint-auth`, `x-vector-checkpoint-context` and `x-vector-checkpoint-context-frame` headers are stripped before forwarding, so a forged context never reaches the child."
     source:
       - "docs/checkpoints.md:369"
-      - "CHANGELOG.md:166"
+      - "CHANGELOG.md:170"
     layers: [integration]
     status: experimental
   - id: CKPT-AUTH-002

@@ -1,5 +1,11 @@
 import { afterEach, describe, expect, it, jest } from 'bun:test';
-import { runDevSupervisor, type SupervisorChild, type SupervisorDeps } from '../../../src/cli/dev-supervisor';
+import {
+  DEV_CHILD_PORT_ENV,
+  DEV_CHILD_PORT_MESSAGE,
+  runDevSupervisor,
+  type SupervisorChild,
+  type SupervisorDeps,
+} from '../../../src/cli/dev-supervisor';
 import { type LogSink, setLogSink } from '../../../src/utils/logger';
 
 interface FakeWatcher {
@@ -509,5 +515,95 @@ describe('dev supervisor', () => {
     signalListeners.get('SIGTERM')![0]!();
     children[1]!.resolveExit(143);
     await pollUntil(() => exitCode.value === 143);
+  });
+});
+
+// VEC-132: a dev child asked for port 0 reports the port it got, and the supervisor hands that port to later
+// children, so a reload keeps the URL.
+describe('dev supervisor: the port a child got for port 0', () => {
+  const savedPortEnv = process.env[DEV_CHILD_PORT_ENV];
+
+  afterEach(() => {
+    setLogSink(null);
+    if (savedPortEnv === undefined) {
+      delete process.env[DEV_CHILD_PORT_ENV];
+    } else {
+      process.env[DEV_CHILD_PORT_ENV] = savedPortEnv;
+    }
+  });
+
+  /** A supervisor that records the options of every spawn, and a helper that reloads the current child. */
+  function setup() {
+    const spawns: Array<Record<string, unknown>> = [];
+    const created = createDeps();
+    const fakeSpawn = created.deps.spawn;
+    created.deps.spawn = (command, options) => {
+      spawns.push(options);
+      return fakeSpawn(command, options);
+    };
+    const { children, watchers } = created;
+    /** `VECTOR_DEV_PORT` as the `index`th child gets it (`Bun.spawn` leaves out undefined variables). */
+    const portEnv = (index: number) => (spawns[index]!.env as Record<string, string | undefined>)[DEV_CHILD_PORT_ENV];
+    /** Delivers `message` through the IPC handler of the `index`th child. */
+    const send = (index: number, message: unknown) => (spawns[index]!.ipc as (message: unknown) => void)(message);
+    const reload = async () => {
+      const current = children.at(-1)!;
+      const count = children.length;
+      triggerChange(watchers);
+      await pollUntil(() => current.signals.includes('SIGTERM'));
+      current.resolveExit(143);
+      await pollUntil(() => children.length === count + 1);
+    };
+    return { deps: created.deps, portEnv, send, reload };
+  }
+
+  const portReport = (port: unknown) => ({ type: DEV_CHILD_PORT_MESSAGE, port });
+
+  // @behaviour CLI-034
+  it('original repro: the port the first child reports is the port every later child gets', async () => {
+    const { deps, portEnv, send, reload } = setup();
+
+    await runDevSupervisor(deps);
+    expect(portEnv(0)).toBeUndefined();
+
+    send(0, portReport(41234));
+    await reload();
+    expect(portEnv(1)).toBe('41234');
+    send(1, portReport(41234));
+    await reload();
+    expect(portEnv(2)).toBe('41234');
+  });
+
+  // @behaviour CLI-034
+  it('sets no port before a child reports one, whatever the environment holds', async () => {
+    process.env[DEV_CHILD_PORT_ENV] = '9999';
+    const { deps, portEnv, reload } = setup();
+
+    await runDevSupervisor(deps);
+    await reload();
+    expect([portEnv(0), portEnv(1)]).toEqual([undefined, undefined]);
+  });
+
+  // @behaviour CLI-034
+  it('ignores a report that is not a port in 1..65535, and one from a child that has been replaced', async () => {
+    const { deps, portEnv, send, reload } = setup();
+
+    await runDevSupervisor(deps);
+    for (const port of [0, -1, 65536, 1.5, Number.NaN, '41234', null, undefined]) {
+      send(0, portReport(port));
+    }
+    for (const message of [{ type: 'something-else', port: 41234 }, { port: 41234 }, 'not an object', null]) {
+      send(0, message);
+    }
+    await reload();
+    expect(portEnv(1)).toBeUndefined();
+
+    send(1, portReport(65535));
+    await reload();
+    // Children 0 and 1 have been replaced: what they report now changes nothing.
+    send(0, portReport(50000));
+    send(1, portReport(50001));
+    await reload();
+    expect([portEnv(2), portEnv(3)]).toEqual(['65535', '65535']);
   });
 });
