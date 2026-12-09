@@ -3354,7 +3354,7 @@ behaviours:
     status: active
   - id: CLI-034
     area: cli
-    statement: "With port `0` (`--port 0` or `port: 0` in the config), `vector dev` reuses the port the server first listened on each time it restarts the server, so every `Listening on` line shows the same URL and the restarted server answers there. If another process takes that port during a restart, the restart fails with `Port <n> is already in use` and the next file change binds the same port again. A non-zero port is used as given."
+    statement: "With port `0` (`--port 0` or `port: 0` in the config), `vector dev` reuses the port the server first listened on each time it restarts the server, so every `Listening on` line shows the same URL and the restarted server answers there. If another process takes that port during a restart, the restart fails with `Port <n> is already in use` and the next file change tries the same port again. A non-zero port is used as given, also when a reload changes the config from `port: 0` to it."
     source:
       - "docs/cli-and-discovery.md:21"
       - "CHANGELOG.md:126"
