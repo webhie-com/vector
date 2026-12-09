@@ -841,7 +841,7 @@ behaviours:
     area: response
     statement: "A cookie `value` containing CTLs, whitespace, `\"`, `,`, `;` or `\\` throws `TypeError: Invalid cookie value for \"<name>\"` (so `'x; Domain=.evil.com'` is rejected)."
     source: "docs/routing.md:144"
-    layers: [unit]
+    layers: [unit, integration]
     status: active
   - id: COOKIE-006
     area: response
@@ -2194,7 +2194,7 @@ behaviours:
     source:
       - "docs/performance.md:47"
       - "type vector-framework/cache/redis#RedisCacheOptions.client"
-    layers: [unit]
+    layers: [unit, integration]
     status: active
   - id: REDIS-018
     area: redis-cache
