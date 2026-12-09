@@ -760,6 +760,67 @@ describe('GraphQL execution: the compiled plan and graphql-js execute() give the
   });
 
   // @behaviour GQL-SCHEMA-013
+  test('unmasked isTypeOf rejections format rejected values like graphql-js inspect() (VEC-136)', async () => {
+    class TagBox {
+      tag = 'box';
+    }
+    const circular: Record<string, unknown> = { k: 1 };
+    circular.self = circular;
+    const Strict = new GraphQLObjectType({
+      name: 'Strict',
+      isTypeOf: () => false,
+      fields: { id: { type: GraphQLString } },
+    });
+    const RejectUnion = new GraphQLUnionType({
+      name: 'RejectUnion',
+      types: [Strict],
+      resolveType: () => ({ wrong: 1 }) as unknown as string,
+    });
+    const inspectSchema = new GraphQLSchema({
+      query: new GraphQLObjectType({
+        name: 'Query',
+        fields: {
+          plain: { type: Strict, resolve: () => ({ kind: 'other', id: 6, nil: null }) },
+          emptyObj: { type: Strict, resolve: () => ({}) },
+          nested: { type: Strict, resolve: () => ({ a: { b: new TagBox() } }) },
+          nestedPlain: { type: Strict, resolve: () => ({ a: { b: Object.assign(Object.create(null), { c: 1 }) } }) },
+          emptyArr: { type: Strict, resolve: () => [] },
+          arr11: { type: Strict, resolve: () => [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11] },
+          arr12: { type: Strict, resolve: () => [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12] },
+          deepArr: { type: Strict, resolve: () => [[[1]]] },
+          circ: { type: Strict, resolve: () => circular },
+          dated: { type: Strict, resolve: () => new Date('2025-01-01T00:00:00.000Z') },
+          toJsonObj: { type: Strict, resolve: () => ({ toJSON: () => ({ ok: true }) }) },
+          fn: { type: Strict, resolve: () => function sample() {} },
+          anonFn: { type: Strict, resolve: () => (() => () => {})() },
+          badUnion: { type: RejectUnion, resolve: () => ({ x: 1 }) },
+        },
+      }),
+    });
+
+    await using compiled = await startApp({
+      routes: [graphql({ schema: inspectSchema, compiledExecution: true, maskErrors: false })],
+    });
+    await using reference = await startApp({
+      routes: [graphql({ schema: inspectSchema, compiledExecution: false, maskErrors: false })],
+    });
+    const query =
+      '{ plain { id } emptyObj { id } nested { id } nestedPlain { id } emptyArr { id } arr11 { id } arr12 { id } deepArr { id } circ { id } dated { id } toJsonObj { id } fn { id } anonFn { id } badUnion { ... on Strict { id } } }';
+    const [compiledBody, referenceBody] = await Promise.all(
+      [compiled, reference].map(async (app) => {
+        const res = await app.fetch('/graphql', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ query }),
+        });
+        return (await res.json()) as GraphQLBody;
+      })
+    );
+    expect(compiledBody).toEqual(referenceBody);
+    expect(compiledBody?.errors?.some((e) => e.message.includes('{ kind: "other", id: 6, nil: null }'))).toBe(true);
+  });
+
+  // @behaviour GQL-SCHEMA-013
   test('a function-valued property is called with the field arguments, as graphql-js does', async () => {
     await using engines = await startEngines();
     await expectBothEngines(engines, '{ greeter { prefix greet(name: "Ada") anonymous: greet } }', {

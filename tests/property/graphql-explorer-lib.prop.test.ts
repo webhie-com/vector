@@ -9,7 +9,12 @@
 import { describe, expect, test } from 'bun:test';
 import * as fc from 'fast-check';
 import { requireGraphqlPeer } from '../../src/graphql';
-import { formatGraphQL, indexIntrospectionSchema, renderIntrospectionToSDL } from '../../src/graphql/ui/lib';
+import {
+  formatGraphQL,
+  indexIntrospectionSchema,
+  renderIntrospectionToSDL,
+  tokenizeGraphQL,
+} from '../../src/graphql/ui/lib';
 
 const numRuns = Number(process.env.FC_NUM_RUNS ?? 100);
 const gql = requireGraphqlPeer();
@@ -25,12 +30,9 @@ const stringValue = fc
   .array(fc.constantFrom('a', ' ', '"', '\\', '\n', '\t', 'é', '🚀', '{', '}', '#', '\u0000'), { maxLength: 6 })
   .map((chars) => JSON.stringify(chars.join('')));
 const blockString = fc
-  .array(fc.constantFrom('line', ' ', '\n', '"', '\\', '{ x }', '#'), { maxLength: 5 })
-  .map((parts) => `"""${parts.join('').replace(/"""/g, '')}"""`)
-  .filter((text) => !text.endsWith('""""') && !text.slice(3, -3).endsWith('"') && !text.slice(3, -3).endsWith('\\'))
-  // Two or more empty lines in a row hit the known formatter bug below; keep them out of the
-  // property. Lines holding only whitespace are kept as they are, so they stay in.
-  .filter((text) => !text.includes('\n\n\n'));
+  .array(fc.constantFrom('line', ' ', '\n', '\n\n\n', '\r\n', '"', '\\', '\\"""', '{ x }', '#'), { maxLength: 6 })
+  .map((parts) => `"""${parts.join('').replace(/(?<!\\)"""/g, '')}"""`)
+  .filter((text) => !text.endsWith('""""') && !text.slice(3, -3).endsWith('"') && !text.slice(3, -3).endsWith('\\'));
 
 const { value } = fc.letrec<{ value: string }>((tie) => ({
   value: fc.oneof(
@@ -111,7 +113,7 @@ const definition = fc.oneof(
 function respace(source: string, seed: number): string {
   let i = 0;
   return source
-    .split(/("""[\s\S]*?"""|"(?:[^"\\\n]|\\.)*"|#[^\n]*)/)
+    .split(/("""(?:\\"""|[\s\S])*?"""|"(?:[^"\\\n]|\\.)*"|#[^\n]*)/)
     .map((part, index) =>
       index % 2 === 1 ? part : part.replace(/ /g, () => [' ', '  ', '\n', ' , ', '\t'][(seed + (i += 1)) % 5] as string)
     )
@@ -133,6 +135,11 @@ describe('formatGraphQL over random documents', () => {
         }
         const formatted = formatGraphQL(source);
         expect({ source, formatted, shape: shape(formatted) }).toEqual({ source, formatted, shape: original });
+        const blockStrings = (doc: string) =>
+          tokenizeGraphQL(doc)
+            .filter((t) => t.kind === 'string' && t.value.startsWith('"""'))
+            .map((t) => t.value);
+        expect(blockStrings(formatted)).toEqual(blockStrings(source));
         expect(formatGraphQL(formatted)).toBe(formatted);
       }),
       { numRuns }
@@ -141,12 +148,16 @@ describe('formatGraphQL over random documents', () => {
 });
 
 describe('formatGraphQL and block strings', () => {
-  // Known bug (VEC-136): the formatter collapses consecutive blank lines everywhere, including inside
-  // block strings, so "Prettify" silently changes a block-string argument's value.
-  // Not in the spec: as above (a known bug).
-  test.failing('keeps repeated blank lines inside a block string', () => {
-    const source = '{ a(text: """line\n\n\nline""") }';
-    expect(shape(formatGraphQL(source))).toEqual(shape(source));
+  // Regression (VEC-136): Prettify preserves block-string contents byte-for-byte, including
+  // repeated blank lines, so formatting never alters a block-string literal's value.
+  // Not in the spec: as above (VEC-136).
+  test('keeps repeated blank lines inside a block string (VEC-136)', () => {
+    const literal = '"""line\n\n\nline"""';
+    const source = `{ a(text: ${literal}) }`;
+    const formatted = formatGraphQL(source);
+    expect(formatted).toContain(literal);
+    expect(shape(formatted)).toEqual(shape(source));
+    expect(formatGraphQL(formatted)).toBe(formatted);
   });
 });
 

@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'bun:test';
+import { requireGraphqlPeer } from '../../../src/graphql';
 import {
   buildBasicAuthHeader,
   buildGraphQLCurl,
@@ -273,6 +274,77 @@ line2"""}`;
 
       expect(formatGraphQL('   \n\t  ')).toBe('');
       expect(formatGraphQL('{hello}')).toBe('{\n  hello\n}');
+    });
+
+    it('preserves block string contents byte-for-byte including blank lines, escapes, and quotes (VEC-136)', () => {
+      const gql = requireGraphqlPeer();
+      const shape = (source: string): unknown => JSON.parse(JSON.stringify(gql.parse(source, { noLocation: true })));
+
+      const cases: ReadonlyArray<readonly [string, string, readonly string[]]> = [
+        ['single blank line', '{ a(text: """line1\n\nline2""") }', ['"""line1\n\nline2"""']],
+        ['two blank lines', '{ a(text: """line1\n\n\nline2""") }', ['"""line1\n\n\nline2"""']],
+        ['four blank lines', '{ a(text: """line1\n\n\n\n\nline2""") }', ['"""line1\n\n\n\n\nline2"""']],
+        [
+          'leading and trailing blank lines with indentation',
+          '{ a(text: """\n\n\n    line 1\n\n\n    line 2\n\n\n  """) }',
+          ['"""\n\n\n    line 1\n\n\n    line 2\n\n\n  """'],
+        ],
+        ['CRLF blank lines', '{ a(text: """line1\r\n\r\n\r\nline2""") }', ['"""line1\r\n\r\n\r\nline2"""']],
+        [
+          'escaped triple quote with blank lines',
+          '{ a(text: """before \\"""\n\n\nafter""") }',
+          ['"""before \\"""\n\n\nafter"""'],
+        ],
+        ['backslash before escaped triple quote', '{ a(text: """a\\\\"""\n\n\nb""") }', ['"""a\\\\"""\n\n\nb"""']],
+        [
+          'single and double quotes inside block string',
+          '{ a(text: """a " b "" c\n\n\nd""") }',
+          ['"""a " b "" c\n\n\nd"""'],
+        ],
+        ['leading extra quote in block string', '{ a(text: """"hello\n\n\nworld""") }', ['""""hello\n\n\nworld"""']],
+        ['empty block string', '{ a(text: """""") }', ['""""""']],
+        ['blank-lines-only block string', '{ a(text: """\n\n\n""") }', ['"""\n\n\n"""']],
+        [
+          'regular string containing triple quotes before block string',
+          '{ a(x: "\\"\\"\\"", y: """a\n\n\nb""") }',
+          ['"""a\n\n\nb"""'],
+        ],
+        [
+          'comment containing triple quotes before block string',
+          '# """\n{ a(text: """a\n\n\nb""") }',
+          ['"""a\n\n\nb"""'],
+        ],
+        [
+          'multiple block strings in args, lists, input objects, defaults, and directives',
+          'query ($d: String = """def\n\n\nval""") { a(x: """one\n\n\ntwo""", ys: ["""l1\n\n\nl2"""], inp: { k: """in\n\n\nput""" }) @dir(msg: """dir\n\n\nmsg""") }',
+          ['"""def\n\n\nval"""', '"""one\n\n\ntwo"""', '"""l1\n\n\nl2"""', '"""in\n\n\nput"""', '"""dir\n\n\nmsg"""'],
+        ],
+        [
+          'SDL block string descriptions',
+          '"""\nType docs\n\n\nMore docs\n"""\ntype Query {\n  """\n  Field docs\n\n\n  Paragraph 2\n  """\n  hello: String\n}',
+          ['"""\nType docs\n\n\nMore docs\n"""', '"""\n  Field docs\n\n\n  Paragraph 2\n  """'],
+        ],
+      ];
+
+      for (const [label, source, literals] of cases) {
+        const formatted = formatGraphQL(source);
+        for (const literal of literals) {
+          expect(formatted, label).toContain(literal);
+        }
+        expect(shape(formatted), label).toEqual(shape(source));
+        expect(formatGraphQL(formatted), `${label} (idempotent)`).toBe(formatted);
+      }
+
+      // Excess blank lines outside block strings are still normalized to a single blank line.
+      expect(formatGraphQL('query A { a }\n\n\n\nquery B { b }')).toBe('query A {\n  a\n}\n\nquery B {\n  b\n}');
+      expect(formatGraphQL('query { a\r# note\rb }')).toBe('query {\n  a\n  # note\n  b\n}');
+      // Unterminated single-line string stops at newline and does not swallow a block string on the next line.
+      const afterUnterminated = formatGraphQL('{\n  a(x: "unterminated\n  y: """keep\n\n\nblanks""")\n}');
+      expect(afterUnterminated).toContain('"""keep\n\n\nblanks"""');
+      // Comment inside inline args before a block-string argument preserves the block string.
+      const withInlineComment = formatGraphQL('{ a(\n  # note\n  text: """a\n\n\nb"""\n) }');
+      expect(withInlineComment).toContain('"""a\n\n\nb"""');
+      expect(shape(withInlineComment)).toEqual(shape('{ a(text: """a\n\n\nb""") }'));
     });
 
     it('extracts named operations and ignores fragments', () => {

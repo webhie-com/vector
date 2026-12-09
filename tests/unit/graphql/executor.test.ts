@@ -1206,21 +1206,322 @@ describe('AOT-safe precompiled GraphQL executor', () => {
         byPath.set(String(err.path?.[0] ?? ''), err.message);
       }
       const expectedScalarMethod = isGraphQL17Plus ? 'coerceOutputValue' : 'serialize';
-      expect(byPath.get('badScalar')).toContain(`NullReturning.${expectedScalarMethod}([Object: null prototype])`);
-      expect(byPath.get('badSyncObj')).toContain(
-        'Expected value of type "SyncStrictObj" but got: [Object: null prototype].'
+      expect(byPath.get('badScalar')).toBe(
+        `Expected \`NullReturning.${expectedScalarMethod}({})\` to return non-nullable value, returned: undefined`
       );
-      expect(byPath.get('badAsyncObj')).toContain(
-        'Expected value of type "AsyncStrictObj" but got: [Object: null prototype].'
+      expect(byPath.get('badSyncObj')).toBe('Expected value of type "SyncStrictObj" but got: {}.');
+      expect(byPath.get('badAsyncObj')).toBe('Expected value of type "AsyncStrictObj" but got: {}.');
+      const expectedUnionSuffix = isGraphQL17Plus ? ', which is not a valid Object type name.' : '.';
+      expect(byPath.get('badUnion')).toBe(
+        `Abstract type "NullProtoUnion" must resolve to an Object type at runtime for field "Query.badUnion" with value {}, received "{}"${expectedUnionSuffix}`
       );
-      expect(byPath.get('badUnion')).toContain(
-        'Abstract type "NullProtoUnion" must resolve to an Object type at runtime'
-      );
+
+      // Verify exact parity with graphql-js execute() on Object.create(null).
+      const refRes = await execute({ schema: nullProtoSchema, document: doc });
+      const refByPath = new Map<string, string>();
+      for (const err of refRes.errors ?? []) {
+        refByPath.set(String(err.path?.[0] ?? ''), err.message);
+      }
+      expect(byPath).toEqual(refByPath);
 
       const v16LikeGql = { ...gql, AbortedGraphQLExecutionError: undefined } as unknown as typeof gql;
       const nullProtoAbort = createAbortedExecutionError(v16LikeGql, Object.create(null));
       expect(nullProtoAbort.name).toBe('AbortedGraphQLExecutionError');
       expect(nullProtoAbort.message).toBe('[Object: null prototype]');
+    });
+
+    it('formats rejected values identically to graphql-js inspect() across value kinds and survives hostile values (VEC-136)', async () => {
+      class CustomBox {
+        label = 'box';
+      }
+      const circular: Record<string, unknown> = { a: 1 };
+      circular.self = circular;
+      const sharedLeaf = { x: 1 };
+      const selfToJson: Record<string, unknown> = {};
+      selfToJson.toJSON = () => selfToJson;
+      const toJsonObject = {
+        toJSON() {
+          return { ok: true };
+        },
+      };
+      const toJsonString = {
+        toJSON() {
+          return 'CUSTOM_TAG';
+        },
+      };
+      function namedFn() {}
+      const anonFn = (() => () => {})();
+      const nullProtoWithProps = Object.assign(Object.create(null) as Record<string, unknown>, {
+        kind: 'other',
+        id: 6,
+      });
+      const sparseArray: unknown[] = [];
+      sparseArray[0] = 1;
+      sparseArray[2] = 3;
+
+      const parityCases: ReadonlyArray<readonly [string, unknown]> = [
+        ['plainObj', { kind: 'other', id: 6, label: 'other 6' }],
+        ['emptyObj', {}],
+        ['nullProtoProps', nullProtoWithProps],
+        ['nestedDepth', { a: { b: { c: 1 } } }],
+        ['deepClass', { a: { b: new CustomBox() } }],
+        ['deepArray', [[[1]]]],
+        ['emptyArr', []],
+        ['arr11', [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11]],
+        ['arr12', [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12]],
+        ['sparseArr', sparseArray],
+        ['circular', circular],
+        ['sharedLeaf', { left: sharedLeaf, right: sharedLeaf }],
+        ['date', new Date('2025-01-01T00:00:00.000Z')],
+        ['toJsonStr', toJsonString],
+        ['toJsonObj', toJsonObject],
+        ['toJsonSelf', selfToJson],
+        ['namedFn', namedFn],
+        ['anonFn', anonFn],
+        ['symbol', Symbol('tag')],
+        ['bigint', 42n],
+        ['str', 'hello\n"world"'],
+        ['num', 42],
+        ['bool', true],
+        ['nullVal', { nested: null }],
+        ['undefVal', { nested: undefined }],
+      ];
+
+      const RejectedObj = new GraphQLObjectType({
+        name: 'RejectedObj',
+        isTypeOf: () => false,
+        fields: { id: { type: GraphQLString } },
+      });
+      const AsyncRejectedObj = new GraphQLObjectType({
+        name: 'AsyncRejectedObj',
+        isTypeOf: async () => false,
+        fields: { id: { type: GraphQLString } },
+      });
+      const NullScalar = new GraphQLScalarType({
+        name: 'NullScalar',
+        serialize: () => null,
+      });
+      const BadResolveUnion = new GraphQLUnionType({
+        name: 'BadResolveUnion',
+        types: [RejectedObj],
+        resolveType: (value) => (value as { badType?: unknown }).badType as string,
+      });
+
+      const fields: Record<
+        string,
+        {
+          type: typeof RejectedObj | typeof AsyncRejectedObj | typeof NullScalar | typeof BadResolveUnion;
+          resolve: () => unknown;
+        }
+      > = {};
+      for (const [name, val] of parityCases) {
+        fields[name] = { type: RejectedObj, resolve: () => val };
+      }
+      fields.asyncRejected = { type: AsyncRejectedObj, resolve: () => ({ id: 9, nested: { a: [1, 2] } }) };
+      fields.badScalarObj = { type: NullScalar, resolve: () => ({ secret: 'x', count: 2 }) };
+      fields.badUnionObj = {
+        type: BadResolveUnion,
+        resolve: () => ({ kind: 'item', badType: { wrong: 1 } }),
+      };
+      fields.badUnionTypeObj = {
+        type: BadResolveUnion,
+        resolve: () => ({ kind: 'item', badType: RejectedObj }),
+      };
+
+      const paritySchema = new GraphQLSchema({
+        query: new GraphQLObjectType({ name: 'Query', fields }),
+      });
+
+      const selections = [
+        ...parityCases.map(([name]) => `${name} { id }`),
+        'asyncRejected { id }',
+        'badScalarObj',
+        'badUnionObj { ... on RejectedObj { id } }',
+        'badUnionTypeObj { ... on RejectedObj { id } }',
+      ].join(' ');
+      const doc = parse(`{ ${selections} }`);
+      const plan = compileOperationPlan(gql, paritySchema, doc, getSelectedOperation(doc));
+      expect(plan).not.toBeNull();
+
+      const compiled = await executeCompiledPlan(plan!);
+      const reference = await execute({ schema: paritySchema, document: doc });
+
+      const mapErrors = (errs: readonly { path?: readonly (string | number)[]; message: string }[] | undefined) =>
+        new Map((errs ?? []).map((e) => [String(e.path?.[0] ?? ''), e.message]));
+
+      const compiledMap = mapErrors(compiled.errors);
+      const refMap = mapErrors(reference.errors);
+      expect(compiledMap.size).toBe(parityCases.length + 4);
+      expect(compiledMap).toEqual(refMap);
+      expect(compiledMap.get('plainObj')).toBe(
+        'Expected value of type "RejectedObj" but got: { kind: "other", id: 6, label: "other 6" }.'
+      );
+      expect(compiledMap.get('circular')).toBe(
+        'Expected value of type "RejectedObj" but got: { a: 1, self: [Circular] }.'
+      );
+      expect(compiledMap.get('arr11')).toBe(
+        'Expected value of type "RejectedObj" but got: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, ... 1 more item].'
+      );
+      expect(compiledMap.get('arr12')).toBe(
+        'Expected value of type "RejectedObj" but got: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, ... 2 more items].'
+      );
+      expect(compiledMap.get('deepClass')).toBe(
+        'Expected value of type "RejectedObj" but got: { a: { b: [CustomBox] } }.'
+      );
+
+      // Verify graphql@16 resolveType non-string / GraphQLObjectType formatting via a v16-shaped peer.
+      const v16Peer = { ...gql, versionInfo: { ...gql.versionInfo, major: 16 } } as unknown as typeof gql;
+      const v16Doc = parse(
+        '{ badUnionObj { ... on RejectedObj { id } } badUnionTypeObj { ... on RejectedObj { id } } }'
+      );
+      const v16Plan = compileOperationPlan(v16Peer, paritySchema, v16Doc, getSelectedOperation(v16Doc));
+      const v16Res = await executeCompiledPlan(v16Plan!);
+      const v16Map = mapErrors(v16Res.errors);
+      expect(v16Map.get('badUnionObj')).toBe(
+        'Abstract type "BadResolveUnion" must resolve to an Object type at runtime for field "Query.badUnionObj" with value { kind: "item", badType: { wrong: 1 } }, received "{ wrong: 1 }".'
+      );
+      expect(v16Map.get('badUnionTypeObj')).toBe(
+        'Support for returning GraphQLObjectType from resolveType was removed in graphql-js@16.0.0 please return type name instead.'
+      );
+
+      // Hostile / unreadable values (VEC-148 invariant) must never crash formatValueForError.
+      const revocableObj = Proxy.revocable({}, {});
+      revocableObj.revoke();
+      const revocableFn = Proxy.revocable(() => {}, {});
+      revocableFn.revoke();
+      const throwingAllTraps = new Proxy(
+        {},
+        {
+          get() {
+            throw new Error('get boom');
+          },
+          ownKeys() {
+            throw new Error('ownKeys boom');
+          },
+          getOwnPropertyDescriptor() {
+            throw new Error('desc boom');
+          },
+          getPrototypeOf() {
+            throw new Error('proto boom');
+          },
+        }
+      );
+      const throwingEntries = {
+        get bad() {
+          throw new Error('getter boom');
+        },
+      };
+      const throwingToJson = {
+        toJSON() {
+          throw new Error('toJSON boom');
+        },
+      };
+      const infiniteToJson = (): Record<string, unknown> => ({
+        toJSON() {
+          return infiniteToJson();
+        },
+      });
+      const throwingTagObj = Object.defineProperties(
+        {},
+        {
+          [Symbol.toStringTag]: {
+            get() {
+              throw new Error('tag boom');
+            },
+          },
+          bad: {
+            enumerable: true,
+            get() {
+              throw new Error('prop boom');
+            },
+          },
+        }
+      );
+      const throwingFnName = Object.defineProperty(() => {}, 'name', {
+        get() {
+          throw new Error('fn name boom');
+        },
+      });
+      const throwingArrLen = new Proxy([] as unknown[], {
+        get(target, prop, receiver) {
+          if (prop === 'length') throw new Error('length boom');
+          return Reflect.get(target, prop, receiver);
+        },
+      });
+      const throwingArrElem = new Proxy([1, 2], {
+        get(target, prop, receiver) {
+          if (prop === '1') throw new Error('elem boom');
+          return Reflect.get(target, prop, receiver);
+        },
+      });
+      const revocableArr = Proxy.revocable([] as unknown[], {});
+      revocableArr.revoke();
+
+      const throwingNonThenProxy = new Proxy(
+        {},
+        {
+          get(_target, prop) {
+            if (prop === 'then') return undefined;
+            throw new Error('get boom');
+          },
+          ownKeys() {
+            throw new Error('ownKeys boom');
+          },
+          getOwnPropertyDescriptor() {
+            throw new Error('desc boom');
+          },
+          getPrototypeOf() {
+            throw new Error('proto boom');
+          },
+        }
+      );
+
+      const hostileCases: ReadonlyArray<readonly [string, unknown]> = [
+        ['nestedRevokedObj', { inner: revocableObj.proxy }],
+        ['nestedRevokedFn', { inner: revocableFn.proxy }],
+        ['nestedRevokedArr', { inner: revocableArr.proxy }],
+        ['nestedThrowingAllTraps', { inner: throwingAllTraps }],
+        ['throwingNonThenProxy', throwingNonThenProxy],
+        ['throwingEntries', throwingEntries],
+        ['throwingToJson', throwingToJson],
+        ['infiniteToJson', infiniteToJson()],
+        ['throwingTagObj', throwingTagObj],
+        ['throwingFnName', throwingFnName],
+        ['throwingArrLen', throwingArrLen],
+        ['throwingArrElem', throwingArrElem],
+      ];
+
+      const hostileFields: Record<
+        string,
+        { type: typeof RejectedObj | typeof GraphQLString | typeof BadResolveUnion; resolve: () => unknown }
+      > = {
+        ok: { type: GraphQLString, resolve: () => 'survived' },
+        hostileResolveType: {
+          type: BadResolveUnion,
+          resolve: () => ({ badType: throwingNonThenProxy }),
+        },
+      };
+      for (const [name, val] of hostileCases) {
+        hostileFields[name] = { type: RejectedObj, resolve: () => val };
+      }
+
+      const hostileSchema = new GraphQLSchema({
+        query: new GraphQLObjectType({ name: 'Query', fields: hostileFields }),
+      });
+      const hostileDoc = parse(
+        `{ ok hostileResolveType { ... on RejectedObj { id } } ${hostileCases.map(([n]) => `${n} { id }`).join(' ')} }`
+      );
+      const hostilePlan = compileOperationPlan(v16Peer, hostileSchema, hostileDoc, getSelectedOperation(hostileDoc));
+      const hostileRes = await executeCompiledPlan(hostilePlan!);
+      expect((hostileRes.data as Record<string, unknown>).ok).toBe('survived');
+      const hostileErrMap = mapErrors(hostileRes.errors);
+      expect(hostileErrMap.size).toBe(hostileCases.length + 1);
+      for (const [name] of hostileCases) {
+        expect(hostileErrMap.get(name)).toMatch(/^Expected value of type "RejectedObj" but got: .+\.$/);
+      }
+      expect(hostileErrMap.get('throwingFnName')).toBe('Expected value of type "RejectedObj" but got: [function].');
+      expect(hostileErrMap.get('throwingArrLen')).toBe('Expected value of type "RejectedObj" but got: [Array].');
+      expect(hostileErrMap.get('throwingArrElem')).toBe('Expected value of type "RejectedObj" but got: [1, [Object]].');
     });
   });
 
