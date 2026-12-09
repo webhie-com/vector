@@ -152,7 +152,7 @@ _Behavior change: calling `startVector()` again no longer stops the previous app
 
 _`cacheIdentity` is not called without an `authUser` (VEC-135)._
 
-- A cached request without `ctx.authUser` (`null` or `undefined`, as on a public route) now uses the `anonymous` entry without calling `cacheIdentity`, as documented. Previously `cacheIdentity` was called with `undefined`, so a resolver that read a field such as `authUser.id` threw and the request got a `500`, and a resolver that returned an identity anyway gave such requests a `user:` entry instead of `anonymous`.
+- A cached request without `ctx.authUser` (`null` or `undefined`, as on a public route) now uses the `anonymous` entry without calling `cacheIdentity`, as documented. Previously `cacheIdentity` was called with `undefined`, so a resolver that read a field such as `authUser.id` threw and the request got a `500`, and a resolver that returned an identity anyway gave such requests a `user:` entry instead of `anonymous`. To split anonymous traffic into several entries, use `cache.key`.
 
 ### Security
 

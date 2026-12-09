@@ -159,7 +159,7 @@ describe('cacheIdentity is not called for a request without an authUser', () => 
         expect(response.headers.get('x-user')).toBe('-');
       }
       expect(runs.count).toBe(1);
-      expect(calls).toEqual([]);
+      expect(calls).toHaveLength(0);
     });
   }
 });
