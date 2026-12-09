@@ -33,6 +33,19 @@ export const GRAPHQL_NO_INFO_SYMBOL = Symbol.for('vector-framework.graphql.noInf
 const EMPTY_RECORD: Readonly<Record<string, unknown>> = Object.freeze(Object.create(null) as Record<string, unknown>);
 const ABORT_SENTINEL = Symbol('vector-framework.graphql.aborted');
 
+/**
+ * Most steps one operation's plan may take to compile (VEC-121): one per selection visited while
+ * collecting fields, one per possible type of an abstract field and one per value node in a
+ * field's argument literals, so compile time and plan memory grow with the steps. Sub-plans are
+ * shared per (type, selection sets), so a document takes about selections × possible types steps
+ * however many paths lead through it: 20 000 steps is roughly 5 ms and 6 to 9 MB. A document that
+ * needs more (a separate selection for each of hundreds of implementations at every level, say)
+ * gets no plan and runs on graphql-js `execute()`, which only follows the paths its data takes.
+ * A handler keeps the plans of the documents it caches, so it also caps the steps all of them hold
+ * together: see `CACHED_PLAN_STEPS_PER_DOCUMENT` in handler.ts.
+ */
+const MAX_PLAN_COMPILE_STEPS = 20_000;
+
 const enum FieldKind {
   Typename = 0,
   DirectProperty = 1,
@@ -77,7 +90,7 @@ interface CompiledEnumPlan {
   readonly kind: TypePlanKind.Enum;
   readonly nonNull: boolean;
   readonly enumType: GraphQLEnumType;
-  readonly valueToName: Map<unknown, string>;
+  readonly valueToName: ReadonlyMap<unknown, string>;
   readonly serialize: (value: unknown) => unknown;
 }
 
@@ -191,6 +204,8 @@ export interface CompiledOperationPlan {
   readonly variableDefinitions: readonly VariableDefinitionNode[];
   readonly emptyArgVarInput: unknown;
   readonly rootFields: readonly CompiledField[];
+  /** Steps the plan took to compile, at most `MAX_PLAN_COMPILE_STEPS`: what it costs to keep. */
+  readonly compileSteps: number;
 }
 
 export interface ExecuteCompiledPlanArgs {
@@ -296,6 +311,63 @@ function valueNodeContainsVariable(node: ValueNode): boolean {
   }
 }
 
+// One value-to-name lookup per enum type, shared by every plan (VEC-121): a lookup per enum field
+// would make a plan's memory grow with the enum's size, which compile steps do not count.
+const enumValueNamesByType = new WeakMap<GraphQLEnumType, ReadonlyMap<unknown, string>>();
+
+function enumValueNames(enumType: GraphQLEnumType): ReadonlyMap<unknown, string> {
+  let names = enumValueNamesByType.get(enumType);
+  if (names === undefined) {
+    const lookup = new Map<unknown, string>();
+    for (const enumValue of enumType.getValues()) {
+      lookup.set(enumValue.value, enumValue.name);
+    }
+    names = lookup;
+    enumValueNamesByType.set(enumType, names);
+  }
+  return names;
+}
+
+/** How many value nodes an argument literal has: coercing it takes time with this. */
+function valueNodeCount(node: ValueNode): number {
+  let count = 1;
+  if (node.kind === 'ListValue') {
+    for (const item of node.values) {
+      count += valueNodeCount(item);
+    }
+  } else if (node.kind === 'ObjectValue') {
+    for (const field of node.fields) {
+      count += valueNodeCount(field.value);
+    }
+  }
+  return count;
+}
+
+// Every object (and abstract) plan is built here, shared or not, so the runner sees one shape.
+function objectPlan(
+  objectType: GraphQLObjectType,
+  fields: readonly CompiledField[],
+  nonNull: boolean
+): CompiledObjectPlan {
+  return { kind: TypePlanKind.Object, nonNull, objectType, isTypeOf: objectType.isTypeOf ?? undefined, fields };
+}
+
+function abstractPlan(
+  abstractType: GraphQLAbstractType,
+  possibleTypes: Map<string, CompiledObjectPlan>,
+  possibleTypesList: readonly CompiledObjectPlan[],
+  nonNull: boolean
+): CompiledAbstractPlan {
+  return {
+    kind: TypePlanKind.Abstract,
+    nonNull,
+    abstractType,
+    resolveType: abstractType.resolveType ?? undefined,
+    possibleTypes,
+    possibleTypesList,
+  };
+}
+
 function allPrimitiveValues(record: Record<string, unknown>): boolean {
   for (const key of Object.keys(record)) {
     const val = record[key];
@@ -372,6 +444,13 @@ class PlanCompiler {
   private readonly operation: OperationDefinitionNode;
   private readonly fragmentsMap: Map<string, FragmentDefinitionNode>;
   private readonly fragmentsObj: Record<string, FragmentDefinitionNode>;
+  // A sub-plan depends only on its type and the selection sets it merges, so each one is built
+  // once and shared by every path that reaches it. Shared plans are nullable: a non-null call site
+  // gets a copy (see compileTypePlan).
+  private readonly selectionSetIds = new Map<SelectionSetNode, number>();
+  private readonly objectPlans = new Map<string, CompiledObjectPlan>();
+  private readonly abstractPlans = new Map<string, CompiledAbstractPlan>();
+  private compileSteps = 0;
 
   constructor(
     gql: GraphQLPeerModule,
@@ -434,7 +513,75 @@ class PlanCompiler {
       variableDefinitions,
       emptyArgVarInput,
       rootFields,
+      compileSteps: this.compileSteps,
     };
+  }
+
+  private takeCompileSteps(steps: number): boolean {
+    this.compileSteps += steps;
+    return this.compileSteps <= MAX_PLAN_COMPILE_STEPS;
+  }
+
+  private subPlanKey(
+    type: GraphQLObjectType | GraphQLAbstractType,
+    selectionSets: readonly SelectionSetNode[]
+  ): string {
+    let key = type.name;
+    for (const selectionSet of selectionSets) {
+      let id = this.selectionSetIds.get(selectionSet);
+      if (id === undefined) {
+        id = this.selectionSetIds.size;
+        this.selectionSetIds.set(selectionSet, id);
+      }
+      key += `:${id}`;
+    }
+    return key;
+  }
+
+  private compileObjectPlan(
+    objectType: GraphQLObjectType,
+    selectionSets: readonly SelectionSetNode[]
+  ): CompiledObjectPlan | null {
+    const key = this.subPlanKey(objectType, selectionSets);
+    const shared = this.objectPlans.get(key);
+    if (shared !== undefined) {
+      return shared;
+    }
+    const fields = this.compileSelectionSets(objectType, selectionSets);
+    if (fields === null) {
+      return null;
+    }
+    const plan = objectPlan(objectType, fields, false);
+    this.objectPlans.set(key, plan);
+    return plan;
+  }
+
+  private compileAbstractPlan(
+    abstractType: GraphQLAbstractType,
+    selectionSets: readonly SelectionSetNode[]
+  ): CompiledAbstractPlan | null {
+    const key = this.subPlanKey(abstractType, selectionSets);
+    const shared = this.abstractPlans.get(key);
+    if (shared !== undefined) {
+      return shared;
+    }
+    const candidates = this.schema.getPossibleTypes(abstractType);
+    if (!this.takeCompileSteps(candidates.length)) {
+      return null;
+    }
+    const possibleTypes = new Map<string, CompiledObjectPlan>();
+    const possibleTypesList: CompiledObjectPlan[] = [];
+    for (const possibleType of candidates) {
+      const objPlan = this.compileObjectPlan(possibleType, selectionSets);
+      if (objPlan === null) {
+        return null;
+      }
+      possibleTypes.set(possibleType.name, objPlan);
+      possibleTypesList.push(objPlan);
+    }
+    const plan = abstractPlan(abstractType, possibleTypes, possibleTypesList, false);
+    this.abstractPlans.set(key, plan);
+    return plan;
   }
 
   private doesFragmentConditionMatch(parentType: GraphQLObjectType, typeConditionName: string): boolean {
@@ -454,6 +601,9 @@ class PlanCompiler {
     grouped: Map<string, FieldNode[]>,
     visitedFragments: Set<string>
   ): boolean {
+    if (!this.takeCompileSteps(selectionSet.selections.length)) {
+      return false;
+    }
     for (const selection of selectionSet.selections) {
       if (selection.directives && selection.directives.length > 0) {
         return false;
@@ -579,7 +729,11 @@ class PlanCompiler {
         kind = FieldKind.CustomResolver;
       }
 
-      const { argsMode, staticArgs } = this.compileArgs(fieldDef, firstNode);
+      const args = this.compileArgs(fieldDef, firstNode);
+      if (args === null) {
+        return null;
+      }
+      const { argsMode, staticArgs } = args;
 
       const infoTemplate: StaticInfoTemplate = {
         fieldName: fieldDef.name,
@@ -613,12 +767,20 @@ class PlanCompiler {
   private compileArgs(
     fieldDef: GraphQLField<unknown, unknown>,
     firstNode: FieldNode
-  ): { readonly argsMode: ArgsMode; readonly staticArgs: Readonly<Record<string, unknown>> | null } {
+  ): { readonly argsMode: ArgsMode; readonly staticArgs: Readonly<Record<string, unknown>> | null } | null {
     if (fieldDef.args.length === 0) {
       return { argsMode: ArgsMode.Empty, staticArgs: null };
     }
 
     const argNodes = firstNode.arguments ?? [];
+    // The literals are read below once for every possible type this field is compiled for.
+    let literalSteps = 0;
+    for (const argNode of argNodes) {
+      literalSteps += valueNodeCount(argNode.value);
+    }
+    if (!this.takeCompileSteps(literalSteps)) {
+      return null;
+    }
     for (const argNode of argNodes) {
       if (valueNodeContainsVariable(argNode.value)) {
         return { argsMode: ArgsMode.Dynamic, staticArgs: null };
@@ -695,10 +857,7 @@ class PlanCompiler {
 
     if (this.gql.isEnumType(currentType)) {
       const enumType = currentType as EnumWithCoerceOutput;
-      const valueToName = new Map<unknown, string>();
-      for (const enumValue of enumType.getValues()) {
-        valueToName.set(enumValue.value, enumValue.name);
-      }
+      const valueToName = enumValueNames(enumType);
       const serializeFn =
         typeof enumType.coerceOutputValue === 'function'
           ? (value: unknown): unknown => enumType.coerceOutputValue?.(value)
@@ -713,46 +872,17 @@ class PlanCompiler {
       };
     }
 
+    // Shared sub-plans are nullable; a non-null field gets a copy that differs only in `nonNull`.
     if (this.gql.isObjectType(currentType)) {
-      const fields = this.compileSelectionSets(currentType, subSelectionSets);
-      if (fields === null) {
-        return null;
-      }
-      return {
-        kind: TypePlanKind.Object,
-        nonNull,
-        objectType: currentType,
-        isTypeOf: currentType.isTypeOf ?? undefined,
-        fields,
-      };
+      const shared = this.compileObjectPlan(currentType, subSelectionSets);
+      return shared !== null && nonNull ? objectPlan(currentType, shared.fields, true) : shared;
     }
 
     if (this.gql.isAbstractType(currentType)) {
-      const possibleTypes = new Map<string, CompiledObjectPlan>();
-      const possibleTypesList: CompiledObjectPlan[] = [];
-      for (const possibleType of this.schema.getPossibleTypes(currentType)) {
-        const fields = this.compileSelectionSets(possibleType, subSelectionSets);
-        if (fields === null) {
-          return null;
-        }
-        const objPlan: CompiledObjectPlan = {
-          kind: TypePlanKind.Object,
-          nonNull: false,
-          objectType: possibleType,
-          isTypeOf: possibleType.isTypeOf ?? undefined,
-          fields,
-        };
-        possibleTypes.set(possibleType.name, objPlan);
-        possibleTypesList.push(objPlan);
-      }
-      return {
-        kind: TypePlanKind.Abstract,
-        nonNull,
-        abstractType: currentType,
-        resolveType: currentType.resolveType ?? undefined,
-        possibleTypes,
-        possibleTypesList,
-      };
+      const shared = this.compileAbstractPlan(currentType, subSelectionSets);
+      return shared !== null && nonNull
+        ? abstractPlan(currentType, shared.possibleTypes, shared.possibleTypesList, true)
+        : shared;
     }
 
     return null;
@@ -1858,7 +1988,8 @@ class PlanRunner {
  *
  * Returns `null` for operations that must fall back to `graphql-js` `execute()`
  * (executable directives, `graphql@17` fragment variables, introspection
- * `__schema`/`__type`, subscriptions, or missing root types).
+ * `__schema`/`__type`, subscriptions, missing root types, or a plan that would
+ * take more than `MAX_PLAN_COMPILE_STEPS` to compile).
  */
 export function compileOperationPlan(
   gql: GraphQLPeerModule,

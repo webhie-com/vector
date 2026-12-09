@@ -67,6 +67,14 @@ const RESPONSE_200_GQL_VARY: ResponseInit = Object.freeze({
 });
 
 const DEFAULT_DOCUMENT_CACHE_SIZE = 1000;
+/**
+ * Compile steps (`MAX_PLAN_COMPILE_STEPS` in executor.ts) a document cache keeps in compiled plans,
+ * per document it holds (VEC-121). A plan holds about 300 to 450 bytes per step, so the default
+ * 1000-document cache keeps at most 1 000 000 steps, roughly 0.3 to 0.45 GB, even when every
+ * document has a near-budget plan; past that it drops its least recently used documents that have
+ * plans. Ordinary documents compile in tens to hundreds of steps.
+ */
+const CACHED_PLAN_STEPS_PER_DOCUMENT = 1000;
 const DEFAULT_ERROR_CACHE_SIZE = 128;
 const DEFAULT_MAX_CACHE_QUERY_BYTES = 32_768;
 const DEFAULT_MAX_VALIDATION_ERRORS = 100;
@@ -784,7 +792,10 @@ export function createGraphQLHandler<TExtra = Record<string, never>, TTypes exte
     }
     return {
       rules,
-      validCache: new LruCache<string, CachedValidDocument>(validCacheSize),
+      validCache: new LruCache<string, CachedValidDocument>(
+        validCacheSize,
+        validCacheSize * CACHED_PLAN_STEPS_PER_DOCUMENT
+      ),
       errorCache: new LruCache<string, readonly GraphQLError[]>(errorCacheSize),
       introspectionEnabled,
     };
@@ -1014,14 +1025,30 @@ export function createGraphQLHandler<TExtra = Record<string, never>, TTypes exte
       .catch((error: unknown) => respondWithExecutionError(error, ctx, mediaType, isHead, includeVary));
   };
 
+  // A cached document keeps its plans, so each plan's steps count against its cache (VEC-121).
+  const compilePlan = (
+    pipeline: ValidationPipeline,
+    query: string,
+    cachedDoc: CachedValidDocument,
+    operation: OperationDefinitionNode
+  ): CompiledOperationPlan | null => {
+    const plan = compileOperationPlan(gql, schema, cachedDoc.document, operation);
+    if (plan !== null) {
+      pipeline.validCache.addWeight(query, plan.compileSteps);
+    }
+    return plan;
+  };
+
   const getOrCompilePlan = (
+    pipeline: ValidationPipeline,
+    query: string,
     cachedDoc: CachedValidDocument,
     operation: OperationDefinitionNode,
     operationName: string | null | undefined
   ): CompiledOperationPlan | null => {
     if (operationName === undefined || operationName === null) {
       if (cachedDoc.defaultCompiledPlan === undefined) {
-        cachedDoc.defaultCompiledPlan = compileOperationPlan(gql, schema, cachedDoc.document, operation);
+        cachedDoc.defaultCompiledPlan = compilePlan(pipeline, query, cachedDoc, operation);
       }
       return cachedDoc.defaultCompiledPlan;
     }
@@ -1030,12 +1057,13 @@ export function createGraphQLHandler<TExtra = Record<string, never>, TTypes exte
     if (existing !== undefined) {
       return existing;
     }
-    const compiled = compileOperationPlan(gql, schema, cachedDoc.document, operation);
+    const compiled = compilePlan(pipeline, query, cachedDoc, operation);
     cachedDoc.compiledPlans.set(operationName, compiled);
     return compiled;
   };
 
   const runOperation = (
+    pipeline: ValidationPipeline,
     cachedDoc: CachedValidDocument,
     operation: OperationDefinitionNode,
     params: ParsedGraphQLParams,
@@ -1054,7 +1082,7 @@ export function createGraphQLHandler<TExtra = Record<string, never>, TTypes exte
       }
 
       if (compiledExecution) {
-        const plan = getOrCompilePlan(cachedDoc, operation, params.operationName);
+        const plan = getOrCompilePlan(pipeline, params.query, cachedDoc, operation, params.operationName);
         if (plan !== null) {
           return executeCompiledPlan(plan, {
             rootValue,
@@ -1285,6 +1313,7 @@ export function createGraphQLHandler<TExtra = Record<string, never>, TTypes exte
       return Promise.resolve(contextOrPromise).then(
         (contextValue) =>
           runOperation(
+            pipeline,
             selectedDoc,
             selectedOperation,
             params,
@@ -1299,6 +1328,7 @@ export function createGraphQLHandler<TExtra = Record<string, never>, TTypes exte
       );
     }
     return runOperation(
+      pipeline,
       selectedDoc,
       selectedOperation,
       params,
