@@ -8,6 +8,7 @@ import {
   isRouteDefinition,
   isRouteGroup,
   registerCheckpointModule,
+  resolveCheckpointAsset,
 } from '../../../src/checkpoint/child-runtime';
 import {
   CHECKPOINT_AUTH_HEADER,
@@ -549,10 +550,10 @@ describe('checkpoint child JS fallback routing parity (VEC-82)', () => {
     expect(wildRes.status).toBe(200);
     expect(await wildRes.json()).toEqual({ route: 'wild' });
 
-    // HEAD falls back to GET with null body.
+    // HEAD falls back to the GET route (the child's Bun server leaves the body off the wire).
     const headRes = await fetch(new Request('http://localhost/users/123/', { method: 'HEAD' }));
     expect(headRes.status).toBe(200);
-    expect(headRes.body).toBeNull();
+    expect(headRes.headers.get('content-type')).toBe('application/json');
 
     // Unknown route returns JSON 404.
     const notFoundRes = await fetch(new Request('http://localhost/nope'));
@@ -676,5 +677,19 @@ describe('checkpoint child route bodyLimit (VEC-123)', () => {
     expect(empty.status).toBe(200);
     expect(await empty.json()).toEqual({ bytes: 0 });
     expect((await post('8 bytes!')).status).toBe(413);
+  });
+
+  it('resolveCheckpointAsset joins VECTOR_CHECKPOINT_ASSETS_DIR when set and falls back otherwise', () => {
+    const prev = process.env.VECTOR_CHECKPOINT_ASSETS_DIR;
+    try {
+      delete process.env.VECTOR_CHECKPOINT_ASSETS_DIR;
+      expect(resolveCheckpointAsset('data/config.json')).toBe('data/config.json');
+
+      process.env.VECTOR_CHECKPOINT_ASSETS_DIR = '/tmp/ckpt-assets';
+      expect(resolveCheckpointAsset('./data/config.json')).toBe('/tmp/ckpt-assets/data/config.json');
+    } finally {
+      if (prev === undefined) delete process.env.VECTOR_CHECKPOINT_ASSETS_DIR;
+      else process.env.VECTOR_CHECKPOINT_ASSETS_DIR = prev;
+    }
   });
 });

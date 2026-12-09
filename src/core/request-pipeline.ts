@@ -325,13 +325,21 @@ async function executeCachedRoute<TTypes extends VectorTypes = DefaultVectorType
       cacheKey,
       async () => {
         let result: unknown;
+        let fromCheckpoint = false;
         try {
-          result = await invokeRouteHandler(deps, handler, context, requestForRoute);
+          const checkpointGateway = deps.getCheckpointGateway();
+          const checkpointResponse = checkpointGateway
+            ? await checkpointGateway.handle(requestForRoute, buildCheckpointContextPayload(context))
+            : null;
+          fromCheckpoint = checkpointResponse !== null;
+          result = fromCheckpoint ? checkpointResponse : await handler(context);
         } catch (error) {
           throw isResponse(error) ? await shareThrownResponse(error, invocationToken) : error;
         }
         const routeResponse = convertRouteResult(result, options, isSimpleJsonResponse);
-        if (!isCacheableResponse(routeResponse)) {
+        // A checkpoint HEAD response crossed HTTP without its GET body; never store it under the
+        // shared GET cache key or later GETs get an empty body (VEC-143).
+        if ((fromCheckpoint && requestForRoute.method === 'HEAD') || !isCacheableResponse(routeResponse)) {
           throw new UncacheableResult(routeResponse, invocationToken);
         }
         return await responseToEnvelope(routeResponse);

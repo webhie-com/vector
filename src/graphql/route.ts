@@ -473,15 +473,13 @@ function buildExplorerMountRoutes<TTypes extends VectorTypes>(
 
   if (!explorerConfig.samePathAsEndpoint) {
     const explorerPageHandler = ((ctx: VectorContext<TTypes, never>): Response | Promise<Response> => {
-      const req = ctx.request as unknown as Request;
       if (!resolveDevFlag(explorerConfig.enabled, ctx)) {
-        const isHead = req.method.toUpperCase() === 'HEAD';
-        return new Response(isHead ? null : 'Not Found', {
+        return new Response('Not Found', {
           status: 404,
           headers: EXPLORER_NOT_FOUND_HEADERS,
         });
       }
-      return serveGraphQLExplorerHtml(explorerConfig, req);
+      return serveGraphQLExplorerHtml(explorerConfig);
     }) as StaticRouteDefinitionLike<TTypes>['handler'];
 
     routes.push(
@@ -622,18 +620,15 @@ export function graphql<
       if (!allowGet) {
         const method = ctx.request.method.toUpperCase();
         if (method === 'GET' || method === 'HEAD') {
-          return new Response(
-            method === 'HEAD' ? null : JSON.stringify({ errors: [{ message: 'GET requests are not allowed' }] }),
-            {
-              status: 405,
-              headers: {
-                'content-type': 'application/json; charset=utf-8',
-                'x-content-type-options': 'nosniff',
-                vary: 'Accept',
-                allow: 'POST',
-              },
-            }
-          );
+          return new Response(JSON.stringify({ errors: [{ message: 'GET requests are not allowed' }] }), {
+            status: 405,
+            headers: {
+              'content-type': 'application/json; charset=utf-8',
+              'x-content-type-options': 'nosniff',
+              vary: 'Accept',
+              allow: 'POST',
+            },
+          });
         }
       }
       return customHandler(ctx.request as unknown as Request, ctx as unknown as VectorContext<TTypes>);
@@ -651,7 +646,7 @@ export function graphql<
         prefersHtmlAccept(req.headers.get('accept')) &&
         resolveDevFlag(explorerConfig.enabled, ctx)
       ) {
-        return serveGraphQLExplorerHtml(explorerConfig, req);
+        return serveGraphQLExplorerHtml(explorerConfig);
       }
       return baseHandler(ctx);
     }) as StaticRouteDefinitionLike<TTypes>['handler'];

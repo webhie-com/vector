@@ -136,6 +136,54 @@ describe('Router — caching integration', () => {
     expect(seenKeys.some((key) => !key.includes(':checkpoint='))).toBe(true);
   });
 
+  it('does not cache a cold checkpoint HEAD response under the GET key, while warm HEAD reuses cached GET (VEC-143)', async () => {
+    expect.hasAssertions();
+    const { router } = makeRouter();
+    const seenMethods: string[] = [];
+
+    router.route({ method: 'GET', path: '/cached-ckpt-head', expose: true, cache: 30 }, () => ({ source: 'live' }));
+
+    router.setCheckpointGateway({
+      handle: async (request: Request) => {
+        if (!request.headers.get('x-vector-checkpoint-version')) {
+          return null;
+        }
+        seenMethods.push(request.method);
+        const body = JSON.stringify({ source: 'checkpoint' });
+        if (request.method === 'HEAD') {
+          return new Response(null, {
+            status: 200,
+            headers: {
+              'content-type': 'application/json',
+              'content-length': String(Buffer.byteLength(body)),
+            },
+          });
+        }
+        return new Response(body, {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      },
+      getRequestedVersion: (request: Request) => request.headers.get('x-vector-checkpoint-version'),
+    } as any);
+
+    const headers = { 'x-vector-checkpoint-version': '1.0.0' };
+    const coldHead = await router.handle(new Request('http://localhost/cached-ckpt-head', { method: 'HEAD', headers }));
+    expect(coldHead.status).toBe(200);
+    expect(coldHead.headers.get('content-length')).toBe(String(Buffer.byteLength('{"source":"checkpoint"}')));
+
+    const getRes = await router.handle(new Request('http://localhost/cached-ckpt-head', { method: 'GET', headers }));
+    expect(getRes.status).toBe(200);
+    expect(await getRes.json()).toEqual({ source: 'checkpoint' });
+
+    const warmHead = await router.handle(new Request('http://localhost/cached-ckpt-head', { method: 'HEAD', headers }));
+    expect(warmHead.status).toBe(200);
+    expect(await warmHead.json()).toEqual({ source: 'checkpoint' });
+
+    // Cold HEAD and GET each ran the checkpoint; warm HEAD hit the cached GET entry.
+    expect(seenMethods).toEqual(['HEAD', 'GET']);
+  });
+
   it('isolates cached entries per sub claim on auth routes', async () => {
     expect.hasAssertions();
     const { router, auth, cache } = makeRouter();

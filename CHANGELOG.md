@@ -142,9 +142,14 @@ _Thrown values that `String()` cannot convert (VEC-122)._
 
 _HEAD responses carry the `GET` Content-Length (VEC-130)._
 
-- A `HEAD` request to a `GET` route you define now gets the `Content-Length` its `GET` gets, as RFC 9110 §9.3.2 asks. Before, it got `content-length: 0`, on routes Bun matches natively and on routes the JS router matches, cached or not, and for `404`, `405` and error responses too. Not covered yet (VEC-143): the built-in OpenAPI, docs and GraphQL endpoints and routes served from a checkpoint, whose `HEAD` responses can still say `content-length: 0`.
+- A `HEAD` request to a `GET` route you define now gets the `Content-Length` its `GET` gets, as RFC 9110 §9.3.2 asks. Before, it got `content-length: 0`, on routes Bun matches natively and on routes the JS router matches, cached or not, and for `404`, `405` and error responses too. The built-in endpoints and routes served from a checkpoint follow in VEC-143, below.
 - On `HEAD`, a streamed body, such as a large proxied `return fetch(upstream)`, now gets no `Content-Length`, even when the handler or the upstream set one: Bun sends the response chunked, as it does a `GET` whose body is still streaming. The body is not read, and the stream is cancelled. Clients that size downloads with `HEAD` see no length on such routes.
 - `after` middleware now gets the `GET` route's response with its body on a `HEAD` request, instead of a copy without the body. The server still sends no body.
+
+_HEAD on the built-in endpoints and on checkpoint routes carries the `GET` Content-Length (VEC-143)._
+
+- `HEAD` on `/openapi.json`, the docs page, the docs page's document and assets, a `graphql()` endpoint's `GET` queries (error responses and `allowGet: false` `405`s included) and the GraphQL Explorer's assets now gets the `Content-Length` its `GET` gets: the gzipped length when the `GET` would be gzipped for the same `Accept-Encoding`, the identity length otherwise. Before, these endpoints sent `content-length: 0`. The `404`s of a missing docs asset and of a disabled Explorer page or disabled/unknown Explorer asset are fixed too. The `200` Explorer page already sent its length.
+- `HEAD` to a route served from a checkpoint now gets the `Content-Length` the checkpoint's `GET` gets, compressed bodies included, instead of `content-length: 0`. A streamed body gets none, as on the live router, instead of `content-length: 0`. On a cached route, a cold `HEAD` to a checkpoint no longer stores an empty body under the shared `GET` cache key. Routes served from a checkpoint published before this release still send `content-length: 0` until it is published again.
 
 _Behavior change: calling `startVector()` again no longer stops the previous app (VEC-128)._
 

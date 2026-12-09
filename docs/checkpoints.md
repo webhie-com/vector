@@ -376,6 +376,7 @@ Each child spawn receives a random 256-bit hex secret in `VECTOR_CHECKPOINT_SECR
 
 - **Redirects:** the forwarder sets `redirect: 'manual'`, so `3xx` responses and `Location` headers pass through directly to the client without the parent following them.
 - **Compressed responses:** the forwarder sets `decompress: false`, preserving `content-encoding` and `content-length` untouched.
+- **`HEAD`:** a version-tagged `HEAD` is answered by the checkpoint's `GET` route with its status and headers and no body, as on the live router: `Content-Length` is the length of the body the `GET` sends, compressed or not, and a streamed body, which is not read to measure it, gets none.
 - **SSE and streaming:** `forwardTimeoutMs` is cleared as soon as response headers arrive, so streaming bodies can remain open indefinitely. `CheckpointGateway` also tracks in-flight response bodies until they finish, error, or cancel, preventing `idleTimeoutMs` from terminating a child mid-stream. Client disconnects abort `request.signal`, which propagates to `ctx.request.signal` inside the child. Do not combine route `cache` with SSE/streaming endpoints (cached responses are buffered).
 
 ### Crash, Respawn, and Backoff Behavior

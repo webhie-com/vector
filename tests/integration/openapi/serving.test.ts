@@ -6,6 +6,7 @@ import { describe, expect, test } from 'bun:test';
 import { AuthKind, OpenApiSecuritySchemeType, route, type VectorConfigSchema } from '../../../src/index';
 import { startApp, startupError, type TestApp, withNodeEnv } from '../../harness';
 import { assertValidOpenAPIDocument } from '../../helpers/openapi-assert';
+import { expectWireHeadLikeGet, wireHeader } from '../../helpers/wire';
 
 type Json = Record<string, any>;
 
@@ -299,25 +300,21 @@ describe('caching and content negotiation for /openapi.json', () => {
     expect(gzipNotModified.headers.get('etag')).toBe(gzipEtag);
   });
 
+  // On the wire (VEC-143): HEAD sent `content-length: 0` where GET sent the document's length.
   // @behaviour OAS-013
-  test('HEAD gets the same status and headers as GET and an empty body', async () => {
+  test('HEAD gets the GET status, headers and Content-Length, gzip or not, and no body; a matching If-None-Match gets the same 304', async () => {
     await using app = await startDocumentApp();
+    const url = `${app.url}/openapi.json`;
     for (const headers of [IDENTITY, { 'accept-encoding': 'gzip' }]) {
-      const get = await app.fetch('/openapi.json', { headers });
-      const head = await app.fetch('/openapi.json', { method: 'HEAD', headers });
-      expect(head.status).toBe(get.status);
-      for (const name of ['content-type', 'content-encoding', 'etag', 'cache-control', 'vary']) {
-        expect(head.headers.get(name), name).toBe(get.headers.get(name));
-      }
-      expect(await head.text()).toBe('');
+      const { get } = await expectWireHeadLikeGet(url, headers);
+      expect(get.status).toBe(200);
+      expect(wireHeader(get, 'content-encoding')).toBe(headers['accept-encoding'] === 'gzip' ? 'gzip' : null);
+      expect(get.body.length).toBeGreaterThan(0);
 
-      const etag = get.headers.get('etag') ?? '';
-      const conditional = await app.fetch('/openapi.json', {
-        method: 'HEAD',
-        headers: { ...headers, 'if-none-match': etag },
-      });
-      expect(conditional.status).toBe(304);
-      expect(conditional.headers.get('etag')).toBe(etag);
+      const etag = wireHeader(get, 'etag') ?? '';
+      const { head: notModified } = await expectWireHeadLikeGet(url, { ...headers, 'if-none-match': etag });
+      expect(notModified.status).toBe(304);
+      expect(wireHeader(notModified, 'etag')).toBe(etag);
     }
   });
 

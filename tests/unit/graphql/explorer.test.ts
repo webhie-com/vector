@@ -7,6 +7,7 @@ import {
   isExplorerAssetCacheLoaded,
   prefersHtmlAccept,
   resetExplorerAssetCache,
+  serveGraphQLExplorerAsset,
 } from '../../../src/graphql/explorer';
 import { parseGraphQLHttpResponse } from '../../../src/graphql/ui/lib';
 import { startVector } from '../../../src/start-vector';
@@ -565,5 +566,46 @@ describe('renderGraphQLExplorer options', () => {
       expect(attr(html, 'data-headers')).toBe('');
     }
     expect(attr(renderGraphQLExplorer({ endpoint: '/graphql', headers: {} }), 'data-headers')).toBe('');
+  });
+
+  it('serves assets on cold cache and extracts hash/file from the request URL when ctx.params is omitted', async () => {
+    const html = renderGraphQLExplorer({ endpoint: '/graphql' });
+    const { hash, jsUrl } = extractAssetUrls(html);
+    const config = {
+      enabled: true as const,
+      endpointPath: '/graphql',
+      path: '/graphql',
+      samePathAsEndpoint: true,
+      title: 'GraphQL Explorer',
+      auth: undefined,
+      headers: undefined,
+    };
+
+    resetExplorerAssetCache();
+    expect(isExplorerAssetCacheLoaded()).toBe(false);
+    const coldJs = await serveGraphQLExplorerAsset(config, {
+      request: new Request(`http://localhost${jsUrl}`),
+    });
+    expect(coldJs.status).toBe(200);
+    expect(coldJs.headers.get('content-type')).toContain('javascript');
+    expect((await coldJs.text()).length).toBeGreaterThan(0);
+
+    resetExplorerAssetCache();
+    const wrongHash = [...hash].map((c) => (c === '0' ? '1' : '0')).join('');
+    const coldWrongHash = await serveGraphQLExplorerAsset(config, {
+      request: new Request(`http://localhost/graphql/_explorer/${wrongHash}/explorer.css`),
+    });
+    expect(coldWrongHash.status).toBe(404);
+    expect(await coldWrongHash.text()).toBe('Not Found');
+
+    const badPrefix = await serveGraphQLExplorerAsset(config, {
+      request: new Request(`http://localhost/other/_explorer/${hash}/explorer.js`),
+    });
+    expect(badPrefix.status).toBe(404);
+
+    const extraSegment = await serveGraphQLExplorerAsset(config, {
+      request: new Request(`http://localhost/graphql/_explorer/${hash}/nested/explorer.js`),
+    });
+    expect(extraSegment.status).toBe(404);
   });
 });

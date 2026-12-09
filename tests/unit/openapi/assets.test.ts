@@ -54,7 +54,7 @@ describe('OpenAPI docs assets', () => {
     ];
 
     const missingLogged = new Set<string>();
-    const response = buildDocsAssetResponse(`${assetBase}/docs.js`, false, missingLogged, assets);
+    const response = buildDocsAssetResponse(`${assetBase}/docs.js`, missingLogged, assets);
 
     expect(response).toBeInstanceOf(Response);
     expect(response!.status).toBe(404);
@@ -64,11 +64,21 @@ describe('OpenAPI docs assets', () => {
     expect(await response!.text()).toContain('docs.js');
     expect(missingLogged.has('docs.js')).toBe(true);
 
-    const headResponse = buildDocsAssetResponse('/_vector/openapi/docs.js', true, missingLogged, assets);
-    expect(headResponse).toBeInstanceOf(Response);
-    expect(headResponse!.status).toBe(404);
-    expect(headResponse!.headers.get('cache-control')).toBe('no-store');
-    expect(await headResponse!.text()).toBe('');
+    const unversioned = buildDocsAssetResponse('/_vector/openapi/docs.js', missingLogged, assets);
+    expect(unversioned).toBeInstanceOf(Response);
+    expect(unversioned!.status).toBe(404);
+    expect(unversioned!.headers.get('cache-control')).toBe('no-store');
+    expect(await unversioned!.text()).toContain('docs.js');
+
+    // Unknown file inside the content-hashed namespace -> no-store 404; unrelated paths -> null.
+    const unknownInNamespace = buildDocsAssetResponse(`${assetBase}/missing.js`, missingLogged);
+    expect(unknownInNamespace).toBeInstanceOf(Response);
+    expect(unknownInNamespace!.status).toBe(404);
+    expect(unknownInNamespace!.headers.get('cache-control')).toBe('no-store');
+    expect(unknownInNamespace!.headers.get('x-content-type-options')).toBe('nosniff');
+    expect(await unknownInNamespace!.text()).toBe('OpenAPI docs asset not found.');
+    expect(buildDocsAssetResponse('/other/path', missingLogged)).toBeNull();
+    expect(buildDocsAssetResponse('/_vector/openapi/nonexistent.js', missingLogged)).toBeNull();
   });
 
   it('performs zero sync disk reads or Bun.spawnSync calls when importing assets.ts or vector-framework (VEC-84)', () => {
@@ -141,7 +151,6 @@ describe('OpenAPI docs assets', () => {
     const jsPath = `${assetBase}/docs.js`;
     const plainRes = buildDocsAssetResponse(
       jsPath,
-      false,
       missingLogged,
       undefined,
       new Request(`http://localhost${jsPath}`)
@@ -154,7 +163,6 @@ describe('OpenAPI docs assets', () => {
 
     const plain304 = buildDocsAssetResponse(
       jsPath,
-      false,
       missingLogged,
       undefined,
       new Request(`http://localhost${jsPath}`, { headers: { 'if-none-match': plainEtag! } })
@@ -166,7 +174,6 @@ describe('OpenAPI docs assets', () => {
     // Accept-Encoding: gzip -> compressed response with distinct -gzip ETag.
     const gzipRes = buildDocsAssetResponse(
       jsPath,
-      false,
       missingLogged,
       undefined,
       new Request(`http://localhost${jsPath}`, { headers: { 'accept-encoding': 'br, gzip;q=0.8' } })
@@ -184,7 +191,6 @@ describe('OpenAPI docs assets', () => {
     // gzip;q=0 must NOT return gzip.
     const rejectedGzipRes = buildDocsAssetResponse(
       jsPath,
-      false,
       missingLogged,
       undefined,
       new Request(`http://localhost${jsPath}`, { headers: { 'accept-encoding': 'gzip;q=0' } })
@@ -197,7 +203,6 @@ describe('OpenAPI docs assets', () => {
     const pngPath = `${assetBase}/favicon/favicon-32x32.png`;
     const pngRes = buildDocsAssetResponse(
       pngPath,
-      false,
       missingLogged,
       undefined,
       new Request(`http://localhost${pngPath}`, { headers: { 'accept-encoding': 'gzip' } })
@@ -209,7 +214,6 @@ describe('OpenAPI docs assets', () => {
     expect(pngEtag).toBeTruthy();
     const png304 = buildDocsAssetResponse(
       pngPath,
-      false,
       missingLogged,
       undefined,
       new Request(`http://localhost${pngPath}`, { headers: { 'if-none-match': pngEtag! } })
@@ -223,14 +227,12 @@ describe('OpenAPI docs assets', () => {
     try {
       const m1 = buildDocsAssetResponse(
         manifestPath,
-        false,
         missingLogged,
         undefined,
         new Request(`http://localhost${manifestPath}`, { headers: { 'accept-encoding': 'gzip' } })
       )!;
       const m2 = buildDocsAssetResponse(
         manifestPath,
-        false,
         missingLogged,
         undefined,
         new Request(`http://localhost${manifestPath}`)

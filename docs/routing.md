@@ -188,8 +188,10 @@ Cookie objects are validated so user-controlled data cannot inject attributes in
 - `HEAD` to a path with a `GET` route you define is answered by that route, with the `GET` status
   and headers and no body. `Content-Length` is the length of the `GET` body, except that a streamed
   body is not read to measure it, so its `HEAD` response has none. `after` middleware gets the
-  `GET` response, body included. Not covered yet: the built-in OpenAPI, docs and GraphQL endpoints
-  and routes served from a checkpoint, whose `HEAD` responses can still say `content-length: 0`.
+  `GET` response, body included. The built-in OpenAPI and docs endpoints, `graphql()` endpoints,
+  the GraphQL Explorer page and assets, and routes served from a checkpoint also answer `HEAD` with
+  the `GET` status, headers and `Content-Length` and no body; when the `GET` would be gzipped for the
+  request's `Accept-Encoding`, `Content-Length` is the gzipped length.
 
 ## Request Body Parsing
 

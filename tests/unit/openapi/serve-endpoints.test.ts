@@ -154,14 +154,14 @@ describe('OpenAPIEndpoints document endpoint', () => {
   });
 
   // @behaviour OAS-013
-  test('HEAD returns the GET status and headers with no body, gzip or not', async () => {
+  // Bun's server leaves the body off the wire (tests/integration/openapi/serving.test.ts checks it).
+  test('HEAD returns the GET status and headers, gzip or not', () => {
     const e = endpoints(true, routes);
     for (const headers of [{}, { 'accept-encoding': 'gzip' }] as Record<string, string>[]) {
       const getResponse = get(e, '/openapi.json', { headers }) as Response;
       const head = get(e, '/openapi.json', { method: 'HEAD', headers }) as Response;
       expect(head.status).toBe(200);
       expect(Object.fromEntries(head.headers)).toEqual(Object.fromEntries(getResponse.headers));
-      expect(await head.text()).toBe('');
     }
   });
 

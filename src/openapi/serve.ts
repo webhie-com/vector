@@ -463,12 +463,7 @@ export class OpenAPIEndpoints {
     return acceptsGzipEncoding(request.headers.get('accept-encoding'));
   }
 
-  private serveCacheEntry(
-    entry: OpenAPICacheEntry,
-    request: Request,
-    isHead: boolean,
-    options: CacheResponseOptions
-  ): Response {
+  private serveCacheEntry(entry: OpenAPICacheEntry, request: Request, options: CacheResponseOptions): Response {
     const { body, gzip } = entry;
     const useGzip = this.requestAcceptsGzip(request);
     const etag = useGzip ? entry.gzipEtag : entry.etag;
@@ -485,7 +480,7 @@ export class OpenAPIEndpoints {
       });
     }
     if (useGzip) {
-      return new Response(isHead ? null : gzip, {
+      return new Response(gzip, {
         status: 200,
         headers: {
           'content-type': options.contentType,
@@ -497,7 +492,7 @@ export class OpenAPIEndpoints {
         },
       });
     }
-    return new Response(isHead ? null : body, {
+    return new Response(body, {
       status: 200,
       headers: {
         'content-type': options.contentType,
@@ -593,13 +588,15 @@ export class OpenAPIEndpoints {
   /**
    * VEC-16: `appFetch` passes its already-parsed `pathname`; direct callers (tests) may
    * still call with `(request)` alone, in which case the URL is parsed here.
+   *
+   * `HEAD` gets the `GET` response, body included: Bun's server leaves the body off the wire and
+   * sends its Content-Length (VEC-143). A `null` body would make it send `content-length: 0`.
    */
   tryHandleOpenAPIRequest(request: Request, pathname?: string): Response | null {
     if (!this.config.enabled || (request.method !== 'GET' && request.method !== 'HEAD')) {
       return null;
     }
 
-    const isHead = request.method === 'HEAD';
     let requestPathname = pathname;
     if (requestPathname === undefined) {
       try {
@@ -609,7 +606,7 @@ export class OpenAPIEndpoints {
       }
     }
     if (requestPathname === this.config.path) {
-      return this.serveCacheEntry(this.getOpenAPIJsonCacheEntry(false), request, isHead, SPEC_JSON_RESPONSE);
+      return this.serveCacheEntry(this.getOpenAPIJsonCacheEntry(false), request, SPEC_JSON_RESPONSE);
     }
 
     if (!this.config.docs.enabled) {
@@ -617,16 +614,16 @@ export class OpenAPIEndpoints {
     }
 
     if (requestPathname === this.config.docs.path) {
-      return this.serveCacheEntry(this.getOpenAPIDocsHtmlCacheEntry(), request, isHead, DOCS_HTML_RESPONSE);
+      return this.serveCacheEntry(this.getOpenAPIDocsHtmlCacheEntry(), request, DOCS_HTML_RESPONSE);
     }
 
     // Internal docs-only JSON endpoint: the page fetches the docs-filtered
     // document instead of the server inlining it into the HTML (OAPI-09).
     if (requestPathname === this.getOpenAPIDocsSpecPath()) {
-      return this.serveCacheEntry(this.getOpenAPIJsonCacheEntry(true), request, isHead, DOCS_SPEC_JSON_RESPONSE);
+      return this.serveCacheEntry(this.getOpenAPIJsonCacheEntry(true), request, DOCS_SPEC_JSON_RESPONSE);
     }
 
-    return buildDocsAssetResponse(requestPathname, isHead, this.openapiMissingAssetLogged, undefined, request);
+    return buildDocsAssetResponse(requestPathname, this.openapiMissingAssetLogged, undefined, request);
   }
 }
 

@@ -587,7 +587,7 @@ describe('graphql() escape hatch handler', () => {
     );
     expect(blockedHead.status).toBe(405);
     expect(blockedHead.headers.get('allow')).toBe('POST');
-    expect(blockedHead.body).toBeNull();
+    expect(blockedHead.headers.get('content-type')).toBe('application/json; charset=utf-8');
 
     const allowedPost = await router.handle(
       new Request('http://localhost/yoga-post-only', {

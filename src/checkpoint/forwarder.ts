@@ -151,6 +151,12 @@ export class CheckpointForwarder {
       // This is required because the parent server applies CORS headers after forwarding.
       const responseHeaders = new Headers(response.headers);
       stripHopByHopHeaders(responseHeaders);
+      // A chunked HEAD response stands for a GET whose streamed body has no known length. Keep it
+      // chunked: with no framing header, the parent's server would send `content-length: 0` for the
+      // empty body (VEC-143).
+      if (request.method === 'HEAD' && response.headers.has('transfer-encoding')) {
+        responseHeaders.set('transfer-encoding', 'chunked');
+      }
 
       return new Response(response.body, {
         status: response.status,

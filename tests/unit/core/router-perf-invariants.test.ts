@@ -686,7 +686,6 @@ describe('VEC-65 static-CORS static routes and direct native OpenAPI routes', ()
       new Request('http://localhost/openapi.json', { method: 'HEAD' })
     );
     expect(headSpec.status).toBe(200);
-    expect(headSpec.body).toBeNull();
     expect(headSpec.headers.get('etag')).toBe(specRes.headers.get('etag'));
 
     expect(appFetchCalls).toBe(0);
