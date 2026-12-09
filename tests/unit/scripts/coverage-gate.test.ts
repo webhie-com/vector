@@ -299,7 +299,7 @@ describe('evaluateLayer: ratchet mode', () => {
     const result = evaluateLayer({ layer: 'unit', config, coverage: lcov(record('src/core/a.ts', [1, 1])), baseline });
     expect(result.failures).toEqual([
       '[ratchet] src/core/b.ts is in the baseline but missing from the unit lcov report ' +
-        '(if it was deleted or renamed, update the baseline)',
+        '(if it was deleted, renamed or excluded with `lines: all`, update the baseline)',
     ]);
   });
 
@@ -395,6 +395,25 @@ describe('exclusions', () => {
   test('only checks an exclusion against the layers it lists', () => {
     const { exclusions } = parse([{ file: 'src/auth/gone.ts', lines: 1, reason: 'unit only', layers: ['unit'] }]);
     expect(resolveExclusions(exclusions, 'integration', coverage, noSource)).toEqual({ resolved: [], stale: [] });
+  });
+
+  test('`lines: all` takes the whole file out of the layer, hit module-level lines included', () => {
+    const twoFiles = lcov(record('src/auth/protected.ts', [1, 1, 0]), record('src/auth/browser.ts', [1, 0, 0, 0]));
+    const { exclusions, errors } = parse([{ file: 'src/auth/browser.ts', lines: 'all', reason: 'browser code' }]);
+    expect(errors).toEqual([]);
+    const { resolved, stale } = resolveExclusions(exclusions, 'unit', twoFiles, noSource);
+    expect(stale).toEqual([]);
+    const excluded = applyExclusions(twoFiles, resolved);
+    expect([...excluded.keys()]).toEqual(['src/auth/protected.ts']);
+    expect(excluded.get('src/auth/protected.ts')?.lines.size).toBe(3);
+  });
+
+  test('a whole-file exclusion goes stale only when the file leaves the report', () => {
+    const { exclusions } = parse([{ file: 'src/auth/gone.ts', lines: 'all', reason: 'file was deleted' }]);
+    expect(resolveExclusions(exclusions, 'unit', coverage, noSource).stale).toEqual([
+      'exclusion #1 (src/auth/gone.ts) [unit]: src/auth/gone.ts is not in the unit lcov report',
+    ]);
+    expect(parse([{ file: 'src/a.ts', lines: 'every', reason: 'r' }]).errors[0]).toContain('or `all`');
   });
 });
 
