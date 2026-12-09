@@ -1,9 +1,8 @@
 import { rm } from 'node:fs/promises';
 import { format } from 'node:util';
 import { type StartedVectorApp, type StartVectorOptions, startVector as startRootVector } from '../../src/index';
-// `vector-framework/static` builds a fresh runtime per call. The root entry's `startVector()` reuses one
-// process-wide runtime, whose memory cache and once-per-route warnings would leak from one test's
-// app into the next (see README.md). The HTTP runtime behind both entries is the same.
+// Both entries build a fresh runtime per call and serve HTTP through the same runtime class; the root
+// entry adds config files and route discovery (see README.md).
 import { startVector } from '../../src/static';
 import { makeTempDir } from '../helpers/tmp';
 import { track } from './live';
@@ -14,9 +13,8 @@ export interface StartAppOptions {
   /** Config, as `startVector({ config })` takes it. `port` and `hostname` are always overridden. */
   config?: StartVectorOptions['config'];
   /**
-   * `'static'` (default): `vector-framework/static`, a fresh runtime per app. `'root'`: the root
-   * entry's `startVector()`, which discovers route files (`config.routesDir`) but shares one runtime
-   * per process (VEC-128): run root apps one at a time and don't rely on caching across them.
+   * `'static'` (default): `vector-framework/static`. `'root'`: the root entry's `startVector()`, which
+   * also discovers route files (`config.routesDir`). Each call starts an app with its own runtime.
    */
   entry?: 'static' | 'root';
 }

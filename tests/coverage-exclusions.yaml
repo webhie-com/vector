@@ -306,14 +306,13 @@ exclusions:
       not exported.
     layers: [integration]
   - file: src/core/router.ts
-    lines: ["134-140", 145]
+    lines: ["121-132", "134-140", 145]
     reason: >-
-      Reachable only through the root entry's shared runtime (VEC-128): setRouteBooleanDefaults()
-      re-wraps routes registered before it, and the only routes that can predate it are a previous
-      root app's, still on the shared router when the next startVector() sets its defaults. Both
-      entries otherwise set the defaults before registering `routes` or discovered files.
-      CFG-DEFAULTS-007 is covered through that public path. Once VEC-128 gives each app its own
-      runtime, this code has no public caller at all.
+      setRouteBooleanDefaults() re-applying the defaults to routes registered before it, and
+      re-wrapping those whose flags change. Only the runtime's internal addRoute() registers a route
+      that early: each startVector() call, from either entry, starts a new runtime (VEC-128) and sets
+      the defaults before it registers `routes` or discovered files, so its router is still empty.
+      CFG-DEFAULTS-007 is covered through those routes.
     layers: [integration]
   - file: src/core/router.ts
     lines: [330]
@@ -342,6 +341,13 @@ exclusions:
     reason: >-
       A getter nothing in src/ reads except the router's own routeMatchers getter (excluded above);
       the route table is not exported.
+    layers: [integration]
+  - file: src/core/vector-runtime.ts
+    lines: ["120-122"]
+    reason: >-
+      startServer() stopping the server of an earlier start of the same runtime. Each startVector()
+      call, from either entry, starts a new runtime once (VEC-128), and the app it resolves to has no
+      way to start it again.
     layers: [integration]
   - file: src/core/vector-runtime.ts
     lines: ["86-87", "99-100", "111-112", "315-316", "319-320", "323-324", "327-328"]

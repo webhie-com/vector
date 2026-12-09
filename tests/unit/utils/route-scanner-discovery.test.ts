@@ -158,17 +158,12 @@ export const missingPath = { entry: {}, options: { method: 'GET' }, handler: () 
     expect(routes[0]!.options.path).toBe('/default-defined');
 
     // End-to-end check through Vector.discoverRoutes
-    Vector.resetInstance();
-    try {
-      const vector = Vector.getInstance();
-      (vector as any).config = { routesDir: root, development: false };
-      await (vector as any).discoverRoutes();
-      const res = await vector.getRouter().handle(new Request('http://localhost/default-defined', { method: 'POST' }));
-      expect(res.status).toBe(200);
-      expect(await res.json()).toEqual({ ok: true });
-    } finally {
-      Vector.resetInstance();
-    }
+    const vector = new Vector();
+    (vector as any).config = { routesDir: root, development: false };
+    await (vector as any).discoverRoutes();
+    const res = await vector.getRouter().handle(new Request('http://localhost/default-defined', { method: 'POST' }));
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ ok: true });
   });
 
   it('expands named, default, and duck-typed routeGroup exports and warns on invalid members', async () => {

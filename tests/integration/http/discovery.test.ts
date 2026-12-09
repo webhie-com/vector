@@ -1,8 +1,7 @@
 // Route discovery from `routesDir` through the root entry's `startVector()` (`startApp({ entry: 'root' })`).
 // Written from docs/cli-and-discovery.md (Route Discovery, Project Layout), docs/configuration.md
 // (`routeExcludePatterns`, `strictRouteLoading`), docs/routing.md, README.md and CHANGELOG.md.
-// Root apps share one runtime per process (VEC-128): each test starts its app alone and uses its own
-// route paths. Route files import the public entry (`vector-framework`, src/index.ts) by path.
+// Route files import the public entry (`vector-framework`, src/index.ts) by path.
 import { describe, expect, test } from 'bun:test';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';

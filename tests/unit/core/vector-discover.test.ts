@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, spyOn } from 'bun:test';
+import { describe, expect, it, spyOn } from 'bun:test';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { CheckpointGateway } from '../../../src/checkpoint/gateway';
@@ -11,10 +11,6 @@ import { type TempDir, tempDir } from '../../helpers/tmp';
  * and `enableCheckpointGateway` wiring. (`loadRoute` and the legacy tuple
  * entry format were removed by VEC-45.)
  */
-function freshVector(): Vector {
-  Vector.resetInstance();
-  return Vector.getInstance();
-}
 
 async function makeRoutesDir(): Promise<TempDir> {
   const tmp = await tempDir('vec-discover-');
@@ -33,13 +29,9 @@ async function discover(vector: Vector, config: Record<string, unknown>): Promis
   await (vector as any).discoverRoutes();
 }
 
-afterEach(() => {
-  Vector.resetInstance();
-});
-
 describe('Vector.discoverRoutes (temp routes dir)', () => {
   it('registers default and named route-definition exports', async () => {
-    const vector = freshVector();
+    const vector = new Vector();
     await using routes = await makeRoutesDir();
     const routesDir = routes.path;
 
@@ -54,7 +46,7 @@ describe('Vector.discoverRoutes (temp routes dir)', () => {
   });
 
   it('missing routes directory yields no routes and does not throw', async () => {
-    const vector = freshVector();
+    const vector = new Vector();
 
     await discover(vector, { routesDir: './does-not-exist-vec41', development: false });
 
@@ -66,7 +58,7 @@ describe('Vector.discoverRoutes (temp routes dir)', () => {
     const dir = tmp.path;
     await writeFile(join(dir, 'broken.ts'), 'export default () => { ??? };\n');
 
-    const vector = freshVector();
+    const vector = new Vector();
     await expect(discover(vector, { routesDir: dir, development: false })).rejects.toThrow(
       /Failed to load 1 route file\(s\) at startup[\s\S]*broken\.ts/
     );
@@ -78,11 +70,36 @@ describe('Vector.discoverRoutes (temp routes dir)', () => {
     await writeFile(join(dir, 'broken.ts'), 'export default () => { ??? };\n');
     await writeFile(join(dir, 'ok.ts'), 'export default async () => new Response("ok");\n');
 
-    const vector = freshVector();
+    const vector = new Vector();
     await discover(vector, { routesDir: dir, development: true, strictRouteLoading: false });
 
     expect(
       vector
+        .getRouter()
+        .getRouteDefinitions()
+        .map((d) => d.path)
+    ).toEqual(['/ok']);
+  });
+
+  // @behaviour LIMIT-008
+  it('a discovered route that fails to register (invalid bodyLimit) fails its file like an import error', async () => {
+    await using tmp = await tempDir('vec-discover-register-');
+    const dir = tmp.path;
+    const httpImport = JSON.stringify(join(import.meta.dir, '../../../src/http.ts'));
+    await writeFile(
+      join(dir, 'bad-limit.ts'),
+      `import { route } from ${httpImport};\nexport const bad = route({ method: 'POST', path: '/bad-limit', bodyLimit: -1 }, () => ({}));\n`
+    );
+    await writeFile(join(dir, 'ok.ts'), 'export default async () => new Response("ok");\n');
+
+    await expect(discover(new Vector(), { routesDir: dir, development: false })).rejects.toThrow(
+      /Failed to load 1 route file\(s\) at startup[\s\S]*bad-limit\.ts: Invalid bodyLimit for route POST \/bad-limit/
+    );
+
+    const lenient = new Vector();
+    await discover(lenient, { routesDir: dir, development: false, strictRouteLoading: false });
+    expect(
+      lenient
         .getRouter()
         .getRouteDefinitions()
         .map((d) => d.path)
@@ -126,7 +143,7 @@ export default routeGroup([
 `
     );
 
-    const vector = freshVector();
+    const vector = new Vector();
     const routeSpy = spyOn(vector.getRouter(), 'route');
     try {
       await discover(vector, { routesDir: dir, development: false });
@@ -153,7 +170,7 @@ export default routeGroup([
 
 describe('Vector.shutdown idempotence', () => {
   it('concurrent shutdown() calls share one in-flight promise; later calls re-run safely', async () => {
-    const vector = freshVector();
+    const vector = new Vector();
     let hookRuns = 0;
     (vector as any).config = {
       shutdown: async () => {
@@ -175,7 +192,7 @@ describe('Vector.shutdown idempotence', () => {
 
 describe('Vector.enableCheckpointGateway wiring', () => {
   it('rejects when the server has not been started yet', async () => {
-    const vector = freshVector();
+    const vector = new Vector();
 
     await expect(vector.enableCheckpointGateway()).rejects.toThrow(
       'Cannot enable checkpoint gateway before server is started. Call startServer() first.'
@@ -183,7 +200,7 @@ describe('Vector.enableCheckpointGateway wiring', () => {
   });
 
   it('sets a CheckpointGateway on the running server (empty storage → no active spawn)', async () => {
-    const vector = freshVector();
+    const vector = new Vector();
     await using tmp = await tempDir('vec-gateway-');
     const storageDir = tmp.path;
     let attached: unknown = null;
@@ -199,7 +216,7 @@ describe('Vector.enableCheckpointGateway wiring', () => {
   });
 
   it('an active pointer to a missing version logs the spawn failure without throwing', async () => {
-    const vector = freshVector();
+    const vector = new Vector();
     await using tmp = await tempDir('vec-gateway-active-');
     const storageDir = tmp.path;
     await writeFile(join(storageDir, 'active.json'), JSON.stringify({ version: '9.9.9' }));

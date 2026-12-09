@@ -3,7 +3,6 @@ import { promises as fs } from 'node:fs';
 import { join } from 'node:path';
 import { getIntrospectionQuery } from 'graphql';
 import { CheckpointManager } from '../../../src/checkpoint/manager';
-import { Vector } from '../../../src/core/vector';
 import { route } from '../../../src/http';
 import { startVector } from '../../../src/start-vector';
 import type { StartedVectorApp } from '../../../src/types';
@@ -157,7 +156,6 @@ describe('GraphQL checkpoint integration (compileMode: "js" & "aot")', () => {
       // The parent MUST forward `VECTOR_CHECKPOINT_DEVELOPMENT='false'` so checkpoint children
       // enforce production mode instead of inheriting NODE_ENV=development.
       process.env.NODE_ENV = 'development';
-      Vector.resetInstance();
 
       app = await startVector({
         routes: buildLiveSentinelRoutes(),
@@ -381,7 +379,6 @@ describe('GraphQL checkpoint integration (compileMode: "js" & "aot")', () => {
       if (app) {
         await app.shutdown().catch(() => {});
       }
-      Vector.resetInstance();
       await fs.rm(storageDir, { recursive: true, force: true }).catch(() => {});
     }
   }, 120_000);

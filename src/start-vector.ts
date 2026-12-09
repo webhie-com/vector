@@ -1,7 +1,7 @@
 import { DEFAULT_CONFIG } from './constants';
 import { ConfigLoader } from './core/config-loader';
 import { extractAuthHandler, extractCacheHandler, normalizeVectorConfig } from './core/config-normalizer';
-import { getVectorInstance } from './core/vector';
+import { Vector } from './core/vector';
 import type {
   CacheHandler,
   DefaultVectorTypes,
@@ -91,7 +91,7 @@ export async function startVector<TTypes extends VectorTypes = DefaultVectorType
     config.autoDiscover = false;
   }
 
-  const vector = getVectorInstance<TTypes>();
+  const vector = new Vector<TTypes>();
   const configAuthHandler = extractAuthHandler<TTypes>(options.config);
   const configCacheHandler = extractCacheHandler(options.config);
 

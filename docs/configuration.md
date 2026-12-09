@@ -201,6 +201,18 @@ Config loading fails closed. When Vector is given a config file (`--config` or `
 - `vector generate`, `vector build` and `vector compile` import a config whose default export they cannot read statically (including a malformed JSON config or one that is not an object), so they fail with the same error; `--exclude`, with or without `--routes`, adds to the config's `routeExcludePatterns`, so it does not skip that import. The entry `vector generate --entry` writes checks the default export again when it starts: if the config no longer default-exports an object it throws `Config file <path> must default-export a config object`, where `<path>` is relative to the project, and serves nothing.
 - When Vector looks for the default `vector.config.ts` (no `--config` or `configPath`) and the working directory has none, it starts with the built-in defaults and logs one info line: `No config file found at <path>; using defaults`.
 
+### Several Apps in One Process
+
+Each `startVector()` call, from `vector-framework` or `vector-framework/static`, starts an app of its own: its routes, middleware, lifecycle hooks, auth and cache handlers, in-memory cache and once-per-route warnings belong to it alone. Apps can run side by side in one process (each on its own port) or one after another, and `shutdown()` stops only the app it is called on. A `cache` handler given to several apps (one Redis client, say) is shared like any other object, so their routes share entries whenever they build the same cache key.
+
+Some state is process-wide on purpose:
+
+- The warning that `createResponse()` added `Secure` to a `SameSite=None` cookie is logged once per process, because `createResponse()` is a plain function that also runs outside any app.
+- `VECTOR_LOG_LEVEL` is read from the environment, so it applies to every app in the process.
+- Discovered route files are modules, imported once per process: apps that discover the same file share its module-level state, and an app started after the file changed still runs the version imported first. To serve edited route files, start a new process, as `vector dev` does on each change.
+
+Framework asset caches (the GraphQL Explorer bundle, the OpenAPI docs assets, the loaded `graphql` package) are also process-wide, but nothing an app does changes them. A route definition object given to several apps shares its internal state too (a `graphql()` route's document cache, say), as a shared `cache` handler does.
+
 ## Security Defaults
 
 Development mode is resolved as `development ?? (NODE_ENV === "development")` — fail-safe: an unset `NODE_ENV` (including programmatic `startVector()` without config) is treated as production.
