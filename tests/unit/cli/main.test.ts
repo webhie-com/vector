@@ -241,7 +241,7 @@ describe('cli main(): dispatch and argument resolution (injected deps)', () => {
     [['dev', './routes'], './routes'],
     [['start', 'example.com'], 'example.com'],
     [['start', '0.0.0.0:8080'], '0.0.0.0:8080'],
-    [['start', ''], ''],
+    [['start', ''], "''"],
     [['start', 'first', '8080'], 'first'],
     [['start', '--port', '0', '0.0.0.0', '--host', '127.0.0.1'], `0.0.0.0 ${HOST_HINT}`],
     [['--no-watch', 'dev', '9000'], `9000 ${PORT_HINT}`],

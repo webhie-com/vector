@@ -128,7 +128,7 @@ function unexpectedArgumentMessage(arg: string): string {
   if (arg === 'localhost' || isIP(arg) !== 0) {
     return `Unexpected argument: ${arg} (use -H/--host to set the host)`;
   }
-  return `Unexpected argument: ${arg}`;
+  return `Unexpected argument: ${arg || "''"}`;
 }
 
 function resolveConfigRoutesDir(configPath?: string): string | undefined {

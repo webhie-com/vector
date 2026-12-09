@@ -242,6 +242,7 @@ describe('dev and start take no argument after the command', () => {
     ['start', ['8080'], `8080 ${PORT_HINT}`],
     ['dev', ['--no-watch', 'api'], 'api'],
     ['start', ['--', '0.0.0.0'], `0.0.0.0 ${HOST_HINT}`],
+    ['start', ['--', '-h0.0.0.0'], '-h0.0.0.0'],
   ] as const)(
     'vector %s %p exits 2 naming the argument, with the usage, and serves nothing',
     async (command, args, named) => {
