@@ -120,13 +120,16 @@ describe('vector --version', () => {
 });
 
 describe('usage errors exit 2 with the error and usage on stderr', () => {
-  /** `-h <value>`, the pre-1.x spelling of `--host <value>`, must fail with the hint (exit 2). */
+  /**
+   * `-h <value>`, the old spelling of `--host <value>`, must fail with the hint (exit 2), printing
+   * nothing on stdout: no usage, and no `Listening on`.
+   */
   async function expectHostHint(args: string[]): Promise<void> {
     const result = await vector(...args);
 
     expect(result.code).toBe(2);
     expect(result.stderr).toContain('-h is now --help; use -H/--host');
-    expect(result.stdout).not.toContain('Listening on');
+    expect(result.stdout).toBe('');
     expect(result.stderr).not.toMatch(STACK_FRAME);
   }
 
@@ -243,8 +246,8 @@ describe('generate, build and compile --help', () => {
   }
 
   // VEC-125: these commands take no --host, and build and compile read a positional entry, so for
-  // them `-h <value>` is help, not the -h hint that dev and start give.
-  // @behaviour GEN-009 BUILD-010 COMPILE-011
+  // them `-h <value>` after the command is help, not the -h hint that dev and start give.
+  // @behaviour CLI-004
   test.each(Object.keys(COMMAND_OPTIONS))(
     'vector %s -h 0.0.0.0 prints its own usage and exits 0 without writing anything',
     async (command) => {

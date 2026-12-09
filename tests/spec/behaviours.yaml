@@ -3122,7 +3122,7 @@ behaviours:
     status: active
   - id: CLI-004
     area: cli
-    statement: "`-h <value>` exits `2` and prints the hint `-h is now --help; use -H/--host`, before or after the `dev`/`start` command (`vector -h 0.0.0.0`, `vector start -h 0.0.0.0`); a `-h` with no value after it prints the usage."
+    statement: "`-h <value>` exits `2` and prints the hint `-h is now --help; use -H/--host`, before or after the `dev`/`start` command (`vector -h 0.0.0.0`, `vector start -h 0.0.0.0`); a `-h` with no value after it prints the usage, and after `generate`, `build`, `compile` or `checkpoint` (no host option) `-h <value>` prints that command's usage."
     source:
       - "docs/cli-and-discovery.md:48"
       - "CHANGELOG.md:28"

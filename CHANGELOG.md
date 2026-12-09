@@ -119,7 +119,7 @@ _Per-route `bodyLimit` when the handler reads the body (VEC-129)._
 
 _CLI: `-h <value>` after the command (VEC-125)._
 
-- `vector start -h 0.0.0.0` and `vector dev -h 0.0.0.0` now exit `2` with the hint `-h is now --help; use -H/--host`, as `vector -h 0.0.0.0 start` already did. Since `-h` became `--help` (_Breaking (CLI)_ under Changed) they printed the usage and exited `0`, so a script or Dockerfile still passing the host as `-h <host>` after the command started no server and reported success. A `-h` with no value after it (last, or followed by another flag or `--`) still prints the usage, and `generate`, `build`, `compile` and `checkpoint`, which take no host option, still read `-h <value>` as `--help`.
+- `vector start -h 0.0.0.0` and `vector dev -h 0.0.0.0` now exit `2` with the hint `-h is now --help; use -H/--host`, as `vector -h 0.0.0.0 start` already did. Since `-h` became `--help` (_Breaking (CLI)_ under Changed) they printed the usage and exited `0`, so a script or Dockerfile still passing the host as `-h <host>` after the command started no server and reported success. A `-h` with no value after it (last, or followed by another flag or `--`) still prints the usage, and `generate`, `build`, `compile` and `checkpoint`, which take no host option, still read `-h <value>` after the command as `--help`.
 
 ### Security
 
