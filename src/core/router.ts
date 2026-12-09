@@ -258,14 +258,21 @@ export class VectorRouter<TTypes extends VectorTypes = DefaultVectorTypes> {
    * Legacy tuples run their raw `BunRouteHandler` directly (bypassing middleware/auth/validation)
    * while still receiving configured CORS headers on returned responses. The first one registered
    * logs a deprecation warning naming it, once per router (that is, per app), whichever way it was
-   * registered.
+   * registered. A tuple without a non-empty `path` (4th element) is skipped with a warning naming
+   * its method and regex.
    */
   addLegacyRoute(entry: LegacyRouteEntry): void {
-    const [method, , handlers, path] = entry;
-    if (!path || typeof method !== 'string' || !Array.isArray(handlers) || typeof handlers[0] !== 'function') {
+    const [method, regex, handlers, path] = entry;
+    if (typeof method !== 'string' || !Array.isArray(handlers) || typeof handlers[0] !== 'function') {
       return;
     }
     const normalizedMethod = method.toUpperCase();
+    if (typeof path !== 'string' || path.trim().length === 0) {
+      logger.warn(
+        `[vector] Skipping legacy tuple route (${normalizedMethod} ${String(regex)}): missing path (4th tuple element); add a path or migrate to route(options, handler).`
+      );
+      return;
+    }
     if (!this.legacyRouteWarned) {
       this.legacyRouteWarned = true;
       logger.warn(

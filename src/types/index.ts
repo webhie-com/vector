@@ -90,6 +90,7 @@ export type BunNativeRouteTable = Record<string, BunNativeMethodMap | Response>;
 /**
  * @deprecated Legacy tuple route format `[method, regex, handlers, path]`. Prefer
  * `route(options, handler)` definitions, which apply middleware, auth, validation, and `finally`.
+ * Tuples without a non-empty `path` (4th element) are skipped with a warning at registration time.
  */
 export type LegacyRouteEntry = [string, RegExp, [BunRouteHandler, ...BunRouteHandler[]], string?];
 

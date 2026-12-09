@@ -699,6 +699,55 @@ export const second = route({ method: 'POST', path: '/static-ns/second' }, () =>
       expect(await get(`${app.url}/legacy-served`)).toEqual({ status: 200, body: 'legacy served' });
     }
   });
+
+  // @behaviour DISC-011
+  test.each(
+    ENTRIES
+  )('%s: path-less legacy tuples given via startVector({ routes }) warn naming method and regex and skip registration (VEC-152)', async (entry) => {
+    const skipped = () => new Response('skipped');
+    const ok = () => new Response('legacy ok');
+    const directNoPath: LegacyRouteEntry = ['get', /^\/prog-no-path$/, [skipped]];
+    const directEmptyPath: LegacyRouteEntry = ['POST', /^\/prog-empty-path$/, [skipped], ''];
+    const validTuple: LegacyRouteEntry = ['GET', /^\/prog-valid-legacy$/, [ok], '/prog-valid-legacy'];
+    const siblingRoute = route({ method: 'GET', path: '/prog-sibling' }, () => ({ ok: true }));
+
+    await using app = await startApp({
+      entry,
+      routes: [
+        directNoPath,
+        directEmptyPath,
+        validTuple,
+        siblingRoute,
+        {
+          defaultPath: '/prog-desc-fallback',
+          module: {
+            default: ['DELETE', /^\/prog-desc-default$/, [skipped]] as LegacyRouteEntry,
+            named: ['PUT', /^\/prog-desc-named$/, [skipped], '   '] as LegacyRouteEntry,
+          },
+        },
+      ],
+    });
+
+    expect(await (await app.fetch('/prog-valid-legacy')).text()).toBe('legacy ok');
+    expect(await (await app.fetch('/prog-sibling')).json()).toEqual({ ok: true });
+    expect((await app.fetch('/prog-no-path')).status).toBe(404);
+    expect((await app.fetch('/prog-empty-path', { method: 'POST' })).status).toBe(404);
+    expect((await app.fetch('/prog-desc-fallback', { method: 'DELETE' })).status).toBe(404);
+
+    const skippedWarnings = app.logs
+      .filter((log) => log.level === 'warn' && /Skipping legacy tuple route/i.test(log.text))
+      .map((log) => log.text);
+    expect(skippedWarnings).toEqual([
+      expect.stringContaining('(GET /^\\/prog-no-path$/)'),
+      expect.stringContaining('(POST /^\\/prog-empty-path$/)'),
+      expect.stringContaining('(DELETE /^\\/prog-desc-default$/)'),
+      expect.stringContaining('(PUT /^\\/prog-desc-named$/)'),
+    ]);
+    const deprecationWarnings = app.logs
+      .filter((log) => log.level === 'warn' && /Deprecated: legacy tuple routes/i.test(log.text))
+      .map((log) => log.text);
+    expect(deprecationWarnings).toEqual([expect.stringContaining('(first: GET /prog-valid-legacy)')]);
+  });
 });
 
 describe('handlers and config mutation', () => {

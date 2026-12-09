@@ -207,6 +207,38 @@ export const thing = ['GET', /^\\/legacy-things\\/([^/]+)$/, [() => new Response
     expect(await (await app.fetch('/legacy-static-b')).text()).toBe('legacy static b');
     expect(legacyWarnings(app.logs)).toEqual([expect.stringContaining('(first: GET /legacy-static-a)')]);
   });
+
+  // @behaviour DISC-011
+  test('path-less legacy tuples in discovered route files warn naming method and regex and leave valid routes working (VEC-152)', async () => {
+    await using dir = await routesDir({
+      'tuples.ts': `export const noPath = ['GET', /^\\/disc-no-path$/, [() => new Response('nope')]];
+export const emptyPath = ['POST', /^\\/disc-empty-path$/, [() => new Response('nope')], ''];
+export const whitespacePath = ['PUT', /^\\/disc-ws-path$/, [() => new Response('nope')], '   '];
+export const valid = ['GET', /^\\/disc-valid-legacy$/, [() => new Response('legacy ok')], '/disc-valid-legacy'];
+`,
+      'default-nopath.ts': `export default ['DELETE', /^\\/disc-default-nopath$/, [() => new Response('nope')]];\n`,
+      'modern.ts': routeFile(['modern', 'GET', '/disc-modern']),
+    });
+    await using app = await startApp({ entry: 'root', config: { routesDir: dir.path } });
+
+    expect(await (await app.fetch('/disc-valid-legacy')).text()).toBe('legacy ok');
+    expect(await answer(app, '/disc-modern')).toEqual({ status: 200, body: { route: 'GET /disc-modern' } });
+    expect((await app.fetch('/disc-no-path')).status).toBe(404);
+    expect((await app.fetch('/disc-empty-path', { method: 'POST' })).status).toBe(404);
+    expect((await app.fetch('/disc-ws-path', { method: 'PUT' })).status).toBe(404);
+    expect((await app.fetch('/disc-default-nopath', { method: 'DELETE' })).status).toBe(404);
+
+    const warnings = legacyWarnings(app.logs);
+    const skipped = warnings.filter((line) => /Skipping legacy tuple route/i.test(line)).sort();
+    expect(skipped).toEqual([
+      expect.stringContaining('(DELETE /^\\/disc-default-nopath$/)'),
+      expect.stringContaining('(GET /^\\/disc-no-path$/)'),
+      expect.stringContaining('(POST /^\\/disc-empty-path$/)'),
+      expect.stringContaining('(PUT /^\\/disc-ws-path$/)'),
+    ]);
+    const deprecation = warnings.filter((line) => /Deprecated: legacy tuple routes/i.test(line));
+    expect(deprecation).toEqual([expect.stringContaining('(first: GET /disc-valid-legacy)')]);
+  });
 });
 
 describe('route files that fail to import', () => {

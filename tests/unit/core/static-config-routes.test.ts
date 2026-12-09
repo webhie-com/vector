@@ -223,6 +223,112 @@ describe('static-routes helper', () => {
     );
   });
 
+  // @behaviour DISC-011
+  it('warns naming method and regex when skipping path-less legacy tuples across direct, namespace, and descriptor inputs (VEC-152)', async () => {
+    const runtime = new VectorRuntime();
+    const router = runtime.getRouter();
+
+    const warnings: string[] = [];
+    const previousLevel = process.env.VECTOR_LOG_LEVEL;
+    process.env.VECTOR_LOG_LEVEL = 'warn';
+    setLogSink({ debug() {}, info() {}, warn: (message) => void warnings.push(message), error() {} });
+
+    try {
+      const okHandler = () => new Response('ok');
+      const skipHandler = () => new Response('skipped');
+
+      // Direct path-less tuples (omitted, undefined, empty, whitespace, lowercase method)
+      const omitted: LegacyRouteEntry = ['get', /^\/omitted$/, [skipHandler]];
+      const explicitUndefined: LegacyRouteEntry = ['POST', /^\/explicit-undef$/, [skipHandler], undefined];
+      const emptyPath: LegacyRouteEntry = ['DELETE', /^\/empty-path$/, [skipHandler], ''];
+      const whitespacePath: LegacyRouteEntry = ['PATCH', /^\/ws-path$/i, [skipHandler], '   '];
+      const validLegacyA: LegacyRouteEntry = ['GET', /^\/valid-a$/, [okHandler], '/valid-a'];
+      const validLegacyB: LegacyRouteEntry = ['POST', /^\/valid-b$/, [okHandler], '/valid-b'];
+
+      registerStaticRoutes(router, [
+        omitted,
+        validLegacyA,
+        explicitUndefined,
+        validLegacyB,
+        emptyPath,
+        whitespacePath,
+        {
+          default: ['PUT', /^\/ns-default-nopath$/, [skipHandler]] as LegacyRouteEntry,
+          named: ['GET', /^\/ns-named-nopath$/, [skipHandler], ''] as LegacyRouteEntry,
+        },
+        {
+          defaultPath: '/should-not-fallback',
+          module: {
+            default: ['HEAD', /^\/desc-default-nopath$/, [skipHandler]] as LegacyRouteEntry,
+            named: ['OPTIONS', /^\/desc-named-nopath$/, [skipHandler]] as LegacyRouteEntry,
+          },
+        },
+      ]);
+
+      // Malformed direct call is still ignored without throwing or logging a misleading path warning.
+      router.addLegacyRoute([123, /^\/bad$/, [skipHandler]] as unknown as LegacyRouteEntry);
+      router.addLegacyRoute(['GET', /^\/bad2$/, []] as unknown as LegacyRouteEntry);
+    } finally {
+      setLogSink(null);
+      if (previousLevel === undefined) {
+        delete process.env.VECTOR_LOG_LEVEL;
+      } else {
+        process.env.VECTOR_LOG_LEVEL = previousLevel;
+      }
+    }
+
+    // Valid sibling legacy routes still work and emit only one deprecation warning.
+    expect(await (await router.handle(new Request('http://localhost/valid-a'))).text()).toBe('ok');
+    expect(await (await router.handle(new Request('http://localhost/valid-b', { method: 'POST' }))).text()).toBe('ok');
+
+    // Skipped path-less routes are not registered (nor does a descriptor fall back to defaultPath).
+    expect((await router.handle(new Request('http://localhost/omitted'))).status).toBe(404);
+    expect((await router.handle(new Request('http://localhost/should-not-fallback'))).status).toBe(404);
+    expect(router.getRouteDefinitions().map((d) => `${d.method} ${d.path}`)).toEqual(['GET /valid-a', 'POST /valid-b']);
+
+    const deprecationWarnings = warnings.filter((w) => /Deprecated: legacy tuple routes/i.test(w));
+    expect(deprecationWarnings).toEqual([expect.stringContaining('(first: GET /valid-a)')]);
+
+    const skippedWarnings = warnings.filter((w) => /Skipping legacy tuple route/i.test(w));
+    expect(skippedWarnings).toEqual([
+      expect.stringContaining('(GET /^\\/omitted$/)'),
+      expect.stringContaining('(POST /^\\/explicit-undef$/)'),
+      expect.stringContaining('(DELETE /^\\/empty-path$/)'),
+      expect.stringContaining('(PATCH /^\\/ws-path$/i)'),
+      expect.stringContaining('(PUT /^\\/ns-default-nopath$/)'),
+      expect.stringContaining('(GET /^\\/ns-named-nopath$/)'),
+      expect.stringContaining('(HEAD /^\\/desc-default-nopath$/)'),
+      expect.stringContaining('(OPTIONS /^\\/desc-named-nopath$/)'),
+    ]);
+  });
+
+  // @behaviour DISC-011
+  it('does not emit the deprecation warning when only path-less legacy tuples are given (VEC-152)', () => {
+    const runtime = new VectorRuntime();
+    const router = runtime.getRouter();
+
+    const warnings: string[] = [];
+    const previousLevel = process.env.VECTOR_LOG_LEVEL;
+    process.env.VECTOR_LOG_LEVEL = 'warn';
+    setLogSink({ debug() {}, info() {}, warn: (message) => void warnings.push(message), error() {} });
+
+    try {
+      router.addLegacyRoute(['GET', /^\/only-skipped$/, [() => new Response('nope')]]);
+    } finally {
+      setLogSink(null);
+      if (previousLevel === undefined) {
+        delete process.env.VECTOR_LOG_LEVEL;
+      } else {
+        process.env.VECTOR_LOG_LEVEL = previousLevel;
+      }
+    }
+
+    expect(router.getRouteDefinitions()).toEqual([]);
+    expect(warnings).toEqual([
+      expect.stringMatching(/Skipping legacy tuple route \(GET \/\^\\\/only-skipped\$\/\).*missing path/i),
+    ]);
+  });
+
   it('registers RouteGroupDefinition directly, via duck-typing, inside namespace modules, and inside { defaultPath, module } descriptors', async () => {
     const runtime = new VectorRuntime();
     const router = runtime.getRouter();
