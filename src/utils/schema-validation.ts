@@ -57,22 +57,26 @@ export async function runStandardValidation(
 }
 
 export function extractThrownIssues(error: unknown): readonly unknown[] | null {
-  if (Array.isArray(error)) {
-    return error;
-  }
-
-  if (error && typeof error === 'object') {
-    const record = error as { issues?: unknown; cause?: unknown };
-    if (Array.isArray(record.issues)) {
-      return record.issues;
+  try {
+    if (Array.isArray(error)) {
+      return error;
     }
 
-    if (record.cause && typeof record.cause === 'object') {
-      const causeIssues = (record.cause as { issues?: unknown }).issues;
-      if (Array.isArray(causeIssues)) {
-        return causeIssues;
+    if (error && typeof error === 'object') {
+      const record = error as { issues?: unknown; cause?: unknown };
+      if (Array.isArray(record.issues)) {
+        return record.issues;
+      }
+
+      if (record.cause && typeof record.cause === 'object') {
+        const causeIssues = (record.cause as { issues?: unknown }).issues;
+        if (Array.isArray(causeIssues)) {
+          return causeIssues;
+        }
       }
     }
+  } catch {
+    return null;
   }
 
   return null;

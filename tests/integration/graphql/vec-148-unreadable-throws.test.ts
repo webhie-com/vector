@@ -10,9 +10,18 @@
 // value (VEC-122). Both engines answer the same ("identical protocol, error-masking, and validation
 // behavior"). The CI graphql@16 job runs this file too.
 import { describe, expect, test } from 'bun:test';
-import { GraphQLList, GraphQLObjectType, GraphQLScalarType, GraphQLSchema, GraphQLString } from 'graphql';
+import {
+  GraphQLError,
+  GraphQLList,
+  GraphQLObjectType,
+  GraphQLScalarType,
+  GraphQLSchema,
+  GraphQLString,
+  GraphQLUnionType,
+} from 'graphql';
+import { z } from 'zod';
 import { ServerError, ValidationError } from '../../../src/errors/index';
-import { graphql } from '../../../src/graphql/index';
+import { createSchema, gqlId, graphql, object, query, withArgs } from '../../../src/graphql/index';
 import { APIError, route } from '../../../src/index';
 import { startApp, type TestApp } from '../../harness';
 import { UNPRINTABLE } from '../../helpers/unprintable';
@@ -251,6 +260,618 @@ describe('VEC-148: a custom scalar rejecting a variable with an Error whose name
       expect(message).toContain('hidden');
     } else {
       expect(message).toBe('Variable "$value" got invalid value.');
+    }
+  });
+});
+
+describe('VEC-148: hostile VectorError, GraphQLError, Response, and custom inspect throws', () => {
+  const fail = (what: string) => () => {
+    throw new Error(`${what} failed`);
+  };
+  const revocable = Proxy.revocable({}, {});
+  revocable.revoke();
+
+  const HOSTILE_ERROR_CASES = [
+    {
+      label: 'VectorError with throwing statusCode getter',
+      make: () =>
+        Object.defineProperty(new ValidationError('secret', 'email'), 'statusCode', { get: fail('statusCode') }),
+      expectedMessage: 'Unexpected error.',
+      expectedCode: 'INTERNAL_SERVER_ERROR',
+    },
+    {
+      label: 'VectorError with throwing code getter',
+      make: () => Object.defineProperty(new ValidationError('secret', 'email'), 'code', { get: fail('code') }),
+      expectedMessage: 'Unexpected error.',
+      expectedCode: 'INTERNAL_SERVER_ERROR',
+    },
+    {
+      label: 'VectorError with throwing message getter',
+      make: () => Object.defineProperty(new ValidationError('secret', 'email'), 'message', { get: fail('message') }),
+      expectedMessage: 'Unexpected error.',
+      expectedCode: 'INTERNAL_SERVER_ERROR',
+    },
+    {
+      label: 'VectorError with throwing field getter',
+      make: () => Object.defineProperty(new ValidationError('secret', 'email'), 'field', { get: fail('field') }),
+      expectedMessage: 'Unexpected error.',
+      expectedCode: 'INTERNAL_SERVER_ERROR',
+    },
+    {
+      label: 'Proxy(VectorError) with throwing get trap',
+      make: () => new Proxy(new ValidationError('secret', 'email'), { get: fail('get') }),
+      expectedMessage: 'Unexpected error.',
+      expectedCode: 'INTERNAL_SERVER_ERROR',
+    },
+    {
+      label: 'Object.create(Response.prototype)',
+      make: () => Object.create(Response.prototype),
+      expectedMessage: 'Unexpected error.',
+      expectedCode: 'INTERNAL_SERVER_ERROR',
+    },
+    {
+      label: 'Proxy(Response) with throwing get trap',
+      make: () => new Proxy(new Response('secret', { status: 400 }), { get: fail('get') }),
+      expectedMessage: 'Unexpected error.',
+      expectedCode: 'INTERNAL_SERVER_ERROR',
+    },
+    {
+      label: 'Response with throwing status getter',
+      make: () => Object.defineProperty(new Response('secret', { status: 400 }), 'status', { get: fail('status') }),
+      expectedMessage: 'Unexpected error.',
+      expectedCode: 'INTERNAL_SERVER_ERROR',
+    },
+    {
+      label: 'Response with throwing statusText getter',
+      make: () =>
+        Object.defineProperty(new Response('plain', { status: 400 }), 'statusText', { get: fail('statusText') }),
+      expectedMessage: 'HTTP 400',
+      expectedCode: 'BAD_REQUEST',
+    },
+    {
+      label: 'Response with throwing bodyUsed getter',
+      make: () =>
+        Object.defineProperty(new Response('plain', { status: 403, statusText: 'Forbidden Text' }), 'bodyUsed', {
+          get: fail('bodyUsed'),
+        }),
+      expectedMessage: 'Forbidden Text',
+      expectedCode: 'FORBIDDEN',
+    },
+    {
+      label: 'object with throwing nodejs.util.inspect.custom',
+      make: () => ({
+        [Symbol.for('nodejs.util.inspect.custom')]: fail('inspect'),
+        toString: () => 'custom-inspect',
+      }),
+      expectedMessage: 'Unexpected error.',
+      expectedCode: 'INTERNAL_SERVER_ERROR',
+    },
+  ] as const;
+
+  // @behaviour GQL-ERR-012
+  test.each(
+    [ENGINES[0], ENGINES[2]].flatMap((engine) => HOSTILE_ERROR_CASES.map((entry) => ({ ...engine, ...entry })))
+  )('$engine, production, $label: fails only the field', async ({
+    compiledExecution,
+    make,
+    expectedMessage,
+    expectedCode,
+  }) => {
+    await using app = await throwingApp(compiledExecution, false);
+    probe.make = make;
+
+    const { status, body } = await send(app, '{ ok sync }');
+
+    expect(status).toBe(200);
+    expect(body.data).toEqual({ ok: 'fine', sync: null });
+    expect(body.errors).toHaveLength(1);
+    expect(body.errors?.[0]).toMatchObject({
+      message: expectedMessage,
+      path: ['sync'],
+      extensions: { code: expectedCode },
+    });
+  });
+
+  // @behaviour GQL-ERR-011 GQL-ERR-012
+  test.each([
+    { label: 'Proxy(VectorError)', make: () => new Proxy(new ValidationError('secret', 'f'), { get: fail('get') }) },
+    {
+      label: 'VectorError with throwing statusCode',
+      make: () => Object.defineProperty(new ValidationError('secret', 'f'), 'statusCode', { get: fail('statusCode') }),
+    },
+    { label: 'Object.create(Response.prototype)', make: () => Object.create(Response.prototype) },
+    {
+      label: 'Proxy(Response)',
+      make: () => new Proxy(new Response('secret', { status: 401 }), { get: fail('get') }),
+    },
+  ])('context factory, production, $label: 500 with masked error', async ({ make }) => {
+    await using app = await throwingApp(true, false, true);
+    probe.make = make;
+
+    const { status, body } = await send(app, '{ ok }');
+
+    expect(status).toBe(500);
+    expect(body).toEqual({ errors: [{ message: 'Unexpected error.', extensions: { code: 'INTERNAL_SERVER_ERROR' } }] });
+  });
+
+  // @behaviour GQL-ERR-005 GQL-ERR-012
+  test.each([
+    ENGINES[0],
+    ENGINES[2],
+  ])('$engine: GraphQLError (with and without path) with throwing getters or throwing extensions', async ({
+    compiledExecution,
+  }) => {
+    await using app = await throwingApp(compiledExecution, false);
+
+    const cases: Array<{
+      label: string;
+      make: () => GraphQLError;
+      expectedMessage: string;
+      expectedPath: string[];
+      expectedExt?: Record<string, unknown>;
+    }> = [
+      {
+        label: 'with path + throwing originalError',
+        make: () =>
+          Object.defineProperty(new GraphQLError('domain', { path: ['sync'] }), 'originalError', {
+            get: fail('originalError'),
+          }),
+        expectedMessage: 'Unexpected error.',
+        expectedPath: ['sync'],
+        expectedExt: { code: 'INTERNAL_SERVER_ERROR' },
+      },
+      {
+        label: 'with path + throwing message',
+        make: () =>
+          Object.defineProperty(new GraphQLError('domain', { path: ['sync'] }), 'message', {
+            get: fail('message'),
+          }),
+        expectedMessage: 'Unexpected error.',
+        expectedPath: ['sync'],
+        expectedExt: { code: 'INTERNAL_SERVER_ERROR' },
+      },
+      {
+        label: 'with path + throwing extensions',
+        make: () =>
+          Object.defineProperty(new GraphQLError('domain', { path: ['sync'] }), 'extensions', {
+            get: fail('extensions'),
+          }),
+        expectedMessage: 'domain',
+        expectedPath: ['sync'],
+      },
+      {
+        label: 'with path + throwing nodes',
+        make: () =>
+          Object.defineProperty(new GraphQLError('domain', { path: ['sync'] }), 'nodes', {
+            get: fail('nodes'),
+          }),
+        expectedMessage: 'domain',
+        expectedPath: ['sync'],
+      },
+      {
+        label: 'with path + hostile Proxy node in nodes',
+        make: () =>
+          Object.defineProperty(new GraphQLError('domain', { path: ['sync'] }), 'nodes', {
+            value: [new Proxy({}, { get: fail('node.loc') })],
+          }),
+        expectedMessage: 'domain',
+        expectedPath: ['sync'],
+      },
+      {
+        label: 'with path + ownKeys-throwing extensions Proxy',
+        make: () =>
+          Object.defineProperty(new GraphQLError('domain', { path: ['sync'] }), 'extensions', {
+            value: new Proxy({}, { ownKeys: fail('ownKeys') }),
+          }),
+        expectedMessage: 'domain',
+        expectedPath: ['sync'],
+      },
+      {
+        label: 'with path + has-throwing exception Proxy in extensions',
+        make: () =>
+          new GraphQLError('domain', {
+            path: ['sync'],
+            extensions: {
+              code: 'SAFE_CODE',
+              exception: new Proxy({ stacktrace: ['at secret.ts:1'] }, { has: fail('has') }),
+            },
+          }),
+        expectedMessage: 'domain',
+        expectedPath: ['sync'],
+        expectedExt: { code: 'SAFE_CODE' },
+      },
+      {
+        label: 'without path + throwing extensions property and exception.stacktrace',
+        make: () =>
+          new GraphQLError('domain', {
+            extensions: {
+              code: 'CUSTOM_GQL',
+              get boom() {
+                throw new Error('ext prop boom');
+              },
+              exception: {
+                stacktrace: ['at secret.ts:1'],
+                hint: 'keep',
+                get badExc() {
+                  throw new Error('exc boom');
+                },
+              },
+            },
+          }),
+        expectedMessage: 'domain',
+        expectedPath: ['sync'],
+        expectedExt: { code: 'CUSTOM_GQL', exception: { hint: 'keep' } },
+      },
+      {
+        label: 'without path + throwing originalError',
+        make: () => Object.defineProperty(new GraphQLError('domain'), 'originalError', { get: fail('orig') }),
+        expectedMessage: 'Unexpected error.',
+        expectedPath: ['sync'],
+        expectedExt: { code: 'INTERNAL_SERVER_ERROR' },
+      },
+    ];
+
+    for (const entry of cases) {
+      probe.make = entry.make;
+      const { status, body } = await send(app, '{ ok sync }');
+      expect({ label: entry.label, status, data: body.data }).toEqual({
+        label: entry.label,
+        status: 200,
+        data: { ok: 'fine', sync: null },
+      });
+      expect({
+        label: entry.label,
+        message: body.errors?.[0]?.message,
+        path: body.errors?.[0]?.path,
+        ...(entry.expectedExt ? { extensions: body.errors?.[0]?.extensions } : {}),
+      }).toEqual({
+        label: entry.label,
+        message: entry.expectedMessage,
+        path: entry.expectedPath,
+        ...(entry.expectedExt ? { extensions: entry.expectedExt } : {}),
+      });
+    }
+  });
+
+  // @behaviour GQL-ERR-012
+  test.each([
+    ENGINES[0],
+    ENGINES[2],
+  ])('$engine: resolveType, isTypeOf, custom scalar serialize, list rejections, sync/async generators, and withArgs throwing a revoked Proxy', async ({
+    compiledExecution,
+  }) => {
+    const BadScalar = new GraphQLScalarType({
+      name: 'BadScalar',
+      serialize: () => {
+        throw revocable.proxy;
+      },
+    });
+    const CheckedObj = new GraphQLObjectType({
+      name: 'CheckedObj',
+      isTypeOf: () => {
+        throw revocable.proxy;
+      },
+      fields: { name: { type: GraphQLString } },
+    });
+    const GoodObj = new GraphQLObjectType({
+      name: 'GoodObj',
+      fields: { name: { type: GraphQLString } },
+    });
+    const BadUnion = new GraphQLUnionType({
+      name: 'BadUnion',
+      types: [GoodObj],
+      resolveType: () => {
+        throw revocable.proxy;
+      },
+    });
+    const throwingSchema = {
+      '~standard': {
+        version: 1 as const,
+        vendor: 'test',
+        validate: () => {
+          throw revocable.proxy;
+        },
+      },
+    };
+    const asyncThrowingSchema = {
+      '~standard': {
+        version: 1 as const,
+        vendor: 'test',
+        validate: async () => {
+          throw revocable.proxy;
+        },
+      },
+    };
+    const execSchema = new GraphQLSchema({
+      query: new GraphQLObjectType({
+        name: 'Query',
+        fields: {
+          ok: { type: GraphQLString, resolve: () => 'fine' },
+          unionField: { type: BadUnion, resolve: () => ({ name: 'x' }) },
+          isTypeOfField: { type: CheckedObj, resolve: () => ({ name: 'x' }) },
+          scalarField: { type: BadScalar, resolve: () => 'raw' },
+          listRejected: {
+            type: new GraphQLList(GraphQLString),
+            resolve: () => ['ok', Promise.reject(revocable.proxy), 'still-ok'],
+          },
+          syncGen: {
+            type: new GraphQLList(GraphQLString),
+            resolve: () =>
+              (function* () {
+                yield 'first';
+                throw revocable.proxy;
+              })(),
+          },
+          asyncGen: {
+            type: new GraphQLList(GraphQLString),
+            resolve: () =>
+              (async function* () {
+                yield 'first';
+                throw revocable.proxy;
+              })(),
+          },
+          withArgsSync: {
+            type: GraphQLString,
+            args: { x: { type: GraphQLString } },
+            resolve: withArgs(throwingSchema, () => 'never'),
+          },
+          withArgsAsync: {
+            type: GraphQLString,
+            args: { x: { type: GraphQLString } },
+            resolve: withArgs(asyncThrowingSchema, () => 'never'),
+          },
+        },
+      }),
+    });
+
+    await using app = await startApp({
+      routes: [graphql({ schema: execSchema, explorer: false, compiledExecution })],
+      config: { development: false },
+    });
+
+    const { status, body } = await send(
+      app,
+      '{ ok unionField { ... on GoodObj { name } } isTypeOfField { name } scalarField listRejected syncGen asyncGen withArgsSync(x: "a") withArgsAsync(x: "a") }'
+    );
+
+    expect(status).toBe(200);
+    expect(body.data).toEqual({
+      ok: 'fine',
+      unionField: null,
+      isTypeOfField: null,
+      scalarField: null,
+      listRejected: ['ok', null, 'still-ok'],
+      syncGen: null,
+      asyncGen: null,
+      withArgsSync: null,
+      withArgsAsync: null,
+    });
+    const expectedPaths = [
+      ['asyncGen'],
+      ['isTypeOfField'],
+      ['listRejected', 1],
+      ['scalarField'],
+      ['syncGen'],
+      ['unionField'],
+      ['withArgsAsync'],
+      ['withArgsSync'],
+    ];
+    expect(sortedPaths(body)).toEqual(expectedPaths);
+    expect(body.errors?.map((e) => ({ message: e.message, extensions: e.extensions }))).toEqual(
+      expectedPaths.map(() => ({ message: 'Unexpected error.', extensions: { code: 'INTERNAL_SERVER_ERROR' } }))
+    );
+  });
+
+  // @behaviour GQL-ERR-012
+  test.each([
+    ENGINES[0],
+    ENGINES[2],
+  ])('$engine: Federation _entities resolveReference throwing or rejecting with a revoked Proxy or throwing-getter Error', async ({
+    compiledExecution,
+  }) => {
+    const throwingMessageErr = Object.defineProperty(new Error('secret entity'), 'message', {
+      get: fail('entity message'),
+    });
+    const UserEntity = object({
+      name: 'User',
+      keys: 'id',
+      schema: z.object({
+        id: gqlId(z.string()),
+        name: z.string(),
+      }),
+      resolveReference: ({ ref }) => {
+        if (ref.id === 'sync-proxy') {
+          throw revocable.proxy;
+        }
+        if (ref.id === 'async-proxy') {
+          return Promise.reject(revocable.proxy);
+        }
+        if (ref.id === 'throwing-err') {
+          throw throwingMessageErr;
+        }
+        if (ref.id === 'primitive') {
+          return 'not-an-object' as unknown as { id: string; name: string };
+        }
+        return { id: String(ref.id), name: `User-${String(ref.id)}` };
+      },
+    });
+    const fedSchema = createSchema({
+      federation: true,
+      objects: [UserEntity],
+      query: {
+        ping: query({ output: z.string(), handler: () => 'pong' }),
+      },
+    });
+
+    await using app = await startApp({
+      routes: [graphql({ schema: fedSchema, explorer: false, compiledExecution })],
+      config: { development: false },
+    });
+
+    const { status, body } = await send(
+      app,
+      'query ($reps: [_Any!]!) { _entities(representations: $reps) { ... on User { id name } } }',
+      {
+        reps: [
+          { __typename: 'User', id: 'good' },
+          { __typename: 'User', id: 'sync-proxy' },
+          { __typename: 'User', id: 'async-proxy' },
+          { __typename: 'User', id: 'throwing-err' },
+          { __typename: 'User', id: 'primitive' },
+        ],
+      }
+    );
+
+    expect(status).toBe(200);
+    expect(body.data).toEqual({
+      _entities: [{ id: 'good', name: 'User-good' }, null, null, null, null],
+    });
+    expect(sortedPaths(body)).toEqual([
+      ['_entities', 1],
+      ['_entities', 2],
+      ['_entities', 3],
+      ['_entities', 4],
+    ]);
+    const byIndex = new Map((body.errors ?? []).map((e) => [e.path?.[1], e]));
+    for (const idx of [1, 2, 3]) {
+      expect(byIndex.get(idx)).toMatchObject({
+        message: 'Unexpected error.',
+        path: ['_entities', idx],
+        extensions: { code: 'INTERNAL_SERVER_ERROR' },
+      });
+    }
+    expect(byIndex.get(4)?.message).toContain('Abstract type "_Entity"');
+  });
+
+  // @behaviour GQL-ERR-012
+  test('GET request where formatError throws a revoked Proxy or throwing inspect returns clean 500 without uncaught rejection', async () => {
+    const inspectBoom = {
+      [Symbol.for('nodejs.util.inspect.custom')]: fail('inspect'),
+    };
+    const boomSchema = new GraphQLSchema({
+      query: new GraphQLObjectType({
+        name: 'Query',
+        fields: {
+          boom: {
+            type: GraphQLString,
+            resolve: () => {
+              throw new Error('trigger formatError');
+            },
+          },
+        },
+      }),
+    });
+
+    for (const badFormatThrow of [revocable.proxy, inspectBoom] as unknown[]) {
+      probe.make = () => badFormatThrow;
+      await using app = await startApp({
+        routes: [
+          graphql({
+            schema: boomSchema,
+            explorer: false,
+            formatError: raise,
+          }),
+        ],
+        config: { development: false },
+      });
+
+      const res = await app.fetch('/graphql?query=%7Bboom%7D', {
+        method: 'GET',
+        headers: { accept: 'application/graphql-response+json' },
+      });
+      expect(res.status).toBe(500);
+      expect(await res.json()).toEqual({ errors: [{ message: 'Internal server error' }] });
+    }
+  });
+
+  // @behaviour GQL-ERR-010 GQL-ERR-012
+  test.each([
+    ENGINES[0],
+    ENGINES[2],
+  ])('$engine: custom scalar parseLiteral and parseValue throwing unreadable Proxies or throwing-getter Errors never return 500 or leak trap messages in production', async ({
+    compiledExecution,
+  }) => {
+    let scalarThrow: unknown = revocable.proxy;
+    const HostileScalar = new GraphQLScalarType({
+      name: 'HostileScalar',
+      serialize: (v) => v,
+      parseValue: () => {
+        throw scalarThrow;
+      },
+      parseLiteral: () => {
+        throw scalarThrow;
+      },
+    });
+    const scalarSchema = new GraphQLSchema({
+      query: new GraphQLObjectType({
+        name: 'Query',
+        fields: {
+          echo: {
+            type: GraphQLString,
+            args: { value: { type: HostileScalar } },
+            resolve: () => 'echoed',
+          },
+        },
+      }),
+    });
+
+    await using app = await startApp({
+      routes: [graphql({ schema: scalarSchema, explorer: false, compiledExecution })],
+      config: { development: false },
+    });
+
+    const SECRET_MARKER = 'INTERNAL_TRAP_SECRET_12345';
+    const hostileThrows: Array<{ label: string; value: unknown }> = [
+      { label: 'revoked Proxy', value: revocable.proxy },
+      {
+        label: 'Error with throwing message getter',
+        value: Object.defineProperty(new Error('outer'), 'message', {
+          get() {
+            throw new Error(SECRET_MARKER);
+          },
+        }),
+      },
+      {
+        label: 'Proxy with throwing get trap',
+        value: new Proxy(
+          {},
+          {
+            get() {
+              throw new Error(SECRET_MARKER);
+            },
+          }
+        ),
+      },
+      {
+        label: 'Error whose message is a Symbol',
+        value: Object.defineProperty(new Error('outer'), 'message', { value: Symbol(SECRET_MARKER) }),
+      },
+    ];
+
+    for (const { label, value } of hostileThrows) {
+      scalarThrow = value;
+
+      // parseLiteral path (during validate())
+      const lit = await send(app, '{ echo(value: "bad") }');
+      expect({ label, kind: 'literal', status: lit.status, message: lit.body.errors?.[0]?.message }).toEqual({
+        label,
+        kind: 'literal',
+        status: 400,
+        message: 'Argument "value" has invalid value.',
+      });
+      expect(JSON.stringify(lit.body)).not.toContain(SECRET_MARKER);
+
+      // parseValue path (during getVariableValues())
+      const variable = await send(app, 'query ($value: HostileScalar) { echo(value: $value) }', { value: 'bad' });
+      expect({ label, kind: 'variable', status: variable.status, message: variable.body.errors?.[0]?.message }).toEqual(
+        {
+          label,
+          kind: 'variable',
+          status: 400,
+          message: 'Variable "$value" got invalid value.',
+        }
+      );
+      expect(JSON.stringify(variable.body)).not.toContain(SECRET_MARKER);
     }
   });
 });

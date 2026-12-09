@@ -56,7 +56,7 @@
       "src/graphql/define.ts": { "lines": 75.35 },
       "src/graphql/ensure-peer.ts": { "lines": 100 },
       "src/graphql/env.ts": { "lines": 95.65 },
-      "src/graphql/errors.ts": { "lines": 99.1 },
+      "src/graphql/errors.ts": { "lines": 99.12 },
       "src/graphql/executor.ts": { "lines": 90.21 },
       "src/graphql/explorer.ts": { "lines": 80.41 },
       "src/graphql/federation.ts": { "lines": 89.52 },

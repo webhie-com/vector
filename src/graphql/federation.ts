@@ -16,6 +16,7 @@ import type {
 } from 'graphql';
 import { ConfigurationError } from '../errors';
 import { isPlainObject } from '../openapi/schema-normalize';
+import { isError } from '../utils/thrown-value';
 import type {
   DirectiveApplication,
   EntityReference,
@@ -578,20 +579,15 @@ export function buildFederationArtifacts(
         const { entry, ref } = item;
         const typeName = entry.name;
 
-        let resolved: unknown;
         try {
           // Only an `external` stub may omit resolveReference (createSchema() rejects any other entity
           // without one); it resolves to the representation itself.
-          resolved = entry.resolveReference ? entry.resolveReference({ ref, ctx }) : ref;
+          const resolved = entry.resolveReference ? entry.resolveReference({ ref, ctx }) : ref;
+          results[i] = isPromiseLike<unknown>(resolved)
+            ? Promise.resolve(resolved).then((value) => tagEntityValue(value, typeName))
+            : tagEntityValue(resolved, typeName);
         } catch (error) {
-          results[i] = error instanceof Error ? error : Promise.reject(error);
-          continue;
-        }
-
-        if (isPromiseLike<unknown>(resolved)) {
-          results[i] = Promise.resolve(resolved).then((value) => tagEntityValue(value, typeName));
-        } else {
-          results[i] = tagEntityValue(resolved, typeName);
+          results[i] = isError(error) ? error : Promise.reject(error);
         }
       }
 

@@ -97,6 +97,22 @@ describe('schema-validation utils', () => {
 
     const malformed = extractThrownIssues({ cause: { issues: 'nope' } });
     expect(malformed).toBeNull();
+
+    const revocable = Proxy.revocable({}, {});
+    revocable.revoke();
+    expect(extractThrownIssues(revocable.proxy)).toBeNull();
+    expect(
+      extractThrownIssues(
+        new Proxy(
+          {},
+          {
+            get() {
+              throw new Error('get trap failed');
+            },
+          }
+        )
+      )
+    ).toBeNull();
   });
 
   it('normalizes validation issues deterministically', () => {
