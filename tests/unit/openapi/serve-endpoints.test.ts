@@ -263,12 +263,12 @@ describe('OpenAPIEndpoints docs.exposePaths', () => {
             discriminator: {
               propertyName: 'kind',
               // Mapping values are not `$ref`s: only one naming an existing component keeps it. The
-              // rest (an unknown component, a non-component pointer, a bare component prefix, a
-              // non-string) keep nothing.
+              // rest (an unknown component, an external URL, a bare component prefix, a non-string)
+              // keep nothing.
               mapping: {
                 dog: '#/components/schemas/get__users_200_Dog/properties/kind',
                 missing: '#/components/schemas/NoSuchSchema',
-                stale: '#/$defs/Dog',
+                external: 'https://example.com/pet.json',
                 empty: '#/components/schemas/',
                 odd: 7,
               },
