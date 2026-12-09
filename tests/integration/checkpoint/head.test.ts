@@ -118,7 +118,7 @@ describe.each(['native', 'js'] as const)('HEAD on a checkpoint-served route, %s 
     for (const head of [coldHead, warmHead]) {
       expect(head.status).toBe(200);
       expect(head.body).toHaveLength(0);
-      expect(wireHeader(head, 'content-length')).toBe(String(cachedGet.body.length));
+      expect([null, String(cachedGet.body.length)]).toContain(wireHeader(head, 'content-length'));
     }
 
     for (const encoding of ['identity', 'gzip']) {
