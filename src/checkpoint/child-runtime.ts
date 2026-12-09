@@ -8,7 +8,7 @@ import type { RouteDefinition } from '../http';
 import { ROUTE_GROUP_KIND, type VectorContext, type VectorRequest } from '../types';
 import { logger } from '../utils/logger';
 import { buildRouteRegex } from '../utils/path';
-import { parseBody, parseCookies, parseQuery } from '../utils/request-input';
+import { assertValidBodyLimit, parseBody, parseCookies, parseQuery } from '../utils/request-input';
 import { parseUrl } from '../utils/url-parse';
 import { normalizeLogicalPath } from './artifacts/manifest';
 import { CHECKPOINT_AUTH_HEADER, CHECKPOINT_CONTEXT_FRAME_HEADER, CHECKPOINT_CONTEXT_HEADER } from './forwarder';
@@ -320,6 +320,8 @@ function registerCheckpointRouteDefinition(
 ): void {
   const path = definition.options.path;
   const method = definition.options.method.toUpperCase();
+  // Same rule as the live router, so the child fails to boot instead of serving without a limit.
+  assertValidBodyLimit(method, path, definition.options.bodyLimit);
   if (!routeTable[path]) {
     routeTable[path] = {};
   }

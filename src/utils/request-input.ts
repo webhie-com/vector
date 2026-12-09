@@ -1,3 +1,4 @@
+import { ConfigurationError } from '../errors';
 import { APIError } from '../http';
 
 const UTF8_DECODER = new TextDecoder();
@@ -61,6 +62,19 @@ export function isJsonMediaType(mediaType: string): boolean {
 
 export function hasBodyLimit(bodyLimit: number | undefined): bodyLimit is number {
   return typeof bodyLimit === 'number' && Number.isFinite(bodyLimit) && bodyLimit >= 0;
+}
+
+/**
+ * Throws a `ConfigurationError` naming the route unless `bodyLimit` is unset or a finite number of bytes,
+ * at least 0. Called wherever a route is registered (live router, checkpoint child): a negative, NaN or
+ * infinite limit used to mean no limit at all (VEC-123).
+ */
+export function assertValidBodyLimit(method: string, path: string, bodyLimit: number | undefined): void {
+  if (bodyLimit !== undefined && !hasBodyLimit(bodyLimit)) {
+    throw new ConfigurationError(
+      `Invalid bodyLimit for route ${method} ${path}: ${String(bodyLimit)}. It must be a finite number of bytes, at least 0 (0 accepts only an empty body).`
+    );
+  }
 }
 
 export function assertContentLengthWithinLimit(

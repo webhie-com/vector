@@ -8,19 +8,21 @@
 // - `memoryCache.maxEntries`/`maxBytes` (MEMCACHE-001/003): at most that many entries / body bytes, evicting
 //   the oldest (reaching maxBytes exactly evicts nothing);
 // - `createRedisCache` timeouts (REDIS-019): a number in (0, 2^31 - 1] or a RangeError naming the option;
-// - cookie `maxAge` (COOKIE-003): a finite value becomes `Max-Age=<integer>`, a non-finite one is omitted;
+// - cookie `maxAge` (COOKIE-010): a safe integer becomes `Max-Age=<that integer>` in plain decimal; any
+//   other number throws a TypeError;
 // - route `bodyLimit` (LIMIT-005/006/007): N bytes are accepted and N + 1 get `413`, 0 included, whether
-//   the size comes from `Content-Length` or from counting a chunked body.
+//   the size comes from `Content-Length` or from counting a chunked body; a value that is not a finite
+//   number >= 0 throws a ConfigurationError naming the route when the route is added (LIMIT-008);
+// - `cors.maxAge` (CORS-017): a whole number of seconds from 0 to MAX_SAFE_INTEGER is sent as
+//   `Access-Control-Max-Age`; any other value fails startup with a ConfigurationError.
 import { describe, expect, it, jest, test } from 'bun:test';
 import * as fc from 'fast-check';
 import { CacheManager } from '../../src/cache/manager';
 import { createRedisCache } from '../../src/cache/redis';
 import { normalizeVectorConfig } from '../../src/core/config-normalizer';
-import { normalizeCorsOptions } from '../../src/core/cors-runtime';
 import { VectorRuntime } from '../../src/core/vector-runtime';
 import { ConfigurationError } from '../../src/errors';
 import { createResponse } from '../../src/http';
-import { cors } from '../../src/utils/cors';
 import { makeRouter } from '../helpers/router';
 
 const numRuns = Number(process.env.FC_NUM_RUNS ?? 100);
@@ -292,25 +294,56 @@ describe('route bodyLimit (property)', () => {
     );
   });
 
-  // Known bug (VEC-123): a negative or NaN `bodyLimit` silently means no limit at all; nothing
-  // documents that. Like the server options VEC-104 validates (`maxRequestBodySize`, `idleTimeout`), it
-  // should fail startup with a ConfigurationError. Rejecting it when the route is added also flips
-  // these tests.
-  for (const bodyLimit of [-1, -0.5, -1024, Number.NaN, Number.NEGATIVE_INFINITY]) {
-    test.failing(`bodyLimit ${bodyLimit} fails startup with a ConfigurationError`, async () => {
-      const runtime = new VectorRuntime();
-      let error: unknown;
-      try {
-        runtime.addRoute({ method: 'POST', path: '/upload', expose: true, bodyLimit }, () => ({ ok: true }));
-        await runtime.startServer({ port: 0, hostname: '127.0.0.1', autoDiscover: false });
-      } catch (caught) {
-        error = caught;
-      } finally {
-        runtime.stop();
+  // VEC-123: a negative, NaN or infinite `bodyLimit` used to mean no limit at all. Like the server
+  // options VEC-104 validates (`maxRequestBodySize`, `idleTimeout`), it now fails startup with a
+  // ConfigurationError: adding the route throws.
+  // @behaviour LIMIT-008
+  test.each([
+    -1,
+    -0.5,
+    -1024,
+    Number.NaN,
+    Number.NEGATIVE_INFINITY,
+    Number.POSITIVE_INFINITY,
+  ])('original repro: bodyLimit %p fails startup with a ConfigurationError', async (bodyLimit) => {
+    const runtime = new VectorRuntime();
+    let error: unknown;
+    try {
+      runtime.addRoute({ method: 'POST', path: '/upload', expose: true, bodyLimit }, () => ({ ok: true }));
+      await runtime.startServer({ port: 0, hostname: '127.0.0.1', autoDiscover: false });
+    } catch (caught) {
+      error = caught;
+    } finally {
+      runtime.stop();
+    }
+    expect(error).toBeInstanceOf(ConfigurationError);
+    expect(String(error)).toContain(`Invalid bodyLimit for route POST /upload: ${bodyLimit}`);
+  });
+
+  // @behaviour LIMIT-008
+  it('accepts every finite bodyLimit >= 0 and rejects, naming the route, every other value when the route is added', () => {
+    const bodyLimit = fc.oneof(
+      anyNumber,
+      fc.constantFrom<unknown>(Number.MAX_VALUE, -Number.MIN_VALUE, '1024', null, true, {})
+    );
+    fc.assert(
+      fc.property(bodyLimit, fc.constantFrom('POST', 'put'), (value, method) => {
+        const { router } = makeRouter();
+        const add = () => router.route({ method, path: '/upload', expose: true, bodyLimit: value as number }, () => 1);
+        if (typeof value === 'number' && Number.isFinite(value) && value >= 0) {
+          expect(add).not.toThrow();
+        } else {
+          expect(add).toThrow(ConfigurationError);
+          expect(add).toThrow(`Invalid bodyLimit for route ${method.toUpperCase()} /upload`);
+        }
+      }),
+      // 0 and -0 are limits (an empty body only); the rest are the original repro values.
+      {
+        ...params,
+        examples: [0, -0, -1, Number.NaN, Number.POSITIVE_INFINITY].map((v): [unknown, string] => [v, 'POST']),
       }
-      expect(error).toBeInstanceOf(ConfigurationError);
-    });
-  }
+    );
+  });
 });
 
 describe('cookie maxAge (property)', () => {
@@ -320,71 +353,89 @@ describe('cookie maxAge (property)', () => {
       cookies: [{ name: 'sid', value: 'v', maxAge }],
     }).headers.get('set-cookie') ?? '';
 
-  // @behaviour COOKIE-003
-  it('a finite maxAge becomes Max-Age=<integer seconds>; NaN and ±Infinity add no Max-Age', () => {
+  // VEC-123: Max-Age takes delta-seconds. A fraction used to be truncated, NaN and ±Infinity were left
+  // out (a session cookie), and from 1e21 up the value was sent as `Max-Age=1e+21`, which browsers drop.
+  // @behaviour COOKIE-003 COOKIE-010
+  it('a safe-integer maxAge becomes Max-Age=<that integer> in plain decimal, 0 and negatives included; any other number throws a TypeError', () => {
+    const maxAge = fc.oneof(
+      fc.constantFrom(...SPECIAL, Number.MAX_SAFE_INTEGER, -Number.MAX_SAFE_INTEGER, 2 ** 53, -(2 ** 53), 1e21),
+      fc.double(),
+      fc.maxSafeInteger(),
+      fc.integer()
+    );
     fc.assert(
-      fc.property(fc.oneof(fc.constantFrom(...SPECIAL), fc.double({ min: -1e15, max: 1e15 })), (maxAge) => {
-        const header = setCookie(maxAge);
-        if (Number.isFinite(maxAge)) {
-          expect(header).toMatch(/; Max-Age=-?\d+(;|$)/);
-          expect(Number(/Max-Age=(-?\d+)/.exec(header)?.[1])).toBe(Math.trunc(maxAge) || 0);
+      fc.property(maxAge, (value) => {
+        if (Number.isSafeInteger(value)) {
+          const header = setCookie(value);
+          expect(header).toMatch(/^sid=v; Max-Age=-?\d+$/);
+          expect(header).toBe(`sid=v; Max-Age=${BigInt(value)}`);
         } else {
-          expect(header).not.toContain('Max-Age');
+          expect(() => setCookie(value)).toThrow(TypeError);
+          expect(() => setCookie(value)).toThrow('Invalid cookie maxAge for "sid"');
         }
       }),
       params
     );
   });
 
-  // Known bug (VEC-123): `${Math.trunc(maxAge)}` switches to exponent notation at 1e21, so
-  // `maxAge: 1e21` sends `Max-Age=1e+21`. That is not RFC 6265 delta-seconds; browsers drop the
-  // attribute and the cookie silently becomes a session cookie.
-  // A fix may clamp the value or reject it with a TypeError (as invalid names and values are); either
-  // flips this test.
-  // @behaviour COOKIE-003
-  test.failing('a huge finite maxAge is sent as integer delta-seconds, or rejected', () => {
+  // VEC-123: `${Math.trunc(maxAge)}` switched to exponent notation at 1e21, so `maxAge: 1e21` sent
+  // `Max-Age=1e+21`. That is not RFC 6265 delta-seconds; browsers dropped the attribute and the cookie
+  // silently became a session cookie. A value outside the safe-integer range now throws.
+  // @behaviour COOKIE-010
+  test('original repro: a huge finite maxAge is rejected with a TypeError, never sent with an exponent', () => {
     fc.assert(
-      fc.property(fc.double({ min: 1e21, max: Number.MAX_VALUE, noNaN: true }), (maxAge) => {
-        let header: string;
-        try {
-          header = setCookie(maxAge);
-        } catch (error) {
-          expect(error).toBeInstanceOf(TypeError);
-          return;
-        }
-        expect(header).toMatch(/; Max-Age=\d+(;|$)/);
+      fc.property(fc.double({ min: 1e21, max: Number.MAX_VALUE, noNaN: true }), fc.boolean(), (huge, negative) => {
+        expect(() => setCookie(negative ? -huge : huge)).toThrow(TypeError);
       }),
-      params
+      { ...params, examples: [[1e21, false]] }
     );
   });
 });
 
 describe('cors maxAge (property)', () => {
-  // Known bug (VEC-123): `cors.maxAge` is not validated, so NaN, ±Infinity, negative and fractional
-  // values are sent verbatim (`Access-Control-Max-Age: NaN`, `-5`, `1.5`). The Fetch standard defines
-  // the header as delta-seconds (a non-negative integer); browsers ignore any other value and fall back
-  // to their 5-second default, so the configured preflight caching is lost.
-  // A fix may drop, round or reject the value at config time; each flips this test.
-  test.failing('Access-Control-Max-Age is always a non-negative integer or absent, or the config is rejected', () => {
-    fc.assert(
-      fc.property(anyNumber, (maxAge) => {
-        let corsConfig: ReturnType<typeof normalizeCorsOptions>;
-        try {
-          corsConfig = normalizeCorsOptions({ origin: 'https://app.example', maxAge });
-        } catch (error) {
-          expect(error).toBeInstanceOf(Error);
-          return;
+  /** Starts a server with `cors.maxAge` and returns the preflight's `Access-Control-Max-Age`. */
+  async function preflightMaxAge(maxAge: unknown): Promise<string | null> {
+    const runtime = new VectorRuntime();
+    try {
+      const server = await runtime.startServer({
+        port: 0,
+        hostname: '127.0.0.1',
+        autoDiscover: false,
+        cors: { origin: 'https://app.example', maxAge: maxAge as number },
+      });
+      const response = await fetch(`http://127.0.0.1:${server.port}/x`, {
+        method: 'OPTIONS',
+        headers: { origin: 'https://app.example', 'access-control-request-method': 'GET' },
+      });
+      await response.arrayBuffer();
+      return response.headers.get('access-control-max-age');
+    } finally {
+      runtime.stop();
+    }
+  }
+
+  // VEC-123: `cors.maxAge` was not validated, so NaN, ±Infinity, negative and fractional values were
+  // sent verbatim (`Access-Control-Max-Age: NaN`, `-5`, `1.5`). The Fetch standard defines the header
+  // as delta-seconds (a non-negative integer); browsers ignore any other value and fall back to their
+  // 5-second default, so the configured preflight caching was lost.
+  // @behaviour CORS-017
+  it('a whole number of seconds from 0 to MAX_SAFE_INTEGER is sent as Access-Control-Max-Age; anything else fails startup', async () => {
+    const maxAge = fc.oneof(
+      anyNumber,
+      fc.nat(),
+      fc.constantFrom<unknown>(Number.MAX_SAFE_INTEGER, 2 ** 53, 1e21, '600', null)
+    );
+    await fc.assert(
+      fc.asyncProperty(maxAge, async (value) => {
+        if (Number.isSafeInteger(value) && (value as number) >= 0) {
+          expect(await preflightMaxAge(value)).toBe(String(BigInt(value as number)));
+        } else {
+          const error = await preflightMaxAge(value).catch((caught: unknown) => caught);
+          expect(error).toBeInstanceOf(ConfigurationError);
+          expect(String(error)).toContain('Invalid cors.maxAge');
         }
-        const { preflight } = cors(corsConfig);
-        const value = preflight(
-          new Request('http://localhost/x', {
-            method: 'OPTIONS',
-            headers: { origin: 'https://app.example', 'access-control-request-method': 'GET' },
-          })
-        ).headers.get('access-control-max-age');
-        if (value !== null) expect(value).toMatch(/^\d+$/);
       }),
-      params
+      { ...params, examples: [[0], [-0], [-5], [1.5], [Number.NaN], [Number.POSITIVE_INFINITY]] }
     );
   });
 });

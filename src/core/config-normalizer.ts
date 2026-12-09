@@ -52,7 +52,8 @@ export function normalizePort(port: number | string | undefined | null): number 
  * Rejects server options Vector would otherwise misapply (VEC-104). A negative, `NaN` or non-number
  * `maxRequestBodySize` used to fall back to Bun's 128 MB default, a negative `idleTimeout` reached Bun,
  * which accepts it, and a string `routeExcludePatterns` was spread into single-character patterns.
- * `maxRequestBodySize: 0` and `Infinity` keep meaning Bun's default.
+ * `maxRequestBodySize: 0` and `Infinity` keep meaning Bun's default. A `cors.maxAge` that is not whole
+ * seconds was sent as is (VEC-123).
  */
 export function validateServerConfig<TTypes extends VectorTypes>(config: VectorConfig<TTypes>): void {
   const { maxRequestBodySize, idleTimeout, routeExcludePatterns } = config;
@@ -74,6 +75,13 @@ export function validateServerConfig<TTypes extends VectorTypes>(config: VectorC
     !(Array.isArray(routeExcludePatterns) && routeExcludePatterns.every((pattern) => typeof pattern === 'string'))
   ) {
     throw new ConfigurationError('Invalid routeExcludePatterns: it must be an array of glob strings.');
+  }
+  // Sent as Access-Control-Max-Age, which takes delta-seconds; browsers ignore any other value (VEC-123).
+  const corsMaxAge = config.cors ? config.cors.maxAge : undefined;
+  if (corsMaxAge !== undefined && !(Number.isSafeInteger(corsMaxAge) && corsMaxAge >= 0)) {
+    throw new ConfigurationError(
+      `Invalid cors.maxAge: ${String(corsMaxAge)}. It must be a whole number of seconds from 0 to ${Number.MAX_SAFE_INTEGER}.`
+    );
   }
 }
 

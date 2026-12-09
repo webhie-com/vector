@@ -21,6 +21,7 @@ import {
 import { resolveDevelopmentMode } from '../utils/environment';
 import { logger } from '../utils/logger';
 import { findReservedWildcardParam } from '../utils/path';
+import { assertValidBodyLimit } from '../utils/request-input';
 import { parseUrl } from '../utils/url-parse';
 import type { RequestIPSource, VectorContextCacheRuntime } from './context';
 import { applyCors, type CorsRuntimeState } from './cors-runtime';
@@ -199,6 +200,7 @@ export class VectorRouter<TTypes extends VectorTypes = DefaultVectorTypes> {
           'the names wildcard, wildcard2, ... are reserved for "*" captures, so rename the param'
       );
     }
+    assertValidBodyLimit(method, path, resolvedOptions.bodyLimit);
     warnIfCacheIgnored(method, path, resolvedOptions.cache);
     const wrappedHandler = createRequestHandler(resolvedOptions, handler, this.requestHandlerDeps);
     this.routeHandlers.set(resolvedOptions, handler);
