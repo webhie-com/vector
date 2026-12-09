@@ -106,6 +106,70 @@ describe('parseCliArgs', () => {
     expect(result.args.positionals).toEqual(['0.0.0.0']);
   });
 
+  // VEC-147: `-h=<value>` and `-h<value>`, the old `--host` spelling with the value attached, parse
+  // as `-h <value>`, so the CLI gives them the same hint.
+  it.each([
+    [['-h=1.2.3.4'], ['1.2.3.4'], false],
+    [['-h0.0.0.0'], ['0.0.0.0'], false],
+    [['-h::1'], ['::1'], false],
+    [['start', '-hlocalhost'], ['start', 'localhost'], true],
+    [['dev', '-h=0.0.0.0', '--port', '0'], ['dev', '0.0.0.0'], true],
+  ])('parses %p like -h <value>', (argv, positionals, hValueAfterCommand) => {
+    const result = parseCliArgs(argv);
+
+    expect(result.ok).toBe(true);
+    if (!result.ok) {
+      return;
+    }
+
+    expect(result.args.values.help).toBe(true);
+    expect(result.args.values.host).toBe('localhost');
+    expect(result.args.positionals).toEqual(positionals);
+    expect(result.args.hGiven).toBe(true);
+    expect(result.args.hValueAfterCommand).toBe(hValueAfterCommand);
+  });
+
+  it('keeps short flags grouped after -h as flags, not an attached value', () => {
+    const grouped = parseCliArgs(['-hv']);
+    expect(grouped.ok).toBe(true);
+    if (grouped.ok) {
+      expect(grouped.args.values).toMatchObject({ help: true, version: true });
+      expect(grouped.args.positionals).toHaveLength(0);
+    }
+
+    const withValue = parseCliArgs(['-hp8080']);
+    expect(withValue.ok).toBe(true);
+    if (withValue.ok) {
+      expect(withValue.args.values).toMatchObject({ help: true, port: '8080' });
+      expect(withValue.args.positionals).toHaveLength(0);
+    }
+  });
+
+  it('leaves -h<value> after -- as a positional, and never splits off a value starting with -', () => {
+    const afterTerminator = parseCliArgs(['start', '--', '-h0.0.0.0']);
+    expect(afterTerminator.ok).toBe(true);
+    if (afterTerminator.ok) {
+      expect(afterTerminator.args.values.help).toBe(false);
+      expect(afterTerminator.args.positionals).toEqual(['start', '-h0.0.0.0']);
+    }
+
+    const dashValue = parseCliArgs(['-h-p', '8080']);
+    expect(dashValue.ok).toBe(false);
+  });
+
+  it('reports -h given only for -h, not --help', () => {
+    const hGiven = (argv: string[]) => {
+      const result = parseCliArgs(argv);
+      return result.ok && result.args.hGiven;
+    };
+
+    expect(hGiven(['-h'])).toBe(true);
+    expect(hGiven(['dev', '-wh'])).toBe(true);
+    expect(hGiven(['--help'])).toBe(false);
+    expect(hGiven(['--help', '0.0.0.0', 'start'])).toBe(false);
+    expect(hGiven([])).toBe(false);
+  });
+
   it('parses --help and --version/-v flags', () => {
     const help = parseCliArgs(['--help']);
     expect(help.ok).toBe(true);

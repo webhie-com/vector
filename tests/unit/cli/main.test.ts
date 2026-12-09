@@ -182,6 +182,14 @@ describe('cli main(): dispatch and argument resolution (injected deps)', () => {
     [['start', '-p', '8080', '-h', '0.0.0.0']],
     [['dev', '-wh', '0.0.0.0']],
     [['-h', 'dev', '-h', '0.0.0.0']],
+    // VEC-147: with the value attached, too.
+    [['start', '-h=1.2.3.4']],
+    [['dev', '-h0.0.0.0']],
+    [['start', '-hlocalhost']],
+    [['start', '-h::1']],
+    [['-h=0.0.0.0']],
+    [['-h0.0.0.0', 'start']],
+    [['-h=127.0.0.1', '--port', '0', 'dev']],
   ])('%p exits 2 with the -h hint and starts nothing', async (argv) => {
     const { deps, calls, lines } = makeDeps();
 
@@ -200,12 +208,77 @@ describe('cli main(): dispatch and argument resolution (injected deps)', () => {
     [['start', '-h', '--', '0.0.0.0']],
     [['start', '0.0.0.0', '-h']],
     [['start', '--help', '0.0.0.0']],
+    // VEC-147: `--help` never meant `--host`, so it prints the usage whatever follows it.
+    [['--help', '0.0.0.0', 'start']],
+    [['--help', 'bogus']],
+    [['bogus', '--help']],
+    // Short flags grouped after `-h` are flags, not an attached value.
+    [['start', '-hw']],
+    [['start', '-hv']],
+    [['start', '-hp', '8080']],
+    [['-hp8080', 'dev']],
   ])('%p prints the usage and exits 0', async (argv) => {
     const { deps, calls, lines } = makeDeps();
 
     expect(await main(argv, deps)).toBe(0);
     expect(lines).toEqual([{ message: expect.stringContaining('Usage: vector [command] [options]'), level: 'info' }]);
     expect(calls).toHaveLength(0);
+  });
+
+  // VEC-147: `dev` and `start` take no argument after the command. One they ignored (the host in
+  // `vector start 0.0.0.0`) started the server on the defaults with exit 0.
+  const HOST_HINT = '(use -H/--host to set the host)';
+  const PORT_HINT = '(use -p/--port to set the port)';
+  it.each([
+    [['start', '0.0.0.0'], `0.0.0.0 ${HOST_HINT}`],
+    [['dev', 'localhost'], `localhost ${HOST_HINT}`],
+    [['start', '127.0.0.1'], `127.0.0.1 ${HOST_HINT}`],
+    [['dev', '::'], `:: ${HOST_HINT}`],
+    [['start', 'fe80::1'], `fe80::1 ${HOST_HINT}`],
+    [['start', '8080'], `8080 ${PORT_HINT}`],
+    [['dev', '0'], `0 ${PORT_HINT}`],
+    [['start', 'api'], 'api'],
+    [['dev', './routes'], './routes'],
+    [['start', 'example.com'], 'example.com'],
+    [['start', '0.0.0.0:8080'], '0.0.0.0:8080'],
+    [['start', ''], ''],
+    [['start', 'first', '8080'], 'first'],
+    [['start', '--port', '0', '0.0.0.0', '--host', '127.0.0.1'], `0.0.0.0 ${HOST_HINT}`],
+    [['--no-watch', 'dev', '9000'], `9000 ${PORT_HINT}`],
+    [['dev', '--', '0.0.0.0'], `0.0.0.0 ${HOST_HINT}`],
+    [['start', '--', '--port', '8080'], '--port'],
+  ])('%p exits 2 naming the argument, with the usage on stderr, and starts nothing', async (argv, named) => {
+    withEnv(CHILD_ENV_FLAG, '1'); // A dev that ran would call the injected startVector, not spawn a child.
+    const { deps, calls, lines } = makeDeps();
+
+    expect(await main(argv, deps)).toBe(2);
+    expect(lines).toEqual([
+      { message: `Unexpected argument: ${named}`, level: 'error' },
+      { message: expect.stringContaining('Usage: vector [command] [options]'), level: 'error' },
+    ]);
+    expect(calls).toHaveLength(0);
+  });
+
+  it('--help and --version still win over an unexpected argument', async () => {
+    const help = makeDeps();
+    expect(await main(['start', '0.0.0.0', '--help'], help.deps)).toBe(0);
+    expect(help.lines).toEqual([{ message: expect.stringContaining('Usage: vector'), level: 'info' }]);
+
+    const version = makeDeps();
+    expect(await main(['dev', '0.0.0.0', '--version'], version.deps)).toBe(0);
+    expect(version.lines).toEqual([{ message: expect.stringMatching(/^\d+\.\d+\.\d+/), level: 'info' }]);
+    expect([...help.calls, ...version.calls]).toHaveLength(0);
+  });
+
+  it.each([
+    [['--', 'start']],
+    [['dev', '--no-watch', '--port', '4321', '--host', '127.0.0.1']],
+  ])('%p (the command and options only) still starts the server', async (argv) => {
+    withEnv(CHILD_ENV_FLAG, '1');
+    const { deps, calls } = makeDeps();
+
+    expect(await main(argv, deps)).toBe(0);
+    expect(calls).toHaveLength(1);
   });
 
   it('--version prints the package version and exits 0', async () => {

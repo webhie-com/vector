@@ -1,4 +1,5 @@
 import { existsSync, readFileSync, watch } from 'node:fs';
+import { isIP } from 'node:net';
 import { join, resolve } from 'node:path';
 import { isShutdownTimeoutMs } from '../core/vector-runtime';
 import { startVector as defaultStartVector } from '../start-vector';
@@ -119,6 +120,17 @@ export function resolveStartupTimeout(raw: string | undefined): number {
   return Number.isSafeInteger(parsedValue) && parsedValue > 0 ? parsedValue : DEFAULT_STARTUP_TIMEOUT_MS;
 }
 
+/** For an argument after `dev` or `start`; one that looks like a host or a port was meant for `--host` or `--port`. */
+function unexpectedArgumentMessage(arg: string): string {
+  if (STRICT_BASE10_INT_RE.test(arg)) {
+    return `Unexpected argument: ${arg} (use -p/--port to set the port)`;
+  }
+  if (arg === 'localhost' || isIP(arg) !== 0) {
+    return `Unexpected argument: ${arg} (use -H/--host to set the host)`;
+  }
+  return `Unexpected argument: ${arg}`;
+}
+
 function resolveConfigRoutesDir(configPath?: string): string | undefined {
   return readStaticConfigMetadata(configPath).routesDir;
 }
@@ -165,12 +177,13 @@ export async function main(argv: string[], deps: CliDeps = {}): Promise<number> 
     return 2;
   }
 
-  const { values, positionals, explicit, hValueAfterCommand } = parsed.args;
+  const { values, positionals, explicit, hGiven, hValueAfterCommand } = parsed.args;
   const command = positionals[0] || 'dev';
 
   if (values.help) {
     // `-h <value>` is the old `--host <value>`; before the command, the value reads as an unknown command.
-    if ((positionals.length > 0 && !KNOWN_COMMANDS.has(command)) || hValueAfterCommand) {
+    // `--help` never meant `--host`, so it prints the usage whatever follows it.
+    if (hGiven && ((positionals.length > 0 && !KNOWN_COMMANDS.has(command)) || hValueAfterCommand)) {
       log('-h is now --help; use -H/--host', 'error');
       return 2;
     }
@@ -181,6 +194,15 @@ export async function main(argv: string[], deps: CliDeps = {}): Promise<number> 
   if (values.version) {
     log(readPackageVersion());
     return 0;
+  }
+
+  // `dev` and `start` take no argument after the command. Ignoring one, such as the host in
+  // `vector start 0.0.0.0`, would start the server on the defaults (localhost) instead.
+  const unexpected = positionals[1];
+  if ((command === 'dev' || command === 'start') && unexpected !== undefined) {
+    log(unexpectedArgumentMessage(unexpected), 'error');
+    log(USAGE, 'error');
+    return 2;
   }
 
   async function runDev(): Promise<number> {

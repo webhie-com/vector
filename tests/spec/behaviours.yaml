@@ -3184,10 +3184,12 @@ behaviours:
     status: active
   - id: CLI-004
     area: cli
-    statement: "`-h <value>` exits `2` and prints the hint `-h is now --help; use -H/--host`, before or after the `dev`/`start` command (`vector -h 0.0.0.0`, `vector start -h 0.0.0.0`); a `-h` with no value after it prints the usage, and after `generate`, `build`, `compile` or `checkpoint` (no host option) `-h <value>` prints that command's usage."
+    statement: "`-h <value>` exits `2` and prints the hint `-h is now --help; use -H/--host`, before or after the `dev`/`start` command, with the value separate or attached (`vector -h 0.0.0.0`, `vector start -h 0.0.0.0`, `vector start -h=0.0.0.0`, `vector start -h0.0.0.0`); short flags grouped after `-h` (`-hw`) are still flags; a `-h` with no value after it prints the usage, and after `generate`, `build`, `compile` or `checkpoint` (no host option) `-h <value>` prints that command's usage."
     source:
-      - "docs/cli-and-discovery.md: hint. `generate`, `build`, `compile` and `checkpoint`"
+      - "docs/cli-and-discovery.md: `vector start -h=0.0.0.0`, `vector start -h0.0.0.0`), exits with `2` and a hint."
+      - "docs/cli-and-discovery.md: have no host option, so after the command they read `-h` as `--help`"
       - "CHANGELOG.md: `-h is now --help; use -H/--host` hint)"
+      - "CHANGELOG.md: `-h=<host>` and `-h<host>`"
     layers: [e2e]
     status: active
   - id: CLI-005
@@ -3421,6 +3423,22 @@ behaviours:
       - "docs/cli-and-discovery.md: next file change tries the same port again"
       - "CHANGELOG.md: next file change tries the same port again."
     layers: [unit, e2e]
+    status: active
+  - id: CLI-035
+    area: cli
+    statement: "`vector dev` and `vector start` with an argument after the command besides options (`vector start 0.0.0.0`), one after `--` included, exit `2` with `Unexpected argument: <arg>` and the usage on stderr and start no server; for an IP address or `localhost` the message adds `(use -H/--host to set the host)`, and for a number `(use -p/--port to set the port)`."
+    source:
+      - "docs/cli-and-discovery.md: `dev` and `start` take no argument after the command, only options."
+      - "CHANGELOG.md: reject an argument after the command (VEC-147)"
+    layers: [e2e]
+    status: active
+  - id: CLI-036
+    area: cli
+    statement: "`--help` prints the global usage and exits `0` whatever follows it (`vector --help 0.0.0.0 start`, `vector --help bogus`); only `-h` gives the `-h is now --help; use -H/--host` hint."
+    source:
+      - "docs/cli-and-discovery.md: Only `-h` gives the hint: `--help` prints the usage and exits `0` whatever follows it"
+      - "CHANGELOG.md: `--help` now prints the usage and exits `0` whatever follows it."
+    layers: [e2e]
     status: active
 
   # --- route-discovery ---
