@@ -301,4 +301,74 @@ describe('Router — error handling', () => {
     expect(afterUnmatchedRes.status).toBe(500);
     expect(afterUnmatchedRes.headers.get('access-control-allow-origin')).toBe('https://app.example');
   });
+
+  it('turns fake-prototype and throwing-bodyUsed Proxy Responses into JSON 500 with per-request CORS', async () => {
+    expect.hasAssertions();
+    const { router, middleware } = makeRouter();
+    router.setDevelopmentMode(false);
+    router.setCorsHandler((response, request) => {
+      const origin = request.headers.get('origin');
+      if (origin === 'https://app.example') {
+        response.headers.set('access-control-allow-origin', origin);
+      }
+      return response;
+    });
+
+    const makeSelfThrowingProxy = (): Response => {
+      const proxy: Response = new Proxy(new Response('x'), {
+        get(target, prop, receiver) {
+          if (prop === 'bodyUsed') {
+            // oxlint-disable-next-line no-throw-literal -- testing self-throwing Proxy(Response)
+            throw proxy;
+          }
+          return Reflect.get(target, prop, receiver);
+        },
+      });
+      return proxy;
+    };
+
+    router.route({ method: 'GET', path: '/fake', expose: true }, () => {
+      throw Object.create(Response.prototype);
+    });
+    router.route({ method: 'GET', path: '/self-proxy', expose: true }, () => {
+      throw makeSelfThrowingProxy();
+    });
+    router.route({ method: 'GET', path: '/ok', expose: true }, () => ({ ok: true }));
+
+    let afterRuns = 0;
+    middleware.addFinally((response, ctx) => {
+      const mode = ctx.request.headers.get('x-after-hostile');
+      if (mode === 'fake') {
+        afterRuns += 1;
+        return Object.create(Response.prototype) as Response;
+      }
+      if (mode === 'self-proxy') {
+        afterRuns += 1;
+        return makeSelfThrowingProxy();
+      }
+      return response;
+    });
+
+    for (const [url, headers] of [
+      ['http://localhost/fake', {}],
+      ['http://localhost/self-proxy', {}],
+      ['http://localhost/ok', { 'x-after-hostile': 'fake' }],
+      ['http://localhost/ok', { 'x-after-hostile': 'self-proxy' }],
+      ['http://localhost/missing', { 'x-after-hostile': 'fake' }],
+      ['http://localhost/missing', { 'x-after-hostile': 'self-proxy' }],
+    ] as const) {
+      afterRuns = 0;
+      const res = await router.handle(new Request(url, { headers: { origin: 'https://app.example', ...headers } }));
+      expect(res.status).toBe(500);
+      expect(res.headers.get('access-control-allow-origin')).toBe('https://app.example');
+      expect(await json<{ error: boolean; statusCode: number; message: string }>(res)).toMatchObject({
+        error: true,
+        statusCode: 500,
+        message: 'Internal Server Error',
+      });
+      if ('x-after-hostile' in headers) {
+        expect(afterRuns).toBe(1);
+      }
+    }
+  });
 });

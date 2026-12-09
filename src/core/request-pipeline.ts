@@ -10,7 +10,7 @@ import {
   UncacheableResult,
 } from '../cache/envelope';
 import type { CacheManager } from '../cache/manager';
-import { isVectorError } from '../errors';
+import { isVectorError, mapErrorToResponse } from '../errors';
 import { APIError, createResponse } from '../http';
 import type { MiddlewareManager } from '../middleware/manager';
 import {
@@ -85,7 +85,22 @@ const BODY_ALREADY_USED_MESSAGE =
 function createBodyUsedErrorResponse(development: boolean | undefined, responseContentType?: string): Response {
   const error = new TypeError(BODY_ALREADY_USED_MESSAGE);
   logger.error('Route handler error:', error);
-  return errorToResponse(error, { development, responseContentType });
+  return mapErrorToResponse(error, { development, contentType: responseContentType });
+}
+
+function ensureUsableResponse(
+  response: Response,
+  development: boolean | undefined,
+  responseContentType?: string
+): Response {
+  let bodyUsed: boolean;
+  try {
+    bodyUsed = response.bodyUsed;
+  } catch (error) {
+    logger.error('Route handler error:', error);
+    return mapErrorToResponse(error, { development, contentType: responseContentType });
+  }
+  return bodyUsed ? createBodyUsedErrorResponse(development, responseContentType) : response;
 }
 
 function applyCorsSafe(response: Response, request: Request, corsState: CorsRuntimeState): Response {
@@ -106,7 +121,7 @@ async function finalizeUnmatchedWithMiddleware<TTypes extends VectorTypes = Defa
   development?: boolean
 ): Promise<Response> {
   const finalized = await middlewareManager.executeFinally(response, context);
-  const usable = finalized.bodyUsed ? createBodyUsedErrorResponse(development) : finalized;
+  const usable = ensureUsableResponse(finalized, development);
   return applyCorsSafe(usable, request, corsState);
 }
 
@@ -139,9 +154,7 @@ async function finalizeWithMiddleware<TTypes extends VectorTypes = DefaultVector
   responseContentType?: string
 ): Promise<Response> {
   const finalized = await deps.middlewareManager.executeFinally(response, context);
-  const usable = finalized.bodyUsed
-    ? createBodyUsedErrorResponse(deps.getDevelopmentMode(), responseContentType)
-    : finalized;
+  const usable = ensureUsableResponse(finalized, deps.getDevelopmentMode(), responseContentType);
   return applyCorsSafe(usable, request, deps.getCorsState());
 }
 
@@ -166,9 +179,7 @@ function finalizeResponse<TTypes extends VectorTypes = DefaultVectorTypes>(
   context: VectorRequestContext<TTypes>,
   responseContentType?: string
 ): Response | Promise<Response> {
-  const usable = response.bodyUsed
-    ? createBodyUsedErrorResponse(deps.getDevelopmentMode(), responseContentType)
-    : response;
+  const usable = ensureUsableResponse(response, deps.getDevelopmentMode(), responseContentType);
   const request = context.request as unknown as Request;
   if (!deps.middlewareManager.hasFinally()) {
     return applyCorsSafe(usable, request, deps.getCorsState());

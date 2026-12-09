@@ -545,4 +545,118 @@ describe('a Response sent twice', () => {
       message: 'Internal Server Error',
     });
   });
+
+  // @behaviour ERR-012
+  test('fake-prototype and throwing-bodyUsed Proxy Responses (returned, thrown, or from after middleware) answer with Vector JSON 500 and per-request CORS', async () => {
+    const makeThrowingBodyUsedProxy = (throwSelf: boolean): Response => {
+      const proxy: Response = new Proxy(new Response('proxied'), {
+        get(target, prop, receiver) {
+          if (prop === 'bodyUsed') {
+            if (throwSelf) {
+              // oxlint-disable-next-line no-throw-literal -- testing self-throwing Proxy(Response)
+              throw proxy;
+            }
+            throw new Error('bodyUsed getter exploded');
+          }
+          return Reflect.get(target, prop, receiver);
+        },
+      });
+      return proxy;
+    };
+
+    for (const cors of [
+      { origin: [ALLOWED_ORIGIN] },
+      { origin: (origin: string) => origin.endsWith('.example') },
+    ] as CorsOptions[]) {
+      const afterCounts = new Map<string, number>();
+      await using app = await startApp({
+        config: {
+          development: false,
+          cors,
+          after: [
+            (res, ctx) => {
+              const tag = ctx.request.headers.get('x-after-hostile');
+              if (tag) {
+                afterCounts.set(tag, (afterCounts.get(tag) ?? 0) + 1);
+                if (tag === 'fake-proto' || tag === 'fake-proto-404') {
+                  return Object.create(Response.prototype) as Response;
+                }
+                if (tag === 'self-proxy' || tag === 'self-proxy-404') {
+                  return makeThrowingBodyUsedProxy(true);
+                }
+              }
+              return res;
+            },
+          ],
+        },
+        routes: [
+          ...routerMatrix('/fake-proto')
+            .filter(({ method }) => method === 'GET')
+            .map((v) =>
+              route({ method: 'GET', path: v.route, expose: true }, () => {
+                throw Object.create(Response.prototype);
+              })
+            ),
+          route({ method: 'GET', path: '/return-proxy-err', expose: true }, () => makeThrowingBodyUsedProxy(false)),
+          route({ method: 'GET', path: '/throw-proxy-err', expose: true }, () => {
+            throw makeThrowingBodyUsedProxy(false);
+          }),
+          route({ method: 'GET', path: '/return-self-proxy', expose: true }, () => makeThrowingBodyUsedProxy(true)),
+          route({ method: 'GET', path: '/throw-self-proxy', expose: true }, () => {
+            throw makeThrowingBodyUsedProxy(true);
+          }),
+          route({ method: 'GET', path: '/ok', expose: true }, () => ({ ok: true })),
+        ],
+      });
+
+      const expectJson500WithCors = async (path: string, headers: Record<string, string> = {}) => {
+        const res = await app.fetch(path, { headers: { origin: ALLOWED_ORIGIN, ...headers } });
+        expect(res.status).toBe(500);
+        expect(res.headers.get('access-control-allow-origin')).toBe(ALLOWED_ORIGIN);
+        expect(res.headers.get('content-type')).toContain('application/json');
+        const text = await res.text();
+        expect(JSON.parse(text)).toMatchObject({
+          error: true,
+          statusCode: 500,
+          message: 'Internal Server Error',
+        });
+
+        const disallowed = await app.fetch(path, { headers: { origin: DISALLOWED_ORIGIN, ...headers } });
+        expect(disallowed.status).toBe(500);
+        expect(disallowed.headers.get('access-control-allow-origin')).toBeNull();
+        expect(disallowed.headers.get('vary')).toContain('Origin');
+        await disallowed.text();
+      };
+
+      // Thrown Object.create(Response.prototype) on both native and JS routers
+      for (const variant of routerMatrix('/fake-proto').filter(({ method }) => method === 'GET')) {
+        await expectJson500WithCors(variant.path('1'));
+      }
+
+      // Returned & thrown Proxy(Response) whose bodyUsed getter throws (including self-throwing)
+      for (const path of ['/return-proxy-err', '/throw-proxy-err', '/return-self-proxy', '/throw-self-proxy']) {
+        await expectJson500WithCors(path);
+      }
+
+      // `after` middleware returning fake-prototype / throwing-bodyUsed Proxy on matched and unmatched 404 routes
+      for (const [path, tag] of [
+        ['/ok', 'fake-proto'],
+        ['/ok', 'self-proxy'],
+        ['/unmatched-hostile', 'fake-proto-404'],
+        ['/unmatched-hostile', 'self-proxy-404'],
+      ] as const) {
+        afterCounts.clear();
+        const res = await app.fetch(path, { headers: { origin: ALLOWED_ORIGIN, 'x-after-hostile': tag } });
+        expect(res.status).toBe(500);
+        expect(res.headers.get('access-control-allow-origin')).toBe(ALLOWED_ORIGIN);
+        expect(res.headers.get('content-type')).toContain('application/json');
+        expect(await res.json()).toMatchObject({
+          error: true,
+          statusCode: 500,
+          message: 'Internal Server Error',
+        });
+        expect(afterCounts.get(tag)).toBe(1);
+      }
+    }
+  });
 });
