@@ -7,10 +7,12 @@ import {
   createAbortedExecutionError,
   executeCompiledPlan,
   GRAPHQL_NO_INFO_SYMBOL,
+  guardResolver,
   isAbortedExecutionError,
 } from '../../../src/graphql/executor';
 import { requireGraphqlPeer } from '../../../src/graphql/require-peer';
 import { timingChecksEnabled } from '../../helpers/timing';
+import { UNPRINTABLE } from '../../helpers/unprintable';
 
 const gql = requireGraphqlPeer();
 
@@ -1291,5 +1293,656 @@ describe('AOT-safe precompiled GraphQL executor', () => {
         expect(compiledMs).toBeLessThan(refMs);
       }
     });
+  });
+});
+
+describe('guardResolver', () => {
+  const info = {} as GraphQLResolveInfo;
+  const raise = (value: unknown): never => {
+    throw value;
+  };
+  const caught = (fn: () => unknown): unknown => {
+    try {
+      fn();
+    } catch (error) {
+      return error;
+    }
+    throw new Error('did not throw');
+  };
+  const rejection = async (promise: unknown): Promise<unknown> => {
+    try {
+      await promise;
+    } catch (error) {
+      return error;
+    }
+    throw new Error('did not reject');
+  };
+
+  // @behaviour GQL-ERR-012
+  it('passes results through and hands graphql-js every thrown value in a form locatedError() can read', async () => {
+    expect(guardResolver(gql, () => 'value')(undefined, {}, undefined, info)).toBe('value');
+    expect(await guardResolver(gql, async () => 'value')(undefined, {}, undefined, info)).toBe('value');
+
+    for (const { label, value } of [{ label: 'an Error', value: new Error('boom') }, ...UNPRINTABLE]) {
+      const sync = caught(() => guardResolver(gql, () => raise(value))(undefined, {}, undefined, info));
+      const async = await rejection(guardResolver(gql, async () => raise(value))(undefined, {}, undefined, info));
+      for (const handed of [sync, async]) {
+        // The value itself when graphql-js can read it, or else an Error carrying it.
+        const carried = handed === value ? value : (handed as { thrownValue?: unknown }).thrownValue;
+        expect({ label, carried: carried === value }).toEqual({ label, carried: true });
+        expect(gql.locatedError(handed, undefined, ['field']).path).toEqual(['field']);
+      }
+    }
+    // An Error graphql-js can read reaches it as it was thrown.
+    const readable = new Error('boom');
+    expect(caught(() => guardResolver(gql, () => raise(readable))(undefined, {}, undefined, info))).toBe(readable);
+  });
+
+  // @behaviour GQL-ERR-012
+  it('guards createAbortedExecutionError and isAbortedExecutionError against unreadable Proxies and throwing getters', () => {
+    const revocable = Proxy.revocable({}, {});
+    revocable.revoke();
+    const throwingNameErr = Object.defineProperty(new Error('secret'), 'name', {
+      get() {
+        throw new Error('name boom');
+      },
+    });
+    const throwingMsgErr = Object.defineProperty(new Error('secret'), 'message', {
+      get() {
+        throw new Error('message boom');
+      },
+    });
+    const throwingHasProxy = new Proxy(
+      {},
+      {
+        has() {
+          throw new Error('has boom');
+        },
+        get() {
+          throw new Error('get boom');
+        },
+      }
+    );
+
+    for (const hostile of [revocable.proxy, throwingNameErr, throwingMsgErr, throwingHasProxy]) {
+      expect(isAbortedExecutionError(hostile, gql)).toBe(false);
+      const aborted = createAbortedExecutionError(gql, hostile);
+      expect(aborted).toBeInstanceOf(Error);
+      expect(typeof aborted.message).toBe('string');
+      // Also test the v16 fallback path (without AbortedGraphQLExecutionError)
+      const v16Peer = { ...gql, AbortedGraphQLExecutionError: undefined } as unknown as typeof gql;
+      const v16Aborted = createAbortedExecutionError(v16Peer, hostile);
+      expect(v16Aborted.name).toBe('AbortedGraphQLExecutionError');
+      expect(isAbortedExecutionError(v16Aborted, v16Peer)).toBe(true);
+    }
+  });
+
+  // @behaviour GQL-ERR-012
+  it('supports Proxy resolvers with throwing has/get traps and avoids peer binding leaks across handlers', async () => {
+    const { createGraphQLHandler } = await import('../../../src/graphql/handler');
+    const revocable = Proxy.revocable({}, {});
+    revocable.revoke();
+    let mode = 'ok';
+    const proxyResolver = new Proxy(
+      () => {
+        if (mode === 'throw') {
+          throw revocable.proxy;
+        }
+        return 'from-proxy';
+      },
+      {
+        has() {
+          throw new Error('has trap boom');
+        },
+        get() {
+          throw new Error('get trap boom');
+        },
+      }
+    );
+    const schema = new GraphQLSchema({
+      query: new GraphQLObjectType({
+        name: 'Query',
+        fields: {
+          ok: { type: GraphQLString, resolve: () => 'ok' },
+          proxied: { type: GraphQLString, resolve: proxyResolver },
+        },
+      }),
+    });
+
+    const peerCalls: string[] = [];
+    const makePeer = (tag: string) =>
+      ({
+        ...gql,
+        locatedError: (raw: unknown, nodes: unknown, path: readonly (string | number)[]) => {
+          peerCalls.push(tag);
+          return gql.locatedError(raw, nodes as never, path);
+        },
+      }) as typeof gql;
+
+    const handlerA = createGraphQLHandler({ schema, graphql: makePeer('A'), compiledExecution: false });
+    const handlerB = createGraphQLHandler({ schema, graphql: makePeer('B'), compiledExecution: false });
+    const compiledHandler = createGraphQLHandler({ schema, compiledExecution: true });
+
+    const req = () => ({
+      request: new Request('http://localhost/graphql', {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ query: '{ ok proxied }' }),
+      }),
+    });
+
+    expect(await (await compiledHandler(req())).json()).toEqual({ data: { ok: 'ok', proxied: 'from-proxy' } });
+    expect(await (await handlerA(req())).json()).toEqual({ data: { ok: 'ok', proxied: 'from-proxy' } });
+
+    mode = 'throw';
+    peerCalls.length = 0;
+    const resB = await handlerB(req());
+    expect(resB.status).toBe(200);
+    expect(peerCalls).toContain('B');
+    expect(peerCalls).not.toContain('A');
+
+    peerCalls.length = 0;
+    const resA = await handlerA(req());
+    expect(resA.status).toBe(200);
+    expect(peerCalls).toContain('A');
+    expect(peerCalls).not.toContain('B');
+  });
+
+  // @behaviour GQL-ERR-012
+  it('handles resolvers returning Proxies with throwing then or getPrototypeOf traps on compiled plan', async () => {
+    const revocable = Proxy.revocable({}, {});
+    revocable.revoke();
+    const throwingThen = new Proxy(
+      {},
+      {
+        get(_t, prop) {
+          if (prop === 'then') {
+            throw new Error('then boom');
+          }
+          return undefined;
+        },
+      }
+    );
+    const throwingGetProto = new Proxy(
+      {},
+      {
+        getPrototypeOf() {
+          throw new Error('proto boom');
+        },
+      }
+    );
+    const Custom = new GraphQLScalarType({
+      name: 'PassThrough',
+      serialize: (v) => (v === 'nullish' ? null : v),
+    });
+    const schema = new GraphQLSchema({
+      query: new GraphQLObjectType({
+        name: 'Query',
+        fields: {
+          ok: { type: GraphQLString, resolve: () => 'fine' },
+          retRevoked: { type: GraphQLString, resolve: () => revocable.proxy },
+          retThen: { type: GraphQLString, resolve: () => throwingThen },
+          retProto: { type: GraphQLString, resolve: () => throwingGetProto },
+          propRevoked: { type: GraphQLString },
+          scalarNull: { type: Custom, resolve: () => 'nullish' },
+          scalarRevoked: { type: Custom, resolve: () => revocable.proxy },
+          listHostile: { type: new GraphQLList(GraphQLString), resolve: () => ['ok', throwingThen] },
+        },
+      }),
+    });
+
+    const doc = parse('{ ok retRevoked retThen retProto propRevoked scalarNull listHostile }');
+    const plan = compileOperationPlan(gql, schema, doc, getSelectedOperation(doc));
+    expect(plan).not.toBeNull();
+    const result = await executeCompiledPlan(plan!, { rootValue: { propRevoked: revocable.proxy } });
+    expect(result.data).toEqual({
+      ok: 'fine',
+      retRevoked: null,
+      retThen: null,
+      retProto: null,
+      propRevoked: null,
+      scalarNull: null,
+      listHostile: ['ok', null],
+    });
+    expect(result.errors?.map((e) => e.path)).toEqual([
+      ['retRevoked'],
+      ['retThen'],
+      ['retProto'],
+      ['propRevoked'],
+      ['scalarNull'],
+      ['listHostile', 1],
+    ]);
+  });
+
+  // @behaviour GQL-ERR-012
+  it('guards resolveType, isTypeOf, custom scalar hooks, iterables, and list items on execute() fallback', async () => {
+    const { createGraphQLHandler } = await import('../../../src/graphql/handler');
+    const revocable = Proxy.revocable({}, {});
+    revocable.revoke();
+    const throwingGet = new Proxy(
+      {},
+      {
+        get() {
+          throw new Error('trap boom');
+        },
+      }
+    );
+    const throwingMessageErr = Object.defineProperty(new Error('hidden'), 'message', {
+      get() {
+        throw new Error('msg boom');
+      },
+    });
+
+    let scalarErr: unknown = revocable.proxy;
+    const CustomIn = new GraphQLScalarType({
+      name: 'CustomIn',
+      serialize: () => {
+        throw revocable.proxy;
+      },
+      parseValue: () => {
+        throw scalarErr;
+      },
+      parseLiteral: () => {
+        throw scalarErr;
+      },
+      ...(isGraphQL17Plus
+        ? {
+            coerceInputValue: () => {
+              throw scalarErr;
+            },
+            coerceInputLiteral: () => {
+              throw scalarErr;
+            },
+          }
+        : {}),
+    });
+    const Obj = new GraphQLObjectType({
+      name: 'Obj',
+      isTypeOf: () => {
+        throw revocable.proxy;
+      },
+      fields: { v: { type: GraphQLString } },
+    });
+    const GoodObj = new GraphQLObjectType({
+      name: 'GoodObj',
+      fields: { v: { type: GraphQLString } },
+    });
+    const Union = new GraphQLUnionType({
+      name: 'U',
+      types: [GoodObj],
+      resolveType: () => Promise.reject(revocable.proxy),
+    });
+
+    const schema = new GraphQLSchema({
+      query: new GraphQLObjectType({
+        name: 'Query',
+        fields: {
+          ok: { type: GraphQLString, resolve: () => 'fine' },
+          echo: { type: GraphQLString, args: { x: { type: CustomIn } }, resolve: () => 'ok' },
+          outScalar: { type: CustomIn, resolve: () => 'raw' },
+          obj: { type: Obj, resolve: () => ({ v: 'x' }) },
+          union: { type: Union, resolve: () => ({ v: 'x' }) },
+          asyncProxy: { type: GraphQLString, resolve: async () => throwingGet },
+          retErr: { type: GraphQLString, resolve: () => throwingMessageErr },
+          listItems: {
+            type: new GraphQLList(GraphQLString),
+            resolve: () => ['ok', Promise.reject(revocable.proxy), revocable.proxy, throwingMessageErr],
+          },
+          syncGen: {
+            type: new GraphQLList(GraphQLString),
+            resolve: () =>
+              (function* () {
+                yield 'a';
+                throw revocable.proxy;
+              })(),
+          },
+          badSyncIter: {
+            type: new GraphQLList(GraphQLString),
+            resolve: () => ({
+              [Symbol.iterator]() {
+                throw revocable.proxy;
+              },
+            }),
+          },
+          asyncGen: {
+            type: new GraphQLList(GraphQLString),
+            resolve: () =>
+              (async function* () {
+                yield 'a';
+                throw revocable.proxy;
+              })(),
+          },
+          badAsyncIter: {
+            type: new GraphQLList(GraphQLString),
+            resolve: () => ({
+              [Symbol.asyncIterator]() {
+                throw revocable.proxy;
+              },
+            }),
+          },
+        },
+      }),
+    });
+
+    const handler = createGraphQLHandler({ schema, maskErrors: true, compiledExecution: false });
+    const post = (body: Record<string, unknown>) =>
+      handler({
+        request: new Request('http://localhost/graphql', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', accept: 'application/graphql-response+json' },
+          body: JSON.stringify(body),
+        }),
+      });
+
+    const res = await post({
+      query:
+        '{ ok outScalar obj { v } union { ... on GoodObj { v } } asyncProxy retErr listItems syncGen badSyncIter asyncGen badAsyncIter }',
+    });
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as { data: Record<string, unknown>; errors?: Array<{ path?: unknown[] }> };
+    expect(body.data).toEqual({
+      ok: 'fine',
+      outScalar: null,
+      obj: null,
+      union: null,
+      asyncProxy: null,
+      retErr: null,
+      listItems: ['ok', null, null, null],
+      syncGen: null,
+      badSyncIter: null,
+      asyncGen: null,
+      badAsyncIter: null,
+    });
+    expect(body.errors?.length).toBe(12);
+
+    // Custom scalar input coercion: GraphQLError (preserved), primitive, empty-msg Error, and unreadable Proxy
+    const inputCases: ReadonlyArray<readonly [unknown, string]> = [
+      [new gql.GraphQLError('custom gql err'), 'custom gql err'],
+      ['primitive-err', 'Argument "x" has invalid value.'],
+      [new Error(''), 'Argument "x" has invalid value.'],
+      [revocable.proxy, 'Argument "x" has invalid value.'],
+    ];
+    for (let i = 0; i < inputCases.length; i += 1) {
+      const [val, expectedMsg] = inputCases[i]!;
+      scalarErr = val;
+      const litRes = await post({ query: `{ echo(x: "case-${i}") }` });
+      expect(litRes.status).toBe(400);
+      const litBody = (await litRes.json()) as { errors: Array<{ message: string }> };
+      expect(litBody.errors[0]?.message).toBe(expectedMsg);
+    }
+    scalarErr = revocable.proxy;
+    const varRes = await post({
+      query: 'query ($v: CustomIn) { echo(x: $v) }',
+      variables: { v: 'bad' },
+    });
+    expect(varRes.status).toBe(400);
+    expect(((await varRes.json()) as { errors: Array<{ message: string }> }).errors[0]?.message).toBe(
+      'Variable "$v" got invalid value.'
+    );
+  });
+
+  // @behaviour GQL-ERR-012
+  it('guards throwing done/value/return on sync and async iterators and preserves custom options.graphql peer across external callbacks', async () => {
+    const { createGraphQLHandler } = await import('../../../src/graphql/handler');
+    const revocable = Proxy.revocable({}, {});
+    revocable.revoke();
+    const throwRevoked = (): never => {
+      throw revocable.proxy;
+    };
+
+    // External callback queue scheduled outside AsyncLocalStorage (simulates external timer / event queue losing ALS)
+    let flushThenables: Array<() => void> = [];
+    const scheduleOutsideAls = (cb: () => void) => {
+      flushThenables.push(cb);
+    };
+    const makeExternalThenable = <T>(produce: () => { ok: true; value: T } | { ok: false; error: unknown }) => ({
+      // oxlint-disable-next-line unicorn/no-thenable -- intentionally testing a custom thenable whose callback runs outside ALS
+      then(onFulfilled?: (v: T) => unknown, onRejected?: (e: unknown) => unknown) {
+        return new Promise((resolve, reject) => {
+          scheduleOutsideAls(() => {
+            const outcome = produce();
+            try {
+              if (outcome.ok) {
+                resolve(onFulfilled ? onFulfilled(outcome.value) : outcome.value);
+              } else {
+                resolve(onRejected ? onRejected(outcome.error) : Promise.reject(outcome.error));
+              }
+            } catch (err) {
+              reject(err);
+            }
+          });
+        });
+      },
+    });
+
+    const peerEvents: string[] = [];
+    const customPeer = {
+      ...gql,
+      isListType: ((type: unknown) => {
+        peerEvents.push('isListType');
+        return gql.isListType(type);
+      }) as typeof gql.isListType,
+      locatedError: ((raw: unknown, nodes: unknown, path: readonly (string | number)[]) => {
+        peerEvents.push('locatedError');
+        return gql.locatedError(raw, nodes as never, path);
+      }) as typeof gql.locatedError,
+    } as typeof gql;
+
+    const Good = new GraphQLObjectType({
+      name: 'Good',
+      fields: { name: { type: GraphQLString } },
+    });
+    const AsyncUnion = new GraphQLUnionType({
+      name: 'AsyncUnion',
+      types: [Good],
+      resolveType: () =>
+        makeExternalThenable<string>(() => ({ ok: false, error: revocable.proxy })) as unknown as Promise<string>,
+    });
+
+    const schema = new GraphQLSchema({
+      query: new GraphQLObjectType({
+        name: 'Query',
+        fields: {
+          ok: { type: GraphQLString, resolve: () => 'fine' },
+          syncDoneThrows: {
+            type: new GraphQLList(GraphQLString),
+            resolve: () => ({
+              [Symbol.iterator]: () => ({
+                next: () => ({
+                  get done() {
+                    return throwRevoked();
+                  },
+                  value: undefined,
+                }),
+              }),
+            }),
+          },
+          syncValueThrows: {
+            type: new GraphQLList(GraphQLString),
+            resolve: () => ({
+              [Symbol.iterator]: () => ({
+                next: () => ({
+                  done: false,
+                  get value() {
+                    return throwRevoked();
+                  },
+                }),
+              }),
+            }),
+          },
+          syncReturnThrows: {
+            type: new GraphQLList(new GraphQLNonNull(GraphQLString)),
+            resolve: () => ({
+              [Symbol.iterator]: () => {
+                let yielded = false;
+                return {
+                  next: () => {
+                    if (yielded) {
+                      return { done: true as const, value: undefined };
+                    }
+                    yielded = true;
+                    return { done: false as const, value: null };
+                  },
+                  return: () => throwRevoked(),
+                };
+              },
+            }),
+          },
+          asyncDoneThrows: {
+            type: new GraphQLList(GraphQLString),
+            resolve: () => ({
+              [Symbol.asyncIterator]: () => ({
+                next: async () => ({
+                  get done() {
+                    return throwRevoked();
+                  },
+                  value: undefined,
+                }),
+              }),
+            }),
+          },
+          asyncValueThrows: {
+            type: new GraphQLList(GraphQLString),
+            resolve: () => ({
+              [Symbol.asyncIterator]: () => ({
+                next: async () => ({
+                  done: false,
+                  get value() {
+                    return throwRevoked();
+                  },
+                }),
+              }),
+            }),
+          },
+          asyncReturnThrows: {
+            type: new GraphQLList(new GraphQLNonNull(GraphQLString)),
+            resolve: () => ({
+              [Symbol.asyncIterator]: () => {
+                let yielded = false;
+                return {
+                  next: async () => {
+                    if (yielded) {
+                      return { done: true as const, value: undefined };
+                    }
+                    yielded = true;
+                    return { done: false as const, value: null };
+                  },
+                  return: () => throwRevoked(),
+                };
+              },
+            }),
+          },
+          thenableList: {
+            type: new GraphQLList(GraphQLString),
+            resolve: () =>
+              makeExternalThenable(() => ({
+                ok: true as const,
+                value: ['a', Promise.reject(revocable.proxy)],
+              })),
+          },
+          thenableUnion: {
+            type: AsyncUnion,
+            resolve: () => ({ name: 'x' }),
+          },
+        },
+      }),
+    });
+
+    for (const compiledExecution of [false, true]) {
+      flushThenables = [];
+      peerEvents.length = 0;
+      const handler = createGraphQLHandler({ schema, graphql: customPeer, maskErrors: true, compiledExecution });
+      const resPromise = Promise.resolve(
+        handler({
+          request: new Request('http://localhost/graphql', {
+            method: 'POST',
+            headers: { 'content-type': 'application/json', accept: 'application/graphql-response+json' },
+            body: JSON.stringify({
+              query:
+                '{ ok syncDoneThrows syncValueThrows syncReturnThrows asyncDoneThrows asyncValueThrows asyncReturnThrows thenableList thenableUnion { ... on Good { name } } }',
+            }),
+          }),
+        })
+      );
+      // Flush external callbacks completely outside runWithGraphQLPeer's ALS context
+      await Bun.sleep(5);
+      while (flushThenables.length > 0) {
+        const pending = flushThenables.splice(0);
+        for (const fn of pending) {
+          fn();
+        }
+        await Bun.sleep(5);
+      }
+
+      const res = await resPromise;
+      expect(res.status).toBe(200);
+      const body = (await res.json()) as {
+        data: Record<string, unknown>;
+        errors?: Array<{ path?: unknown[]; message: string }>;
+      };
+      expect(body.data).toEqual({
+        ok: 'fine',
+        syncDoneThrows: null,
+        syncValueThrows: null,
+        syncReturnThrows: null,
+        asyncDoneThrows: null,
+        asyncValueThrows: null,
+        asyncReturnThrows: null,
+        thenableList: ['a', null],
+        thenableUnion: null,
+      });
+      const rootFields = new Set((body.errors ?? []).map((e) => e.path?.[0]));
+      expect([...rootFields].sort()).toEqual([
+        'asyncDoneThrows',
+        'asyncReturnThrows',
+        'asyncValueThrows',
+        'syncDoneThrows',
+        'syncReturnThrows',
+        'syncValueThrows',
+        'thenableList',
+        'thenableUnion',
+      ]);
+      expect(body.errors?.some((e) => JSON.stringify(e.path) === '["thenableList",1]')).toBe(true);
+      expect(compiledExecution || peerEvents.includes('isListType')).toBe(true);
+      expect(compiledExecution || peerEvents.includes('locatedError')).toBe(true);
+    }
+
+    // Direct early-exit return() coverage for both sync (graphql@16 for..of) and async guarded iterables.
+    const listInfo = { returnType: new GraphQLList(GraphQLString) } as never;
+    const guardedSync = guardResolver(gql, () => ({
+      [Symbol.iterator]: () => ({
+        next: () => ({ done: false, value: 'a' }),
+        return: () => throwRevoked(),
+      }),
+    }));
+    const syncIter = guardedSync(undefined, {}, {}, listInfo) as Iterable<unknown>;
+    let syncReturnCaught: unknown;
+    try {
+      for (const _item of syncIter) {
+        break;
+      }
+    } catch (err) {
+      syncReturnCaught = err;
+    }
+    expect(syncReturnCaught).toBeInstanceOf(Error);
+    expect((syncReturnCaught as Error).name).toBe('NonErrorThrown');
+
+    const guardedAsync = guardResolver(gql, () => ({
+      [Symbol.asyncIterator]: () => ({
+        next: async () => ({ done: false, value: 'a' }),
+        return: () => throwRevoked(),
+      }),
+    }));
+    const asyncIter = guardedAsync(undefined, {}, {}, listInfo) as AsyncIterable<unknown>;
+    let asyncReturnCaught: unknown;
+    try {
+      for await (const _item of asyncIter) {
+        break;
+      }
+    } catch (err) {
+      asyncReturnCaught = err;
+    }
+    expect(asyncReturnCaught).toBeInstanceOf(Error);
+    expect((asyncReturnCaught as Error).name).toBe('NonErrorThrown');
   });
 });

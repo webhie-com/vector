@@ -8,16 +8,27 @@ import type {
 } from 'graphql';
 import { isVectorError } from '../errors';
 import type { DefaultVectorTypes, VectorContext, VectorTypes } from '../types';
+import { isResponse } from '../utils/thrown-value';
 import { buildGraphQLResolverContext, resolveSchemaLoaderDefs } from './context';
 import { resolveDevFlag, resolveMaskErrors } from './env';
-import { maskedInputCoercionMessage, stripStackFromExtensions, toGraphQLError } from './errors';
+import {
+  maskedInputCoercionMessage,
+  readErrorLocation,
+  safeConsoleError,
+  stripStackFromExtensions,
+  toGraphQLError,
+} from './errors';
 import {
   type CompiledOperationPlan,
   compileOperationPlan,
   createAbortedExecutionError,
   executeCompiledPlan,
+  guardResolver,
+  guardResolvers,
+  guardTypeResolver,
   isAbortedExecutionError,
   racePromiseWithAbortSignal,
+  runWithGraphQLPeer,
 } from './executor';
 import { LruCache } from './lru';
 import { type GraphQLPeerModule, requireGraphqlPeer } from './require-peer';
@@ -600,7 +611,12 @@ function createJsonResponse(
  * else is `500`.
  */
 function contextErrorStatus(error: unknown): number {
-  const status = error instanceof Response ? error.status : isVectorError(error) ? error.statusCode : undefined;
+  let status: unknown;
+  try {
+    status = isResponse(error) ? error.status : isVectorError(error) ? error.statusCode : undefined;
+  } catch {
+    return 500;
+  }
   return typeof status === 'number' && Number.isInteger(status) && status >= 400 && status <= 599 ? status : 500;
 }
 
@@ -765,6 +781,11 @@ export function createGraphQLHandler<TExtra = Record<string, never>, TTypes exte
 
   const schema = options.schema;
   assertValidSchema(schema);
+  // A resolver may throw a value graphql-js cannot read (VEC-148): `execute()` gets it wrapped.
+  guardResolvers(gql, schema);
+  const fieldResolver = guardResolver(gql, gql.defaultFieldResolver);
+  const typeResolver =
+    typeof gql.defaultTypeResolver === 'function' ? guardTypeResolver(gql, gql.defaultTypeResolver) : undefined;
 
   const allowGet = options.allowGet !== false;
   const compiledExecution = options.compiledExecution !== false;
@@ -833,14 +854,14 @@ export function createGraphQLHandler<TExtra = Record<string, never>, TTypes exte
   const maskedLiteralMessages = new WeakMap<GraphQLError, string>();
 
   const sanitizeProtocolError = (error: GraphQLError, hideSuggestions: boolean, mask: boolean): GraphQLError => {
-    const location = { nodes: error.nodes, source: error.source, positions: error.positions, path: error.path };
+    const location = readErrorLocation(error);
     const masked = mask
       ? (maskedLiteralMessages.get(error) ?? maskedInputCoercionMessage(error, undefined, gql))
       : undefined;
     if (masked !== undefined) {
       // The foreign text is in the message, and graphql-js copies the throw's `extensions` too: log
       // the original, send neither.
-      console.error('GraphQL input coercion error:', error);
+      safeConsoleError('GraphQL input coercion error:', error);
       return new GraphQLError(masked, location);
     }
     return new GraphQLError(hideSuggestions ? stripSuggestionText(error.message) : error.message, {
@@ -918,7 +939,7 @@ export function createGraphQLHandler<TExtra = Record<string, never>, TTypes exte
       const formattedErrors = formatProtocolErrors(errors, ctx);
       return createJsonResponse(safeJsonStringify({ errors: formattedErrors }), status, contentType, includeVary);
     } catch (formatErr) {
-      console.error('[vector-framework/graphql] Unexpected error while formatting GraphQL errors:', formatErr);
+      safeConsoleError('[vector-framework/graphql] Unexpected error while formatting GraphQL errors:', formatErr);
       return createSimpleErrorResponse(500, 'Internal server error', contentType, includeVary);
     }
   };
@@ -941,7 +962,7 @@ export function createGraphQLHandler<TExtra = Record<string, never>, TTypes exte
       const status = mediaType === MEDIA_TYPE_GRAPHQL_RESPONSE ? errorStatus : 200;
       return respondWithGraphQLErrors([abortError], ctx, mediaType, includeVary, status);
     }
-    console.error('[vector-framework/graphql] Unexpected execution error:', error);
+    safeConsoleError('[vector-framework/graphql] Unexpected execution error:', error);
     return createSimpleErrorResponse(500, 'Internal server error', contentTypeForMediaType(mediaType), includeVary);
   };
 
@@ -966,7 +987,7 @@ export function createGraphQLHandler<TExtra = Record<string, never>, TTypes exte
         includeVary
       );
     } catch (formatErr) {
-      console.error('[vector-framework/graphql] Unexpected error while formatting context error:', formatErr);
+      safeConsoleError('[vector-framework/graphql] Unexpected error while formatting context error:', formatErr);
       return createSimpleErrorResponse(500, 'Internal server error', contentType, includeVary);
     }
   };
@@ -1005,7 +1026,7 @@ export function createGraphQLHandler<TExtra = Record<string, never>, TTypes exte
         }
         return createJsonResponse(safeJsonStringify(finalized), status, contentType, includeVary);
       } catch (formatErr) {
-        console.error('[vector-framework/graphql] Unexpected error while formatting GraphQL errors:', formatErr);
+        safeConsoleError('[vector-framework/graphql] Unexpected error while formatting GraphQL errors:', formatErr);
         return createSimpleErrorResponse(500, 'Internal server error', contentType, includeVary);
       }
     }
@@ -1083,16 +1104,20 @@ export function createGraphQLHandler<TExtra = Record<string, never>, TTypes exte
         }
       }
 
-      const fallbackResult = execute({
-        schema,
-        document: cachedDoc.document,
-        rootValue,
-        contextValue,
-        variableValues: params.variables ?? undefined,
-        operationName: params.operationName ?? undefined,
-        ...(hideSuggestions ? { hideSuggestions: true } : {}),
-        ...(abortCtx.signal ? { abortSignal: abortCtx.signal } : {}),
-      });
+      const fallbackResult = runWithGraphQLPeer(gql, () =>
+        execute({
+          schema,
+          document: cachedDoc.document,
+          rootValue,
+          contextValue,
+          variableValues: params.variables ?? undefined,
+          operationName: params.operationName ?? undefined,
+          fieldResolver,
+          ...(typeResolver ? { typeResolver } : {}),
+          ...(hideSuggestions ? { hideSuggestions: true } : {}),
+          ...(abortCtx.signal ? { abortSignal: abortCtx.signal } : {}),
+        })
+      );
       if (abortCtx.signal && isPromiseLike<ExecutionResult>(fallbackResult)) {
         return racePromiseWithAbortSignal(gql, Promise.resolve(fallbackResult), abortCtx.signal);
       }
@@ -1165,7 +1190,9 @@ export function createGraphQLHandler<TExtra = Record<string, never>, TTypes exte
             ? { maxErrors: DEFAULT_MAX_VALIDATION_ERRORS, hideSuggestions: true }
             : { maxErrors: DEFAULT_MAX_VALIDATION_ERRORS }
         ) as Parameters<GraphQLPeerModule['validate']>[3];
-        const rawValidationErrors = validate(schema, document, pipeline.rules, validateOptions);
+        const rawValidationErrors = runWithGraphQLPeer(gql, () =>
+          validate(schema, document, pipeline.rules, validateOptions)
+        );
         validationErrors = hideSuggestions
           ? stripSuggestionsFromErrors(rawValidationErrors, GraphQLError)
           : rawValidationErrors;

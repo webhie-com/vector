@@ -124,27 +124,27 @@ exclusions:
       Only a direct tryHandleOpenAPIRequest(request) call, which nothing in src/ makes, parses here.
     layers: [integration]
   - file: src/graphql/handler.ts
-    lines: [430]
+    lines: [441]
     reason: >-
       The body reader skips an empty chunk. A request body that reaches a handler over HTTP never
       yields one: in chunked encoding a zero-size chunk ends the body, and Bun delivers
       Content-Length bodies in non-empty pieces. Same reason as src/utils/request-input.ts:121.
     layers: [integration]
   - file: src/graphql/handler.ts
-    lines: [452]
+    lines: [463]
     reason: >-
       releaseLock() runs in a finally block after every read() has settled, so no read is
       pending and it does not throw (Bun and the Streams spec only reject pending reads). The
       empty catch is defensive.
     layers: [unit, integration]
   - file: src/graphql/handler.ts
-    lines: [667, 862, 878]
+    lines: [683, 883, 899]
     reason: >-
       `if (!err) continue` guards that exist for noUncheckedIndexedAccess: they index a dense
       readonly GraphQLError[] inside `for (i < errors.length)`, so the element is never undefined.
     layers: [unit, integration]
   - file: src/graphql/handler.ts
-    lines: [1210]
+    lines: [1237]
     reason: >-
       The pipeline always includes graphql-js specifiedRules. A parsed document with zero
       operations either has a non-executable definition (ExecutableDefinitionsRule) or only
@@ -152,7 +152,7 @@ exclusions:
       rejected in validation before operation selection checks operationCount === 0.
     layers: [unit, integration]
   - file: src/graphql/handler.ts
-    lines: [1234]
+    lines: [1261]
     reason: >-
       After operation selection, `operation` is set: one operation gives defaultOperation
       (that operation), zero or several operations return an error earlier, and an unknown
@@ -181,37 +181,37 @@ exclusions:
       a tagged callable schema is covered by tests/unit/graphql/scalar-tagging.test.ts.
     layers: [unit, integration]
   - file: src/graphql/executor.ts
-    lines: [831, 834, 864]
+    lines: [1235, 1265]
     reason: >-
-      The `serialize` fallbacks for scalars and enums (`: 'serialize'`, `scalar.serialize(value)`,
+      The `serialize` fallbacks for scalars and enums (`rawSerialize.call(scalar, value)`,
       `enumType.serialize(value)`) run only on graphql-js 16, whose types have no
       `coerceOutputValue`. Every graphql-js 17 scalar and enum has it, and coverage is measured on
       17. The CI graphql@16 job runs the GraphQL unit, property and integration suites through
       these lines.
     layers: [unit, integration]
   - file: src/graphql/federation.ts
-    lines: [451]
+    lines: [452]
     reason: >-
       `_service` throws "Federation schema is not initialized" if it runs before bindSchema().
       createSchema() binds the schema right after constructing it, before returning it, so no
       request can reach the resolver first.
     layers: [unit, integration]
   - file: src/graphql/federation.ts
-    lines: ["516-518"]
+    lines: ["517-519"]
     reason: >-
       The `_Entity` resolveType falls back to an explicit `__typename` for objects it has not
       tagged. Values reach it only from the `_entities` resolver, which tags every object result
       (sync, or when its promise settles) in the WeakMap first, so the fallback never runs.
     layers: [unit, integration]
   - file: src/graphql/federation.ts
-    lines: ["532-534"]
+    lines: ["533-535"]
     reason: >-
       `_entities(representations: [_Any!]!)` receives its argument after GraphQL input coercion,
       which turns a single non-list value into a one-item list, so `representations` is always
       an array and this BAD_USER_INPUT throw cannot run.
     layers: [unit, integration]
   - file: src/graphql/federation.ts
-    lines: [576]
+    lines: [577]
     reason: >-
       A noUncheckedIndexedAccess guard (`if (!item) continue`) in a loop over `validated`, a dense
       array the resolver has just filled with one entry per representation, so the entry is

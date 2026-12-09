@@ -203,6 +203,12 @@ _`vector compile --bytecode` (VEC-141)._
 
 - `vector compile --bytecode` now builds a working binary on stable Bun. Before, it failed with `"await" can only be used inside an "async" function` unless you also forwarded `--format esm`: under `--bytecode` Bun builds CommonJS by default, and the generated entrypoint uses top-level `await`. A forwarded `--bytecode` now gets `--format esm`, as `--order` already did; a forwarded `--format` is passed on as given.
 
+_GraphQL resolvers that throw a value that throws when read (VEC-148)._
+
+- A GraphQL resolver that throws, or rejects with, a value that throws when read now fails only its field, and the other fields still resolve, on the compiled plan and on graphql-js `execute()`. Such values are a revoked Proxy, a Proxy whose traps throw, an `Error` whose `name` or `message` getter throws, and an `Error` whose `message` is not a string (such as a Symbol). Before, the compiled plan answered the whole request `500 {"errors":[{"message":"Internal server error"}]}`, and graphql-js `execute()` (`compiledExecution: false`, or a document the compiled plan hands to it, such as one with a directive) answered `data: null` with one error and no `path`, or the same `500`. The field's error is `INTERNAL_SERVER_ERROR`, `"Unexpected error."` outside development with the original logged, like any other unexpected throw. In development its message is the one an HTTP route gets for the same value (VEC-122): the `Error`'s message when it can be read, otherwise `[Object]` or the like.
+- The same values thrown from the `graphql()` `context` factory now get that mapped error with status `500`, instead of `{"errors":[{"message":"Internal server error"}]}`.
+- graphql-js reads a thrown value before Vector maps it, so `graphql()` and `createGraphQLHandler()` now wrap each field resolver, `resolveType`, `isTypeOf`, and custom scalar hook (`serialize`, `parseValue`, `parseLiteral`) of the schema in place, once per schema, and give `execute()` wrapped default field and type resolvers. The wrapper rethrows what graphql-js can read unchanged and wraps the rest in an `Error` that carries the value. The compiled plan still calls the original functions directly.
+
 ### Security
 
 _BREAKING (security)._

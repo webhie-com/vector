@@ -20,14 +20,7 @@ export function formatUnknownErrorValue(value: unknown): string {
 
 /** The message of a thrown `Error`, or the thrown value formatted. */
 export function formatThrownMessage(error: unknown): string {
-  try {
-    if (error instanceof Error) {
-      return formatMessageOf(error);
-    }
-  } catch {
-    // A Proxy that throws on `instanceof`.
-  }
-  return formatUnknownErrorValue(error);
+  return isError(error) ? formatMessageOf(error) : formatUnknownErrorValue(error);
 }
 
 /**
@@ -40,6 +33,15 @@ export function formatMessageOf(error: object): string {
     return typeof message === 'string' ? message : formatUnknownErrorValue(message);
   } catch {
     return formatUnknownErrorValue(error);
+  }
+}
+
+/** `value instanceof Error`, or `false` when the check throws. */
+export function isError(value: unknown): value is Error {
+  try {
+    return value instanceof Error;
+  } catch {
+    return false;
   }
 }
 
