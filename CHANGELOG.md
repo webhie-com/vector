@@ -113,6 +113,10 @@ _Behavior change: GraphQL loaders reject a batch with the wrong number of result
 
 - `defineLoaders()`: a batch function that resolves to more or fewer entries than keys now rejects every `load()` in that batch with an `Error` naming the loader and both lengths (with `maskErrors` on, the resolver reports `"Unexpected error."`), and the keys are evicted. Previously entries were matched to keys by position whatever their number: a batch that left out missing rows, as `SELECT ... WHERE id IN (...)` does, resolved a key to another key's record and the last keys to `null`, and extra entries were ignored. An `Error` instance in the results now rejects only its key's `load()` and evicts that key; previously the load resolved to the `Error` object. **Migration:** return one entry per key in key order, with `null` for a missing row (see [Loaders and Caching](docs/graphql.md#loaders-and-caching)).
 
+_Per-route `bodyLimit` when the handler reads the body (VEC-129)._
+
+- `docs/routing.md` said the handler never runs for a chunked body over a route's `bodyLimit`, which holds only when Vector reads the body before the handler. On a `rawRequest: true` route without `schema.input` validation, and for a media type Vector leaves unread (such as `application/octet-stream`), the handler runs first so the body can stream without being buffered: reading the body past the limit rejects with the `413` response, sent as-is unless the handler catches it, so anything the handler does before the read still happens and a handler that never reads the body answers as usual. The docs now say so. Behaviour is unchanged: where Vector parses the body, or validates it on a raw route, the handler still never runs, and a `Content-Length` over the limit is `413` before the handler on every route.
+
 ### Security
 
 _BREAKING (security)._
