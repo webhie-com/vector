@@ -155,7 +155,7 @@ describe('the started app', () => {
     await twoAppsAtOnce('root');
   });
 
-  // @behaviour PROG-001
+  // @behaviour PROG-001 PROG-012
   test('control: two vector-framework/static apps running at once each keep their own server and routes', async () => {
     await twoAppsAtOnce('static');
   });
@@ -268,6 +268,17 @@ describe('root: several apps in one process', () => {
     expect(await me(two, 'two')).toEqual({ status: 200, body: '{"app":"two","user":"two-user"}' });
     expect((await me(one, 'two')).status).toBe(401);
     expect((await me(two, 'one')).status).toBe(401);
+  });
+
+  // @behaviour PROG-012 CACHE-001
+  test('two apps running at once on the built-in memory cache each keep their own entries', async () => {
+    await using a = await startNamed('a');
+    await using b = await startNamed('b');
+
+    for (let i = 0; i < 2; i += 1) {
+      expect(await get(`${a.url}/prog-same`)).toEqual({ status: 200, body: '{"app":"a","runs":1}' });
+      expect(await get(`${b.url}/prog-same`)).toEqual({ status: 200, body: '{"app":"b","runs":1}' });
+    }
   });
 
   // @behaviour PROG-012 LIFE-006

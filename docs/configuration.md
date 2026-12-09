@@ -211,6 +211,8 @@ Some state is process-wide on purpose:
 - `VECTOR_LOG_LEVEL` is read from the environment, so it applies to every app in the process.
 - Discovered route files are modules, imported once per process: apps that discover the same file share its module-level state, and an app started after the file changed still runs the version imported first. To serve edited route files, start a new process, as `vector dev` does on each change.
 
+Framework asset caches (the GraphQL Explorer bundle, the OpenAPI docs assets, the loaded `graphql` package) are also process-wide, but nothing an app does changes them. A route definition object given to several apps shares its internal state too (a `graphql()` route's document cache, say), as a shared `cache` handler does.
+
 ## Security Defaults
 
 Development mode is resolved as `development ?? (NODE_ENV === "development")` — fail-safe: an unset `NODE_ENV` (including programmatic `startVector()` without config) is treated as production.
