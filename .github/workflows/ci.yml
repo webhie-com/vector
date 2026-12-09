@@ -68,6 +68,13 @@ jobs:
         # per-gap list.
         run: bun run check:behaviours
 
+      - name: Integration tests use the public API only
+        # VEC-116 (VEC-110 rule 3): tests under tests/integration and tests/harness, and the
+        # tests/ helpers they import, import only public entry points (package.json "exports")
+        # and never mock or spy on Vector modules. Files still waiting for their rewrite are
+        # listed in the script's PENDING table with their ticket; stale entries fail.
+        run: bun run check:integration-imports
+
   engines-floor:
     name: Test (Bun engines floor)
     runs-on: ubuntu-latest

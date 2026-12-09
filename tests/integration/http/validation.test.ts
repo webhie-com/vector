@@ -1,0 +1,593 @@
+// `schema.input` validation through a real server (docs/schema-validation.md, docs/routing.md "Error
+// Handling", CHANGELOG.md). Written from the docs and the public API only. Apps set `development`
+// explicitly, so the result does not depend on the NODE_ENV the tests run with.
+import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
+import { type as arktype } from 'arktype';
+import * as v from 'valibot';
+import { z } from 'zod';
+import { createResponse, route, type StandardSchemaV1 } from '../../../src/index';
+import { routerMatrix, servedBy, startApp, type TestApp } from '../../harness';
+
+/** A hand-written Standard Schema: only `~standard.version === 1` and `validate` (VALID-002). */
+function standardSchema(validate: StandardSchemaV1['~standard']['validate']): StandardSchemaV1 {
+  return { '~standard': { version: 1, vendor: 'test', validate } };
+}
+
+interface Issue {
+  message: string;
+  path: unknown;
+  code?: string;
+  raw?: unknown;
+}
+
+/** The `issues` of a 422 response. */
+const issuesOf = async (res: Response) => ((await res.json()) as { issues: Issue[] }).issues;
+
+/** Issue paths of a 422 response, e.g. `[['body', 'email']]`. */
+const issuePaths = async (res: Response) => (await issuesOf(res)).map((issue) => issue.path);
+
+const jsonPost = (body: unknown, headers: Record<string, string> = {}) => ({
+  method: 'POST',
+  body: JSON.stringify(body),
+  headers: { 'content-type': 'application/json', ...headers },
+});
+
+const ISO_TIMESTAMP = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z$/;
+
+describe('Standard Schema validators', () => {
+  let app: TestApp;
+  const runs = { users: 0, unvalidated: 0, rawUnvalidated: 0, async: 0 };
+  const seen: { unvalidated?: unknown } = {};
+
+  /** `{ body: { name } }` with a non-empty name, in each validator library. */
+  const libraries = {
+    zod: z.object({ body: z.object({ name: z.string().min(1) }) }),
+    valibot: v.object({ body: v.object({ name: v.pipe(v.string(), v.minLength(1)) }) }),
+    arktype: arktype({ body: { name: 'string > 0' } }),
+  };
+
+  beforeAll(async () => {
+    app = await startApp({
+      config: { development: false },
+      routes: [
+        ...Object.entries(libraries).map(([name, schema]) =>
+          route({ method: 'POST', path: `/lib/${name}`, expose: true, schema: { input: schema } }, (ctx) => ({
+            validated: ctx.validatedInput,
+          }))
+        ),
+        route(
+          {
+            method: 'POST',
+            path: '/minimal',
+            expose: true,
+            schema: { input: standardSchema(() => ({ value: { from: 'validator' } })) },
+          },
+          (ctx) => ({ validated: ctx.validatedInput })
+        ),
+        route(
+          {
+            method: 'POST',
+            path: '/users',
+            expose: true,
+            schema: { input: z.object({ body: z.object({ email: z.string(), name: z.string() }) }) },
+          },
+          (ctx) => {
+            runs.users += 1;
+            return { body: ctx.validatedInput.body };
+          }
+        ),
+        route(
+          {
+            method: 'POST',
+            path: '/segments',
+            expose: true,
+            // Issue paths given as Standard Schema path segments ({ key }), not plain keys.
+            schema: {
+              input: standardSchema(() => ({
+                issues: [{ message: 'Email is required', path: [{ key: 'body' }, { key: 'email' }] }],
+              })),
+            },
+          },
+          () => 'never'
+        ),
+        route(
+          {
+            method: 'POST',
+            path: '/unvalidated',
+            expose: true,
+            validate: false,
+            schema: { input: z.object({ body: z.object({ email: z.string() }) }) },
+          },
+          (ctx) => {
+            runs.unvalidated += 1;
+            seen.unvalidated = ctx.validatedInput;
+            return { content: ctx.content };
+          }
+        ),
+        route(
+          {
+            method: 'POST',
+            path: '/orders/:id',
+            expose: true,
+            schema: {
+              input: z.object({
+                params: z.object({ id: z.coerce.number().int() }),
+                query: z.object({ page: z.coerce.number().default(1), expand: z.coerce.boolean().optional() }),
+                cookies: z.object({ session: z.string().transform((s) => s.toUpperCase()) }),
+                body: z.object({ qty: z.number(), note: z.string().default('none') }),
+              }),
+            },
+          },
+          (ctx) => ({ validated: ctx.validatedInput })
+        ),
+        route(
+          {
+            method: 'GET',
+            path: '/headers',
+            expose: true,
+            schema: { input: z.object({ headers: z.object({ 'x-api-key': z.literal('secret') }) }) },
+          },
+          (ctx) => ({ key: ctx.validatedInput.headers['x-api-key'] })
+        ),
+        route(
+          {
+            method: 'POST',
+            path: '/payload',
+            expose: true,
+            // Records the sections of the payload a validator receives.
+            schema: { input: standardSchema((value) => ({ value })) },
+          },
+          (ctx) => {
+            const payload = ctx.validatedInput as Record<string, unknown>;
+            return { sections: Object.keys(payload).sort(), payload };
+          }
+        ),
+        route(
+          {
+            method: 'POST',
+            path: '/only-params/:id',
+            expose: true,
+            schema: { input: z.object({ params: z.object({ id: z.string().regex(/^\d+$/) }) }) },
+          },
+          (ctx) => ({ id: ctx.validatedInput.params.id })
+        ),
+        route(
+          {
+            method: 'POST',
+            path: '/raw-validated',
+            expose: true,
+            rawRequest: true,
+            schema: { input: z.object({ query: z.object({ mode: z.enum(['a', 'b']) }) }) },
+          },
+          async (ctx) => ({ validated: ctx.validatedInput, text: await ctx.request.text() })
+        ),
+        route(
+          {
+            method: 'POST',
+            path: '/raw-unvalidated',
+            expose: true,
+            rawRequest: true,
+            validate: false,
+            schema: { input: z.object({ query: z.object({ mode: z.enum(['a', 'b']) }) }) },
+          },
+          async (ctx) => {
+            runs.rawUnvalidated += 1;
+            return { text: await ctx.request.text() };
+          }
+        ),
+        route(
+          {
+            method: 'POST',
+            path: '/async',
+            expose: true,
+            schema: {
+              input: standardSchema(async (value) => {
+                // Resolve on a later turn of the event loop, not synchronously.
+                await new Promise((resolve) => setImmediate(resolve));
+                const body = (value as { body?: { ok?: boolean } }).body;
+                return body?.ok
+                  ? { value: { resolved: 'later' } }
+                  : { issues: [{ message: 'not ok', path: ['body', 'ok'] }] };
+              }),
+            },
+          },
+          (ctx) => {
+            runs.async += 1;
+            return { validated: ctx.validatedInput };
+          }
+        ),
+        route(
+          {
+            method: 'POST',
+            path: '/thrown-issues/:style',
+            expose: true,
+            schema: {
+              input: standardSchema((value) => {
+                const issues = [{ message: 'Email is required', path: ['body', 'email'], code: 'required' }];
+                const { style } = (value as { params: { style: string } }).params;
+                // The array itself is what such a validator throws.
+                // oxlint-disable-next-line no-throw-literal
+                if (style === 'array') throw issues;
+                if (style === 'cause') throw new Error('wrapped', { cause: { issues } });
+                throw Object.assign(new Error('invalid'), { issues });
+              }),
+            },
+          },
+          () => 'never'
+        ),
+        route(
+          {
+            method: 'POST',
+            path: '/odd-path',
+            expose: true,
+            // Path keys JSON cannot carry as they are: a symbol (a valid PropertyKey) and a bigint.
+            schema: {
+              input: standardSchema(() => ({
+                issues: [
+                  { message: 'odd', path: [{ key: 'body' }, Symbol('field'), 7, 10n as unknown as PropertyKey] },
+                ],
+              })),
+            },
+          },
+          () => 'never'
+        ),
+        route(
+          {
+            method: 'POST',
+            path: '/non-array-issues',
+            expose: true,
+            schema: {
+              input: standardSchema(() => ({ issues: 'nope' }) as unknown as StandardSchemaV1.Result<unknown>),
+            },
+          },
+          () => 'never'
+        ),
+        route(
+          {
+            method: 'POST',
+            path: '/optional-body',
+            expose: true,
+            schema: { input: z.object({ body: z.object({ name: z.string() }).optional() }) },
+          },
+          (ctx) => ({ body: ctx.validatedInput.body ?? null })
+        ),
+        route(
+          {
+            method: 'POST',
+            path: '/empty-issues',
+            expose: true,
+            schema: { input: standardSchema(() => ({ issues: [] })) },
+          },
+          () => 'never'
+        ),
+        route(
+          {
+            method: 'POST',
+            path: '/no-issues-key',
+            expose: true,
+            schema: { input: standardSchema(() => ({ value: { accepted: true } })) },
+          },
+          (ctx) => ({ validated: ctx.validatedInput })
+        ),
+        route(
+          {
+            method: 'GET',
+            path: '/output-map',
+            expose: true,
+            schema: { output: { 200: z.object({ ok: z.boolean() }), 404: z.object({ error: z.boolean() }) } },
+          },
+          () => ({ ok: true })
+        ),
+        route(
+          {
+            method: 'GET',
+            path: '/output-shorthand',
+            expose: true,
+            schema: { output: z.object({ ok: z.boolean() }) },
+          },
+          () => ({ ok: true })
+        ),
+      ],
+    });
+  });
+  afterAll(() => app.stop());
+
+  // @behaviour VALID-001
+  test.each(Object.keys(libraries))('a %s schema works as schema.input without adapters', async (library) => {
+    const ok = await app.fetch(`/lib/${library}`, jsonPost({ name: 'Ada' }));
+    expect(ok.status).toBe(200);
+    expect(await ok.json()).toMatchObject({ validated: { body: { name: 'Ada' } } });
+
+    const bad = await app.fetch(`/lib/${library}`, jsonPost({ name: '' }));
+    expect(bad.status).toBe(422);
+  });
+
+  // @behaviour VALID-001 VALID-005
+  test.each(['zod', 'valibot'])('a %s failure keeps the validator issues, normalized', async (library) => {
+    const bad = await app.fetch(`/lib/${library}`, jsonPost({ name: '' }));
+    const [issue] = await issuesOf(bad);
+    // `code` is the validator's own string code: zod has one, valibot does not (it has `type`).
+    expect(issue).toMatchObject({ path: ['body', 'name'], message: expect.any(String) });
+    expect(issue?.message).not.toBe('Invalid validation result');
+  });
+
+  // VEC-138: ArkType returns its failure as `ArkErrors`, an Array subclass that carries the Standard
+  // Schema `issues` property. Vector rejects any array result as malformed, so an ArkType failure is a
+  // 422 with the single issue `{ message: 'Invalid validation result', path: [] }` instead of ArkType's
+  // own issues. The controls are the zod and valibot cases above and the ArkType 422 status.
+  // @behaviour VALID-001 VALID-005
+  test.failing('an arktype failure keeps the validator issues, normalized (VEC-138)', async () => {
+    const bad = await app.fetch('/lib/arktype', jsonPost({ name: '' }));
+    expect(bad.status).toBe(422);
+    const [issue] = await issuesOf(bad);
+    expect(issue).toMatchObject({ path: ['body', 'name'], message: expect.any(String) });
+    expect(issue?.message).not.toBe('Invalid validation result');
+  });
+
+  // @behaviour VALID-002
+  test('an object with only ~standard.version 1 and a validate function is accepted as a schema', async () => {
+    const res = await app.fetch('/minimal', jsonPost({ ignored: true }));
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ validated: { from: 'validator' } });
+  });
+
+  // @behaviour VALID-003
+  test('a failing schema.input answers 422 and the handler does not run', async () => {
+    const before = runs.users;
+    const res = await app.fetch('/users', jsonPost({ name: 'Ada' }));
+    expect(res.status).toBe(422);
+    expect(runs.users).toBe(before);
+
+    const ok = await app.fetch('/users', jsonPost({ name: 'Ada', email: 'ada@example.com' }));
+    expect(ok.status).toBe(200);
+    expect(runs.users).toBe(before + 1);
+  });
+
+  // @behaviour VALID-004 VALID-005
+  test('a 422 has the documented body, and each issue is { message, path, code } with an array path', async () => {
+    const res = await app.fetch('/users', jsonPost({ name: 'Ada' }));
+    const json = (await res.json()) as Record<string, unknown>;
+
+    expect(json).toEqual({
+      error: true,
+      message: 'Validation failed',
+      statusCode: 422,
+      source: 'validation',
+      target: 'input',
+      issues: [{ message: expect.any(String), path: ['body', 'email'], code: expect.any(String) }],
+      timestamp: expect.stringMatching(ISO_TIMESTAMP),
+    });
+    expect(Number.isNaN(Date.parse(String(json.timestamp)))).toBe(false);
+  });
+
+  // @behaviour VALID-005
+  test('issue paths given as Standard Schema path segments are normalized to an array of keys', async () => {
+    const res = await app.fetch('/segments', jsonPost({}));
+    expect(res.status).toBe(422);
+    const [issue] = await issuesOf(res);
+    expect(issue).toMatchObject({ message: 'Email is required', path: ['body', 'email'] });
+  });
+
+  // @behaviour VALID-006
+  test('outside development, issues carry no raw validator output', async () => {
+    const res = await app.fetch('/users', jsonPost({ name: 'Ada' }));
+    const [issue] = await issuesOf(res);
+    expect(issue).not.toHaveProperty('raw');
+  });
+
+  // @behaviour VALID-007
+  test('validate: false skips schema.input: the handler runs with input the schema would reject', async () => {
+    const res = await app.fetch('/unvalidated', jsonPost({ email: 42 }));
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ content: { email: 42 } });
+    expect(runs.unvalidated).toBe(1);
+    // Not documented (spec question on VALID-007); observed: ctx.validatedInput is left unset.
+    expect(seen.unvalidated).toBeUndefined();
+  });
+
+  // @behaviour VALID-008
+  test('on success the validator output, with coercions, defaults and transforms, is ctx.validatedInput', async () => {
+    const res = await app.fetch('/orders/17?expand=true', jsonPost({ qty: 3 }, { cookie: 'session=abc' }));
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({
+      validated: {
+        params: { id: 17 },
+        query: { page: 1, expand: true },
+        cookies: { session: 'ABC' },
+        body: { qty: 3, note: 'none' },
+      },
+    });
+  });
+
+  // @behaviour VALID-009
+  test('the validated payload has params, query, headers, cookies and body', async () => {
+    const res = await app.fetch('/payload?q=1', jsonPost({ b: 2 }, { cookie: 'c=3', 'x-h': '4' }));
+    const json = (await res.json()) as { sections: string[]; payload: unknown };
+    expect(json.sections).toEqual(['body', 'cookies', 'headers', 'params', 'query']);
+    expect(json.payload).toMatchObject({
+      params: {},
+      query: { q: '1' },
+      cookies: { c: '3' },
+      body: { b: 2 },
+      headers: { 'x-h': '4' },
+    });
+  });
+
+  // @behaviour VALID-009
+  test('a schema on headers can reject a request', async () => {
+    const missing = await app.fetch('/headers');
+    expect(missing.status).toBe(422);
+    expect(await issuePaths(missing)).toEqual([['headers', 'x-api-key']]);
+
+    const wrong = await app.fetch('/headers', { headers: { 'x-api-key': 'guess' } });
+    expect(wrong.status).toBe(422);
+
+    const ok = await app.fetch('/headers', { headers: { 'X-Api-Key': 'secret' } });
+    expect(ok.status).toBe(200);
+    expect(await ok.json()).toEqual({ key: 'secret' });
+  });
+
+  // @behaviour VALID-010
+  test('a schema that defines only params passes whatever the query, cookies and body are', async () => {
+    const res = await app.fetch('/only-params/7?anything=goes', jsonPost({ any: ['thing'] }, { cookie: 'x=y' }));
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ id: '7' });
+
+    const bad = await app.fetch('/only-params/seven', jsonPost({}));
+    expect(bad.status).toBe(422);
+    expect(await issuePaths(bad)).toEqual([['params', 'id']]);
+  });
+
+  // @behaviour VALID-011
+  test('with rawRequest: true, schema.input still validates by default, and the handler still reads the body', async () => {
+    const bad = await app.fetch('/raw-validated?mode=c', { method: 'POST', body: 'raw text' });
+    expect(bad.status).toBe(422);
+    expect(await issuePaths(bad)).toEqual([['query', 'mode']]);
+
+    const ok = await app.fetch('/raw-validated?mode=a', { method: 'POST', body: 'raw text' });
+    expect(ok.status).toBe(200);
+    expect(await ok.json()).toEqual({ validated: { query: { mode: 'a' } }, text: 'raw text' });
+  });
+
+  // @behaviour VALID-012
+  test('with rawRequest: true and validate: false, validation is skipped', async () => {
+    const res = await app.fetch('/raw-unvalidated?mode=invalid', { method: 'POST', body: 'raw text' });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ text: 'raw text' });
+    expect(runs.rawUnvalidated).toBe(1);
+  });
+
+  // @behaviour VALID-013
+  test('a validate that returns a Promise is awaited before the handler runs', async () => {
+    const ok = await app.fetch('/async', jsonPost({ ok: true }));
+    expect(ok.status).toBe(200);
+    expect(await ok.json()).toEqual({ validated: { resolved: 'later' } });
+
+    const before = runs.async;
+    const bad = await app.fetch('/async', jsonPost({ ok: false }));
+    expect(bad.status).toBe(422);
+    expect(await issuePaths(bad)).toEqual([['body', 'ok']]);
+    expect(runs.async).toBe(before);
+  });
+
+  // @behaviour VALID-003 VALID-005
+  test.each([
+    'array',
+    'error',
+    'cause',
+  ])('issues thrown by the validator (%s style) are a 422 with the normalized issues', async (style) => {
+    const res = await app.fetch(`/thrown-issues/${style}`, jsonPost({}));
+    expect(res.status).toBe(422);
+    expect(await issuesOf(res)).toEqual([{ message: 'Email is required', path: ['body', 'email'], code: 'required' }]);
+  });
+
+  // @behaviour VALID-005
+  test('every issue path segment is a string or a number, so the 422 body is always JSON', async () => {
+    const res = await app.fetch('/odd-path', jsonPost({}));
+    expect(res.status).toBe(422);
+    const [issue] = await issuesOf(res);
+    expect(issue?.path).toEqual(['body', 'Symbol(field)', 7, '10']);
+  });
+
+  // @behaviour VALID-010
+  test('a POST without a body passes a schema whose body section is optional', async () => {
+    const res = await app.fetch('/optional-body', { method: 'POST', headers: { 'content-type': 'application/json' } });
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ body: null });
+  });
+
+  // @behaviour VALID-014
+  test('a present but empty issues array is a failure: 422 with issues []', async () => {
+    const res = await app.fetch('/empty-issues', jsonPost({}));
+    expect(res.status).toBe(422);
+    expect(await res.json()).toMatchObject({ message: 'Validation failed', statusCode: 422, issues: [] });
+
+    // Under the same presence rule, an issues value that is not an array is never a success.
+    const malformed = await app.fetch('/non-array-issues', jsonPost({}));
+    expect(malformed.status).toBe(422);
+  });
+
+  // @behaviour VALID-015
+  test('a result without an issues property is a success', async () => {
+    const res = await app.fetch('/no-issues-key', jsonPost({}));
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ validated: { accepted: true } });
+  });
+
+  // @behaviour VALID-016
+  test('schema.output as a status map or a shorthand schema is accepted at registration', async () => {
+    // The app started with both routes registered; they serve normally.
+    for (const path of ['/output-map', '/output-shorthand']) {
+      const res = await app.fetch(path);
+      expect(res.status).toBe(200);
+      expect(await res.json()).toEqual({ ok: true });
+    }
+  });
+});
+
+describe('raw validator output in development', () => {
+  // @behaviour VALID-006
+  test('in development each issue carries the raw validator output; outside it does not', async () => {
+    const rawIssue = { message: 'Name is required', path: ['body', 'name'], vendorDetail: { rule: 'required' } };
+    const routes = [
+      route(
+        {
+          method: 'POST',
+          path: '/check',
+          expose: true,
+          schema: { input: standardSchema(() => ({ issues: [rawIssue] })) },
+        },
+        () => 'never'
+      ),
+    ];
+
+    await using dev = await startApp({ routes, config: { development: true } });
+    const [devIssue] = await issuesOf(await dev.fetch('/check', jsonPost({})));
+    expect(devIssue).toMatchObject({ message: 'Name is required', path: ['body', 'name'] });
+    expect(devIssue?.raw).toMatchObject(rawIssue);
+
+    await using prod = await startApp({ routes, config: { development: false } });
+    const [prodIssue] = await issuesOf(await prod.fetch('/check', jsonPost({})));
+    expect(prodIssue).toMatchObject({ message: 'Name is required', path: ['body', 'name'] });
+    expect(prodIssue).not.toHaveProperty('raw');
+  });
+});
+
+describe('validation on both routers', () => {
+  for (const variant of routerMatrix('/items')) {
+    // @behaviour VALID-003
+    test(`${variant.name}: a failing schema.input answers 422 and the handler does not run`, async () => {
+      let runs = 0;
+      await using app = await startApp({
+        config: { development: false },
+        routes: [
+          route(
+            {
+              method: 'GET',
+              path: variant.route,
+              expose: true,
+              schema: { input: z.object({ query: z.object({ n: z.string().regex(/^\d+$/) }) }) },
+            },
+            (ctx) => {
+              runs += 1;
+              return createResponse(
+                200,
+                { n: ctx.validatedInput.query.n },
+                { headers: { 'x-served-by': servedBy(ctx.request) } }
+              );
+            }
+          ),
+        ],
+      });
+
+      const bad = await app.fetch(`${variant.path('42')}?n=abc`, { method: variant.method });
+      expect(bad.status).toBe(422);
+      expect(runs).toBe(0);
+
+      const ok = await app.fetch(`${variant.path('42')}?n=7`, { method: variant.method });
+      expect(ok.status).toBe(200);
+      expect(ok.headers.get('x-served-by')).toBe(variant.router);
+      expect(runs).toBe(1);
+    });
+  }
+});

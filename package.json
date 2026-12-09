@@ -166,6 +166,7 @@
     "build:child-runtime": "bun build src/checkpoint/child-runtime.ts --target bun --outfile dist/checkpoint-child-runtime.js",
     "check:dist": "bun run scripts/check-dist.ts",
     "check:behaviours": "bun run scripts/check-behaviour-coverage.ts",
+    "check:integration-imports": "bun run scripts/check-integration-imports.ts",
     "local:cli:build": "bun run build:lib",
     "local:cli:dev": "bun run dist/cli.js dev --config ./vector.config.ts",
     "local:cli:start": "bun run dist/cli.js start --config ./vector.config.ts",

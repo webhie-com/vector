@@ -1,6 +1,6 @@
 import { rm } from 'node:fs/promises';
 import { format } from 'node:util';
-import type { StartedVectorApp, StartVectorOptions } from '../../src/index';
+import { type StartedVectorApp, type StartVectorOptions, startVector as startRootVector } from '../../src/index';
 // `vector-framework/static` builds a fresh runtime per call. The root entry's `startVector()` reuses one
 // process-wide runtime, whose memory cache and once-per-route warnings would leak from one test's
 // app into the next (see README.md). The HTTP runtime behind both entries is the same.
@@ -13,6 +13,12 @@ export interface StartAppOptions {
   routes?: StartVectorOptions['routes'];
   /** Config, as `startVector({ config })` takes it. `port` and `hostname` are always overridden. */
   config?: StartVectorOptions['config'];
+  /**
+   * `'static'` (default): `vector-framework/static`, a fresh runtime per app. `'root'`: the root
+   * entry's `startVector()`, which discovers route files (`config.routesDir`) but shares one runtime
+   * per process (VEC-128): run root apps one at a time and don't rely on caching across them.
+   */
+  entry?: 'static' | 'root';
 }
 
 export interface LogEntry {
@@ -104,7 +110,7 @@ function captureConsole(logs: LogEntry[]): () => void {
  * port, with its own temp dir. Prefer `await using app = await startApp(...)` so it stops even
  * when the test fails; if the test times out instead, the preload's safety net stops it.
  */
-export async function startApp({ routes, config }: StartAppOptions = {}): Promise<TestApp> {
+export async function startApp({ routes, config, entry = 'static' }: StartAppOptions = {}): Promise<TestApp> {
   const logs: LogEntry[] = [];
   const dir = await makeTempDir('vec-harness-app-');
   const stopCapture = captureConsole(logs);
@@ -115,7 +121,8 @@ export async function startApp({ routes, config }: StartAppOptions = {}): Promis
 
   let started: StartedVectorApp;
   try {
-    started = await startVector({ routes, config: { ...config, port: 0, hostname: '127.0.0.1' } });
+    const start = entry === 'root' ? startRootVector : startVector;
+    started = await start({ routes, config: { ...config, port: 0, hostname: '127.0.0.1' } });
   } catch (error) {
     await release();
     throw error;
