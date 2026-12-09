@@ -133,9 +133,9 @@ describe.each(MATRIX)('defineLoaders batch results through a resolver ($engine, 
       expect(message).toBe('Unexpected error.');
       return;
     }
-    expect(message).toContain(loader);
-    expect(message).toMatch(new RegExp(`\\b${results}\\b`));
-    expect(message).toMatch(new RegExp(`\\b${keys}\\b`));
+    expect(message).toMatch(
+      new RegExp(`^Loader "${loader}" batch function returned ${results} results? for ${keys} keys?;`)
+    );
   };
 
   // @behaviour GQL-LOADER-009

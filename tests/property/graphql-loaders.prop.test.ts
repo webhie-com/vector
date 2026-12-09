@@ -203,10 +203,10 @@ describe('defineLoaders over random key and result shapes', () => {
             expect(result.ok).toBe(false);
             const error = (result as { error: unknown }).error;
             expect(error).toBeInstanceOf(Error);
-            const { message } = error as Error;
-            expect(message).toContain('byKey');
-            expect(message).toMatch(new RegExp(`\\b${resultCount}\\b`));
-            expect(message).toMatch(new RegExp(`\\b${keys.length}\\b`));
+            // The loader's name, then the result count before the key count.
+            expect((error as Error).message).toMatch(
+              new RegExp(`^Loader "byKey" batch function returned ${resultCount} results? for ${keys.length} keys?;`)
+            );
           }
 
           wrongLength = false;

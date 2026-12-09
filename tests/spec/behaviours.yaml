@@ -4857,6 +4857,14 @@ behaviours:
     source: "type vector-framework/graphql#GraphQLRouteOptions.cache"
     layers: [unit]
     status: active
+  - id: TYPES-GQL-006
+    area: graphql
+    statement: "`Loaders<typeof loaders.defs>` drops `Error` types (subclasses included) from a batch function's entry type, since an `Error` entry rejects its `load()`; a row type that merely has `name` and `message` fields is kept."
+    source:
+      - "type vector-framework/graphql#LoaderValue"
+      - "docs/graphql.md:685"
+    layers: [unit]
+    status: active
 
   # --- checkpoints ---
   - id: CKPT-OPTIN-001

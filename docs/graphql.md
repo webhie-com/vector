@@ -682,7 +682,7 @@ export const validatedSchema = new GraphQLSchema({
 - Auto-wire loaders via `createSchema({ loaders })`, or pass/override them per endpoint via `graphql({ schema, loaders })`.
 - Each loader exposes `load(key)` and `loadMany(keys)`.
 - If a batch function throws or rejects, its pending keys are evicted from the per-request cache so retries within the same request are not stuck on a stale rejection.
-- A batch function must resolve to an array with one entry per key, in key order: entry `i` is the value for `keys[i]`. An entry of `null` or `undefined` resolves that key's `load()` to `null`, and an `Error` instance rejects only that key's `load()` and evicts that key.
+- Loads of the same key are merged, so a batch function's `keys` are distinct. It must resolve to an array with one entry per distinct key, in key order: entry `i` is the value for `keys[i]`. An entry of `null` or `undefined` resolves that key's `load()` to `null`, and an `Error` instance rejects only that key's `load()` and evicts that key.
 - If the array has more or fewer entries than there are keys, no entry can be matched to its key, so every `load()` in the batch rejects with an `Error` naming the loader and both lengths, and the keys are evicted. With `maskErrors` on, a resolver that awaits one of these loads reports `"Unexpected error."` (`INTERNAL_SERVER_ERROR`).
 
 A query such as `SELECT id, name FROM users WHERE id IN (...)` returns no row for an unknown id and rows in any order, so map the rows back to key order:

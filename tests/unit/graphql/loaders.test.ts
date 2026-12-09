@@ -204,29 +204,26 @@ describe('vector-framework/graphql defineLoaders', () => {
 
     const loaders = defs.create();
 
-    await expect(loaders.buggy.load('k1')).rejects.toThrow(TypeError);
-    await expect(loaders.buggy.load('k1')).rejects.toThrow(/resolve to an array.*object/);
+    const nullResult = loaders.buggy.load('k1');
+    await expect(nullResult).rejects.toThrow(TypeError);
+    await expect(nullResult).rejects.toThrow('Loader "buggy" batch function must resolve to an array, received null');
+    await expect(loaders.buggy.load('k1')).rejects.toThrow(
+      'Loader "buggy" batch function must resolve to an array, received object'
+    );
     expect(await loaders.buggy.load('k1')).toBe('ok:k1');
   });
 
   // A batch function resolves to one entry per key, in key order (docs/graphql.md:685-686).
-  /** Asserts that every load was rejected with an `Error` naming the loader and both lengths. */
-  const expectLengthMismatch = (
-    settled: PromiseSettledResult<unknown>[],
-    loader: string,
-    results: number,
-    keys: number
-  ) => {
+  /** Asserts that every load was rejected with an `Error` with this message. */
+  const expectLengthMismatch = (settled: PromiseSettledResult<unknown>[], message: string) => {
     for (const result of settled) {
       expect(result.status).toBe('rejected');
       const reason: unknown = (result as PromiseRejectedResult).reason;
       expect(reason).toBeInstanceOf(Error);
-      const { message } = reason as Error;
-      expect(message).toContain(loader);
-      expect(message).toMatch(new RegExp(`\\b${results}\\b`));
-      expect(message).toMatch(new RegExp(`\\b${keys}\\b`));
+      expect((reason as Error).message).toBe(message);
     }
   };
+  const ONE_PER_KEY = 'it must return one result per key, in key order';
 
   // @behaviour GQL-LOADER-009
   it("rejects every load of a batch that returns fewer results than keys, so no key gets another key's record", async () => {
@@ -249,7 +246,7 @@ describe('vector-framework/graphql defineLoaders', () => {
     }).create();
 
     const settled = await Promise.allSettled(['1', '2', '3'].map((id) => loaders.userById.load(id)));
-    expectLengthMismatch(settled, 'userById', 2, 3);
+    expectLengthMismatch(settled, `Loader "userById" batch function returned 2 results for 3 keys; ${ONE_PER_KEY}`);
 
     // The keys were evicted: once the rows are mapped back to key order, each key gets its own row.
     mapToKeyOrder = true;
@@ -274,7 +271,23 @@ describe('vector-framework/graphql defineLoaders', () => {
       loaders.userById.load('b'),
       loaders.userById.loadMany(['a', 'b']),
     ]);
-    expectLengthMismatch(settled, 'userById', 3, 2);
+    expectLengthMismatch(settled, `Loader "userById" batch function returned 3 results for 2 keys; ${ONE_PER_KEY}`);
+  });
+
+  // @behaviour GQL-LOADER-009
+  it('writes the singular for one result or one key in the length error', async () => {
+    const loaders = defineLoaders({
+      byKey: async (keys: readonly string[]) => (keys.length === 1 ? [] : ['only one']),
+    }).create();
+
+    expectLengthMismatch(
+      await Promise.allSettled([loaders.byKey.load('a')]),
+      `Loader "byKey" batch function returned 0 results for 1 key; ${ONE_PER_KEY}`
+    );
+    expectLengthMismatch(
+      await Promise.allSettled([loaders.byKey.loadMany(['b', 'c'])]),
+      `Loader "byKey" batch function returned 1 result for 2 keys; ${ONE_PER_KEY}`
+    );
   });
 
   // @behaviour GQL-LOADER-010
