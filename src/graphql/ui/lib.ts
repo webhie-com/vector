@@ -739,7 +739,7 @@ export function formatGraphQL(source: string, indentSize = 2): string {
 
   for (const token of rawTokens) {
     if (token.kind === 'whitespace') {
-      if (token.value.includes('\n')) {
+      if (token.value.includes('\n') || token.value.includes('\r')) {
         sawNewline = true;
       }
       continue;
@@ -1000,10 +1000,7 @@ export function formatGraphQL(source: string, indentSize = 2): string {
   }
 
   flushLine();
-  return lines
-    .join('\n')
-    .replace(/\n{3,}/g, '\n\n')
-    .trim();
+  return lines.join('\n').trim();
 }
 
 /** Extracts top-level named operations (`query|mutation|subscription Name`) from a document. */

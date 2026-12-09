@@ -214,6 +214,11 @@ _OpenAPI: zod 3 `.nullable()` fields keep their inner type (VEC-146)._
 - A zod 3 `.nullable()` schema (e.g. `z.string().nullable()`) is now documented as its inner schema plus `null` — `{ anyOf: [{ type: 'string' }, { type: 'null' }] }` on `draft-2020-12` and `draft-07`, and `{ type: 'string', nullable: true }` on `openapi-3.0`, matching zod 4 output — while `z.null()` still documents as `null`. Before, fallback introspection matched `ZodNullable` against the `"zodnull"` substring and emitted `{ type: 'null' }` (or `{ nullable: true }` on 3.0), dropping the inner type.
 - Exact schema-kind matching also prevents wrapper collisions such as `nonoptional` / `non_optional` and `non_nullable` during fallback introspection, and optionality checks now look through transparent wrappers (`nullable`, `readonly`, `branded`, `effects`) so fields like `z.string().optional().nullable()` are omitted from `required`.
 
+_GraphQL compiled error formatting and Explorer Prettify block strings (VEC-136)._
+
+- Compiled execution now formats values embedded in runtime errors (`isTypeOf` rejections, non-string `resolveType` returns, and nullable scalar coercion errors) the same way graphql-js `inspect()` does on both graphql 16 and 17 (e.g. `{ kind: "other", id: 6 }` instead of `[object Object]`), while still guarding unreadable Proxies and throwing getters safely.
+- The GraphQL Explorer's Prettify (`formatGraphQL`) no longer collapses consecutive blank lines inside block strings (`"""..."""`), preserving block-string contents byte-for-byte.
+
 ### Security
 
 _BREAKING (security)._

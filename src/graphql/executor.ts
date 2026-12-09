@@ -249,31 +249,156 @@ function swallowRemainingPromises(items: readonly unknown[], startIndex: number)
   }
 }
 
-function formatValueForError(value: unknown): string {
-  if (typeof value === 'string') {
-    return JSON.stringify(value);
+const MAX_INSPECT_ARRAY_LENGTH = 10;
+const MAX_INSPECT_RECURSIVE_DEPTH = 2;
+const MAX_INSPECT_JSON_DEPTH = 16;
+
+function getInspectObjectTag(object: object): string {
+  try {
+    const tag = Object.prototype.toString
+      .call(object)
+      .replace(/^\[object /, '')
+      .replace(/]$/, '');
+
+    if (tag === 'Object') {
+      const ctor: unknown = (object as { constructor?: unknown }).constructor;
+      if (typeof ctor === 'function') {
+        const name: unknown = ctor.name;
+        if (typeof name === 'string' && name !== '') {
+          return name;
+        }
+      }
+    }
+    return tag;
+  } catch {
+    return 'Object';
   }
+}
+
+function formatInspectObject(object: object, seenValues: readonly unknown[]): string {
+  let entries: [string, unknown][];
+  try {
+    entries = Object.entries(object);
+  } catch {
+    return `[${getInspectObjectTag(object)}]`;
+  }
+
+  if (entries.length === 0) {
+    return '{}';
+  }
+
+  if (seenValues.length > MAX_INSPECT_RECURSIVE_DEPTH) {
+    return `[${getInspectObjectTag(object)}]`;
+  }
+
+  const properties = entries.map(([key, val]) => `${key}: ${formatInspectValue(val, seenValues)}`);
+  return `{ ${properties.join(', ')} }`;
+}
+
+function formatInspectArray(array: readonly unknown[], seenValues: readonly unknown[]): string {
+  let arrayLength: number;
+  try {
+    arrayLength = array.length;
+  } catch {
+    return '[Array]';
+  }
+
+  if (arrayLength === 0) {
+    return '[]';
+  }
+
+  if (seenValues.length > MAX_INSPECT_RECURSIVE_DEPTH) {
+    return '[Array]';
+  }
+
+  const len = Math.min(MAX_INSPECT_ARRAY_LENGTH, arrayLength);
+  const remaining = arrayLength - len;
+  const items: string[] = [];
+
+  for (let i = 0; i < len; i += 1) {
+    let item: unknown;
+    try {
+      item = array[i];
+    } catch {
+      items.push('[Object]');
+      continue;
+    }
+    items.push(formatInspectValue(item, seenValues));
+  }
+
+  if (remaining === 1) {
+    items.push('... 1 more item');
+  } else if (remaining > 1) {
+    items.push(`... ${remaining} more items`);
+  }
+
+  return `[${items.join(', ')}]`;
+}
+
+function formatInspectObjectValue(value: object | null, previouslySeenValues: readonly unknown[]): string {
   if (value === null) {
     return 'null';
   }
-  if (value === undefined) {
-    return 'undefined';
+
+  if (previouslySeenValues.includes(value)) {
+    return '[Circular]';
   }
-  if (typeof value === 'object') {
+
+  const seenValues = [...previouslySeenValues, value];
+
+  let toJSONFn: unknown;
+  try {
+    toJSONFn = (value as { toJSON?: unknown }).toJSON;
+  } catch {
+    return `[${getInspectObjectTag(value)}]`;
+  }
+
+  if (typeof toJSONFn === 'function') {
+    if (seenValues.length > MAX_INSPECT_JSON_DEPTH) {
+      return `[${getInspectObjectTag(value)}]`;
+    }
     try {
-      if (Object.getPrototypeOf(value) === null) {
-        return '[Object: null prototype]';
+      const jsonValue: unknown = (toJSONFn as () => unknown).call(value);
+      if (jsonValue !== value) {
+        return typeof jsonValue === 'string' ? jsonValue : formatInspectValue(jsonValue, seenValues);
       }
-      return String(value);
     } catch {
-      return '[Object]';
+      return `[${getInspectObjectTag(value)}]`;
+    }
+  } else {
+    let isArr = false;
+    try {
+      isArr = Array.isArray(value);
+    } catch {
+      return `[${getInspectObjectTag(value)}]`;
+    }
+    if (isArr) {
+      return formatInspectArray(value as readonly unknown[], seenValues);
     }
   }
-  try {
-    return String(value);
-  } catch {
-    return typeof value;
+
+  return formatInspectObject(value, seenValues);
+}
+
+function formatInspectValue(value: unknown, seenValues: readonly unknown[]): string {
+  switch (typeof value) {
+    case 'string':
+      return JSON.stringify(value);
+    case 'function':
+      try {
+        return value.name ? `[function ${value.name}]` : '[function]';
+      } catch {
+        return '[function]';
+      }
+    case 'object':
+      return formatInspectObjectValue(value, seenValues);
+    default:
+      return String(value);
   }
+}
+
+function formatValueForError(value: unknown): string {
+  return formatInspectValue(value, []);
 }
 
 function freezeEmptyVariableValues(value: unknown): unknown {
@@ -440,7 +565,7 @@ export function createAbortedExecutionError(gql: GraphQLPeerModule, reason?: unk
     ) {
       message = (effectiveReason as { message: string }).message;
     } else {
-      message = formatValueForError(effectiveReason);
+      message = formatUnknownErrorValue(effectiveReason);
     }
   } catch {
     message = formatUnknownErrorValue(effectiveReason);
@@ -2029,8 +2154,23 @@ class PlanRunner {
       );
     }
     if (typeof runtimeTypeName !== 'string') {
+      const isGraphQL16 = this.gql.versionInfo?.major !== undefined && this.gql.versionInfo.major < 17;
+      if (isGraphQL16) {
+        let isObjType = false;
+        try {
+          isObjType = this.gql.isObjectType(runtimeTypeName);
+        } catch {
+          // Hostile proxy: treat as a non-object-type value.
+        }
+        if (isObjType) {
+          throw new this.gql.GraphQLError(
+            'Support for returning GraphQLObjectType from resolveType was removed in graphql-js@16.0.0 please return type name instead.'
+          );
+        }
+      }
+      const suffix = isGraphQL16 ? '.' : ', which is not a valid Object type name.';
       throw new this.gql.GraphQLError(
-        `Abstract type "${abstractName}" must resolve to an Object type at runtime for field "${field.parentTypeName}.${field.fieldName}" with value ${formatValueForError(value)}, received "${formatValueForError(runtimeTypeName)}", which is not a valid Object type name.`
+        `Abstract type "${abstractName}" must resolve to an Object type at runtime for field "${field.parentTypeName}.${field.fieldName}" with value ${formatValueForError(value)}, received "${formatValueForError(runtimeTypeName)}"${suffix}`
       );
     }
     const concretePlan = plan.possibleTypes.get(runtimeTypeName);

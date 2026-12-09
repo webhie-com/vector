@@ -410,23 +410,15 @@ function landing(data: unknown, path: readonly (string | number)[] = []): string
 // The spec leaves the order of the errors list open (graphql-js 16 and 17 order sibling errors
 // differently), so errors compare as a sorted list, along with the set of response positions they
 // null; everything else compares exactly, in order.
-// Known bug (VEC-136, see the test.failing below): in "Expected value of type ... but got: <value>."
-// the compiled executor prints an object as `[object Object]` where graphql-js prints its properties,
-// so the main property compares that message without the value.
-const REJECTED_VALUE = /^(Expected value of type "\w+" but got: ).*\.$/s;
-
-function comparable({ body, ...rest }: Awaited<ReturnType<typeof run>>, { exactValues = false } = {}) {
+function comparable({ body, ...rest }: Awaited<ReturnType<typeof run>>) {
   const { errors, ...others } = JSON.parse(body) as {
     data?: unknown;
     errors?: { message: string; path?: (string | number)[] }[];
   };
-  const shown = exactValues
-    ? errors
-    : errors?.map((e) => ({ ...e, message: e.message.replace(REJECTED_VALUE, '$1<value>.') }));
   return {
     ...rest,
     body: JSON.stringify(others),
-    errors: shown?.map((e) => JSON.stringify(e)).sort(),
+    errors: errors?.map((e) => JSON.stringify(e)).sort(),
     nulled: errors && [...new Set(errors.map((e) => landing(others.data, e.path)))].sort(),
   };
 }
@@ -482,15 +474,13 @@ describe('compiled execution matches graphql-js execute()', () => {
     );
   });
 
-  // Known bug (VEC-136): when an `isTypeOf` rejects an object, compiled execution reports
-  // `Expected value of type "Item" but got: [object Object].` where graphql-js `execute()` prints the
-  // object (`{ kind: "other", id: 6, ... }`). With error masking on, the default outside development,
-  // both are masked to "Internal server error".
+  // Regression (VEC-136): when an `isTypeOf` rejects an object, compiled execution formats the
+  // rejected value the same way graphql-js `execute()` does (`{ kind: "other", id: 6, ... }`).
   // @behaviour GQL-HANDLER-002
-  test.failing('an object that isTypeOf rejects is printed in the error message as graphql-js prints it', async () => {
+  test('an object that isTypeOf rejects is printed in the error message as graphql-js prints it (VEC-136)', async () => {
     const query = '{ nodes { __typename id } }';
-    const compiled = comparable(await run(true, query, {}), { exactValues: true });
-    const reference = comparable(await run(false, query, {}), { exactValues: true });
+    const compiled = comparable(await run(true, query, {}));
+    const reference = comparable(await run(false, query, {}));
     expect(compiled.errors?.some((error) => error.includes('but got: '))).toBe(true);
     expect(compiled).toEqual(reference);
   });

@@ -181,7 +181,7 @@ exclusions:
       a tagged callable schema is covered by tests/unit/graphql/scalar-tagging.test.ts.
     layers: [unit, integration]
   - file: src/graphql/executor.ts
-    lines: [1235, 1265]
+    lines: [1360, 1390]
     reason: >-
       The `serialize` fallbacks for scalars and enums (`rawSerialize.call(scalar, value)`,
       `enumType.serialize(value)`) run only on graphql-js 16, whose types have no
@@ -225,8 +225,15 @@ exclusions:
       replaced by the default kind before this switch (with a warning), so every value matches a
       case.
     layers: [unit, integration]
+  - file: src/graphql/executor.ts
+    lines: ["2159-2162", "2165-2168"]
+    reason: >-
+      The graphql-js 16 `resolveType` returning a `GraphQLObjectType` error runs only when
+      `gql.versionInfo.major < 17`. Integration coverage is measured on graphql-js 17; unit tests
+      cover it with a v16-shaped peer, and the CI graphql@16 job runs the GraphQL suites through it.
+    layers: [integration]
   - file: src/graphql/ui/lib.ts
-    lines: [2178]
+    lines: [2175]
     reason: >-
       renderJsonTreeHtml's last return, for values that are not JSON (undefined, bigint, a
       function). The explorer renders only the result of JSON.parse (src/graphql/ui/explorer.ts,
