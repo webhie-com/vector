@@ -230,7 +230,10 @@ describe('root: several apps in one process', () => {
     return start('root', {
       routes: [
         route({ method: 'GET', path: '/prog-same', cache: 60 }, () => ({ app: name, runs: ++runs })),
-        route({ method: 'GET', path: '/prog-same-me', auth: true }, (ctx) => ({ app: name, user: ctx.authUser?.id })),
+        route({ method: 'GET', path: '/prog-same-me', auth: true }, (ctx) => ({
+          app: name,
+          user: ctx.authUser === true ? undefined : ctx.authUser?.id,
+        })),
       ],
       config: {
         ...LOCAL,

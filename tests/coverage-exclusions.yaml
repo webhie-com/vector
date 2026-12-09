@@ -43,7 +43,7 @@ exclusions:
       built from a valid absolute URL, so parsing it again cannot throw.
     layers: [unit, integration]
   - file: src/core/route-cache.ts
-    lines: [197]
+    lines: [191]
     reason: >-
       getSortedRouteCacheParams() returns [] when ctx.params is missing. The context constructor always
       sets ctx.params (to {} for a route without params); only middleware that breaks its declared type
