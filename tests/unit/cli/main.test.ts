@@ -168,6 +168,41 @@ describe('cli main(): dispatch and argument resolution (injected deps)', () => {
     expect(hintRun.lines).toContainEqual({ message: '-h is now --help; use -H/--host', level: 'error' });
   });
 
+  // VEC-125: `-h <value>` (the old `--host <value>`) gets the hint before or after the command.
+  it.each([
+    [['start', '-h', '127.0.0.1']],
+    [['dev', '-h', '0.0.0.0']],
+    [['-h', '0.0.0.0']],
+    [['-h', '0.0.0.0', 'start']],
+    [['start', '-p', '8080', '-h', '0.0.0.0']],
+    [['dev', '-wh', '0.0.0.0']],
+    [['-h', 'dev', '-h', '0.0.0.0']],
+  ])('%p exits 2 with the -h hint and starts nothing', async (argv) => {
+    const { deps, calls, lines } = makeDeps();
+
+    expect(await main(argv, deps)).toBe(2);
+    expect(lines).toContainEqual({ message: '-h is now --help; use -H/--host', level: 'error' });
+    expect(lines.some((line) => line.level === 'info')).toBe(false);
+    expect(calls).toHaveLength(0);
+  });
+
+  // A `-h` with no value after it is help: last, before a flag or `--`, before the command, or `--help`.
+  it.each([
+    [['start', '-h']],
+    [['-h', 'start']],
+    [['start', '-h', '--port', '3000']],
+    [['dev', '-h', '-H', '0.0.0.0']],
+    [['start', '-h', '--', '0.0.0.0']],
+    [['start', '0.0.0.0', '-h']],
+    [['start', '--help', '0.0.0.0']],
+  ])('%p prints the usage and exits 0', async (argv) => {
+    const { deps, calls, lines } = makeDeps();
+
+    expect(await main(argv, deps)).toBe(0);
+    expect(lines).toEqual([{ message: expect.stringContaining('Usage: vector [command] [options]'), level: 'info' }]);
+    expect(calls).toHaveLength(0);
+  });
+
   it('--version prints the package version and exits 0', async () => {
     const { deps, lines } = makeDeps();
     const manifest = (await Bun.file(join(fileURLToPath(import.meta.url), '../../../../package.json')).json()) as {
