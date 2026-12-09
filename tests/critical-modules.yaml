@@ -16,6 +16,7 @@ critical:
   - src/core/config-loader.ts
   - src/utils/request-input.ts
   - src/utils/cors.ts
+  - src/utils/thrown-value.ts
   - src/cache/**
   - src/graphql/handler.ts
   - src/graphql/rules.ts

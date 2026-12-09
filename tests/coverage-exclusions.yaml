@@ -269,14 +269,14 @@ exclusions:
       cannot run under Bun. It is unit-tested with a Response whose headers throw.
     layers: [integration]
   - file: src/auth/protected.ts
-    lines: [28]
+    lines: [29]
     reason: >-
       authenticate() without an auth handler. Startup fails when a registered route needs auth and
       no handler is configured (AUTH-005), and there is no public API to add routes or clear the
       handler after startup (the open question on AUTH-006), so a request cannot get here.
     layers: [integration]
   - file: src/auth/protected.ts
-    lines: [31]
+    lines: [32]
     reason: >-
       authenticate() with a context that has no `request`. The pipeline always builds the context
       with the request (CTX-001); only middleware that breaks its declared type (deleting

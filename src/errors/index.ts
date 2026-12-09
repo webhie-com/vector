@@ -1,5 +1,6 @@
 import { APIError } from '../http';
 import { resolveDevelopmentMode } from '../utils/environment';
+import { formatMessageOf, formatThrownMessage } from '../utils/thrown-value';
 
 // Cross-bundle brand: `vector-framework` and `vector-framework/errors` are separate bundles, so
 // `instanceof VectorError` fails across module copies. The registered symbol is shared instead.
@@ -61,10 +62,15 @@ export class ServerError extends VectorError {
 }
 
 export function isVectorError(error: unknown): error is VectorError {
-  if (error instanceof VectorError) {
-    return true;
+  // A thrown value can be a Proxy that throws on `instanceof` or on property reads: not a VectorError.
+  try {
+    if (error instanceof VectorError) {
+      return true;
+    }
+    return !!error && typeof error === 'object' && (error as Record<symbol, unknown>)[VECTOR_ERROR] === true;
+  } catch {
+    return false;
   }
-  return !!error && typeof error === 'object' && (error as Record<symbol, unknown>)[VECTOR_ERROR] === true;
 }
 
 /**
@@ -87,13 +93,13 @@ export function mapErrorToResponse(error: unknown, options?: ErrorResponseBodyOp
     const isPublicMessage = statusCode >= 400 && statusCode < 500;
     return APIError.custom(
       statusCode,
-      isPublicMessage || development ? error.message : 'Internal Server Error',
+      isPublicMessage || development ? formatMessageOf(error) : 'Internal Server Error',
       options?.contentType
     );
   }
 
   return APIError.internalServerError(
-    development ? (error instanceof Error ? error.message : String(error)) : 'Internal Server Error',
+    development ? formatThrownMessage(error) : 'Internal Server Error',
     options?.contentType
   );
 }

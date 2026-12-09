@@ -60,6 +60,18 @@ const wrappers = new WeakSet<object>();
 const CAPTURE_LEVEL = 'debug';
 let levelBeforeCapture: string | undefined;
 
+/**
+ * Console arguments joined as `console.log` prints them. `format()` throws for an Error whose `name`
+ * or `message` getter throws, which Bun's console still prints, so those fall back to `Bun.inspect`.
+ */
+function formatArgs(args: unknown[]): string {
+  try {
+    return format(...args);
+  } catch {
+    return args.map((arg) => (typeof arg === 'string' ? arg : Bun.inspect(arg))).join(' ');
+  }
+}
+
 function wrapConsole(): void {
   for (const [method, level] of Object.entries(CONSOLE_LEVELS) as [ConsoleMethod, LogEntry['level']][]) {
     if (wrappers.has(console[method])) {
@@ -71,7 +83,7 @@ function wrapConsole(): void {
         passThrough.apply(console, args);
         return;
       }
-      const entry = { level, text: format(...args) };
+      const entry = { level, text: formatArgs(args) };
       for (const logs of capturing) {
         logs.push(entry);
       }

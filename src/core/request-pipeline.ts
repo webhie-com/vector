@@ -23,6 +23,7 @@ import {
 import { logger } from '../utils/logger';
 import { buildRouteRegex } from '../utils/path';
 import { assertContentLengthWithinLimit, createBoundedRequest, hasBodyLimit } from '../utils/request-input';
+import { isResponse } from '../utils/thrown-value';
 import { parseUrl } from '../utils/url-parse';
 import { buildCheckpointContextPayload, getRequestedCheckpointVersion } from './checkpoint-bridge';
 import {
@@ -167,7 +168,7 @@ function finalizeError<TTypes extends VectorTypes = DefaultVectorTypes>(
   options: RouteOptions<TTypes>,
   context: VectorRequestContext<TTypes>
 ): Response | Promise<Response> {
-  if (error instanceof Response) {
+  if (isResponse(error)) {
     return finalizeResponse(deps, error, context);
   }
 

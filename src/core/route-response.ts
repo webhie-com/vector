@@ -1,5 +1,6 @@
 import { mapErrorToResponse } from '../errors';
 import { assertSerializableBody, createResponse } from '../http';
+import { isResponse } from '../utils/thrown-value';
 
 export interface RouteResponseOptions {
   rawResponse?: boolean;
@@ -43,7 +44,7 @@ export function resultToResponse(result: unknown, options: RouteResponseOptions 
  * `mapErrorToResponse` mapping (public 4xx messages; 5xx redacted outside development).
  */
 export function errorToResponse(error: unknown, options: RouteResponseOptions = {}): Response {
-  if (error instanceof Response) {
+  if (isResponse(error)) {
     return error;
   }
   return mapErrorToResponse(error, {

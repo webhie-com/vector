@@ -1,4 +1,5 @@
-import { describe, expect, it, test } from 'bun:test';
+import { describe, expect, it } from 'bun:test';
+import * as fc from 'fast-check';
 import {
   AuthenticationError,
   ConfigurationError,
@@ -11,6 +12,7 @@ import {
   VectorError,
 } from '../../../src/errors';
 import { APIError } from '../../../src/http';
+import { UNPRINTABLE } from '../../helpers/unprintable';
 
 // The `?copy` query loads a second module instance, so `instanceof VectorError` is false across
 // copies; the Symbol.for brand must still identify the error.
@@ -230,6 +232,14 @@ describe('VectorError subclass identity', () => {
     expect(isVectorError(0)).toBe(false);
     expect(isVectorError({})).toBe(false);
   });
+
+  // VEC-122: a Proxy that throws on `instanceof` or on property reads used to make isVectorError throw.
+  // @behaviour ERRMOD-007
+  it('isVectorError is false, without throwing, for thrown values String() cannot convert', () => {
+    for (const { label, value } of UNPRINTABLE) {
+      expect({ label, isVectorError: isVectorError(value) }).toEqual({ label, isVectorError: false });
+    }
+  });
 });
 
 describe('mapErrorToResponse contract', () => {
@@ -265,16 +275,76 @@ describe('mapErrorToResponse contract', () => {
     }
   });
 
-  // Known bug (VEC-122): in development the 500 message is String(error), which throws for a value
-  // without a usable toString, so mapErrorToResponse() itself throws instead of answering. Outside
-  // development the message is fixed and the response is built.
+  // VEC-122: in development the 500 message used to be String(error), which throws for these values,
+  // so mapErrorToResponse() itself threw instead of answering.
   // @behaviour ERRMOD-008
-  test.failing('answers 500 in development for a thrown value String() cannot convert', async () => {
-    for (const error of [Object.create(null), { toString: null, valueOf: null }]) {
-      const { status, body } = await read(mapErrorToResponse(error, { development: true }));
-      expect(status).toBe(500);
-      expect(body.statusCode).toBe(500);
+  it('answers 500 in and outside development for a thrown value String() cannot convert', async () => {
+    const answers500 = async (error: unknown, development: boolean, label = 'generated') => {
+      const { status, body } = await read(mapErrorToResponse(error, { development }));
+      expect({ label, development, status, body }).toEqual({
+        label,
+        development,
+        status: 500,
+        body: { error: true, message: expect.any(String), statusCode: 500, timestamp: expect.any(String) },
+      });
+      expect(body.message.length).toBeGreaterThan(0);
+    };
+    // The fixtures stay out of fast-check, which reads properties of the values it generates.
+    for (const { label, value } of UNPRINTABLE) {
+      for (const development of [true, false]) {
+        await answers500(value, development, label);
+      }
     }
+    const nullPrototype = fc
+      .dictionary(fc.string(), fc.anything())
+      .map((entries) => Object.assign(Object.create(null), entries));
+    await fc.assert(
+      fc.asyncProperty(nullPrototype, fc.boolean(), (error, development) => answers500(error, development)),
+      {
+        numRuns: Number(process.env.FC_NUM_RUNS ?? 100),
+      }
+    );
+  });
+
+  // VEC-122: the VectorError branch used `error.message` as it was, so a message that is not a string
+  // reached the body as is (or was dropped, for a Symbol), and a throwing getter made it throw.
+  // @behaviour ERRMOD-008 ERRMOD-009
+  it('gives a VectorError whose message is not a string, or cannot be read, a string message', async () => {
+    const revocable = Proxy.revocable({}, {});
+    revocable.revoke();
+    const messages: { label: string; descriptor: PropertyDescriptor }[] = [
+      { label: 'Object.create(null)', descriptor: { value: Object.create(null) } },
+      { label: 'a revoked Proxy', descriptor: { value: revocable.proxy } },
+      { label: 'a Symbol', descriptor: { value: Symbol('message') } },
+      {
+        label: 'a throwing getter',
+        descriptor: {
+          get() {
+            throw new Error('message getter failed');
+          },
+        },
+      },
+    ];
+    for (const { label, descriptor } of messages) {
+      for (const [error, status] of [
+        [new ValidationError('x'), 400],
+        [new ServerError('x'), 500],
+      ] as const) {
+        Object.defineProperty(error, 'message', descriptor);
+        for (const development of [true, false]) {
+          const { status: actual, body } = await read(mapErrorToResponse(error, { development }));
+          const where = { label, status, development };
+          expect({ ...where, actual, message: typeof body.message }).toEqual({
+            ...where,
+            actual: status,
+            message: 'string',
+          });
+        }
+      }
+    }
+    // A branded object from another bundle copy still keeps its string message.
+    const branded = { [Symbol.for('vector-framework.error')]: true, message: 'from another copy', statusCode: 403 };
+    expect((await read(mapErrorToResponse(branded))).body.message).toBe('from another copy');
   });
 
   // @behaviour ERRMOD-009

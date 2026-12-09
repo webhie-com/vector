@@ -115,6 +115,22 @@ describe('startApp', () => {
     expect(console.warn).toBe(consoleWarn);
   });
 
+  test('captures console arguments that node:util format() throws for, such as an Error whose name getter throws', async () => {
+    await using app = await startApp({ routes: [hello] });
+    const odd = Object.defineProperty(new Error('odd error'), 'name', {
+      get() {
+        throw new Error('name getter failed');
+      },
+    });
+
+    console.error('logged:', odd);
+
+    const entry = app.logs.at(-1);
+    expect(entry?.level).toBe('error');
+    expect(entry?.text).toStartWith('logged: ');
+    expect(entry?.text).toContain('odd error');
+  });
+
   test('captures console output even when a test has replaced a console method', async () => {
     const spy = spyOn(console, 'warn').mockImplementation(() => {});
     try {

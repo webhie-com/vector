@@ -125,6 +125,15 @@ _`vector dev` with port `0` keeps its port across reloads (VEC-132)._
 
 - `vector dev` with port `0` (`--port 0`, or `port: 0` in the config) restarted the server on a new ephemeral port on every reload, so the `Listening on` URL changed on each save and broke the browser tabs, proxies and test harnesses pointed at it. It now keeps the port the first server got for as long as `dev` runs. If another process takes that port during a reload, the restart fails with `Port <n> is already in use` and the next file change tries the same port again. A non-zero port is used as given, as before.
 
+_Thrown values that `String()` cannot convert (VEC-122)._
+
+- An `auth` handler, route handler, `before` middleware or cached route now gets the documented error response when it throws a value that `String()` cannot convert. Such values are a null-prototype object (`Object.create(null)`), an object or function whose `toString`/`valueOf` are missing or throw, an `Error` whose `message` getter throws or whose `message` is not a string (such as a Symbol, or one of the other values here), and a Proxy that is revoked or whose traps throw.
+  - **Auth handler:** the response was already `401`, but in development its message was the error raised while reading or formatting the value (such as `No default value`) instead of `Authentication failed: ...`.
+  - **Route handler, `before` middleware or cached route:** the response was the server's plain-text `Internal Server Error` instead of the standard `500` error body, and `finally` middleware did not run. In development this happened because building the message threw, and `mapErrorToResponse()` threw the same way. For a Proxy thrown by a route handler or `before` middleware it happened outside development too, because checking whether the value was a `Response` or a `VectorError` threw.
+  - `mapErrorToResponse()` now always gives the body a string `message`, including for a `VectorError` whose `message` is not a string or cannot be read. Before, a non-string `message` went into the body unchanged, a Symbol was left out, and a throwing getter made it throw.
+  - `isVectorError()` now returns `false` for such a Proxy instead of throwing.
+  - Development messages show these values as `[Object: null prototype]`, `[Object]` or `function`.
+
 ### Security
 
 _BREAKING (security)._
