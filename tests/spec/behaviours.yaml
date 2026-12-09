@@ -2475,10 +2475,11 @@ behaviours:
     status: active
   - id: OAS-013
     area: openapi
-    statement: "`HEAD /openapi.json` returns the same status and headers as `GET` with an empty body."
+    statement: "`HEAD /openapi.json` returns the same status and headers as `GET` with an empty body; `Content-Length` equals the length of the `GET` body for the same `Accept-Encoding` (the gzipped length when it is gzipped) or is omitted."
     source:
       - "docs/openapi.md: same headers and an empty body"
-      - "docs/openapi.md: `HEAD /openapi.json`, `HEAD /docs`: same status and headers"
+      - "docs/openapi.md: `HEAD /openapi.json`, `HEAD /docs`, and `HEAD` on the docs page's"
+      - "docs/openapi.md: `Content-Length` is the gzipped length"
     layers: [unit, integration]
     status: active
   - id: OAS-014
@@ -2815,6 +2816,14 @@ behaviours:
     source: "docs/openapi.md: - With `target: \"openapi-3.0\"`"
     layers: [unit]
     status: active
+  - id: OAS-071
+    area: openapi
+    statement: "`HEAD` on the docs page's document (`<docs.path>/openapi.json`) and on its assets under `/_vector/openapi/` (hashed or not, and the `404` for an unknown file under the hashed prefix) returns the `GET` status and headers with no body; `Content-Length` equals the length of the `GET` body for the same `Accept-Encoding` (the gzipped length when it is gzipped) or is omitted, and a matching `If-None-Match` gets the `GET`'s `304`."
+    source:
+      - "docs/openapi.md: `HEAD` on the docs page's document and assets: same status and headers as `GET`"
+      - "docs/openapi.md: `Content-Length` is the gzipped length"
+    layers: [integration]
+    status: active
   - id: OAS-050
     area: openapi
     statement: "`openapi.auth` only affects the document; it never changes runtime authentication."
@@ -2831,10 +2840,11 @@ behaviours:
     status: active
   - id: OAS-052
     area: openapi
-    statement: "`HEAD /docs` returns the same status and headers as `GET /docs` with no body."
+    statement: "`HEAD /docs` returns the same status and headers as `GET /docs` with no body; `Content-Length` equals the length of the `GET` body for the same `Accept-Encoding` (the gzipped length when it is gzipped) or is omitted."
     source:
       - "docs/openapi.md: - `GET /docs`: optional"
-      - "docs/openapi.md: `HEAD /docs`: same status and headers as `GET`"
+      - "docs/openapi.md: `HEAD /openapi.json`, `HEAD /docs`, and `HEAD` on the docs page's"
+      - "docs/openapi.md: `Content-Length` is the gzipped length"
     layers: [integration]
     status: active
   - id: OAS-053
@@ -4088,6 +4098,12 @@ behaviours:
     source: "docs/graphql.md: (subscription operations over HTTP currently return `400`)."
     layers: [integration]
     status: active
+  - id: GQL-HTTP-010
+    area: graphql
+    statement: "`HEAD` on a `graphql()` endpoint answers the status and headers `GET` gets for the same request (results and error responses alike) with no body; `Content-Length` equals the length of the `GET` body or is omitted."
+    source: "docs/routing.md: `graphql()` endpoints,"
+    layers: [integration]
+    status: active
   - id: GQL-HTTP-009
     area: graphql
     statement: "The same requests to a `graphql()` endpoint return the same `data` and the same `errors[].extensions.code` values with `graphql@16` (>= 16.9) installed as with `graphql@17`."
@@ -4869,6 +4885,14 @@ behaviours:
     source: "docs/graphql.md: production `vector compile` binaries:** Explorer"
     layers: [e2e]
     status: active
+  - id: GQL-EXPL-018
+    area: graphql-explorer
+    statement: "`HEAD` on the Explorer page and on its assets (their `404`s included) answers the `GET` status and headers with no body; `Content-Length` equals the length of the `GET` body for the same `Accept-Encoding` (the gzipped length for a gzipped asset) or is omitted, and a matching `If-None-Match` gets the `GET`'s `304`."
+    source:
+      - "docs/routing.md: the GraphQL Explorer page and assets"
+      - "docs/routing.md: `Content-Length` is the gzipped length"
+    layers: [integration]
+    status: active
   - id: GQL-EXPL-017
     area: graphql-explorer
     statement: "The Explorer keeps its opt-in history and saved credentials in `localStorage` under keys scoped to its endpoint path, deletes the origin-wide keys of earlier versions, and its history toggle says that queries and variables are saved."
@@ -5541,6 +5565,14 @@ behaviours:
     area: checkpoints
     statement: "`maxRequestBodySize` and the live config are enforced by the parent for version-tagged requests."
     source: "docs/checkpoints.md: **Live in the parent"
+    layers: [integration]
+    status: experimental
+  - id: CKPT-ROUTE-017
+    area: checkpoints
+    statement: "A version-tagged `HEAD` is answered by the checkpoint's `GET` route with its status and headers and no body; `Content-Length` equals the length of the body the `GET` sends (compressed bodies included) or is omitted, and a streamed body gets none."
+    source:
+      - "docs/checkpoints.md: a version-tagged `HEAD` is answered by the checkpoint's `GET` route"
+      - "docs/routing.md: routes served from a checkpoint also answer `HEAD`"
     layers: [integration]
     status: experimental
   - id: CKPT-ACTIVE-001

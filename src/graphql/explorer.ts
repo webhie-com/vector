@@ -39,7 +39,6 @@ interface ExplorerAssetBundle {
 const DEFAULT_EXPLORER_TITLE = 'GraphQL Explorer';
 const HASH_HEX_REGEX = /^[a-f0-9]{16}$/;
 const Q_VALUE_REGEX = /^(?:0(?:\.\d{0,3})?|1(?:\.0{0,3})?)$/;
-const UTF8_ENCODER = new TextEncoder();
 
 export const GRAPHQL_EXPLORER_CSP =
   "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'";
@@ -576,14 +575,12 @@ export function hasQuerySearchParam(url: string): boolean {
   return false;
 }
 
-function buildHtmlResponse(html: string, isHead: boolean): Response {
-  const headers = new Headers(GRAPHQL_EXPLORER_HTML_HEADERS);
-  headers.set('content-length', String(UTF8_ENCODER.encode(html).byteLength));
-  return new Response(isHead ? null : html, { status: 200, headers });
+function buildHtmlResponse(html: string): Response {
+  return new Response(html, { status: 200, headers: GRAPHQL_EXPLORER_HTML_HEADERS });
 }
 
-function buildNotFoundResponse(isHead: boolean, message = 'Not Found'): Response {
-  return new Response(isHead ? null : message, {
+function buildNotFoundResponse(message = 'Not Found'): Response {
+  return new Response(message, {
     status: 404,
     headers: ERROR_HEADERS,
   });
@@ -593,11 +590,7 @@ function buildNotFoundResponse(isHead: boolean, message = 'Not Found'): Response
  * Builds an Explorer HTML response asynchronously (or synchronously once the
  * lazy asset cache is warm). Never performs disk I/O when disabled.
  */
-export function serveGraphQLExplorerHtml(
-  config: GraphQLExplorerConfig,
-  request: Request
-): Response | Promise<Response> {
-  const isHead = request.method.toUpperCase() === 'HEAD';
+export function serveGraphQLExplorerHtml(config: GraphQLExplorerConfig): Response | Promise<Response> {
   const renderOpts: RenderGraphQLExplorerOptions = {
     endpoint: config.endpointPath,
     explorerPath: config.path,
@@ -606,14 +599,14 @@ export function serveGraphQLExplorerHtml(
   };
 
   if (cachedBundle !== null) {
-    return buildHtmlResponse(renderHtmlFromBundle(cachedBundle, renderOpts), isHead);
+    return buildHtmlResponse(renderHtmlFromBundle(cachedBundle, renderOpts));
   }
 
   return loadExplorerBundleAsync().then((bundle) => {
     if (bundle === null) {
-      return buildNotFoundResponse(isHead, 'GraphQL Explorer UI assets are not available.');
+      return buildNotFoundResponse('GraphQL Explorer UI assets are not available.');
     }
-    return buildHtmlResponse(renderHtmlFromBundle(bundle, renderOpts), isHead);
+    return buildHtmlResponse(renderHtmlFromBundle(bundle, renderOpts));
   });
 }
 
@@ -638,7 +631,7 @@ function extractAssetParams(
   }
 }
 
-function buildAssetResponse(asset: CachedExplorerAsset, request: Request, isHead: boolean): Response {
+function buildAssetResponse(asset: CachedExplorerAsset, request: Request): Response {
   const useGzip = acceptsGzipEncoding(request.headers.get('accept-encoding'));
   const etag = useGzip ? asset.gzipEtag : asset.etag;
 
@@ -657,7 +650,7 @@ function buildAssetResponse(asset: CachedExplorerAsset, request: Request, isHead
 
   if (useGzip) {
     asset.gzip ??= asArrayBufferBytes(Bun.gzipSync(asset.raw));
-    return new Response(isHead ? null : asset.gzip, {
+    return new Response(asset.gzip, {
       status: 200,
       headers: {
         'content-type': asset.contentType,
@@ -671,7 +664,7 @@ function buildAssetResponse(asset: CachedExplorerAsset, request: Request, isHead
     });
   }
 
-  return new Response(isHead ? null : asset.raw, {
+  return new Response(asset.raw, {
     status: 200,
     headers: {
       'content-type': asset.contentType,
@@ -694,36 +687,35 @@ export function serveGraphQLExplorerAsset(
   ctx: { readonly request: Request; readonly params?: Readonly<Record<string, string>> }
 ): Response | Promise<Response> {
   const request = ctx.request;
-  const isHead = request.method.toUpperCase() === 'HEAD';
 
   // Fail-closed with ZERO disk I/O whenever Explorer is disabled!
   if (!resolveDevFlag(config.enabled, ctx)) {
-    return buildNotFoundResponse(isHead);
+    return buildNotFoundResponse();
   }
 
   const parsed = extractAssetParams(request, ctx.params, config.endpointPath);
   if (!parsed) {
-    return buildNotFoundResponse(isHead);
+    return buildNotFoundResponse();
   }
 
   const { hash, file } = parsed;
   if ((file !== 'explorer.js' && file !== 'explorer.css') || !HASH_HEX_REGEX.test(hash)) {
-    return buildNotFoundResponse(isHead);
+    return buildNotFoundResponse();
   }
 
   if (cachedBundle !== null) {
     if (hash !== cachedBundle.hash) {
-      return buildNotFoundResponse(isHead);
+      return buildNotFoundResponse();
     }
     const asset = file === 'explorer.js' ? cachedBundle.js : cachedBundle.css;
-    return buildAssetResponse(asset, request, isHead);
+    return buildAssetResponse(asset, request);
   }
 
   return loadExplorerBundleAsync().then((bundle) => {
     if (bundle === null || hash !== bundle.hash) {
-      return buildNotFoundResponse(isHead);
+      return buildNotFoundResponse();
     }
     const asset = file === 'explorer.js' ? bundle.js : bundle.css;
-    return buildAssetResponse(asset, request, isHead);
+    return buildAssetResponse(asset, request);
   });
 }

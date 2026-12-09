@@ -565,7 +565,6 @@ export const DOCS_SECURITY_HEADERS: Readonly<Record<string, string>> = {
  */
 export function buildDocsAssetResponse(
   pathname: string,
-  isHead: boolean,
   missingAssetLogged: Set<string>,
   assets?: readonly OpenAPIDocsAssetEntry[],
   request?: Request
@@ -589,7 +588,7 @@ export function buildDocsAssetResponse(
 
   if (!asset && versionedBase !== null && pathname.startsWith(`${versionedBase}/`)) {
     // Unknown files inside the content-hashed namespace never existed.
-    return new Response(isHead ? null : 'OpenAPI docs asset not found.', {
+    return new Response('OpenAPI docs asset not found.', {
       status: 404,
       headers: {
         'content-type': 'text/plain; charset=utf-8',
@@ -610,7 +609,7 @@ export function buildDocsAssetResponse(
     }
 
     // Every fallback/missing-asset response is `no-store` (OAPI-10).
-    return new Response(isHead ? null : `OpenAPI docs runtime asset missing: ${asset.filename}`, {
+    return new Response(`OpenAPI docs runtime asset missing: ${asset.filename}`, {
       status: 404,
       headers: {
         'content-type': 'text/plain; charset=utf-8',
@@ -643,7 +642,7 @@ export function buildDocsAssetResponse(
 
     if (useGzip && payload.body !== undefined) {
       payload.gzip ??= Bun.gzipSync(payload.body);
-      return new Response(isHead ? null : payload.gzip, {
+      return new Response(payload.gzip, {
         status: 200,
         headers: {
           'content-type': asset.contentType,
@@ -656,7 +655,7 @@ export function buildDocsAssetResponse(
       });
     }
 
-    return new Response(isHead ? null : (payload.body ?? asset.file), {
+    return new Response(payload.body ?? asset.file, {
       status: 200,
       headers: {
         'content-type': asset.contentType,
@@ -680,7 +679,7 @@ export function buildDocsAssetResponse(
     });
   }
 
-  return new Response(isHead ? null : asset.file, {
+  return new Response(asset.file, {
     status: 200,
     headers: {
       'content-type': asset.contentType,

@@ -5,6 +5,7 @@
 import { describe, expect, test } from 'bun:test';
 import { route } from '../../../src/index';
 import { startApp, type TestApp } from '../../harness';
+import { expectWireHeadLikeGet, wireHeader } from '../../helpers/wire';
 
 type Json = Record<string, any>;
 
@@ -126,26 +127,16 @@ describe('the /docs page', () => {
     expect(await docsHtml(big)).toBe(await docsHtml(small));
   });
 
+  // On the wire (VEC-143): HEAD sent `content-length: 0` where GET sent the page's length.
   // @behaviour OAS-052
-  test('HEAD /docs gets the same status and headers as GET and no body', async () => {
+  test('HEAD /docs gets the GET status, headers and Content-Length, gzip or not, and no body', async () => {
     await using app = await startDocsApp();
     for (const headers of [IDENTITY, GZIP]) {
-      const get = await app.fetch('/docs', { headers });
-      const head = await app.fetch('/docs', { method: 'HEAD', headers });
-      expect(head.status).toBe(get.status);
-      for (const name of [
-        'content-type',
-        'content-encoding',
-        'etag',
-        'cache-control',
-        'vary',
-        'content-security-policy',
-        'x-content-type-options',
-        'referrer-policy',
-      ]) {
-        expect(head.headers.get(name), name).toBe(get.headers.get(name));
-      }
-      expect(await head.text()).toBe('');
+      const { get } = await expectWireHeadLikeGet(`${app.url}/docs`, headers);
+      expect(get.status).toBe(200);
+      expect(wireHeader(get, 'content-encoding')).toBe(headers === GZIP ? 'gzip' : null);
+      expect(wireHeader(get, 'content-security-policy')).toContain("default-src 'none'");
+      expect(get.body.length).toBeGreaterThan(0);
     }
   });
 
@@ -338,6 +329,52 @@ describe('docs assets under /_vector/openapi/', () => {
       expect(head.headers.get('etag')).toBe(etag);
       expect(await head.text()).toBe('');
     }
+  });
+
+  // Every response the docs page fetches, on the wire (VEC-143): HEAD sent `content-length: 0` where
+  // GET sent the body's length. Bun's route table serves these exact paths; an unknown file under the
+  // hashed prefix falls through to the server's fetch handler, so both paths are covered.
+  // @behaviour OAS-071
+  test('HEAD on the docs document and every asset gets the GET status, headers and Content-Length, gzip or not, and no body', async () => {
+    await using app = await startDocsApp();
+    const base = assetBase(await docsHtml(app));
+    const files = [
+      'docs.js',
+      'docs.css',
+      'logo_dark.svg',
+      'logo_white.svg',
+      'favicon/apple-touch-icon.png',
+      'favicon/favicon-32x32.png',
+      'favicon/favicon-16x16.png',
+      'favicon/favicon.ico',
+      'favicon/android-chrome-192x192.png',
+      'favicon/android-chrome-512x512.png',
+      'favicon/site.webmanifest',
+    ];
+    const paths = [
+      '/docs/openapi.json',
+      ...files.map((file) => `${base}/${file}`),
+      ...files.map((file) => `/_vector/openapi/${file}`),
+      `${base}/missing.js`,
+    ];
+    const encodings = new Set<string | null>();
+    for (const path of paths) {
+      for (const headers of [IDENTITY, GZIP]) {
+        const { get } = await expectWireHeadLikeGet(`${app.url}${path}`, headers);
+        expect(get.status, path).toBe(path.endsWith('/missing.js') ? 404 : 200);
+        expect(get.body.length, path).toBeGreaterThan(0);
+        encodings.add(wireHeader(get, 'content-encoding'));
+
+        // A conditional HEAD gets the conditional GET's 304.
+        const etag = wireHeader(get, 'etag');
+        if (etag !== null) {
+          const { head } = await expectWireHeadLikeGet(`${app.url}${path}`, { ...headers, 'if-none-match': etag });
+          expect(head.status, path).toBe(304);
+        }
+      }
+    }
+    // Both kinds of body were measured: gzipped text assets and uncompressed ones.
+    expect([...encodings].sort()).toEqual(['gzip', null]);
   });
 
   test('an unknown file under the hashed prefix is a no-store 404; outside it the router answers', async () => {

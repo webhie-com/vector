@@ -149,7 +149,7 @@ openapi: {
 
 - `GET /openapi.json`: returns generated document when enabled; served with `etag` and `cache-control: public, max-age=0, must-revalidate`, honors `If-None-Match` with `304`, and answers `HEAD` with the same headers and an empty body
 - `GET /docs`: optional built-in docs UI when `openapi.docs.enabled` is `true`; also answers `HEAD`. The page loads its `docs.exposePaths`-filtered document from `<docs.path>/openapi.json` (`/openapi.json` when `docs.path` is `/`). With the docs UI enabled, startup throws if `openapi.path` equals `docs.path`, or, when `docs.exposePaths` is set, equals that document's path, which would serve the unfiltered document instead (e.g. `docs.path: '/'` with `exposePaths` needs an `openapi.path` other than `/openapi.json`)
-- `HEAD /openapi.json`, `HEAD /docs`: same status and headers as `GET` with no body
+- `HEAD /openapi.json`, `HEAD /docs`, and `HEAD` on the docs page's document and assets: same status and headers as `GET`, `Content-Length` included, with no body. When `GET` would send gzip for the request's `Accept-Encoding`, `Content-Length` is the gzipped length
 
 ## Simple Output Schema Example
 

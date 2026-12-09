@@ -180,25 +180,15 @@ export function checkpointForbiddenResponse(): Response {
   });
 }
 
-function stripBodyForHead(response: Response, method: string): Response {
-  if (method !== 'HEAD' || response.body === null) {
-    return response;
-  }
-  void response.body.cancel().catch(() => {});
-  return new Response(null, {
-    status: response.status,
-    statusText: response.statusText,
-    headers: response.headers,
-  });
-}
-
 /**
  * Wraps a route handler in the checkpoint child runtime: a fixed-shape context object
  * (every `VectorContext` field initialized upfront, so the JIT sees one hidden class per
  * handler), the same body-parsing rules as the live router (`GET`/`HEAD` and `rawRequest`
  * routes never consume the body; `bodyLimit`/`responseContentType` are honored), and the
  * shared `resultToResponse`/`errorToResponse` pipeline (thrown `APIError` produces the
- * same JSON error response as the live router — never Bun's HTML dev page).
+ * same JSON error response as the live router — never Bun's HTML dev page). A `HEAD` request
+ * gets the `GET` response, body included, as on the live router: the child's Bun server leaves the
+ * body off and sends its Content-Length, which the parent passes on (VEC-143).
  */
 export function createCheckpointRouteHandler(
   options: CheckpointRouteOptions,
@@ -213,15 +203,12 @@ export function createCheckpointRouteHandler(
       }
       const context = await createCheckpointContext(request, options, fallbackParams, routeMatcher, development);
       const result = await handler(context);
-      return stripBodyForHead(resultToResponse(result, options), request.method);
+      return resultToResponse(result, options);
     } catch (error) {
-      return stripBodyForHead(
-        errorToResponse(error, {
-          responseContentType: options.responseContentType,
-          development,
-        }),
-        request.method
-      );
+      return errorToResponse(error, {
+        responseContentType: options.responseContentType,
+        development,
+      });
     }
   };
 }

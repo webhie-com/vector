@@ -566,11 +566,14 @@ function contentTypeForMediaType(mediaType: NegotiatedMediaType): string {
   return mediaType === MEDIA_TYPE_GRAPHQL_RESPONSE ? CONTENT_TYPE_GRAPHQL_RESPONSE : CONTENT_TYPE_JSON;
 }
 
+/**
+ * Builds a JSON GraphQL response. A `HEAD` request keeps the `GET` body so Bun's server leaves it
+ * off the wire and sends its `Content-Length` (VEC-143).
+ */
 function createJsonResponse(
   body: string,
   status: number,
   contentType: string,
-  isHead: boolean,
   includeVary: boolean,
   allow?: string
 ): Response {
@@ -583,9 +586,9 @@ function createJsonResponse(
         : includeVary
           ? RESPONSE_200_JSON_VARY
           : RESPONSE_200_JSON;
-    return new Response(isHead ? null : body, init);
+    return new Response(body, init);
   }
-  return new Response(isHead ? null : body, {
+  return new Response(body, {
     status,
     headers: buildResponseHeaders(contentType, includeVary, allow),
   });
@@ -605,12 +608,11 @@ function createSimpleErrorResponse(
   status: number,
   message: string,
   contentType: string,
-  isHead: boolean,
   includeVary: boolean,
   allow?: string
 ): Response {
   const body = JSON.stringify({ errors: [{ message }] });
-  return createJsonResponse(body, status, contentType, isHead, includeVary, allow);
+  return createJsonResponse(body, status, contentType, includeVary, allow);
 }
 
 function buildCachedDocument(document: DocumentNode): CachedValidDocument {
@@ -907,7 +909,6 @@ export function createGraphQLHandler<TExtra = Record<string, never>, TTypes exte
     errors: readonly GraphQLError[],
     ctx: GraphQLHandlerContext<TTypes>,
     mediaType: NegotiatedMediaType,
-    isHead: boolean,
     includeVary: boolean,
     explicitStatus?: number
   ): Response => {
@@ -915,16 +916,10 @@ export function createGraphQLHandler<TExtra = Record<string, never>, TTypes exte
     const contentType = contentTypeForMediaType(mediaType);
     try {
       const formattedErrors = formatProtocolErrors(errors, ctx);
-      return createJsonResponse(
-        safeJsonStringify({ errors: formattedErrors }),
-        status,
-        contentType,
-        isHead,
-        includeVary
-      );
+      return createJsonResponse(safeJsonStringify({ errors: formattedErrors }), status, contentType, includeVary);
     } catch (formatErr) {
       console.error('[vector-framework/graphql] Unexpected error while formatting GraphQL errors:', formatErr);
-      return createSimpleErrorResponse(500, 'Internal server error', contentType, isHead, includeVary);
+      return createSimpleErrorResponse(500, 'Internal server error', contentType, includeVary);
     }
   };
 
@@ -932,7 +927,6 @@ export function createGraphQLHandler<TExtra = Record<string, never>, TTypes exte
     error: unknown,
     ctx: GraphQLHandlerContext<TTypes>,
     mediaType: NegotiatedMediaType,
-    isHead: boolean,
     includeVary: boolean
   ): Response | Promise<Response> => {
     if (isAbortedExecutionError(error, gql)) {
@@ -945,23 +939,16 @@ export function createGraphQLHandler<TExtra = Record<string, never>, TTypes exte
         : new GraphQLError('GraphQL execution timed out', { extensions: { code: 'TIMEOUT' } });
       const errorStatus = clientClosed ? CLIENT_CLOSED_STATUS : 504;
       const status = mediaType === MEDIA_TYPE_GRAPHQL_RESPONSE ? errorStatus : 200;
-      return respondWithGraphQLErrors([abortError], ctx, mediaType, isHead, includeVary, status);
+      return respondWithGraphQLErrors([abortError], ctx, mediaType, includeVary, status);
     }
     console.error('[vector-framework/graphql] Unexpected execution error:', error);
-    return createSimpleErrorResponse(
-      500,
-      'Internal server error',
-      contentTypeForMediaType(mediaType),
-      isHead,
-      includeVary
-    );
+    return createSimpleErrorResponse(500, 'Internal server error', contentTypeForMediaType(mediaType), includeVary);
   };
 
   const respondWithContextError = async (
     error: unknown,
     ctx: GraphQLHandlerContext<TTypes>,
     mediaType: NegotiatedMediaType,
-    isHead: boolean,
     includeVary: boolean
   ): Promise<Response> => {
     const contentType = contentTypeForMediaType(mediaType);
@@ -976,12 +963,11 @@ export function createGraphQLHandler<TExtra = Record<string, never>, TTypes exte
         safeJsonStringify({ errors: [formatted] }),
         contextErrorStatus(error),
         contentType,
-        isHead,
         includeVary
       );
     } catch (formatErr) {
       console.error('[vector-framework/graphql] Unexpected error while formatting context error:', formatErr);
-      return createSimpleErrorResponse(500, 'Internal server error', contentType, isHead, includeVary);
+      return createSimpleErrorResponse(500, 'Internal server error', contentType, includeVary);
     }
   };
 
@@ -989,7 +975,6 @@ export function createGraphQLHandler<TExtra = Record<string, never>, TTypes exte
     result: ExecutionResult,
     ctx: GraphQLHandlerContext<TTypes>,
     mediaType: NegotiatedMediaType,
-    isHead: boolean,
     includeVary: boolean,
     hideSuggestions: boolean
   ): Response | Promise<Response> => {
@@ -999,12 +984,12 @@ export function createGraphQLHandler<TExtra = Record<string, never>, TTypes exte
 
     // Fast path: no errors and data present -> 100% synchronous, zero error-mapping overhead.
     if (!hasErrors && hasData) {
-      return createJsonResponse(safeJsonStringify(result), 200, contentType, isHead, includeVary);
+      return createJsonResponse(safeJsonStringify(result), 200, contentType, includeVary);
     }
 
     const status = hasData ? 200 : mediaType === MEDIA_TYPE_GRAPHQL_RESPONSE ? 400 : 200;
     if (!hasErrors) {
-      return createJsonResponse(safeJsonStringify(result), status, contentType, isHead, includeVary);
+      return createJsonResponse(safeJsonStringify(result), status, contentType, includeVary);
     }
 
     // Pre-execution errors (no `data` key — e.g. variable coercion failures) are protocol
@@ -1018,16 +1003,16 @@ export function createGraphQLHandler<TExtra = Record<string, never>, TTypes exte
         if (result.extensions !== undefined) {
           finalized.extensions = result.extensions;
         }
-        return createJsonResponse(safeJsonStringify(finalized), status, contentType, isHead, includeVary);
+        return createJsonResponse(safeJsonStringify(finalized), status, contentType, includeVary);
       } catch (formatErr) {
         console.error('[vector-framework/graphql] Unexpected error while formatting GraphQL errors:', formatErr);
-        return createSimpleErrorResponse(500, 'Internal server error', contentType, isHead, includeVary);
+        return createSimpleErrorResponse(500, 'Internal server error', contentType, includeVary);
       }
     }
 
     return finalizeResult(result, ctx)
-      .then((finalized) => createJsonResponse(safeJsonStringify(finalized), status, contentType, isHead, includeVary))
-      .catch((error: unknown) => respondWithExecutionError(error, ctx, mediaType, isHead, includeVary));
+      .then((finalized) => createJsonResponse(safeJsonStringify(finalized), status, contentType, includeVary))
+      .catch((error: unknown) => respondWithExecutionError(error, ctx, mediaType, includeVary));
   };
 
   // A cached document keeps its plans, so each plan's steps count against its cache (VEC-121).
@@ -1075,7 +1060,6 @@ export function createGraphQLHandler<TExtra = Record<string, never>, TTypes exte
     ctx: GraphQLHandlerContext<TTypes>,
     contextValue: unknown,
     mediaType: NegotiatedMediaType,
-    isHead: boolean,
     includeVary: boolean,
     hideSuggestions: boolean
   ): Response | Promise<Response> => {
@@ -1121,18 +1105,18 @@ export function createGraphQLHandler<TExtra = Record<string, never>, TTypes exte
         return Promise.resolve(execResultOrPromise)
           .then((result) => {
             abortCtx.cleanup();
-            return respondWithResult(result, ctx, mediaType, isHead, includeVary, hideSuggestions);
+            return respondWithResult(result, ctx, mediaType, includeVary, hideSuggestions);
           })
           .catch((error: unknown) => {
             abortCtx.cleanup();
-            return respondWithExecutionError(error, ctx, mediaType, isHead, includeVary);
+            return respondWithExecutionError(error, ctx, mediaType, includeVary);
           });
       }
       abortCtx.cleanup();
-      return respondWithResult(execResultOrPromise, ctx, mediaType, isHead, includeVary, hideSuggestions);
+      return respondWithResult(execResultOrPromise, ctx, mediaType, includeVary, hideSuggestions);
     } catch (error) {
       abortCtx.cleanup();
-      return respondWithExecutionError(error, ctx, mediaType, isHead, includeVary);
+      return respondWithExecutionError(error, ctx, mediaType, includeVary);
     }
   };
 
@@ -1140,8 +1124,7 @@ export function createGraphQLHandler<TExtra = Record<string, never>, TTypes exte
     params: ParsedGraphQLParams,
     ctx: GraphQLHandlerContext<TTypes>,
     mediaType: NegotiatedMediaType,
-    isGetOrHead: boolean,
-    isHead: boolean
+    isGetOrHead: boolean
   ): Response | Promise<Response> => {
     const pipeline = selectPipeline(ctx);
     const hideSuggestions = !pipeline.introspectionEnabled;
@@ -1155,7 +1138,7 @@ export function createGraphQLHandler<TExtra = Record<string, never>, TTypes exte
     if (cachedDoc === undefined) {
       const cachedErrors = cacheable ? pipeline.errorCache.get(query) : undefined;
       if (cachedErrors !== undefined) {
-        return respondWithGraphQLErrors(cachedErrors, ctx, mediaType, isHead, isGetOrHead);
+        return respondWithGraphQLErrors(cachedErrors, ctx, mediaType, isGetOrHead);
       }
 
       let document: DocumentNode;
@@ -1167,7 +1150,7 @@ export function createGraphQLHandler<TExtra = Record<string, never>, TTypes exte
         if (cacheable) {
           pipeline.errorCache.set(query, errors);
         }
-        return respondWithGraphQLErrors(errors, ctx, mediaType, isHead, isGetOrHead);
+        return respondWithGraphQLErrors(errors, ctx, mediaType, isGetOrHead);
       }
 
       // Run O(V + E) saturating pre-validation limits synchronously BEFORE gql.validate()
@@ -1205,7 +1188,7 @@ export function createGraphQLHandler<TExtra = Record<string, never>, TTypes exte
         if (cacheable) {
           pipeline.errorCache.set(query, validationErrors);
         }
-        return respondWithGraphQLErrors(validationErrors, ctx, mediaType, isHead, isGetOrHead);
+        return respondWithGraphQLErrors(validationErrors, ctx, mediaType, isGetOrHead);
       }
 
       cachedDoc = buildCachedDocument(document);
@@ -1224,20 +1207,13 @@ export function createGraphQLHandler<TExtra = Record<string, never>, TTypes exte
     let operation: OperationDefinitionNode | null = null;
     if (params.operationName === undefined || params.operationName === null) {
       if (cachedDoc.operationCount === 0) {
-        return respondWithGraphQLErrors(
-          [new GraphQLError('Must provide an operation.')],
-          ctx,
-          mediaType,
-          isHead,
-          isGetOrHead
-        );
+        return respondWithGraphQLErrors([new GraphQLError('Must provide an operation.')], ctx, mediaType, isGetOrHead);
       }
       if (cachedDoc.operationCount > 1) {
         return respondWithGraphQLErrors(
           [new GraphQLError('Must provide operation name if query contains multiple operations.')],
           ctx,
           mediaType,
-          isHead,
           isGetOrHead
         );
       }
@@ -1249,20 +1225,13 @@ export function createGraphQLHandler<TExtra = Record<string, never>, TTypes exte
           [new GraphQLError(`Unknown operation named "${params.operationName}".`)],
           ctx,
           mediaType,
-          isHead,
           isGetOrHead
         );
       }
     }
 
     if (!operation) {
-      return respondWithGraphQLErrors(
-        [new GraphQLError('Must provide an operation.')],
-        ctx,
-        mediaType,
-        isHead,
-        isGetOrHead
-      );
+      return respondWithGraphQLErrors([new GraphQLError('Must provide an operation.')], ctx, mediaType, isGetOrHead);
     }
 
     if (operation.operation === 'subscription') {
@@ -1270,7 +1239,6 @@ export function createGraphQLHandler<TExtra = Record<string, never>, TTypes exte
         400,
         'Subscriptions are not supported over this transport',
         contentTypeForMediaType(mediaType),
-        isHead,
         isGetOrHead
       );
     }
@@ -1280,7 +1248,6 @@ export function createGraphQLHandler<TExtra = Record<string, never>, TTypes exte
         405,
         'Can only perform a query operation from a GET request',
         contentTypeForMediaType(mediaType),
-        isHead,
         true,
         'POST'
       );
@@ -1307,7 +1274,7 @@ export function createGraphQLHandler<TExtra = Record<string, never>, TTypes exte
           nodes: operation,
           extensions: { code: 'COST_LIMIT_EXCEEDED' },
         });
-        return respondWithGraphQLErrors([costError], ctx, mediaType, isHead, isGetOrHead);
+        return respondWithGraphQLErrors([costError], ctx, mediaType, isGetOrHead);
       }
     }
 
@@ -1318,7 +1285,7 @@ export function createGraphQLHandler<TExtra = Record<string, never>, TTypes exte
     try {
       contextOrPromise = buildGraphQLResolverContext(ctx, contextOptions, resolvedLoaderDefs);
     } catch (error) {
-      return respondWithContextError(error, ctx, mediaType, isHead, isGetOrHead);
+      return respondWithContextError(error, ctx, mediaType, isGetOrHead);
     }
     if (isPromiseLike(contextOrPromise)) {
       return Promise.resolve(contextOrPromise).then(
@@ -1331,11 +1298,10 @@ export function createGraphQLHandler<TExtra = Record<string, never>, TTypes exte
             ctx,
             contextValue,
             mediaType,
-            isHead,
             isGetOrHead,
             hideSuggestions
           ),
-        (error: unknown) => respondWithContextError(error, ctx, mediaType, isHead, isGetOrHead)
+        (error: unknown) => respondWithContextError(error, ctx, mediaType, isGetOrHead)
       );
     }
     return runOperation(
@@ -1346,7 +1312,6 @@ export function createGraphQLHandler<TExtra = Record<string, never>, TTypes exte
       ctx,
       contextOrPromise,
       mediaType,
-      isHead,
       isGetOrHead,
       hideSuggestions
     );
@@ -1356,9 +1321,7 @@ export function createGraphQLHandler<TExtra = Record<string, never>, TTypes exte
     const request = ctx.request;
     const method = request.method.toUpperCase();
     const isPost = method === 'POST';
-    const isGet = method === 'GET';
-    const isHead = method === 'HEAD';
-    const isGetOrHead = isGet || isHead;
+    const isGetOrHead = method === 'GET' || method === 'HEAD';
 
     if (!isPost && !isGetOrHead) {
       return createSimpleErrorResponse(
@@ -1366,51 +1329,38 @@ export function createGraphQLHandler<TExtra = Record<string, never>, TTypes exte
         `Method ${method} not allowed`,
         CONTENT_TYPE_JSON,
         false,
-        false,
         allowGet ? 'GET, POST' : 'POST'
       );
     }
 
     if (isGetOrHead && !allowGet) {
-      return createSimpleErrorResponse(405, 'GET requests are not allowed', CONTENT_TYPE_JSON, isHead, true, 'POST');
+      return createSimpleErrorResponse(405, 'GET requests are not allowed', CONTENT_TYPE_JSON, true, 'POST');
     }
 
     const mediaType = negotiateAcceptMediaType(request.headers.get('accept'));
     if (mediaType === null) {
-      return createSimpleErrorResponse(406, 'Not Acceptable', CONTENT_TYPE_JSON, isHead, isGetOrHead);
+      return createSimpleErrorResponse(406, 'Not Acceptable', CONTENT_TYPE_JSON, isGetOrHead);
     }
 
     if (isGetOrHead) {
       try {
         const parsed = parseGetRequest(request, maxBodyBytes);
         if (!parsed.ok) {
-          return createSimpleErrorResponse(
-            parsed.status,
-            parsed.message,
-            contentTypeForMediaType(mediaType),
-            isHead,
-            true
-          );
+          return createSimpleErrorResponse(parsed.status, parsed.message, contentTypeForMediaType(mediaType), true);
         }
-        return executeParsedParams(parsed.params, ctx, mediaType, true, isHead);
+        return executeParsedParams(parsed.params, ctx, mediaType, true);
       } catch (error) {
-        return respondWithExecutionError(error, ctx, mediaType, isHead, true);
+        return respondWithExecutionError(error, ctx, mediaType, true);
       }
     }
 
     return parsePostRequest(request, maxBodyBytes)
       .then((parsed) => {
         if (!parsed.ok) {
-          return createSimpleErrorResponse(
-            parsed.status,
-            parsed.message,
-            contentTypeForMediaType(mediaType),
-            false,
-            false
-          );
+          return createSimpleErrorResponse(parsed.status, parsed.message, contentTypeForMediaType(mediaType), false);
         }
-        return executeParsedParams(parsed.params, ctx, mediaType, false, false);
+        return executeParsedParams(parsed.params, ctx, mediaType, false);
       })
-      .catch((error: unknown) => respondWithExecutionError(error, ctx, mediaType, false, false));
+      .catch((error: unknown) => respondWithExecutionError(error, ctx, mediaType, false));
   };
 }

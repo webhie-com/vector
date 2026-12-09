@@ -9,6 +9,7 @@ import { z } from 'zod';
 import { createSchema, graphql, mutation, query } from '../../../src/graphql/index';
 import { startVector } from '../../../src/static';
 import { startApp, type TestApp } from '../../harness';
+import { expectWireHeadLikeGet, wireHeader } from '../../helpers/wire';
 
 const FIXTURE_ROUTES_DIR = join(import.meta.dir, '..', '..', 'fixtures', 'graphql-routes');
 const TOKEN = 'Bearer route-options-token';
@@ -316,18 +317,21 @@ describe('custom handler groups', () => {
     expect(paths['/yoga']?.post?.tags).toEqual(['GraphQL']);
   });
 
-  // @behaviour GQL-ROUTE-007 GQL-ROUTE-018
+  // @behaviour GQL-ROUTE-007 GQL-ROUTE-018 GQL-HTTP-010
   test('allowGet: false answers GET and HEAD with 405 and Allow: POST before the handler runs', async () => {
     await using app = await handlerApp();
     const viaGet = await app.fetch('/yoga-post?query=%7Ba%7D');
     expect(viaGet.status).toBe(405);
     expect(viaGet.headers.get('allow')).toBe('POST');
     expect(await viaGet.json()).toEqual({ errors: [{ message: 'GET requests are not allowed' }] });
-    const viaHead = await app.fetch('/yoga-post?query=%7Ba%7D', { method: 'HEAD' });
-    expect(viaHead.status).toBe(405);
-    expect(viaHead.headers.get('allow')).toBe('POST');
-    expect(await viaHead.text()).toBe('');
-    expect(app.calls).toEqual([]);
+    // On the wire, on Bun's native router and Vector's JS router (a trailing slash): HEAD sent
+    // `content-length: 0` where GET sent the body's length (VEC-143).
+    for (const path of ['/yoga-post', '/yoga-post/']) {
+      const { head } = await expectWireHeadLikeGet(`${app.url}${path}?query=%7Ba%7D`);
+      expect(head.status).toBe(405);
+      expect(wireHeader(head, 'allow')).toBe('POST');
+    }
+    expect(app.calls).toHaveLength(0);
 
     expect((await post(app, '/yoga-post', '{ a }')).status).toBe(200);
     expect(app.calls).toHaveLength(1);

@@ -21,6 +21,7 @@ import { z } from 'zod';
 import { createGraphQLHandler, createSchema, graphql, query } from '../../../src/graphql/index';
 import { APIError, route } from '../../../src/index';
 import { servedBy, startApp, type TestApp } from '../../harness';
+import { expectWireHeadLikeGet, wireHeader } from '../../helpers/wire';
 
 const GQL = 'application/graphql-response+json';
 const JSON_TYPE = 'application/json';
@@ -203,29 +204,35 @@ describe.each(ENGINES)('GraphQL over HTTP ($engine)', ({ compiledExecution }) =>
     expect(await bodyOf(withVariables)).toEqual({ data: { hello: 'Hello, GET!' } });
   });
 
-  // @behaviour GQL-ROUTE-017
-  test('a HEAD answers the GET status and headers with no body', async () => {
-    await using app = await start();
-    const params = { query: '{ hello }' };
-
-    const head = await app.fetch(`/graphql?${new URLSearchParams(params)}`, {
-      method: 'HEAD',
-      headers: { accept: GQL },
+  // On the wire, on Bun's native router (/graphql) and Vector's JS router (/graphql/): HEAD sent
+  // `content-length: 0` where GET sent the body's length (VEC-143).
+  // @behaviour GQL-ROUTE-017 GQL-HTTP-010
+  test('a HEAD answers the GET status, headers and Content-Length with no body, errors included, on both routers', async () => {
+    await using app = await startApp({
+      routes: [
+        graphql({ schema, compiledExecution }),
+        graphql({ schema, compiledExecution, path: '/post-only', allowGet: false }),
+      ],
     });
-    const getRes = await get(app, params, { headers: { accept: GQL } });
-
-    expect(head.status).toBe(200);
-    expect(head.headers.get('content-type')).toBe(getRes.headers.get('content-type'));
-    expect(head.headers.get('content-type')).toBe(GQL_CONTENT_TYPE);
-    expect(await head.text()).toBe('');
-
-    // A HEAD for an invalid document answers the GET error status, still without a body.
-    const badHead = await app.fetch(`/graphql?${new URLSearchParams({ query: '{ nope }' })}`, {
-      method: 'HEAD',
-      headers: { accept: GQL },
-    });
-    expect(badHead.status).toBe(400);
-    expect(await badHead.text()).toBe('');
+    const cases = [
+      ['a result', '/graphql', '{ hello }', GQL, 200, GQL_CONTENT_TYPE],
+      ['a result as application/json', '/graphql', '{ hello }', JSON_TYPE, 200, JSON_CONTENT_TYPE],
+      ['an invalid document', '/graphql', '{ nope }', GQL, 400, GQL_CONTENT_TYPE],
+      ['a mutation', '/graphql', 'mutation { add(a: 1, b: 2) }', GQL, 405, GQL_CONTENT_TYPE],
+      ['an Accept it cannot answer', '/graphql', '{ hello }', 'text/plain', 406, JSON_CONTENT_TYPE],
+      ['allowGet: false', '/post-only', '{ hello }', GQL, 405, JSON_CONTENT_TYPE],
+    ] as const;
+    for (const [what, path, query, accept, status, contentType] of cases) {
+      for (const target of [path, `${path}/`]) {
+        for (const encoding of ['identity', 'gzip']) {
+          const url = `${app.url}${target}?${new URLSearchParams({ query })}`;
+          const { get } = await expectWireHeadLikeGet(url, { accept, 'accept-encoding': encoding });
+          expect({ what, target, status: get.status }).toEqual({ what, target, status });
+          expect(wireHeader(get, 'content-type')).toBe(contentType);
+          expect(get.body.length).toBeGreaterThan(0);
+        }
+      }
+    }
   });
 
   // @behaviour GQL-HTTP-001 GQL-HTTP-002 MATCH-008

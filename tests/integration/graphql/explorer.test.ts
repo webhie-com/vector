@@ -10,6 +10,7 @@ import { ConfigurationError } from '../../../src/errors/index';
 import { createSchema, graphql, query } from '../../../src/graphql/index';
 import { AuthKind, type RouteAuthOption } from '../../../src/types/index';
 import { routerMatrix, startApp, type TestApp } from '../../harness';
+import { expectWireHeadLikeGet, wireHeader } from '../../helpers/wire';
 
 const schema = createSchema({
   query: { hello: query({ schema: { output: z.string() }, handler: () => 'hi' }) },
@@ -283,6 +284,72 @@ describe('Explorer assets', () => {
   });
 });
 
+describe('HEAD on the Explorer', () => {
+  // On the wire, on Bun's native router and Vector's JS router (a trailing slash). HEAD on the assets
+  // and the 404s sent `content-length: 0` where GET sent the body's length (VEC-143); the page
+  // already sent its length.
+  const ENCODINGS = [{ 'accept-encoding': 'identity' }, { 'accept-encoding': 'gzip' }];
+
+  // @behaviour GQL-EXPL-018
+  test('the page and its assets: the GET status, headers and Content-Length, gzip or not, and no body', async () => {
+    await using app = await startApp({
+      routes: [graphql({ schema }), graphql({ schema, path: '/distinct', explorer: { path: '/distinct/explorer' } })],
+      config: { development: true },
+    });
+    const { js, css, hash } = await explorerPage(app);
+    const other = [...hash].map((char) => (char === '0' ? '1' : '0')).join('');
+    const targets = [
+      ['/graphql', 'text/html', 200],
+      ['/distinct/explorer', 'text/html', 200],
+      [js, '*/*', 200],
+      [css, '*/*', 200],
+      [js.replace(hash, other), '*/*', 404],
+    ] as const;
+    const encodings = new Set<string | null>();
+    for (const [path, accept, status] of targets) {
+      for (const target of [path, `${path}/`]) {
+        for (const headers of ENCODINGS) {
+          const url = `${app.url}${target}`;
+          const { get } = await expectWireHeadLikeGet(url, { ...headers, accept });
+          expect({ target, status: get.status }).toEqual({ target, status });
+          expect(get.body.length).toBeGreaterThan(0);
+          encodings.add(wireHeader(get, 'content-encoding'));
+
+          // A conditional HEAD gets the conditional GET's 304.
+          const etag = wireHeader(get, 'etag');
+          if (etag !== null) {
+            const { head } = await expectWireHeadLikeGet(url, { ...headers, accept, 'if-none-match': etag });
+            expect({ target, status: head.status }).toEqual({ target, status: 304 });
+          }
+        }
+      }
+    }
+    // Both kinds of body were measured: gzipped assets and uncompressed responses.
+    expect([...encodings].sort()).toEqual(['gzip', null]);
+  });
+
+  // @behaviour GQL-EXPL-018 GQL-EXPL-001
+  test('the 404s of a disabled Explorer: the GET status, headers and Content-Length, and no body', async () => {
+    await using app = await startApp({
+      routes: [
+        graphql({ schema, path: '/distinct', explorer: { path: '/distinct/explorer' } }),
+        graphql({ schema, path: '/on', explorer: true }),
+      ],
+      config: { development: false },
+    });
+    const { hash } = await explorerPage(app, '/on');
+    for (const path of ['/distinct/explorer', `/distinct/_explorer/${hash}/explorer.js`]) {
+      for (const target of [path, `${path}/`]) {
+        for (const headers of ENCODINGS) {
+          const { get } = await expectWireHeadLikeGet(`${app.url}${target}`, { ...headers, accept: 'text/html' });
+          expect({ target, status: get.status }).toEqual({ target, status: 404 });
+          expect(get.body.toString()).toBe('Not Found');
+        }
+      }
+    }
+  });
+});
+
 describe('Explorer configuration', () => {
   // @behaviour GQL-EXPL-001
   test('outside development the default Explorer is off: no page, and 404 for the assets', async () => {
@@ -359,6 +426,8 @@ describe('Explorer configuration', () => {
     // The same value, or a distinct path, is fine.
     expect(() => graphql({ schema, auth: true, explorer: { auth: true } })).not.toThrow();
     expect(() => graphql({ schema, auth: true, explorer: { path: '/x', auth: false } })).not.toThrow();
+    // An explorer.path equal to the endpoint path itself is rejected.
+    expect(() => graphql({ schema, explorer: { path: '/graphql' } })).toThrow(ConfigurationError);
   });
 
   // @behaviour GQL-EXPL-013

@@ -785,7 +785,6 @@ describe('VEC-51 GraphQL security limits, introspection, suggestion hiding, and 
     });
     expect(headRes.status).toBe(405);
     expect(headRes.headers.get('allow')).toBe('POST');
-    expect(await headRes.text()).toBe('');
 
     const postRes = await postGraphQL(handler, { query: '{ hello }' });
     expect(postRes.status).toBe(200);

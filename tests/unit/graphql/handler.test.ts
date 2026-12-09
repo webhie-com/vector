@@ -173,7 +173,6 @@ describe('createGraphQLHandler', () => {
     });
     expect(headRejected.status).toBe(405);
     expect(headRejected.headers.get('allow')).toBe('POST');
-    expect(await headRejected.text()).toBe('');
 
     const deletePostOnly = await postOnlyHandler({
       request: new Request('http://localhost/graphql', { method: 'DELETE' }),
@@ -400,7 +399,7 @@ describe('createGraphQLHandler', () => {
     expect(getRes.headers.get('vary')).toBe('Accept');
     expect(await getRes.json()).toEqual({ data: { hello: 'Hello, Vector!' } });
 
-    // HEAD mirrors GET status + headers with null body
+    // HEAD mirrors GET status + headers (Bun's server leaves the body off the wire)
     const headRes = await handler({
       request: new Request(syncUrl.toString(), {
         method: 'HEAD',
@@ -411,7 +410,6 @@ describe('createGraphQLHandler', () => {
     expect(headRes.headers.get('content-type')).toBe('application/graphql-response+json; charset=utf-8');
     expect(headRes.headers.get('vary')).toBe('Accept');
     expect(headRes.headers.get('x-content-type-options')).toBe('nosniff');
-    expect(await headRes.text()).toBe('');
 
     // GET invalid JSON variables / extensions -> 400
     const badVarUrl = new URL('http://localhost/graphql');
