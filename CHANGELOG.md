@@ -107,7 +107,7 @@ _Graceful shutdown with open streams, `vector dev` Ctrl+C and built binaries (VE
 
 _Checkpoints on Bun 1.4.0 (VEC-131)._
 
-- Checkpoints (experimental) on Bun 1.4.0, the `engines.bun` floor: when a checkpoint child had crashed, the gateway answered `503` instead of respawning it and retrying `GET`/`HEAD` once. Bun 1.4.0's `fetch` reports a dead unix socket as `FailedToOpenSocket` rather than `ECONNREFUSED`/`ENOENT`, which the gateway did not recognise (VEC-131). CI's engines-floor leg now blocks merges.
+- Checkpoints (experimental) on Bun 1.4.0, the `engines.bun` floor: when a checkpoint child had crashed, the gateway answered `503` instead of respawning it and retrying `GET`/`HEAD` once. Bun 1.4.0's `fetch` reports a dead unix socket as `FailedToOpenSocket` rather than `ECONNREFUSED`/`ENOENT`, which the gateway did not recognise. CI's engines-floor leg now blocks merges.
 
 ### Security
 

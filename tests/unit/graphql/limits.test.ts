@@ -1095,6 +1095,8 @@ describe('VEC-51 GraphQL security limits, introspection, suggestion hiding, and 
   // bench:graphql`, measured on a quiet machine. Here the analysis is timed against graphql-js
   // parsing the same document, which a loaded machine slows just as much: the analysis is about
   // 8x faster than the parse (5 µs vs 40 µs), so a walk 8x slower than today fails (VEC-131).
+  // This leans on graphql-js: parse lexes and allocates every node, the analysis walks the finished
+  // AST once. Folding schema-aware work into the analysis, or a much faster parser, breaks it.
   timingTest('analyzes a 4 KB valid GraphQL document faster than graphql-js parses it', () => {
     // Build a realistic >4 KB valid document with nested selections and fragment spreads
     const blocks: string[] = [];
