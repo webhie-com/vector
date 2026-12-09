@@ -1,5 +1,6 @@
 import { APIError } from '../http';
 import { resolveDevelopmentMode } from '../utils/environment';
+import { formatUnknownErrorValue } from '../utils/format-error-value';
 
 // Cross-bundle brand: `vector-framework` and `vector-framework/errors` are separate bundles, so
 // `instanceof VectorError` fails across module copies. The registered symbol is shared instead.
@@ -93,7 +94,7 @@ export function mapErrorToResponse(error: unknown, options?: ErrorResponseBodyOp
   }
 
   return APIError.internalServerError(
-    development ? (error instanceof Error ? error.message : String(error)) : 'Internal Server Error',
+    development ? (error instanceof Error ? error.message : formatUnknownErrorValue(error)) : 'Internal Server Error',
     options?.contentType
   );
 }

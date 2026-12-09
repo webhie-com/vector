@@ -125,6 +125,10 @@ _`vector dev` with port `0` keeps its port across reloads (VEC-132)._
 
 - `vector dev` with port `0` (`--port 0`, or `port: 0` in the config) restarted the server on a new ephemeral port on every reload, so the `Listening on` URL changed on each save and broke the browser tabs, proxies and test harnesses pointed at it. It now keeps the port the first server got for as long as `dev` runs. If another process takes that port during a reload, the restart fails with `Port <n> is already in use` and the next file change tries the same port again. A non-zero port is used as given, as before.
 
+_Thrown values that `String()` cannot convert (VEC-122)._
+
+- An `auth` or route handler that throws a null-prototype object (`Object.create(null)`), or an object whose `toString`/`valueOf` are missing or throw, now gets the documented error response. For an `auth` handler that is still `401`, but in development the message was the error raised while formatting the value (such as `No default value`) instead of `Authentication failed: ...`. A route handler in development got a plain-text `Internal Server Error` instead of the standard `500` error body, and `finally` middleware did not run, because building the message threw; `mapErrorToResponse()` threw the same way. Development messages now show such a value as `[Object: null prototype]` or `[Object]`.
+
 ### Security
 
 _BREAKING (security)._

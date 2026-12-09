@@ -5,11 +5,12 @@
 // - every truthy result, whatever its type, is the user, identical to what the handler returned;
 // - a throw is rethrown untouched when it is a Response or a VectorError, and otherwise becomes an
 //   Error, never a resolved user.
-import { describe, expect, it, test } from 'bun:test';
+import { describe, expect, it } from 'bun:test';
 import * as fc from 'fast-check';
 import { AuthManager } from '../../src/auth/protected';
 import { AuthenticationError, isVectorError, ServerError, VectorError } from '../../src/errors';
 import type { VectorContext } from '../../src/types';
+import { UNPRINTABLE } from '../helpers/unprintable';
 
 const numRuns = Number(process.env.FC_NUM_RUNS ?? 100);
 const params = { numRuns };
@@ -17,15 +18,6 @@ const params = { numRuns };
 const FALSY = [false, 0, -0, 0n, '', Number.NaN, null, undefined] as const;
 
 const falsy = fc.constantFrom(...FALSY);
-
-function isStringable(value: unknown): boolean {
-  try {
-    String(value);
-    return true;
-  } catch {
-    return false;
-  }
-}
 
 /** Any truthy value: objects of every shape (null prototypes, arrays, maps, typed arrays) and primitives. */
 const truthy = fc.oneof(
@@ -130,9 +122,9 @@ describe('auth handler results (property)', () => {
       fc.string().map((message) => new Error(message)),
       fc.string().map((message) => new TypeError(message)),
       fc.oneof(fc.string(), fc.integer(), fc.double(), fc.boolean(), fc.constant(null), fc.constant(undefined)),
-      // Values String() cannot convert (null-prototype objects, a non-callable toString) are the
-      // known bug below.
-      fc.anything({ withMap: true, withSet: true, withDate: true }).filter(isStringable)
+      // Null-prototype objects and the other values String() cannot convert included (VEC-122).
+      fc.anything({ withMap: true, withSet: true, withDate: true, withNullPrototype: true }),
+      fc.constantFrom(...UNPRINTABLE.map((c) => c.value))
     );
     await fc.assert(
       fc.asyncProperty(thrown, fc.boolean(), async (error, rejectAsync) => {
@@ -150,21 +142,22 @@ describe('auth handler results (property)', () => {
         // A plain Error, neither a Response nor a VectorError, is what the pipeline answers with 401.
         expect(caught).toBeInstanceOf(Error);
         expect(caught instanceof Response || isVectorError(caught)).toBe(false);
+        expect((caught as Error).message).toStartWith('Authentication failed: ');
         expect('authUser' in ctx).toBe(false);
       }),
       params
     );
   });
 
-  // Known bug (VEC-122): the message is built with String(error), which throws for a value without a
-  // usable toString, so the handler's TypeError ("No default value", "Cannot convert object to
-  // primitive value") escapes instead of an "Authentication failed" Error.
-  test.failing('a thrown value String() cannot convert still becomes an "Authentication failed" Error', async () => {
-    const unconvertible: unknown[] = [Object.create(null), { toString: null, valueOf: null }];
-    for (const error of unconvertible) {
-      const caught = await managerReturning(() => Promise.reject(error))
+  // VEC-122: the message used to be built with String(error), which throws for these values, so the
+  // TypeError raised while formatting ("No default value", "Cannot convert object to primitive
+  // value"), or the error the value's own toString threw, escaped instead.
+  it('a thrown value String() cannot convert still becomes an "Authentication failed" Error', async () => {
+    for (const { value } of UNPRINTABLE) {
+      const caught = await managerReturning(() => Promise.reject(value))
         .authenticate(context())
         .catch((reason: unknown) => reason);
+      expect(caught).toBeInstanceOf(Error);
       expect((caught as Error).message).toStartWith('Authentication failed: ');
     }
   });

@@ -7,6 +7,7 @@ import type {
   VectorContext,
   VectorTypes,
 } from '../types';
+import { formatUnknownErrorValue } from '../utils/format-error-value';
 
 export class AuthManager<TTypes extends VectorTypes = DefaultVectorTypes> {
   private protectedHandler: ProtectedHandler<TTypes> | null = null;
@@ -38,7 +39,9 @@ export class AuthManager<TTypes extends VectorTypes = DefaultVectorTypes> {
       if (error instanceof Response || isVectorError(error)) {
         throw error;
       }
-      throw new Error(`Authentication failed: ${error instanceof Error ? error.message : String(error)}`);
+      throw new Error(
+        `Authentication failed: ${error instanceof Error ? error.message : formatUnknownErrorValue(error)}`
+      );
     }
 
     // VEC-91: any falsy result (`false`, `0`, `''`, `NaN`, nullish, ...) denies; truthy values, `true` included, pass.

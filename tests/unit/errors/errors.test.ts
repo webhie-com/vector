@@ -1,4 +1,5 @@
-import { describe, expect, it, test } from 'bun:test';
+import { describe, expect, it } from 'bun:test';
+import * as fc from 'fast-check';
 import {
   AuthenticationError,
   ConfigurationError,
@@ -11,6 +12,7 @@ import {
   VectorError,
 } from '../../../src/errors';
 import { APIError } from '../../../src/http';
+import { UNPRINTABLE } from '../../helpers/unprintable';
 
 // The `?copy` query loads a second module instance, so `instanceof VectorError` is false across
 // copies; the Symbol.for brand must still identify the error.
@@ -265,16 +267,28 @@ describe('mapErrorToResponse contract', () => {
     }
   });
 
-  // Known bug (VEC-122): in development the 500 message is String(error), which throws for a value
-  // without a usable toString, so mapErrorToResponse() itself throws instead of answering. Outside
-  // development the message is fixed and the response is built.
+  // VEC-122: in development the 500 message used to be String(error), which throws for these values,
+  // so mapErrorToResponse() itself threw instead of answering.
   // @behaviour ERRMOD-008
-  test.failing('answers 500 in development for a thrown value String() cannot convert', async () => {
-    for (const error of [Object.create(null), { toString: null, valueOf: null }]) {
-      const { status, body } = await read(mapErrorToResponse(error, { development: true }));
-      expect(status).toBe(500);
-      expect(body.statusCode).toBe(500);
-    }
+  it('answers 500 in and outside development for a thrown value String() cannot convert', async () => {
+    const unprintable = fc.oneof(
+      fc.constantFrom(...UNPRINTABLE.map((c) => c.value)),
+      fc.dictionary(fc.string(), fc.anything()).map((entries) => Object.assign(Object.create(null), entries))
+    );
+    await fc.assert(
+      fc.asyncProperty(unprintable, fc.boolean(), async (error, development) => {
+        const { status, body } = await read(mapErrorToResponse(error, { development }));
+        expect(status).toBe(500);
+        expect(body).toEqual({
+          error: true,
+          message: expect.any(String),
+          statusCode: 500,
+          timestamp: expect.any(String),
+        });
+        expect(body.message.length).toBeGreaterThan(0);
+      }),
+      { numRuns: Number(process.env.FC_NUM_RUNS ?? 100) }
+    );
   });
 
   // @behaviour ERRMOD-009

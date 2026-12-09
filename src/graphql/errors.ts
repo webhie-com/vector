@@ -1,6 +1,7 @@
 import type { ASTNode, DocumentNode, GraphQLError } from 'graphql';
 import { isVectorError } from '../errors';
 import type { DefaultVectorTypes, VectorTypes } from '../types';
+import { formatUnknownErrorValue } from '../utils/format-error-value';
 import { resolveMaskErrors } from './env';
 import { type GraphQLPeerModule, requireGraphqlPeer } from './require-peer';
 import type { GraphQLHandlerContext } from './types';
@@ -119,34 +120,6 @@ function isGraphQLErrorInstance(
     value.name === 'GraphQLError' &&
     Object.prototype.toString.call(value) === '[object GraphQLError]'
   );
-}
-
-function formatUnknownErrorValue(value: unknown): string {
-  if (typeof value === 'string') {
-    return value;
-  }
-  if (value === null) {
-    return 'null';
-  }
-  if (value === undefined) {
-    return 'undefined';
-  }
-  if (typeof value === 'object') {
-    if (Object.getPrototypeOf(value) === null) {
-      return '[Object: null prototype]';
-    }
-    try {
-      return String(value);
-    } catch {
-      return '[Object]';
-    }
-  }
-  // A primitive cannot throw here, but a function can: its own `toString` may throw.
-  try {
-    return String(value);
-  } catch {
-    return typeof value;
-  }
 }
 
 function isNonErrorUndefinedArtifact(value: unknown): boolean {
