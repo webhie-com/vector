@@ -250,9 +250,9 @@ describe('validateSources', () => {
   it('catches a drifted citation: the cited text changed while every line stays non-blank', () => {
     const sources = cites('docs/x.md: returns `304` when the');
     expect(validateSources(sources, makeRepo({ 'docs/x.md': doc }))).toHaveLength(0);
-    // Same line count, same line non-blank: only the promise changed, at the start or at the end of the quote.
+    // Same line count, same line non-blank: only the first word of the quote changes, or only the last.
     for (const [from, to] of [
-      ['returns `304` when', 'returns `200` when'],
+      ['returns `304` when', 'sends `304` when'],
       ['`304` when the', '`304` when a'],
     ] as const) {
       const drifted = makeRepo({ 'docs/x.md': doc.replace(from, to) });

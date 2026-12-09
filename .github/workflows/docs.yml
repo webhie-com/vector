@@ -32,7 +32,7 @@ concurrency:
 
 jobs:
   snippets:
-    name: Compile Doc Snippets
+    name: Doc snippets and spec sources
     runs-on: ubuntu-latest
     timeout-minutes: 10
 
