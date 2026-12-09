@@ -340,7 +340,7 @@ behaviours:
     area: config
     statement: "`defaults.route.expose: false` makes routes that omit `expose` answer `403`."
     source:
-      - "README.md: expose: true,"
+      - "README.md: boolean: expose route publicly by default"
       - "docs/migration.md: - `expose`"
     layers: [integration]
     status: active
@@ -839,7 +839,7 @@ behaviours:
     area: response
     statement: "Each cookie object becomes its own `Set-Cookie` header carrying `name=value` plus the given `Domain`, `Path`, `Max-Age`, `Expires`, `HttpOnly`, `Secure`, `SameSite`, `Partitioned` and `Priority` attributes."
     source:
-      - "docs/routing.md: cookies: ["
+      - "docs/routing.md: array of cookie strings or cookie objects"
       - "type vector-framework#ResponseCookie"
     layers: [unit]
     status: active
@@ -1476,7 +1476,7 @@ behaviours:
     source:
       - "docs/routing.md: auth fails, a `401`"
       - "docs/routing.md: `null` or `undefined`) fails authentication with `401`"
-      - "docs/configuration.md: throw new Error(\"Unauthorized\");"
+      - "docs/configuration.md: return a falsy value to answer 401"
     layers: [integration]
     status: active
   - id: AUTH-008
@@ -1485,7 +1485,7 @@ behaviours:
     source:
       - "docs/routing.md: auth fails, a `401`"
       - "docs/routing.md: A falsy value (`false`"
-      - "docs/configuration.md: throw new Error(\"Unauthorized\");"
+      - "docs/configuration.md: return a falsy value to answer 401"
     layers: [integration]
     status: active
   - id: AUTH-009
@@ -2416,7 +2416,7 @@ behaviours:
     statement: "`openapi: false` or `openapi: { enabled: false }` does not serve `/openapi.json`, even in development."
     source:
       - "docs/configuration.md: // boolean: turn OpenAPI"
-      - "docs/openapi.md: enabled: true,"
+      - "docs/openapi.md: boolean: enable OpenAPI generation"
     layers: [unit, integration]
     status: active
   - id: OAS-006
@@ -3164,7 +3164,7 @@ behaviours:
     source:
       - "cli: vector --help"
       - "docs/cli-and-discovery.md: Print usage and exit"
-      - "docs/cli-and-discovery.md: ```bash"
+      - "docs/cli-and-discovery.md: bun vector --help"
     layers: [e2e]
     status: active
   - id: CLI-002
@@ -4444,7 +4444,7 @@ behaviours:
   - id: GQL-SCHEMA-010
     area: graphql
     statement: "An object field `handler({ parent, ctx })` resolves relational fields."
-    source: "docs/graphql.md: author: {"
+    source: "docs/graphql.md: handler: async ({ parent, ctx })"
     layers: [integration]
     status: active
   - id: GQL-SCHEMA-011
@@ -4989,8 +4989,8 @@ behaviours:
       - "type vector-framework#ExperimentalOptions"
       - "CHANGELOG.md: an enabled `checkpoint` block"
       - "docs/checkpoints.md: an enabled `checkpoint` block"
-      - "docs/checkpoints.md: experimental: { checkpoints: true },"
-      - "docs/configuration.md: experimental: {"
+      - "docs/checkpoints.md: Required: checkpoints are experimental."
+      - "docs/configuration.md: Checkpoints fail startup without `checkpoints: true`"
     layers: [integration]
     status: experimental
   - id: CKPT-OPTIN-002
