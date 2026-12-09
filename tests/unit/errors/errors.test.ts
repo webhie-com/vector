@@ -306,6 +306,47 @@ describe('mapErrorToResponse contract', () => {
     );
   });
 
+  // VEC-122: the VectorError branch used `error.message` as it was, so a message that is not a string
+  // reached the body as is (or was dropped, for a Symbol), and a throwing getter made it throw.
+  // @behaviour ERRMOD-008 ERRMOD-009
+  it('gives a VectorError whose message is not a string, or cannot be read, a string message', async () => {
+    const revocable = Proxy.revocable({}, {});
+    revocable.revoke();
+    const messages: { label: string; descriptor: PropertyDescriptor }[] = [
+      { label: 'Object.create(null)', descriptor: { value: Object.create(null) } },
+      { label: 'a revoked Proxy', descriptor: { value: revocable.proxy } },
+      { label: 'a Symbol', descriptor: { value: Symbol('message') } },
+      {
+        label: 'a throwing getter',
+        descriptor: {
+          get() {
+            throw new Error('message getter failed');
+          },
+        },
+      },
+    ];
+    for (const { label, descriptor } of messages) {
+      for (const [error, status] of [
+        [new ValidationError('x'), 400],
+        [new ServerError('x'), 500],
+      ] as const) {
+        Object.defineProperty(error, 'message', descriptor);
+        for (const development of [true, false]) {
+          const { status: actual, body } = await read(mapErrorToResponse(error, { development }));
+          const where = { label, status, development };
+          expect({ ...where, actual, message: typeof body.message }).toEqual({
+            ...where,
+            actual: status,
+            message: 'string',
+          });
+        }
+      }
+    }
+    // A branded object from another bundle copy still keeps its string message.
+    const branded = { [Symbol.for('vector-framework.error')]: true, message: 'from another copy', statusCode: 403 };
+    expect((await read(mapErrorToResponse(branded))).body.message).toBe('from another copy');
+  });
+
   // @behaviour ERRMOD-009
   it('keeps 4xx messages and replaces 5xx messages unless development is true', async () => {
     for (const development of [false, true]) {

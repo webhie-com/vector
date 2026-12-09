@@ -1,6 +1,6 @@
 import { APIError } from '../http';
 import { resolveDevelopmentMode } from '../utils/environment';
-import { formatThrownMessage } from '../utils/thrown-value';
+import { formatMessageOf, formatThrownMessage } from '../utils/thrown-value';
 
 // Cross-bundle brand: `vector-framework` and `vector-framework/errors` are separate bundles, so
 // `instanceof VectorError` fails across module copies. The registered symbol is shared instead.
@@ -93,7 +93,7 @@ export function mapErrorToResponse(error: unknown, options?: ErrorResponseBodyOp
     const isPublicMessage = statusCode >= 400 && statusCode < 500;
     return APIError.custom(
       statusCode,
-      isPublicMessage || development ? error.message : 'Internal Server Error',
+      isPublicMessage || development ? formatMessageOf(error) : 'Internal Server Error',
       options?.contentType
     );
   }

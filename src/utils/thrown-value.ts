@@ -21,7 +21,23 @@ export function formatUnknownErrorValue(value: unknown): string {
 /** The message of a thrown `Error`, or the thrown value formatted. */
 export function formatThrownMessage(error: unknown): string {
   try {
-    return error instanceof Error ? error.message : formatUnknownErrorValue(error);
+    if (error instanceof Error) {
+      return formatMessageOf(error);
+    }
+  } catch {
+    // A Proxy that throws on `instanceof`.
+  }
+  return formatUnknownErrorValue(error);
+}
+
+/**
+ * `error.message`, formatted when it is not a string, or `error` formatted when reading it throws.
+ * For any object: a VectorError from another bundle copy can be a plain object with the brand.
+ */
+export function formatMessageOf(error: object): string {
+  try {
+    const message: unknown = (error as { message?: unknown }).message;
+    return typeof message === 'string' ? message : formatUnknownErrorValue(message);
   } catch {
     return formatUnknownErrorValue(error);
   }

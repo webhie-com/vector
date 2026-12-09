@@ -21,9 +21,14 @@ const PROXY_TRAPS = [
   'setPrototypeOf',
 ] as const;
 
+/** An Error whose `message` is `message`, which need not be a string. */
+const errorWithMessage = (message: unknown) =>
+  Object.defineProperty(new Error('hidden'), 'message', { value: message });
+
 /**
  * Thrown values `String()` cannot convert (VEC-122), labelled for test titles. The two Proxies also
- * throw on `instanceof` and on every property read, and the Error throws when its `message` is read.
+ * throw on `instanceof` and on every property read; the Errors throw when their `message` is read, or
+ * carry a `message` that is not a string.
  */
 export const UNPRINTABLE: readonly { label: string; value: unknown }[] = [
   { label: 'Object.create(null)', value: Object.create(null) },
@@ -40,4 +45,7 @@ export const UNPRINTABLE: readonly { label: string; value: unknown }[] = [
     label: 'an Error whose message getter throws',
     value: Object.defineProperty(new Error('hidden'), 'message', { get: fail('message') }),
   },
+  { label: 'an Error whose message is Object.create(null)', value: errorWithMessage(Object.create(null)) },
+  { label: 'an Error whose message is a revoked Proxy', value: errorWithMessage(revocable.proxy) },
+  { label: 'an Error whose message is a Symbol', value: errorWithMessage(Symbol('message')) },
 ];
