@@ -216,3 +216,215 @@ describe('shutdown and stop', () => {
     await expect(fetch(`${url}/fast`)).rejects.toThrow();
   });
 });
+
+describe('memory-cache sweep interval cleanup (VEC-151)', () => {
+  interface TrackedIntervals {
+    created: ReturnType<typeof setInterval>[];
+    cleared: ReturnType<typeof setInterval>[];
+    active: Set<ReturnType<typeof setInterval>>;
+  }
+
+  /** Intercepts `setInterval`/`clearInterval` for the duration of `run` and always restores them. */
+  async function withTrackedIntervals(run: (tracker: TrackedIntervals) => Promise<void>): Promise<void> {
+    const originalSetInterval = globalThis.setInterval;
+    const originalClearInterval = globalThis.clearInterval;
+    const created: ReturnType<typeof setInterval>[] = [];
+    const cleared: ReturnType<typeof setInterval>[] = [];
+    const active = new Set<ReturnType<typeof setInterval>>();
+
+    globalThis.setInterval = ((...args: Parameters<typeof setInterval>) => {
+      const handle = originalSetInterval(...args);
+      created.push(handle);
+      active.add(handle);
+      return handle;
+    }) as typeof setInterval;
+
+    globalThis.clearInterval = ((handle?: Parameters<typeof clearInterval>[0]) => {
+      if (handle !== undefined && active.delete(handle as ReturnType<typeof setInterval>)) {
+        cleared.push(handle as ReturnType<typeof setInterval>);
+      }
+      return originalClearInterval(handle);
+    }) as typeof clearInterval;
+
+    try {
+      await run({ created, cleared, active });
+    } finally {
+      globalThis.setInterval = originalSetInterval;
+      globalThis.clearInterval = originalClearInterval;
+      for (const handle of active) {
+        originalClearInterval(handle);
+      }
+    }
+  }
+
+  // @behaviour LIFE-007
+  test.each([
+    ['root', startVector],
+    ['static', startStaticVector],
+  ] as const)('%s: app.stop() clears the memory-cache sweep interval immediately and is idempotent', async (_name, start) => {
+    await withTrackedIntervals(async (tracker) => {
+      const app = await start({
+        routes: [route({ method: 'GET', path: '/cached', cache: 60 }, () => ({ ok: true }))],
+        config: { port: 0, hostname: '127.0.0.1', openapi: false },
+      });
+      try {
+        expect(tracker.active.size).toBe(0);
+
+        const res = await fetch(`http://127.0.0.1:${app.server.port}/cached`);
+        expect(res.status).toBe(200);
+        expect(tracker.created).toHaveLength(1);
+        expect(tracker.active.size).toBe(1);
+
+        app.stop();
+
+        expect(tracker.active.size).toBe(0);
+        expect(tracker.cleared).toEqual(tracker.created);
+
+        // Calling stop() again is a safe no-op.
+        app.stop();
+        expect(tracker.active.size).toBe(0);
+      } finally {
+        await app.shutdown();
+      }
+    });
+  });
+
+  // @behaviour LIFE-006
+  test('app.shutdown() clears the memory-cache sweep interval, even when the shutdown hook throws', async () => {
+    await withTrackedIntervals(async (tracker) => {
+      const app = await startStaticVector({
+        routes: [route({ method: 'GET', path: '/cached', cache: 60 }, () => ({ ok: true }))],
+        config: {
+          port: 0,
+          hostname: '127.0.0.1',
+          openapi: false,
+          shutdown: () => {
+            throw new Error('shutdown hook exploded');
+          },
+        },
+      });
+      const res = await fetch(`http://127.0.0.1:${app.server.port}/cached`);
+      expect(res.status).toBe(200);
+      expect(tracker.active.size).toBe(1);
+
+      await expect(app.shutdown()).rejects.toThrow('shutdown hook exploded');
+      expect(tracker.active.size).toBe(0);
+      expect(tracker.cleared).toEqual(tracker.created);
+    });
+  });
+
+  // @behaviour LIFE-007
+  test('repeated start/stop cycles with cached routes leave zero active sweep intervals', async () => {
+    await withTrackedIntervals(async (tracker) => {
+      for (let i = 0; i < 5; i += 1) {
+        const app = await startVector({
+          routes: [route({ method: 'GET', path: '/item', cache: 60 }, () => ({ i }))],
+          config: { port: 0, hostname: '127.0.0.1', openapi: false },
+        });
+        try {
+          const res = await fetch(`http://127.0.0.1:${app.server.port}/item`);
+          expect(res.status).toBe(200);
+          expect(tracker.active.size).toBe(1);
+          app.stop();
+          expect(tracker.active.size).toBe(0);
+        } finally {
+          await app.shutdown();
+        }
+      }
+      expect(tracker.created).toHaveLength(5);
+      expect(tracker.cleared).toEqual(tracker.created);
+      expect(tracker.active.size).toBe(0);
+    });
+  });
+
+  // @behaviour LIFE-007
+  test('in-flight cached routes and late ctx.cache() calls finishing after app.stop() do not leak a sweep interval', async () => {
+    await withTrackedIntervals(async (tracker) => {
+      let releaseRoute!: () => void;
+      const routeGate = new Promise<void>((resolve) => {
+        releaseRoute = resolve;
+      });
+      let routeEntered!: () => void;
+      const routeStarted = new Promise<void>((resolve) => {
+        routeEntered = resolve;
+      });
+
+      let releaseCtx!: () => void;
+      const ctxGate = new Promise<void>((resolve) => {
+        releaseCtx = resolve;
+      });
+      let ctxEntered!: () => void;
+      const ctxStarted = new Promise<void>((resolve) => {
+        ctxEntered = resolve;
+      });
+
+      const app = await startStaticVector({
+        routes: [
+          route({ method: 'GET', path: '/inflight-cached', cache: 60 }, async () => {
+            routeEntered();
+            await routeGate;
+            return { from: 'inflight-route' };
+          }),
+          route({ method: 'GET', path: '/late-ctx-cache' }, async (ctx) => {
+            ctxEntered();
+            await ctxGate;
+            const value = await ctx.cache!('late-key', async () => ({ from: 'late-ctx' }), 60);
+            return value;
+          }),
+        ],
+        config: { port: 0, hostname: '127.0.0.1', openapi: false },
+      });
+
+      try {
+        const url = `http://127.0.0.1:${app.server.port}`;
+        const pendingRoute = fetch(`${url}/inflight-cached`);
+        const pendingCtx = fetch(`${url}/late-ctx-cache`);
+        await Promise.all([routeStarted, ctxStarted]);
+
+        app.stop();
+        expect(tracker.active.size).toBe(0);
+
+        releaseRoute();
+        releaseCtx();
+        const [routeRes, ctxRes] = await Promise.all([pendingRoute.catch(() => null), pendingCtx.catch(() => null)]);
+        if (routeRes) expect(await routeRes.json()).toEqual({ from: 'inflight-route' });
+        if (ctxRes) expect(await ctxRes.json()).toEqual({ from: 'late-ctx' });
+
+        // Neither the invalidated in-flight route nor the late ctx.cache() write may start a sweep timer.
+        expect(tracker.active.size).toBe(0);
+        expect(tracker.created).toHaveLength(0);
+      } finally {
+        releaseRoute();
+        releaseCtx();
+        await app.shutdown();
+      }
+    });
+  });
+
+  // @behaviour LIFE-007
+  test('a custom cache handler creates no memory-cache sweep interval and app.stop() is clean', async () => {
+    await withTrackedIntervals(async (tracker) => {
+      const store = new Map<string, unknown>();
+      const app = await startStaticVector({
+        routes: [route({ method: 'GET', path: '/custom', cache: 60 }, () => ({ custom: true }))],
+        config: {
+          port: 0,
+          hostname: '127.0.0.1',
+          openapi: false,
+          cache: async (key, factory) => {
+            if (!store.has(key)) store.set(key, await factory());
+            return store.get(key);
+          },
+        },
+      });
+      try {
+        expect((await fetch(`http://127.0.0.1:${app.server.port}/custom`)).status).toBe(200);
+        expect(tracker.created).toHaveLength(0);
+        app.stop();
+        expect(tracker.active.size).toBe(0);
+      } finally {
+        await app.shutdown();
+      }
+    });
+  });
+});

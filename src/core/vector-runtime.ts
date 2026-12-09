@@ -120,6 +120,7 @@ export class VectorRuntime<TTypes extends VectorTypes = DefaultVectorTypes> {
       const previousServer = this.server;
       this.server = null;
       await previousServer.stop();
+      this.cacheManager.stop();
     }
 
     await this.stopCheckpointGateway();
@@ -199,6 +200,7 @@ export class VectorRuntime<TTypes extends VectorTypes = DefaultVectorTypes> {
     }
 
     const nextServer = new VectorServer<TTypes>(this.router, this.config);
+    this.cacheManager.start();
     const bunServer = await nextServer.start();
     this.server = nextServer;
 
@@ -217,6 +219,7 @@ export class VectorRuntime<TTypes extends VectorTypes = DefaultVectorTypes> {
           this.server = null;
         }
         await nextServer.stop();
+        this.cacheManager.stop();
         throw error;
       }
     }
@@ -278,6 +281,7 @@ export class VectorRuntime<TTypes extends VectorTypes = DefaultVectorTypes> {
       void this.server.stop();
       this.server = null;
     }
+    this.cacheManager.stop();
     // Don't reset managers or routes - they persist for the instance
     // Routes will be cleared on next startServer() call when routes/autoDiscover are active
   }
@@ -288,20 +292,24 @@ export class VectorRuntime<TTypes extends VectorTypes = DefaultVectorTypes> {
     }
 
     this.shutdownPromise = (async () => {
-      // Stop accepting new traffic first and let in-flight requests (open streams included) finish
-      // BEFORE checkpoint `stopAll()` and `shutdown` hooks run. They get half of shutdownTimeoutMs;
-      // then the connections still open are closed, so a stream that never ends cannot keep the
-      // hooks from running.
-      const shutdownTimeoutMs = this.config.shutdownTimeoutMs ?? DEFAULT_CONFIG.SHUTDOWN_TIMEOUT_MS;
-      const drain = this.server ? this.server.stop(shutdownTimeoutMs / 2) : undefined;
-      this.server = null;
-      await drain;
+      try {
+        // Stop accepting new traffic first and let in-flight requests (open streams included) finish
+        // BEFORE checkpoint `stopAll()` and `shutdown` hooks run. They get half of shutdownTimeoutMs;
+        // then the connections still open are closed, so a stream that never ends cannot keep the
+        // hooks from running.
+        const shutdownTimeoutMs = this.config.shutdownTimeoutMs ?? DEFAULT_CONFIG.SHUTDOWN_TIMEOUT_MS;
+        const drain = this.server ? this.server.stop(shutdownTimeoutMs / 2) : undefined;
+        this.server = null;
+        await drain;
 
-      // Clear gateway reference and stop all checkpoint child processes
-      await this.stopCheckpointGateway();
+        // Clear gateway reference and stop all checkpoint child processes
+        await this.stopCheckpointGateway();
 
-      if (typeof this.config.shutdown === 'function') {
-        await this.config.shutdown();
+        if (typeof this.config.shutdown === 'function') {
+          await this.config.shutdown();
+        }
+      } finally {
+        this.cacheManager.stop();
       }
     })();
 

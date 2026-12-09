@@ -69,6 +69,7 @@ export class CacheManager<TTypes extends VectorTypes = DefaultVectorTypes> {
   private maxBytes: number | null;
   private totalBytes = 0;
   private cloneWarned = false;
+  private stopped = false;
 
   constructor(options: MemoryCacheOptions = {}) {
     this.maxEntries =
@@ -180,6 +181,10 @@ export class CacheManager<TTypes extends VectorTypes = DefaultVectorTypes> {
 
   /** Callers (get() and set()) only call this with a valid TTL. */
   private setInMemoryCache(key: string, value: unknown, ttl: number): void {
+    if (this.stopped) {
+      return;
+    }
+
     const isInternalEnvelope = isInternalResponseEnvelope(value);
     const bytes = estimateEntryBytes(value, isInternalEnvelope);
     const previous = this.memoryCache.get(key);
@@ -291,6 +296,17 @@ export class CacheManager<TTypes extends VectorTypes = DefaultVectorTypes> {
       clearInterval(this.cleanupInterval);
       this.cleanupInterval = null;
     }
+  }
+
+  /** Re-enables in-memory caching after `stop()` (e.g. when a runtime starts again). */
+  start(): void {
+    this.stopped = false;
+  }
+
+  /** Stops the sweep interval, drops cached entries, and ignores late writes until `start()`. */
+  stop(): void {
+    this.stopped = true;
+    this.clear();
   }
 
   clear(): void {

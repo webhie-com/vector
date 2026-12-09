@@ -786,4 +786,94 @@ describe('CacheManager memory cache contract', () => {
     expect(await pending).toBe('from-factory');
     expect(await cache.get('k', async () => 'from-later-factory', 60)).toBe('from-set');
   });
+
+  describe('stop() and start() lifecycle (VEC-151)', () => {
+    it('stop() clears the sweep interval immediately, empties entries, and is idempotent', async () => {
+      jest.useFakeTimers();
+      try {
+        const cache = new CacheManager();
+        // Stopping before any write is a safe no-op.
+        cache.stop();
+        expect(jest.getTimerCount()).toBe(0);
+
+        cache.start();
+        await cache.set('a', { n: 1 }, 60);
+        expect(cache.size).toBe(1);
+        expect(jest.getTimerCount()).toBe(1);
+
+        cache.stop();
+        expect(cache.size).toBe(0);
+        expect(jest.getTimerCount()).toBe(0);
+
+        // Calling stop() a second time is safe.
+        cache.stop();
+        expect(jest.getTimerCount()).toBe(0);
+      } finally {
+        jest.useRealTimers();
+      }
+    });
+
+    it('stop() ignores late set(), get(), and in-flight writes so no sweep interval restarts until start()', async () => {
+      jest.useFakeTimers();
+      try {
+        const cache = new CacheManager();
+        let resolveInflight!: (value: string) => void;
+        const inflight = cache.get('inflight', () => new Promise<string>((resolve) => (resolveInflight = resolve)), 60);
+        await cache.set('existing', 'val', 60);
+        expect(jest.getTimerCount()).toBe(1);
+
+        cache.stop();
+        expect(jest.getTimerCount()).toBe(0);
+
+        // In-flight factory resolving after stop() must not store or restart the timer.
+        resolveInflight('late-inflight');
+        expect(await inflight).toBe('late-inflight');
+        expect(cache.size).toBe(0);
+        expect(jest.getTimerCount()).toBe(0);
+
+        // Late set() and get() after stop() must not store or start a timer, while get() still returns factory().
+        await cache.set('late-set', 'v', 60);
+        const lateValue = await cache.get('late-get', async () => ({ fresh: true }), 60);
+        expect(lateValue).toEqual({ fresh: true });
+        expect(cache.size).toBe(0);
+        expect(jest.getTimerCount()).toBe(0);
+
+        // Re-enabling with start() restores caching and sweep scheduling cleanly.
+        cache.start();
+        await cache.set('restarted', 'ok', 60);
+        expect(cache.size).toBe(1);
+        expect(jest.getTimerCount()).toBe(1);
+
+        cache.stop();
+        expect(jest.getTimerCount()).toBe(0);
+      } finally {
+        jest.useRealTimers();
+      }
+    });
+
+    it('stop() preserves a configured custom cacheHandler and creates no sweep interval', async () => {
+      jest.useFakeTimers();
+      try {
+        const cache = new CacheManager();
+        let calls = 0;
+        cache.setCacheHandler(async (_key, factory) => {
+          calls += 1;
+          return factory();
+        });
+
+        expect(await cache.get('k', async () => 'v', 60)).toBe('v');
+        expect(jest.getTimerCount()).toBe(0);
+
+        cache.stop();
+        expect(jest.getTimerCount()).toBe(0);
+
+        cache.start();
+        expect(await cache.get('k', async () => 'v2', 60)).toBe('v2');
+        expect(calls).toBe(2);
+        expect(jest.getTimerCount()).toBe(0);
+      } finally {
+        jest.useRealTimers();
+      }
+    });
+  });
 });

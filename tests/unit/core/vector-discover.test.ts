@@ -320,3 +320,73 @@ describe('Vector.enableCheckpointGateway wiring', () => {
     expect(attached).toBeInstanceOf(CheckpointGateway);
   });
 });
+
+describe('VectorRuntime cache sweep lifecycle (VEC-151)', () => {
+  it('clears the memory-cache sweep interval on stop(), re-enables on restart, and clears on failed restart', async () => {
+    const originalSetInterval = globalThis.setInterval;
+    const originalClearInterval = globalThis.clearInterval;
+    const active = new Set<ReturnType<typeof setInterval>>();
+
+    globalThis.setInterval = ((...args: Parameters<typeof setInterval>) => {
+      const handle = originalSetInterval(...args);
+      active.add(handle);
+      return handle;
+    }) as typeof setInterval;
+    globalThis.clearInterval = ((handle?: Parameters<typeof clearInterval>[0]) => {
+      if (handle !== undefined) {
+        active.delete(handle as ReturnType<typeof setInterval>);
+      }
+      return originalClearInterval(handle);
+    }) as typeof clearInterval;
+
+    const vector = new Vector();
+    try {
+      const server1 = await vector.startServer({
+        port: 0,
+        hostname: '127.0.0.1',
+        autoDiscover: false,
+        openapi: false,
+      });
+      vector.addRoute({ method: 'GET', path: '/cached', cache: 60 }, () => ({ ok: 1 }));
+
+      expect((await fetch(`http://127.0.0.1:${server1.port}/cached`)).status).toBe(200);
+      expect(active.size).toBe(1);
+
+      vector.stop();
+      expect(active.size).toBe(0);
+      expect(vector.getCacheManager().size).toBe(0);
+
+      // Restarting the same runtime re-enables caching cleanly.
+      const server2 = await vector.startServer({
+        port: 0,
+        hostname: '127.0.0.1',
+        autoDiscover: false,
+        openapi: false,
+      });
+      expect((await fetch(`http://127.0.0.1:${server2.port}/cached`)).status).toBe(200);
+      expect(active.size).toBe(1);
+      expect(vector.getCacheManager().size).toBe(1);
+
+      // A failing restart while running still stops the previous server and clears its sweep interval.
+      await expect(
+        vector.startServer({
+          port: 0,
+          hostname: '127.0.0.1',
+          autoDiscover: false,
+          openapi: false,
+          startup: () => {
+            throw new Error('restart startup failed');
+          },
+        })
+      ).rejects.toThrow('restart startup failed');
+      expect(active.size).toBe(0);
+    } finally {
+      await vector.shutdown().catch(() => {});
+      globalThis.setInterval = originalSetInterval;
+      globalThis.clearInterval = originalClearInterval;
+      for (const handle of active) {
+        originalClearInterval(handle);
+      }
+    }
+  });
+});
