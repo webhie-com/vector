@@ -163,7 +163,7 @@ _ArkType validation failures keep their issues (VEC-138)._
 
 - A failed ArkType `schema.input` now answers `422` with ArkType's own issues, normalized to `{ message, path, code }` as for Zod and Valibot, e.g. `{ message: 'body.name must be non-empty', path: ['body', 'name'], code: 'minLength' }`. Before, every ArkType failure carried one generic issue, `{ message: 'Invalid validation result', path: [] }`: ArkType returns a failure as `ArkErrors`, an `Array` subclass with Standard Schema `issues`, and Vector rejected array results before reading `issues`. A result with an `issues` array is now a failure whatever its prototype, as GraphQL `withArgs()` already treated it.
 
-_Behavior change: production `422` messages never carry header or cookie values (VEC-138)._
+_Behavior change: production `422` messages hide header and cookie issues, and header or cookie values of 8+ characters (VEC-138)._
 
 - Outside development, a `422` issue now has the message `"Invalid value"` when its `path` is empty (the whole input) or starts with `headers` or `cookies`, or when its message contains a request header or cookie value of 8 or more characters, as sent or JSON-escaped. This applies to every validator: Zod and Valibot header and cookie issues lose their messages too. `path` and `code` are kept, and development still returns the validator's message. Validators may print the failing value: ArkType's root-level `.narrow()` prints the whole input whatever path it reports (its documented cross-field pattern), so with its issues now passed through, a `422` would have echoed every request header and cookie, `Authorization` and HttpOnly session cookies included.
 

@@ -62,15 +62,19 @@ function validationFailure(
 ): Response {
   const normalized = normalizeValidationIssues(issues, isDevelopmentMode);
   if (!isDevelopmentMode) {
-    // Each value as printed raw and as JSON (ArkType prints the input as JSON).
-    const secrets = [...request.headers.values(), ...Object.values(cookies)]
-      .filter((value) => value.length >= 8)
-      .flatMap((value) => [
-        value,
-        JSON.stringify(value).slice(1, -1),
-        // ArkType doubles backslashes before `JSON.stringify` when it prints an object.
-        JSON.stringify(value.replace(/\\/g, '\\\\')).slice(1, -1),
-      ]);
+    // Each value as printed raw and as JSON (ArkType prints the input as JSON), without duplicates.
+    const secrets = [
+      ...new Set(
+        [...request.headers.values(), ...Object.values(cookies)]
+          .filter((value) => value.length >= 8)
+          .flatMap((value) => [
+            value,
+            JSON.stringify(value).slice(1, -1),
+            // ArkType doubles backslashes before `JSON.stringify` when it prints an object.
+            JSON.stringify(value.replace(/\\/g, '\\\\')).slice(1, -1),
+          ])
+      ),
+    ];
     for (const issue of normalized) {
       const [root] = issue.path;
       if (
@@ -184,14 +188,6 @@ export async function validateInputSchema<TTypes extends VectorTypes = DefaultVe
   const payload = await buildInputValidationPayload(context, options, requestInputs, {
     includeBody: validationOptions?.includeBody,
   });
-  const failure = (issues: readonly unknown[]) =>
-    validationFailure(
-      issues,
-      isDevelopmentMode,
-      options.responseContentType,
-      context.request as unknown as Request,
-      requestInputs.cookies
-    );
 
   try {
     const validation = await runStandardValidation(inputSchema, payload);
@@ -201,7 +197,13 @@ export async function validateInputSchema<TTypes extends VectorTypes = DefaultVe
       }
 
       return {
-        response: failure(validation.issues),
+        response: validationFailure(
+          validation.issues,
+          isDevelopmentMode,
+          options.responseContentType,
+          context.request as unknown as Request,
+          requestInputs.cookies
+        ),
         requiresBody: false,
       };
     }
@@ -218,7 +220,13 @@ export async function validateInputSchema<TTypes extends VectorTypes = DefaultVe
       }
 
       return {
-        response: failure(thrownIssues),
+        response: validationFailure(
+          thrownIssues,
+          isDevelopmentMode,
+          options.responseContentType,
+          context.request as unknown as Request,
+          requestInputs.cookies
+        ),
         requiresBody: false,
       };
     }

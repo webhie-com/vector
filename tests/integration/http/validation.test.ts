@@ -612,6 +612,10 @@ describe('422 issue messages that could echo headers or cookies (VEC-138)', () =
       ctx.reject({ expected: 'a known session', path: ['body'] })
     ),
   });
+  /** An ArkType check on the `x-k` header alone that rejects on a body path: it prints the value as a JSON string. */
+  const printsHeader = arktype({
+    headers: { 'x-k': arktype('string').narrow((_v, ctx) => ctx.reject({ expected: 'a known key', path: ['body'] })) },
+  });
   /** Throws an issue on `headers.authorization` or `body` whose message is the bearer token. */
   const throwsToken = standardSchema((value) => {
     const { where } = (value as { params: { where: string } }).params;
@@ -635,6 +639,7 @@ describe('422 issue messages that could echo headers or cookies (VEC-138)', () =
     'pipe-error': pipeError,
     'prints-cert': printsCert,
     'prints-cookies': printsCookies,
+    'prints-header': printsHeader,
     'thrown/:where': throwsToken,
   }).map(([name, schema]) =>
     route({ method: 'POST', path: `/${name}`, expose: true, schema: { input: schema } }, () => 'never')
@@ -707,12 +712,22 @@ describe('422 issue messages that could echo headers or cookies (VEC-138)', () =
     expect((JSON.parse(text) as { issues: Issue[] }).issues).toEqual([{ message: 'Invalid value', path: ['body'] }]);
   });
 
+  // A lone string is printed JSON-escaped (one `\` becomes `\\`); a string inside an object, with its
+  // backslashes doubled first (`\\\\`).
   // @behaviour VALID-018
-  test('outside development, a message printing a cookie value with a backslash says "Invalid value"', async () => {
-    const res = await prod.fetch('/prints-cookies', jsonPost({}, { cookie: 'session=sess\\c0ffee-9b1d' }));
+  test.each([
+    ['a header value with a backslash on its own', '/prints-header', { 'x-k': 'b\\SECRET-333' }, 'SECRET-333'],
+    [
+      'a cookie value with a backslash inside an object',
+      '/prints-cookies',
+      { cookie: 'session=sess\\c0ffee-9b1d' },
+      'c0ffee-9b1d',
+    ],
+  ])('outside development, a message printing %s says "Invalid value"', async (_label, url, headers, secret) => {
+    const res = await prod.fetch(url, jsonPost({}, headers));
     expect(res.status).toBe(422);
     const text = await res.text();
-    expect(text).not.toContain('c0ffee-9b1d');
+    expect(text).not.toContain(secret);
     expect((JSON.parse(text) as { issues: Issue[] }).issues).toMatchObject([
       { message: 'Invalid value', path: ['body'] },
     ]);
@@ -727,11 +742,15 @@ describe('422 issue messages that could echo headers or cookies (VEC-138)', () =
     expect(issues).toEqual([{ message: 'Invalid value', path }]);
   });
 
+  // The message `body.name must be non-empty` contains each `x-field` value below: 7 characters do not count, 8 do.
   // @behaviour VALID-018
-  test('outside development, a body issue keeps its message', async () => {
-    // The message contains `name`, a header value too short (under 8 characters) to count.
-    const res = await prod.fetch('/body', jsonPost({ name: '' }, { ...credentials, 'x-field': 'name' }));
-    expect(await issuesOf(res)).toEqual(arktypeIssues(bodySchema, { body: { name: '' } }));
+  test.each([
+    ['7', 'keeps its message', 'non-emp', false],
+    ['8', 'says "Invalid value"', 'non-empt', true],
+  ])('outside development, a body issue containing a header value of %s characters %s', async (_n, _label, value, blanked) => {
+    const res = await prod.fetch('/body', jsonPost({ name: '' }, { ...credentials, 'x-field': value as string }));
+    const own = arktypeIssues(bodySchema, { body: { name: '' } });
+    expect(await issuesOf(res)).toEqual(blanked ? own.map((issue) => ({ ...issue, message: 'Invalid value' })) : own);
   });
 
   // @behaviour VALID-018
