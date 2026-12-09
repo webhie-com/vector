@@ -444,19 +444,19 @@ describe('OpenAPI generator', () => {
   });
 });
 
-describe('discriminator mappings in converter output', () => {
-  // Known bug (VEC-124): `$defs` / `definitions` are lifted into `components.schemas` and the `$ref`s
-  // to them are rewritten, but `discriminator.mapping` values that name the same schemas keep pointing
-  // at `#/$defs/<name>`, which no longer exists in the document. Tools that follow the mapping
-  // (Swagger UI, Redoc, code generators) then fail to resolve it.
-  // One case per `$defs` key and target, so a fix for one cannot hide that another still fails.
+describe('discriminator mappings in converter output (VEC-124)', () => {
+  // VEC-124: `$defs` / `definitions` are lifted into `components.schemas` and both `$ref`s and
+  // `discriminator.mapping` values naming them are rewritten to `#/components/schemas/<name>`.
+  // One case per `$defs` key and target, validating every emitted document with @seriousme/openapi-schema-validator.
   for (const [defsKey, target] of [
     ['$defs', 'draft-2020-12'],
+    ['$defs', 'openapi-3.0'],
     ['definitions', 'draft-2020-12'],
+    ['definitions', 'draft-07'],
     ['definitions', 'openapi-3.0'],
   ] as const) {
     // Not in the spec: the docs don't describe lifting `$defs` into components, but a mapping left pointing at them dangles.
-    test.failing(`mapping values follow the schemas they name into components (${defsKey}, ${target})`, () => {
+    test(`mapping values follow the schemas they name into components (${defsKey}, ${target}) (VEC-124)`, async () => {
       const pets = schemaWithJson({
         oneOf: [{ $ref: `#/${defsKey}/Cat` }, { $ref: `#/${defsKey}/Dog` }],
         discriminator: { propertyName: 'kind', mapping: { cat: `#/${defsKey}/Cat`, dog: `#/${defsKey}/Dog` } },
@@ -470,9 +470,12 @@ describe('discriminator mappings in converter output', () => {
         path: '/pets',
         options: { method: 'GET', path: '/pets', expose: true, schema: { output: { 200: pets } } },
       } as RegisteredRouteDefinition;
-      const { document } = generateOpenAPIDocument([route], { target });
+      const { document, warnings } = generateOpenAPIDocument([route], { target });
+      await assertValidOpenAPIDocument(document);
+      assertOpenAPISemantics(document);
+      expect(warnings).toEqual([]);
       const schema = (document.paths as any)['/pets'].get.responses['200'].content['application/json'].schema;
-      // The branches were lifted (this holds today); the mapping must name the same component schemas.
+      // The branches were lifted; the mapping must name the exact same component schemas.
       const branches = schema.oneOf.map((branch: any) => branch.$ref);
       expect(branches).toHaveLength(2);
       for (const ref of branches) expect(ref).toStartWith('#/components/schemas/');

@@ -40,6 +40,8 @@ export function resolveJsonPointer(document: unknown, pointer: string): unknown 
   return current;
 }
 
+const LITERAL_VALUE_KEYS = new Set(['default', 'example', 'examples', 'enum', 'const']);
+
 export function collectLocalRefs(node: unknown, path = '#'): Array<{ ref: string; at: string }> {
   const refs: Array<{ ref: string; at: string }> = [];
 
@@ -56,8 +58,22 @@ export function collectLocalRefs(node: unknown, path = '#'): Array<{ ref: string
     refs.push({ ref: node.$ref, at: path });
   }
 
+  if (isPlainObject(node.discriminator) && isPlainObject(node.discriminator.mapping)) {
+    for (const [mapKey, mappedRef] of Object.entries(node.discriminator.mapping)) {
+      if (typeof mappedRef === 'string' && mappedRef.startsWith('#')) {
+        refs.push({ ref: mappedRef, at: `${path}/discriminator/mapping/${mapKey}` });
+      }
+    }
+  }
+
   for (const [key, value] of Object.entries(node)) {
-    if (key === '$ref') continue;
+    if (key === '$ref' || key === 'discriminator' || LITERAL_VALUE_KEYS.has(key)) continue;
+    if (key === 'properties' && isPlainObject(value)) {
+      for (const [propKey, propValue] of Object.entries(value)) {
+        refs.push(...collectLocalRefs(propValue, `${path}/properties/${propKey}`));
+      }
+      continue;
+    }
     refs.push(...collectLocalRefs(value, `${path}/${key}`));
   }
 

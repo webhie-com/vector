@@ -986,3 +986,398 @@ describe('normalizeConvertedSchema: openapi-3.0 down-level integration', () => {
     expect(getSchemasCalls).toBe(0);
   });
 });
+
+describe('normalizeConvertedSchema: discriminator.mapping rewriting (VEC-124)', () => {
+  const TARGETS = ['openapi-3.0', 'draft-2020-12', 'draft-07'] as const;
+
+  async function validateNormalizedDoc(
+    target: (typeof TARGETS)[number],
+    schema: Record<string, unknown>,
+    components: Record<string, Record<string, unknown>>
+  ) {
+    await assertValidOpenAPIDocument({
+      openapi: target === 'openapi-3.0' ? '3.0.3' : '3.1.0',
+      ...(target === 'draft-07' ? { jsonSchemaDialect: 'http://json-schema.org/draft-07/schema#' } : {}),
+      info: { title: 'Test', version: '1.0.0' },
+      paths: {
+        '/pets': {
+          get: {
+            responses: {
+              '200': {
+                description: 'OK',
+                content: { 'application/json': { schema } },
+              },
+            },
+          },
+        },
+      },
+      ...(Object.keys(components).length > 0 ? { components: { schemas: components } } : {}),
+    });
+  }
+
+  it('rewrites #/$defs and #/definitions mappings including ~0/~1 JSON Pointer escapes across all targets', async () => {
+    for (const target of TARGETS) {
+      for (const defsKey of ['$defs', 'definitions'] as const) {
+        const { result, registry, warnings } = normalize(
+          {
+            oneOf: [{ $ref: `#/${defsKey}/pets~1cat~01` }, { $ref: `#/${defsKey}/Dog` }],
+            discriminator: {
+              propertyName: 'kind',
+              mapping: {
+                cat: `#/${defsKey}/pets~1cat~01`,
+                dog: `#/${defsKey}/Dog`,
+              },
+            },
+            [defsKey]: {
+              'pets/cat~1': {
+                title: 'Cat',
+                type: 'object',
+                properties: { kind: { const: 'cat' } },
+                required: ['kind'],
+              },
+              Dog: {
+                title: 'Dog',
+                type: 'object',
+                properties: { kind: { const: 'dog' } },
+                required: ['kind'],
+              },
+            },
+          },
+          { target, routePath: '/pets' }
+        );
+
+        expect(warnings).toEqual([]);
+        expect(result.discriminator).toEqual({
+          propertyName: 'kind',
+          mapping: {
+            cat: '#/components/schemas/Cat',
+            dog: '#/components/schemas/Dog',
+          },
+        });
+        await validateNormalizedDoc(target, result, registry.getSchemas());
+      }
+    }
+  });
+
+  it('tracks component name collisions (_2) and deduplication in discriminator.mapping', async () => {
+    const registry = createComponentRegistry();
+    const warnings: string[] = [];
+
+    const makePet = (extraField: string) => ({
+      oneOf: [{ $ref: '#/$defs/Cat' }],
+      discriminator: { propertyName: 'kind', mapping: { cat: '#/$defs/Cat' } },
+      $defs: {
+        Cat: {
+          $id: 'Cat',
+          type: 'object',
+          properties: { kind: { const: 'cat' }, [extraField]: { type: 'boolean' } },
+          required: ['kind'],
+        },
+      },
+    });
+
+    const first = normalizeConvertedSchema(makePet('indoor'), {
+      registry,
+      hint: 'r1',
+      target: 'openapi-3.0',
+      warnings,
+      routePath: '/r1',
+    });
+    const duplicate = normalizeConvertedSchema(makePet('indoor'), {
+      registry,
+      hint: 'r2',
+      target: 'openapi-3.0',
+      warnings,
+      routePath: '/r2',
+    });
+    const collided = normalizeConvertedSchema(makePet('feral'), {
+      registry,
+      hint: 'r3',
+      target: 'openapi-3.0',
+      warnings,
+      routePath: '/r3',
+    });
+
+    expect((first.discriminator as any).mapping).toEqual({ cat: '#/components/schemas/Cat' });
+    expect((duplicate.discriminator as any).mapping).toEqual({ cat: '#/components/schemas/Cat' });
+    expect((collided.discriminator as any).mapping).toEqual({ cat: '#/components/schemas/Cat_2' });
+    expect((collided.oneOf as any)[0]).toEqual({ $ref: '#/components/schemas/Cat_2' });
+    expect(warnings).toEqual([]);
+    await validateNormalizedDoc('openapi-3.0', collided, registry.getSchemas());
+  });
+
+  it('handles cyclic inheritance discriminators inside hoisted $defs, deduping identical cycles and isolating differing ones', async () => {
+    const registry = createComponentRegistry();
+    const warnings: string[] = [];
+
+    const makePolymorphic = (catProp: string) => ({
+      $ref: '#/$defs/Pet',
+      $defs: {
+        Pet: {
+          $id: 'Pet',
+          type: 'object',
+          required: ['kind'],
+          properties: { kind: { type: 'string' } },
+          discriminator: {
+            propertyName: 'kind',
+            mapping: {
+              cat: '#/$defs/Cat',
+              dog: '#/$defs/Dog',
+            },
+          },
+        },
+        Cat: {
+          $id: 'Cat',
+          allOf: [{ $ref: '#/$defs/Pet' }, { type: 'object', properties: { [catProp]: { type: 'boolean' } } }],
+        },
+        Dog: {
+          $id: 'Dog',
+          allOf: [{ $ref: '#/$defs/Pet' }, { type: 'object', properties: { barks: { type: 'boolean' } } }],
+        },
+      },
+    });
+
+    const first = normalizeConvertedSchema(makePolymorphic('meows'), {
+      registry,
+      hint: 'p1',
+      target: 'openapi-3.0',
+      warnings,
+    });
+    const duplicate = normalizeConvertedSchema(makePolymorphic('meows'), {
+      registry,
+      hint: 'p2',
+      target: 'openapi-3.0',
+      warnings,
+    });
+    const distinct = normalizeConvertedSchema(makePolymorphic('purrs'), {
+      registry,
+      hint: 'p3',
+      target: 'openapi-3.0',
+      warnings,
+    });
+
+    expect(first).toEqual({ $ref: '#/components/schemas/Pet' });
+    expect(duplicate).toEqual({ $ref: '#/components/schemas/Pet' });
+    expect(distinct).toEqual({ $ref: '#/components/schemas/Pet_2' });
+
+    const schemas = registry.getSchemas();
+    expect((schemas.Pet!.discriminator as any).mapping).toEqual({
+      cat: '#/components/schemas/Cat',
+      dog: '#/components/schemas/Dog',
+    });
+    expect((schemas.Pet_2!.discriminator as any).mapping).toEqual({
+      cat: '#/components/schemas/Cat_2',
+      dog: '#/components/schemas/Dog_2',
+    });
+    expect((schemas.Cat_2!.allOf as any)[0]).toEqual({ $ref: '#/components/schemas/Pet_2' });
+    expect(warnings).toEqual([]);
+    await validateNormalizedDoc('openapi-3.0', distinct, schemas);
+  });
+
+  it('rewrites root self-ref "#" in discriminator.mapping by lifting the root schema', async () => {
+    for (const target of TARGETS) {
+      const { result, registry, warnings } = normalize(
+        {
+          type: 'object',
+          required: ['kind'],
+          properties: { kind: { type: 'string' } },
+          discriminator: {
+            propertyName: 'kind',
+            mapping: { self: '#' },
+          },
+        },
+        { hint: 'get_node_200', target, routePath: '/node' }
+      );
+
+      expect(warnings).toEqual([]);
+      expect((result.discriminator as any).mapping).toEqual({ self: '#/components/schemas/get_node_200' });
+      expect((registry.getSchemas().get_node_200!.discriminator as any).mapping).toEqual({
+        self: '#/components/schemas/get_node_200',
+      });
+      await validateNormalizedDoc(target, result, registry.getSchemas());
+    }
+  });
+
+  it('resolves non-root local pointer targets in discriminator.mapping (nested $defs, properties, $ref chains, collisions)', async () => {
+    for (const target of TARGETS) {
+      const { result, registry, warnings } = normalize(
+        {
+          type: 'object',
+          properties: {
+            inlineCat: { type: 'object', properties: { kind: { const: 'inline' } } },
+            alias: { $ref: '#/properties/inlineCat' },
+          },
+          oneOf: [{ $ref: '#/$defs/Cat' }, { $ref: '#/$defs/Outer/$defs/Cat' }],
+          discriminator: {
+            propertyName: 'kind',
+            mapping: {
+              rootCat: '#/$defs/Cat',
+              viaOneOf: '#/oneOf/0',
+              nestedCat: '#/$defs/Outer/$defs/Cat',
+              nestedCatAgain: '#/$defs/Outer/$defs/Cat',
+              inlineCat: '#/properties/inlineCat',
+              aliasCat: '#/properties/alias',
+            },
+          },
+          $defs: {
+            Cat: { type: 'object', properties: { kind: { const: 'root' } } },
+            Outer: {
+              $defs: {
+                Cat: { type: 'object', properties: { kind: { const: 'nested' } } },
+              },
+            },
+          },
+        },
+        { hint: 'get_pets_200', target, routePath: '/pets' }
+      );
+
+      expect(warnings).toEqual(
+        target === 'openapi-3.0'
+          ? ['[OpenAPI] /pets: dropped JSON Schema keyword "$defs" (not supported by OpenAPI 3.0).']
+          : []
+      );
+      const mapping = (result.discriminator as any).mapping;
+      expect(mapping.rootCat).toBe('#/components/schemas/get_pets_200_Cat');
+      expect(mapping.viaOneOf).toBe('#/components/schemas/get_pets_200_Cat');
+      expect(mapping.nestedCat).toBe('#/components/schemas/get_pets_200_Cat_2');
+      expect(mapping.nestedCatAgain).toBe('#/components/schemas/get_pets_200_Cat_2');
+      expect(mapping.inlineCat).toBe('#/components/schemas/get_pets_200_inlineCat');
+      expect(mapping.aliasCat).toBe('#/components/schemas/get_pets_200_inlineCat');
+      await validateNormalizedDoc(target, result, registry.getSchemas());
+    }
+  });
+
+  it('drops unresolvable and cyclic discriminator.mapping targets with warnings, omits empty mapping, and preserves valid non-local targets', async () => {
+    for (const target of TARGETS) {
+      // Mix of valid and unresolvable mappings
+      const mixed = normalize(
+        {
+          type: 'object',
+          properties: {
+            kind: { type: 'string' },
+            loop: { $ref: '#/properties/loop' },
+          },
+          discriminator: {
+            propertyName: 'kind',
+            mapping: {
+              cat: '#/$defs/Cat',
+              missingDef: '#/$defs/Missing',
+              missingLegacy: '#/definitions/Missing',
+              anchor: '#nowhere',
+              missingProp: '#/properties/nope',
+              nonSchema: '#/properties/kind/type',
+              cycle: '#/properties/loop',
+              existingComponent: '#/components/schemas/Existing',
+              bareName: 'Bird',
+              externalUrl: 'https://example.com/schemas/fish.json',
+            },
+          },
+          $defs: {
+            Cat: { type: 'object', properties: { kind: { const: 'cat' } } },
+          },
+        },
+        { target, routePath: '/mixed' }
+      );
+
+      expect(mixed.result.discriminator).toEqual({
+        propertyName: 'kind',
+        mapping: {
+          cat: '#/components/schemas/get_users_200_Cat',
+          existingComponent: '#/components/schemas/Existing',
+          bareName: 'Bird',
+          externalUrl: 'https://example.com/schemas/fish.json',
+        },
+      });
+      expect(mixed.warnings).toEqual([
+        '[OpenAPI] /mixed: local $ref "#/properties/loop" does not resolve to a schema (or refers to itself); replaced it with {}.',
+        '[OpenAPI] /mixed: discriminator mapping "#/$defs/Missing" does not resolve to a schema (or refers to itself); dropped it.',
+        '[OpenAPI] /mixed: discriminator mapping "#/definitions/Missing" does not resolve to a schema (or refers to itself); dropped it.',
+        '[OpenAPI] /mixed: discriminator mapping "#nowhere" does not resolve to a schema (or refers to itself); dropped it.',
+        '[OpenAPI] /mixed: discriminator mapping "#/properties/nope" does not resolve to a schema (or refers to itself); dropped it.',
+        '[OpenAPI] /mixed: discriminator mapping "#/properties/kind/type" does not resolve to a schema (or refers to itself); dropped it.',
+        '[OpenAPI] /mixed: discriminator mapping "#/properties/loop" does not resolve to a schema (or refers to itself); dropped it.',
+      ]);
+
+      // All mapping entries unresolvable -> mapping omitted, propertyName preserved
+      const allDropped = normalize(
+        {
+          type: 'object',
+          properties: { kind: { type: 'string' } },
+          discriminator: {
+            propertyName: 'kind',
+            mapping: {
+              a: '#/$defs/Missing',
+              b: '#/$defs/Missing',
+            },
+          },
+        },
+        { target, routePath: '/all-dropped' }
+      );
+
+      expect(allDropped.result.discriminator).toEqual({ propertyName: 'kind' });
+      expect(allDropped.warnings).toEqual([
+        '[OpenAPI] /all-dropped: discriminator mapping "#/$defs/Missing" does not resolve to a schema (or refers to itself); dropped it.',
+      ]);
+      await validateNormalizedDoc(target, allDropped.result, allDropped.registry.getSchemas());
+    }
+  });
+
+  it('rewrites nested discriminator mappings (properties, items, additionalProperties, combinators) without mutating input or literal defaults', async () => {
+    const input = {
+      type: 'object',
+      properties: {
+        discriminator: {
+          type: 'object',
+          properties: {
+            nested: {
+              oneOf: [{ $ref: '#/$defs/Cat' }],
+              discriminator: { propertyName: 'kind', mapping: { cat: '#/$defs/Cat' } },
+            },
+          },
+        },
+        list: {
+          type: 'array',
+          items: {
+            anyOf: [{ $ref: '#/$defs/Cat' }],
+            discriminator: { propertyName: 'kind', mapping: { cat: '#/$defs/Cat' } },
+          },
+        },
+        dict: {
+          type: 'object',
+          additionalProperties: {
+            oneOf: [{ $ref: '#/$defs/Cat' }],
+            discriminator: { propertyName: 'kind', mapping: { cat: '#/$defs/Cat' } },
+          },
+        },
+      },
+      default: {
+        discriminator: { propertyName: 'kind', mapping: { cat: '#/$defs/Cat' } },
+      },
+      $defs: {
+        Cat: { title: 'Cat', type: 'object', properties: { kind: { type: 'string' } } },
+      },
+    };
+    const snapshot = structuredClone(input);
+
+    const { result, registry, warnings } = normalize(input, { target: 'openapi-3.0', routePath: '/nested' });
+
+    // Input schema is never mutated.
+    expect(input).toEqual(snapshot);
+    expect(warnings).toEqual([]);
+    const props = result.properties as any;
+    expect(props.discriminator.properties.nested.discriminator.mapping).toEqual({
+      cat: '#/components/schemas/Cat',
+    });
+    expect(props.list.items.discriminator.mapping).toEqual({
+      cat: '#/components/schemas/Cat',
+    });
+    expect(props.dict.additionalProperties.discriminator.mapping).toEqual({
+      cat: '#/components/schemas/Cat',
+    });
+    // Literal default value is preserved untouched.
+    expect(result.default).toEqual({
+      discriminator: { propertyName: 'kind', mapping: { cat: '#/$defs/Cat' } },
+    });
+    await validateNormalizedDoc('openapi-3.0', result, registry.getSchemas());
+  });
+});

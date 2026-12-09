@@ -61,6 +61,7 @@ _Breaking (types only): auth handlers may return a boolean, and `ctx.authUser` c
 
 ### Fixed
 
+- OpenAPI schema normalization (`src/openapi/schema-normalize.ts`): `discriminator.mapping` values pointing at local `#/$defs/<name>`, `#/definitions/<name>`, `#`, or other local JSON pointers are now rewritten to `#/components/schemas/<name>` along with `$ref`s (following hoisted, deduplicated, collided, and cyclic component names across `openapi-3.0`, `draft-2020-12`, and `draft-07`); unresolvable or self-referencing local mapping targets are dropped with a development-only generation warning (and an emptied `mapping` is omitted) (VEC-124).
 - Redis cache adapter (`vector-framework/cache/redis`): a Redis outage no longer blocks requests, and caching resumes once Redis is back (VEC-92). Previously the first request after Redis went down waited about 31 s before failing open, and after Redis came back every command kept failing with `ERR_REDIS_CONNECTION_CLOSED` until the process restarted.
   - New `commandTimeoutMs` option (default `250`) caps each Redis command. A slower command counts as a failure: the request is served by `factory()` and the timeout goes to `onError`.
   - New `retryAfterMs` option (default `1000`): any Redis error (a timeout, a lost connection, or a reply such as `WRONGTYPE` or `OOM`) opens a circuit, and lookups skip Redis entirely, including the write after `factory()`. Then a single probe is made, and each failed probe doubles the wait, capped at 30 s. A `retryAfterMs` above 30 s never doubles.

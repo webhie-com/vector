@@ -20,6 +20,9 @@ const SAFE_NAME_PATTERN = /^[A-Za-z0-9._-]+$/;
 const UNSAFE_NAME_CHARS = /[^A-Za-z0-9._-]+/g;
 const ROOT_SELF_REF = '#';
 const DEFS_PREFIXES = ['#/$defs/', '#/definitions/'];
+const COMPONENT_REF_PREFIX = '#/components/schemas/';
+const SCHEMA_MAP_KEYWORDS = new Set(['properties', 'patternProperties', 'dependentSchemas', '$defs', 'definitions']);
+const SCHEMA_LITERAL_KEYWORDS = new Set(['default', 'example', 'examples', 'enum', 'const']);
 // Fields of the OpenAPI 3.0.3 Schema Object (plus `$ref`). openapi-3.0 output keeps only these and
 // `x-` extensions, so keywords from newer JSON Schema drafts (or future ones) cannot leak into it.
 const OPENAPI_30_SCHEMA_KEYWORDS = new Set([
@@ -117,8 +120,57 @@ function decodeRefSegment(segment: string): string {
   return segment.replace(/~1/g, '/').replace(/~0/g, '~');
 }
 
+function encodeRefSegment(segment: string): string {
+  return segment.replace(/~/g, '~0').replace(/\//g, '~1');
+}
+
+function parseRootDefRef(ref: string): string | null {
+  for (const prefix of DEFS_PREFIXES) {
+    if (ref.startsWith(prefix)) {
+      const rest = ref.slice(prefix.length);
+      return rest.includes('/') ? null : decodeRefSegment(rest);
+    }
+  }
+  return null;
+}
+
 function createComponentRef(name: string): string {
-  return `#/components/schemas/${name}`;
+  return `${COMPONENT_REF_PREFIX}${name}`;
+}
+
+function getDiscriminatorMapping(node: JsonSchema): JsonSchema | null {
+  return isPlainObject(node.discriminator) && isPlainObject(node.discriminator.mapping)
+    ? node.discriminator.mapping
+    : null;
+}
+
+function forEachChildSchema(schema: JsonSchema, visit: (child: JsonSchema) => void): void {
+  const visitValue = (entry: unknown): void => {
+    if (Array.isArray(entry)) {
+      for (const item of entry) visitValue(item);
+    } else if (isPlainObject(entry)) {
+      visit(entry);
+    }
+  };
+
+  for (const [key, entry] of Object.entries(schema)) {
+    if (key === '$ref' || NON_SCHEMA_OBJECT_KEYWORDS.has(key) || SCHEMA_LITERAL_KEYWORDS.has(key)) continue;
+    if (SCHEMA_MAP_KEYWORDS.has(key)) {
+      if (isPlainObject(entry)) {
+        for (const child of Object.values(entry)) {
+          if (isPlainObject(child)) visit(child);
+        }
+      }
+      continue;
+    }
+    visitValue(entry);
+  }
+}
+
+function pushWarning(warnings: string[], message: string): void {
+  if (!warnings.includes(message)) {
+    warnings.push(message);
+  }
 }
 
 export function createComponentRegistry(): ComponentRegistry {
@@ -168,49 +220,46 @@ export function createComponentRegistry(): ComponentRegistry {
   };
 }
 
-function containsRef(value: unknown, matches: (ref: unknown) => boolean): boolean {
-  if (Array.isArray(value)) {
-    return value.some((item) => containsRef(item, matches));
+function containsRootSelfRef(node: JsonSchema): boolean {
+  if (node.$ref === ROOT_SELF_REF) return true;
+  const mapping = getDiscriminatorMapping(node);
+  if (mapping && Object.values(mapping).some((ref) => ref === ROOT_SELF_REF)) return true;
+  let found = false;
+  forEachChildSchema(node, (child) => {
+    if (!found && containsRootSelfRef(child)) found = true;
+  });
+  return found;
+}
+
+function rewriteLocalRef(ref: string, refMap: Map<string, string>, selfRefTarget: string | null): string {
+  if (ref === ROOT_SELF_REF && selfRefTarget) {
+    return selfRefTarget;
   }
-  if (!isPlainObject(value)) return false;
-  return matches(value.$ref) || Object.keys(value).some((key) => containsRef(value[key], matches));
-}
-
-function containsRootSelfRef(value: unknown): boolean {
-  return containsRef(value, (ref) => ref === ROOT_SELF_REF);
-}
-
-function rewriteRefs(value: unknown, refMap: Map<string, string>, selfRefTarget: string | null): void {
-  if (Array.isArray(value)) {
-    for (const item of value) {
-      rewriteRefs(item, refMap, selfRefTarget);
+  const localName = parseRootDefRef(ref);
+  if (localName !== null) {
+    const canonical = refMap.get(localName);
+    if (canonical) {
+      return createComponentRef(canonical);
     }
-    return;
   }
-  if (!isPlainObject(value)) return;
+  return ref;
+}
 
-  const ref = value.$ref;
-  if (typeof ref === 'string') {
-    if (ref === ROOT_SELF_REF && selfRefTarget) {
-      value.$ref = selfRefTarget;
-    } else {
-      for (const prefix of DEFS_PREFIXES) {
-        if (ref.startsWith(prefix)) {
-          const localName = decodeRefSegment(ref.slice(prefix.length));
-          const canonical = refMap.get(localName);
-          if (canonical) {
-            value.$ref = createComponentRef(canonical);
-          }
-          break;
-        }
+function rewriteRefs(node: JsonSchema, refMap: Map<string, string>, selfRefTarget: string | null): void {
+  if (typeof node.$ref === 'string') {
+    node.$ref = rewriteLocalRef(node.$ref, refMap, selfRefTarget);
+  }
+  const mapping = getDiscriminatorMapping(node);
+  if (mapping) {
+    for (const [key, mappedRef] of Object.entries(mapping)) {
+      if (typeof mappedRef === 'string') {
+        mapping[key] = rewriteLocalRef(mappedRef, refMap, selfRefTarget);
       }
     }
   }
-
-  for (const key of Object.keys(value)) {
-    if (key === '$ref') continue;
-    rewriteRefs(value[key], refMap, selfRefTarget);
-  }
+  forEachChildSchema(node, (child) => {
+    rewriteRefs(child, refMap, selfRefTarget);
+  });
 }
 
 /** The value `ref` (`#/a/b~1c`, RFC 6901) points at inside `root`, or `undefined`. */
@@ -229,13 +278,28 @@ function resolveLocalPointer(root: JsonSchema, ref: string): unknown {
   return current;
 }
 
+interface LiftedPointerDefinition {
+  key: string;
+  localName: string;
+  schema: JsonSchema;
+}
+
 /**
  * Inlines the local `$ref`s that `rewriteRefs` cannot turn into component refs (anything but `#`
  * and `#/$defs/<name>` / `#/definitions/<name>` naming a root definition, e.g. `#/properties/a` or
  * `#/$defs/A/$defs/B`): they would dangle in the document. A ref that does not resolve to a schema
- * object, or that is reached again while being inlined, becomes `{}` and is passed to `onUnresolved`.
+ * object, or that is reached again while being inlined, becomes `{}` and is passed to `onUnresolvedRef`.
+ *
+ * Also resolves non-root local pointers in `discriminator.mapping` (which in OpenAPI must remain
+ * string references, never inline objects): pure `$ref` chains follow to their target, resolvable
+ * subschemas are lifted as definitions so `rewriteRefs` points the mapping at `#/components/schemas/...`,
+ * and unresolvable or cyclic entries are dropped with `onUnresolvedMapping`.
  */
-function inlineLocalPointerRefs(root: JsonSchema, onUnresolved: (ref: string) => void): void {
+function inlineLocalPointerRefs(
+  root: JsonSchema,
+  onUnresolvedRef: (ref: string) => void,
+  onUnresolvedMapping: (ref: string) => void
+): LiftedPointerDefinition[] {
   const definitionNames = new Set<string>();
   for (const key of ['$defs', 'definitions']) {
     const container = root[key];
@@ -244,44 +308,124 @@ function inlineLocalPointerRefs(root: JsonSchema, onUnresolved: (ref: string) =>
       if (isPlainObject(definition)) definitionNames.add(name);
     }
   }
-  const isLiftable = (ref: string) =>
-    ref === ROOT_SELF_REF ||
-    DEFS_PREFIXES.some(
-      (prefix) =>
-        ref.startsWith(prefix) &&
-        !ref.slice(prefix.length).includes('/') &&
-        definitionNames.has(decodeRefSegment(ref.slice(prefix.length)))
-    );
+  const isLiftable = (ref: string): boolean => {
+    if (ref === ROOT_SELF_REF) return true;
+    const localName = parseRootDefRef(ref);
+    return localName !== null && definitionNames.has(localName);
+  };
   const needsInlining = (ref: unknown): ref is string =>
     typeof ref === 'string' && ref.startsWith('#') && !isLiftable(ref);
-  if (!containsRef(root, needsInlining)) return;
+  const needsMappingResolution = (ref: unknown): ref is string =>
+    typeof ref === 'string' && ref.startsWith('#') && !ref.startsWith(COMPONENT_REF_PREFIX) && !isLiftable(ref);
+
+  const hasWork = (node: JsonSchema): boolean => {
+    if (needsInlining(node.$ref)) return true;
+    const mapping = getDiscriminatorMapping(node);
+    if (mapping && Object.values(mapping).some(needsMappingResolution)) return true;
+    let found = false;
+    forEachChildSchema(node, (child) => {
+      if (!found && hasWork(child)) found = true;
+    });
+    return found;
+  };
+  if (!hasWork(root)) return [];
 
   const source = cloneJson(root);
-  const visit = (value: unknown, inlining: readonly string[]): void => {
-    if (Array.isArray(value)) {
-      for (const item of value) visit(item, inlining);
-      return;
+  const liftedDefs: LiftedPointerDefinition[] = [];
+  const liftedByPointer = new Map<string, string>();
+  const usedKeys = new Set<string>(definitionNames);
+
+  const allocateSyntheticKey = (pointer: string): { key: string; localName: string } => {
+    const lastSegment = pointer.slice(2).split('/').pop() as string;
+    const localName = decodeRefSegment(lastSegment) || 'schema';
+    let key = localName;
+    let suffix = 2;
+    while (usedKeys.has(key)) {
+      key = `${localName}_${suffix}`;
+      suffix += 1;
     }
-    if (!isPlainObject(value)) return;
-    for (const [key, entry] of Object.entries(value)) {
-      if (key !== '$ref') visit(entry, inlining);
+    usedKeys.add(key);
+    return { key, localName };
+  };
+
+  const resolveMappingRef = (originalRef: string): string | null => {
+    let currentRef = originalRef;
+    const visited = new Set<string>([currentRef]);
+
+    while (true) {
+      const existingKey = liftedByPointer.get(currentRef);
+      if (existingKey !== undefined) {
+        return `#/$defs/${encodeRefSegment(existingKey)}`;
+      }
+
+      const target = resolveLocalPointer(source, currentRef);
+      if (!isPlainObject(target)) {
+        return null;
+      }
+
+      const keys = Object.keys(target);
+      if (keys.length === 1 && typeof target.$ref === 'string') {
+        const nextRef = target.$ref;
+        if (isLiftable(nextRef) || nextRef.startsWith(COMPONENT_REF_PREFIX) || !nextRef.startsWith('#')) {
+          return nextRef;
+        }
+        if (visited.has(nextRef)) {
+          return null;
+        }
+        visited.add(nextRef);
+        currentRef = nextRef;
+        continue;
+      }
+
+      const { key, localName } = allocateSyntheticKey(currentRef);
+      liftedByPointer.set(currentRef, key);
+      const liftedSchema = cloneJson(target);
+      visit(liftedSchema, [currentRef]);
+      liftedDefs.push({ key, localName, schema: liftedSchema });
+      return `#/$defs/${encodeRefSegment(key)}`;
     }
-    const ref = value.$ref;
+  };
+
+  const visit = (node: JsonSchema, inlining: readonly string[]): void => {
+    forEachChildSchema(node, (child) => visit(child, inlining));
+
+    const mapping = getDiscriminatorMapping(node);
+    if (mapping) {
+      let droppedAny = false;
+      for (const mapKey of Object.keys(mapping)) {
+        const mappedRef = mapping[mapKey];
+        if (!needsMappingResolution(mappedRef)) continue;
+        const resolved = resolveMappingRef(mappedRef);
+        if (resolved === null) {
+          delete mapping[mapKey];
+          droppedAny = true;
+          onUnresolvedMapping(mappedRef);
+        } else {
+          mapping[mapKey] = resolved;
+        }
+      }
+      if (droppedAny && Object.keys(mapping).length === 0 && isPlainObject(node.discriminator)) {
+        delete node.discriminator.mapping;
+      }
+    }
+
+    const ref = node.$ref;
     if (!needsInlining(ref)) return;
 
-    delete value.$ref;
+    delete node.$ref;
     const target = inlining.includes(ref) ? undefined : resolveLocalPointer(source, ref);
     if (!isPlainObject(target)) {
-      onUnresolved(ref);
+      onUnresolvedRef(ref);
       return;
     }
     const inlined = cloneJson(target);
     visit(inlined, [...inlining, ref]);
     for (const [key, entry] of Object.entries(inlined)) {
-      if (!(key in value)) value[key] = entry;
+      if (!(key in node)) node[key] = entry;
     }
   };
   visit(root, []);
+  return liftedDefs;
 }
 
 function collectRootDefinitions(schema: JsonSchema): Map<string, JsonSchema> {
@@ -516,41 +660,39 @@ export function downlevelTo30(value: unknown, dropped: Set<string> = new Set()):
   return value;
 }
 
-function collectLocalRefTargets(
-  value: unknown,
+function recordLocalRefTarget(
+  ref: unknown,
   knownLocalNames: Set<string>,
   hasRootNode: boolean,
   targets: Set<LocalNodeId>
 ): void {
-  if (Array.isArray(value)) {
-    for (const item of value) {
-      collectLocalRefTargets(item, knownLocalNames, hasRootNode, targets);
-    }
+  if (typeof ref !== 'string') return;
+  if (ref === ROOT_SELF_REF) {
+    if (hasRootNode) targets.add(ROOT_NODE_ID);
     return;
   }
-  if (!isPlainObject(value)) return;
+  const localName = parseRootDefRef(ref);
+  if (localName !== null && knownLocalNames.has(localName)) {
+    targets.add(localName);
+  }
+}
 
-  const ref = value.$ref;
-  if (typeof ref === 'string') {
-    if (ref === ROOT_SELF_REF) {
-      if (hasRootNode) targets.add(ROOT_NODE_ID);
-    } else {
-      for (const prefix of DEFS_PREFIXES) {
-        if (ref.startsWith(prefix)) {
-          const localName = decodeRefSegment(ref.slice(prefix.length));
-          if (knownLocalNames.has(localName)) {
-            targets.add(localName);
-          }
-          break;
-        }
-      }
+function collectLocalRefTargets(
+  node: JsonSchema,
+  knownLocalNames: Set<string>,
+  hasRootNode: boolean,
+  targets: Set<LocalNodeId>
+): void {
+  recordLocalRefTarget(node.$ref, knownLocalNames, hasRootNode, targets);
+  const mapping = getDiscriminatorMapping(node);
+  if (mapping) {
+    for (const mappedRef of Object.values(mapping)) {
+      recordLocalRefTarget(mappedRef, knownLocalNames, hasRootNode, targets);
     }
   }
-
-  for (const key of Object.keys(value)) {
-    if (key === '$ref') continue;
-    collectLocalRefTargets(value[key], knownLocalNames, hasRootNode, targets);
-  }
+  forEachChildSchema(node, (child) => {
+    collectLocalRefTargets(child, knownLocalNames, hasRootNode, targets);
+  });
 }
 
 function computeSCCs(nodes: LocalNodeId[], adjacency: Map<LocalNodeId, Set<LocalNodeId>>): LocalNodeId[][] {
@@ -699,18 +841,35 @@ function findExistingCyclicAssignment(
 export function normalizeConvertedSchema(schema: unknown, options: NormalizeOptions): JsonSchema {
   const { registry, hint, target, warnings, routePath = hint } = options;
   const root = cloneJson(isPlainObject(schema) ? schema : {});
-  inlineLocalPointerRefs(root, (ref) => {
-    const warning = `[OpenAPI] ${routePath}: local $ref "${ref}" does not resolve to a schema (or refers to itself); replaced it with {}.`;
-    if (!warnings.includes(warning)) {
-      warnings.push(warning);
+  const liftedPointerDefs = inlineLocalPointerRefs(
+    root,
+    (ref) => {
+      pushWarning(
+        warnings,
+        `[OpenAPI] ${routePath}: local $ref "${ref}" does not resolve to a schema (or refers to itself); replaced it with {}.`
+      );
+    },
+    (ref) => {
+      pushWarning(
+        warnings,
+        `[OpenAPI] ${routePath}: discriminator mapping "${ref}" does not resolve to a schema (or refers to itself); dropped it.`
+      );
     }
-  });
+  );
   const definitions = collectRootDefinitions(root);
+  const liftedLocalNames = new Map<string, string>();
+  for (const lifted of liftedPointerDefs) {
+    definitions.set(lifted.key, lifted.schema);
+    liftedLocalNames.set(lifted.key, lifted.localName);
+  }
 
   const safeHint = sanitizeComponentName(hint);
   const preferredNames = new Map<LocalNodeId, string>();
   for (const [localName, definition] of definitions) {
-    preferredNames.set(localName, pickDefinitionName(definition, localName, safeHint));
+    preferredNames.set(
+      localName,
+      pickDefinitionName(definition, liftedLocalNames.get(localName) ?? localName, safeHint)
+    );
     delete definition.$schema;
     delete definition.id;
     delete definition.$id;
@@ -723,10 +882,10 @@ export function normalizeConvertedSchema(schema: unknown, options: NormalizeOpti
       downlevelTo30(definition, dropped);
     }
     for (const keyword of dropped) {
-      const warning = `[OpenAPI] ${routePath}: dropped JSON Schema keyword "${keyword}" (not supported by OpenAPI 3.0).`;
-      if (!warnings.includes(warning)) {
-        warnings.push(warning);
-      }
+      pushWarning(
+        warnings,
+        `[OpenAPI] ${routePath}: dropped JSON Schema keyword "${keyword}" (not supported by OpenAPI 3.0).`
+      );
     }
   }
 

@@ -1109,3 +1109,179 @@ describe('validators without ~standard.jsonSchema', () => {
     expect(await accepted.json()).toEqual({ name: 'ann' });
   });
 });
+
+describe('discriminator mappings in OpenAPI output (VEC-124)', () => {
+  const ALL_TARGETS = ['openapi-3.0', 'draft-2020-12', 'draft-07'] as const;
+
+  // VEC-124: discriminator.mapping values pointing at local definitions or pointers follow hoisted
+  // schemas into components.schemas; unresolvable targets are dropped with a dev-only warning.
+  test.each(
+    ALL_TARGETS
+  )('%s: rewrites local discriminator.mapping pointers into components.schemas across input and output', async (target) => {
+    const petsInput = jsonSchemaValidator({
+      type: 'object',
+      properties: {
+        body: {
+          oneOf: [{ $ref: '#/$defs/Cat' }, { $ref: '#/$defs/Dog' }],
+          discriminator: {
+            propertyName: 'kind',
+            mapping: {
+              cat: '#/$defs/Cat',
+              dog: '#/$defs/Dog',
+              alias: '#/properties/body/oneOf/0',
+            },
+          },
+        },
+      },
+      $defs: {
+        Cat: { title: 'Cat', type: 'object', properties: { kind: { const: 'cat' } }, required: ['kind'] },
+        Dog: { title: 'Dog', type: 'object', properties: { kind: { const: 'dog' } }, required: ['kind'] },
+      },
+    });
+    const petsOutput = jsonSchemaValidator({
+      type: 'object',
+      properties: {
+        inlinePet: { type: 'object', properties: { kind: { const: 'inline' } }, required: ['kind'] },
+        inlineAlias: { $ref: '#/properties/inlinePet' },
+        cyclic: { $ref: '#/definitions/BasePet' },
+      },
+      oneOf: [{ $ref: '#/definitions/Cat' }, { $ref: '#/definitions/Outer/definitions/Cat' }],
+      discriminator: {
+        propertyName: 'kind',
+        mapping: {
+          cat: '#/definitions/Cat',
+          nestedCat: '#/definitions/Outer/definitions/Cat',
+          nestedCatDup: '#/definitions/Outer/definitions/Cat',
+          inline: '#/properties/inlineAlias',
+          self: '#',
+          external: 'https://example.com/pet.json',
+        },
+      },
+      definitions: {
+        Cat: {
+          title: 'Cat',
+          type: 'object',
+          properties: { kind: { const: 'cat' }, lives: { type: 'integer' } },
+          required: ['kind'],
+        },
+        Outer: {
+          definitions: {
+            Cat: {
+              title: 'NestedCat',
+              type: 'object',
+              properties: { kind: { const: 'nested' } },
+              required: ['kind'],
+            },
+          },
+        },
+        BasePet: {
+          title: 'BasePet',
+          type: 'object',
+          required: ['kind'],
+          properties: { kind: { type: 'string' } },
+          discriminator: {
+            propertyName: 'kind',
+            mapping: {
+              child: '#/definitions/ChildPet',
+            },
+          },
+        },
+        ChildPet: {
+          title: 'ChildPet',
+          allOf: [{ $ref: '#/definitions/BasePet' }, { type: 'object', properties: { badge: { type: 'string' } } }],
+        },
+      },
+    });
+
+    await using app = await startApp({
+      routes: [
+        route(
+          {
+            method: 'POST',
+            path: '/pets',
+            expose: true,
+            schema: { input: petsInput, output: { 200: petsOutput } },
+          },
+          () => ({})
+        ),
+      ],
+      config: { development: true, openapi: { target } },
+    });
+
+    const doc = await fetchValidDocument(app);
+    const op = doc.paths['/pets'].post;
+    const reqSchema = bodyOf(op);
+    expect(reqSchema.discriminator.mapping).toEqual({
+      cat: '#/components/schemas/Cat',
+      dog: '#/components/schemas/Dog',
+      alias: '#/components/schemas/Cat',
+    });
+
+    const resSchema = op.responses['200'].content['application/json'].schema;
+    expect(resSchema.discriminator.mapping).toEqual({
+      cat: '#/components/schemas/Cat_2',
+      nestedCat: '#/components/schemas/NestedCat',
+      nestedCatDup: '#/components/schemas/NestedCat',
+      inline: '#/components/schemas/post__pets_200_inlinePet',
+      self: '#/components/schemas/post__pets_200',
+      external: 'https://example.com/pet.json',
+    });
+    expect(doc.components.schemas.BasePet.discriminator.mapping).toEqual({
+      child: '#/components/schemas/ChildPet',
+    });
+  });
+
+  test('drops unresolvable and cyclic discriminator mappings with a dev warning, silent outside development', async () => {
+    const brokenPets = jsonSchemaValidator({
+      type: 'object',
+      properties: {
+        kind: { type: 'string' },
+        loop: { $ref: '#/properties/loop' },
+      },
+      discriminator: {
+        propertyName: 'kind',
+        mapping: {
+          missing: '#/$defs/Missing',
+          cyclic: '#/properties/loop',
+        },
+      },
+    });
+
+    await using devApp = await startApp({
+      routes: [
+        route(
+          { method: 'GET', path: '/broken-pets', expose: true, schema: { output: { 200: brokenPets } } },
+          () => ({})
+        ),
+      ],
+      config: { development: true, openapi: { target: 'openapi-3.0' } },
+    });
+    const devDoc = await fetchValidDocument(devApp);
+    const devSchema = devDoc.paths['/broken-pets'].get.responses['200'].content['application/json'].schema;
+    expect(devSchema.discriminator).toEqual({ propertyName: 'kind' });
+    expect(openapiWarnings(devApp)).toEqual(
+      expect.arrayContaining([
+        expect.stringContaining(
+          '[OpenAPI] /broken-pets: discriminator mapping "#/$defs/Missing" does not resolve to a schema (or refers to itself); dropped it.'
+        ),
+        expect.stringContaining(
+          '[OpenAPI] /broken-pets: discriminator mapping "#/properties/loop" does not resolve to a schema (or refers to itself); dropped it.'
+        ),
+      ])
+    );
+
+    await using prodApp = await startApp({
+      routes: [
+        route(
+          { method: 'GET', path: '/broken-pets', expose: true, schema: { output: { 200: brokenPets } } },
+          () => ({})
+        ),
+      ],
+      config: { development: false, openapi: { enabled: true, target: 'openapi-3.0' } },
+    });
+    const prodDoc = await fetchValidDocument(prodApp);
+    const prodSchema = prodDoc.paths['/broken-pets'].get.responses['200'].content['application/json'].schema;
+    expect(prodSchema.discriminator).toEqual({ propertyName: 'kind' });
+    expect(openapiWarnings(prodApp)).toEqual([]);
+  });
+});
