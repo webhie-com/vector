@@ -10,7 +10,12 @@ import {
   type StandardJSONSchemaCapable,
   type VectorTypes,
 } from '../types';
-import { type ComponentRegistry, createComponentRegistry, normalizeConvertedSchema } from './schema-normalize';
+import {
+  type ComponentRegistry,
+  createComponentRegistry,
+  normalizeConvertedSchema,
+  stableStringify,
+} from './schema-normalize';
 
 type JsonSchema = Record<string, unknown>;
 
@@ -899,7 +904,13 @@ function normalizeInputRoot(inputJSONSchema: JsonSchema, registry: ComponentRegi
     return { branches: [single], opaqueSchema: null };
   }
 
-  for (const keyword of ['allOf', 'anyOf', 'oneOf'] as const) {
+  // An `allOf` root is one branch, the merge of its object schemas.
+  const intersection = resolveObjectIntersection(root, registry);
+  if (intersection) {
+    return { branches: [intersection], opaqueSchema: null };
+  }
+
+  for (const keyword of ['anyOf', 'oneOf'] as const) {
     const entries = root[keyword];
     if (!Array.isArray(entries)) continue;
 
@@ -917,54 +928,57 @@ function normalizeInputRoot(inputJSONSchema: JsonSchema, registry: ComponentRegi
 
     if (!allObjects || branches.length === 0) continue;
 
-    if (keyword === 'allOf') {
-      const properties: Record<string, unknown> = {};
-      const required = new Set<string>();
-      for (const branch of branches) {
-        Object.assign(properties, branch.properties);
-        for (const key of branch.required) required.add(key);
-      }
-      return { branches: [{ properties, required }], opaqueSchema: null };
-    }
-
     return { branches, opaqueSchema: null };
   }
 
   return { branches: [], opaqueSchema: root };
 }
 
-function resolveObjectSection(schema: unknown, registry: ComponentRegistry, depth = 0): InputObjectBranch | null {
+// The object schemas `schema` is the intersection of: itself if it is one, and every entry of its `allOf`,
+// following refs and nested `allOf`s (an intersection of intersections). Null when an entry is not one.
+function intersectedObjects(schema: unknown, registry: ComponentRegistry, depth = 0): InputObjectBranch[] | null {
   if (!isRecord(schema) || depth > 16) return null;
 
   const resolved = resolveRootRefSchema(schema, registry);
-  const properties: Record<string, unknown> = {};
-  const required = new Set<string>();
-  let hasObjectBranch = false;
-
-  if (Array.isArray(resolved.allOf) && resolved.allOf.length > 0) {
-    for (const entry of resolved.allOf) {
-      const branch = resolveObjectSection(entry, registry, depth + 1);
-      if (!branch) {
-        return null;
-      }
-      hasObjectBranch = true;
-      Object.assign(properties, branch.properties);
-      for (const key of branch.required) {
-        required.add(key);
-      }
-    }
+  const objects: InputObjectBranch[] = [];
+  for (const entry of Array.isArray(resolved.allOf) ? resolved.allOf : []) {
+    const nested = intersectedObjects(entry, registry, depth + 1);
+    if (!nested) return null;
+    objects.push(...nested);
   }
 
   const direct = asObjectBranch(resolved);
-  if (direct) {
-    hasObjectBranch = true;
-    Object.assign(properties, direct.properties);
-    for (const key of direct.required) {
-      required.add(key);
+  if (direct) objects.push(direct);
+
+  return objects.length > 0 ? objects : null;
+}
+
+// Merges the object schemas of an intersection (an input root or section) into one. A value must satisfy
+// all of them, so a property any of them requires is required, and a property several of them declare
+// keeps its schema once when they agree, or else gets an `allOf` of their schemas: keeping just one of
+// them would document values that another rejects.
+function resolveObjectIntersection(schema: unknown, registry: ComponentRegistry): InputObjectBranch | null {
+  const objects = intersectedObjects(schema, registry);
+  if (!objects) return null;
+
+  // Each property's distinct schemas, keyed by their canonical JSON, in the order they appear.
+  const schemas = new Map<string, Map<string, unknown>>();
+  const required = new Set<string>();
+  for (const object of objects) {
+    for (const [key, value] of Object.entries(object.properties)) {
+      const distinct = schemas.get(key) ?? new Map<string, unknown>();
+      distinct.set(stableStringify(value), value);
+      schemas.set(key, distinct);
     }
+    for (const key of object.required) required.add(key);
   }
 
-  return hasObjectBranch ? { properties, required } : null;
+  const properties: Record<string, unknown> = {};
+  for (const [key, distinct] of schemas) {
+    const values = [...distinct.values()];
+    properties[key] = values.length === 1 ? values[0] : { allOf: values };
+  }
+  return { properties, required };
 }
 
 function addStructuredInputToOperation(
@@ -1012,7 +1026,7 @@ function addStructuredInputToOperation(
     let sectionRequired: Set<string> | null = null;
 
     for (const branch of branches) {
-      const resolvedSection = resolveObjectSection(branch.properties[section.key], registry);
+      const resolvedSection = resolveObjectIntersection(branch.properties[section.key], registry);
       if (!resolvedSection) {
         // A branch without this section can omit it entirely: nothing in it is required.
         sectionRequired = new Set();

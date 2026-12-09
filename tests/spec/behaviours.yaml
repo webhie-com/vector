@@ -2585,9 +2585,11 @@ behaviours:
     status: active
   - id: OAS-028
     area: openapi
-    statement: "`schema.input` with a non-object root (`anyOf`, `oneOf`, `allOf`, root `$ref`) is resolved and merged before splitting into `params`, `query`, `headers` and `cookies`."
+    statement: "`schema.input` with a non-object root (`anyOf`, `oneOf`, `allOf`, root `$ref`) is resolved and merged before splitting into `params`, `query`, `headers` and `cookies`. An `allOf` root, nested ones included, merges each section across its branches: every branch's parameters are listed, each once, and required when any branch requires it; a parameter or `body` whose branches give different schemas gets an `allOf` of them."
     source:
       - "docs/openapi.md: (`anyOf`/`oneOf`/`allOf`/root `$ref`) are resolved and merged before splitting"
+      - "docs/openapi.md: merges each section across its branches: every branch's parameters are listed, each once, and required when any branch requires it"
+      - "docs/openapi.md: A parameter or `body` whose branches give different schemas gets an `allOf` of them."
       - "CHANGELOG.md: resolved and merged before splitting into `params`/`query`/`headers`/`cookies`"
     layers: [unit, integration]
     status: active

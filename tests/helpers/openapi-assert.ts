@@ -64,8 +64,7 @@ export function collectLocalRefs(node: unknown, path = '#'): Array<{ ref: string
   return refs;
 }
 
-export async function assertValidOpenAPIDocument(document: Json): Promise<void> {
-  const validator = new Validator();
+export async function assertValidOpenAPIDocument(document: Json, validator = new Validator()): Promise<void> {
   const result = await validator.validate(document);
 
   if (!result.valid) {
@@ -154,12 +153,16 @@ export function assertOpenAPISemantics(document: Json): void {
 
 type AnyJson = Record<string, any>;
 
-/** `GET /openapi.json` from `app`: a 200 whose body is a valid OpenAPI document, with its refs resolving. */
-export async function fetchValidDocument(app: TestApp): Promise<AnyJson> {
+/**
+ * `GET /openapi.json` from `app`: a 200 whose body is a valid OpenAPI document, with its refs resolving.
+ * Compiling the meta-schema dominates validation, so a loop over many documents of one OpenAPI version
+ * can pass the same `validator` to each call.
+ */
+export async function fetchValidDocument(app: TestApp, validator?: Validator): Promise<AnyJson> {
   const res = await app.fetch('/openapi.json');
   expect(res.status).toBe(200);
   const doc = (await res.json()) as AnyJson;
-  await assertValidOpenAPIDocument(doc);
+  await assertValidOpenAPIDocument(doc, validator);
   assertOpenAPISemantics(doc);
   return doc;
 }

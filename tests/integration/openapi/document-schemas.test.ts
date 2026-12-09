@@ -3,7 +3,9 @@
 // validators without JSON Schema. Documented contract: docs/openapi.md ("Notes"), docs/schema-validation.md
 // ("Compatibility") and README.md (schema validation).
 import { describe, expect, test } from 'bun:test';
+import { Validator } from '@seriousme/openapi-schema-validator';
 import { type } from 'arktype';
+import * as fc from 'fast-check';
 import * as v from 'valibot';
 import { z } from 'zod';
 import * as zm from 'zod/mini';
@@ -151,19 +153,228 @@ describe('non-object input roots', () => {
     ]);
   });
 
-  // VEC-145: an allOf root is merged one top-level key at a time, so when two branches both
-  // have `query` (or `params`, `headers`, `cookies`, `body`), the last branch's section replaces the
-  // others and their parameters are missing from the document (here `a` from the first branch).
+  // VEC-145: when two allOf branches both have `query`, the parameters of both are documented, and one
+  // both declare appears once.
   // @behaviour OAS-028
-  test.failing('an allOf root whose branches share a section documents the parameters of both (VEC-145)', async () => {
+  test.each(
+    TARGETS
+  )('%s: an allOf root whose branches share a section documents the parameters of both (VEC-145)', async (target) => {
     await using app = await startApp({
       routes: [
         route({ method: 'POST', path: '/all', expose: true, schema: { input: z.intersection(A, B) } }, () => ({})),
       ],
-      config: { development: true },
+      config: { development: true, openapi: { target } },
     });
     const all = (await fetchValidDocument(app)).paths['/all'].post;
+
     expect(paramsOf(all)).toEqual({ 'query:a': true, 'query:shared': true, 'query:b': false });
+    expect(all.parameters).toHaveLength(3);
+    expect(all.parameters.find((p: Json) => p.name === 'shared').schema).toEqual({ type: 'string' });
+    expect(all.requestBody.required).toBe(true);
+    expect(bodyOf(all)).toMatchObject({ type: 'object', properties: { x: { type: 'number' } } });
+    expect(openapiWarnings(app)).toHaveLength(0);
+  });
+
+  // @behaviour OAS-028
+  test.each(
+    TARGETS
+  )('%s: allOf branches merge every section; any branch requiring a parameter or the body makes it required, and different schemas must all hold', async (target) => {
+    const Left = z.object({
+      params: z.object({ org: z.string() }),
+      query: z.object({ page: z.number(), tag: z.string().optional(), q: z.string() }),
+      headers: z.object({ 'x-tenant': z.string() }),
+      cookies: z.object({ session: z.string().optional() }),
+      body: z.object({ name: z.string() }).optional(),
+    });
+    const Right = z.object({
+      params: z.object({ id: z.string() }),
+      query: z.object({ size: z.number().optional(), tag: z.string(), q: z.string().min(2) }),
+      headers: z.object({ 'x-trace': z.string().optional() }),
+      cookies: z.object({ session: z.string(), theme: z.string().optional() }),
+      body: z.object({ email: z.string() }),
+    });
+    await using app = await startApp({
+      routes: [
+        route(
+          { method: 'PUT', path: '/orgs/:org/items/:id', expose: true, schema: { input: z.intersection(Left, Right) } },
+          () => ({})
+        ),
+        route(
+          {
+            method: 'POST',
+            path: '/drafts',
+            expose: true,
+            schema: {
+              input: z.intersection(Left.pick({ body: true }), z.object({ query: z.object({ q: z.string() }) })),
+            },
+          },
+          () => ({})
+        ),
+      ],
+      config: { development: true, openapi: { target } },
+    });
+    const doc = await fetchValidDocument(app);
+    const put = doc.paths['/orgs/{org}/items/{id}'].put;
+    const schemaOf = (name: string) => put.parameters.find((p: Json) => p.name === name).schema;
+
+    expect(paramsOf(put)).toEqual({
+      'path:org': true,
+      'path:id': true,
+      'query:page': true,
+      'query:tag': true,
+      'query:q': true,
+      'query:size': false,
+      'header:x-tenant': true,
+      'header:x-trace': false,
+      'cookie:session': true,
+      'cookie:theme': false,
+    });
+    expect(put.parameters).toHaveLength(10);
+    // A schema both branches give is kept once; different ones are combined, since a value must satisfy both.
+    expect(schemaOf('tag')).toEqual({ type: 'string' });
+    expect(schemaOf('q')).toEqual({ allOf: [{ type: 'string' }, { type: 'string', minLength: 2 }] });
+    expect(put.requestBody.required).toBe(true);
+    expect(bodyOf(put)).toEqual({
+      allOf: [
+        expect.objectContaining({ properties: { name: { type: 'string' } } }),
+        expect.objectContaining({ properties: { email: { type: 'string' } } }),
+      ],
+    });
+
+    // A body that only one branch has, as optional, stays optional.
+    const drafts = doc.paths['/drafts'].post;
+    expect(paramsOf(drafts)).toEqual({ 'query:q': true });
+    expect(drafts.requestBody.required).toBe(false);
+    expect(bodyOf(drafts)).toMatchObject({ properties: { name: { type: 'string' } } });
+    expect(openapiWarnings(app)).toHaveLength(0);
+  });
+
+  // zod converts its intersections to allOf; zod 3 and zod/mini intersections are introspected as allOf; a
+  // JSON Schema converter may give allOf branches as refs. (ArkType merges an intersection of objects into
+  // one object schema, and a valibot intersect has nothing to introspect, so neither gives an allOf root.)
+  // @behaviour OAS-028
+  test.each(TARGETS)('%s: allOf roots from zod, zod 3, zod/mini and JSON Schema are merged alike', async (target) => {
+    const json = jsonSchemaValidator({
+      allOf: [{ $ref: '#/$defs/Paging' }, { $ref: '#/$defs/Filter' }],
+      $defs: {
+        Paging: {
+          type: 'object',
+          properties: {
+            query: {
+              type: 'object',
+              properties: { page: { type: 'number' }, q: { type: 'string' } },
+              required: ['page'],
+            },
+          },
+        },
+        Filter: {
+          type: 'object',
+          properties: {
+            query: { type: 'object', properties: { tag: { type: 'string' }, q: { type: 'string' } }, required: ['q'] },
+          },
+        },
+      },
+    });
+    const inputs = {
+      '/zod': z
+        .object({ query: z.object({ page: z.number(), q: z.string().optional() }) })
+        .and(z.object({ query: z.object({ tag: z.string().optional(), q: z.string() }) })),
+      '/mini': zm.intersection(
+        zm.object({ query: zm.object({ page: zm.number(), q: zm.optional(zm.string()) }) }),
+        zm.object({ query: zm.object({ tag: zm.optional(zm.string()), q: zm.string() }) })
+      ),
+      '/zod3': z3.intersection(
+        z3.object({ query: z3.object({ page: z3.number(), q: z3.string().optional() }) }),
+        z3.object({ query: z3.object({ tag: z3.string().optional(), q: z3.string() }) })
+      ),
+      '/json': json,
+    };
+    await using app = await startApp({
+      routes: Object.entries(inputs).map(([path, input]) =>
+        route({ method: 'GET', path, expose: true, schema: { input } }, () => ({}))
+      ),
+      config: { development: true, openapi: { target } },
+    });
+    const doc = await fetchValidDocument(app);
+
+    for (const path of Object.keys(inputs)) {
+      expect({ path, params: paramsOf(doc.paths[path].get) }).toEqual({
+        path,
+        params: { 'query:page': true, 'query:q': true, 'query:tag': false },
+      });
+      expect(doc.paths[path].get.parameters).toHaveLength(3);
+    }
+    expect(openapiWarnings(app)).toHaveLength(0);
+  });
+
+  // An intersection of intersections: zod flattens it into one allOf, zod 3 and zod/mini introspection nest
+  // one allOf inside another, and so may a JSON Schema converter, through a ref or not.
+  // @behaviour OAS-028
+  test.each(TARGETS)('%s: nested allOf roots are merged into one', async (target) => {
+    const objectWith = (section: string, name: string) => ({
+      type: 'object',
+      properties: { [section]: { type: 'object', properties: { [name]: { type: 'string' } }, required: [name] } },
+      required: [section],
+    });
+    const inputs = {
+      '/zod': z.intersection(
+        z.intersection(
+          z.object({ query: z.object({ a: z.string() }) }),
+          z.object({ query: z.object({ b: z.string() }) })
+        ),
+        z.object({ query: z.object({ c: z.string() }) })
+      ),
+      '/mini': zm.intersection(
+        zm.intersection(
+          zm.object({ query: zm.object({ a: zm.string() }) }),
+          zm.object({ query: zm.object({ b: zm.string() }) })
+        ),
+        zm.object({ query: zm.object({ c: zm.string() }) })
+      ),
+      '/zod3': z3.intersection(
+        z3.object({ query: z3.object({ a: z3.string() }) }),
+        z3.intersection(
+          z3.object({ query: z3.object({ b: z3.string() }) }),
+          z3.object({ query: z3.object({ c: z3.string() }) })
+        )
+      ),
+      '/json': jsonSchemaValidator({
+        allOf: [{ allOf: [objectWith('query', 'a'), { $ref: '#/$defs/B' }] }, { $ref: '#/$defs/C' }],
+        $defs: {
+          B: objectWith('query', 'b'),
+          C: { allOf: [objectWith('query', 'c'), objectWith('body', 'd'), { allOf: [objectWith('body', 'e')] }] },
+        },
+      }),
+    };
+    await using app = await startApp({
+      routes: Object.entries(inputs).map(([path, input]) =>
+        route({ method: 'POST', path, expose: true, schema: { input } }, () => ({}))
+      ),
+      config: { development: true, openapi: { target } },
+    });
+    const doc = await fetchValidDocument(app);
+
+    for (const path of Object.keys(inputs)) {
+      expect({ path, params: paramsOf(doc.paths[path].post) }).toEqual({
+        path,
+        params: { 'query:a': true, 'query:b': true, 'query:c': true },
+      });
+    }
+    // The bodies of every nested branch form one flat allOf.
+    expect(doc.paths['/json'].post.requestBody).toEqual({
+      required: true,
+      content: {
+        'application/json': {
+          schema: {
+            allOf: [
+              { type: 'object', properties: { d: { type: 'string' } }, required: ['d'] },
+              { type: 'object', properties: { e: { type: 'string' } }, required: ['e'] },
+            ],
+          },
+        },
+      },
+    });
+    expect(openapiWarnings(app)).toHaveLength(0);
   });
 
   // @behaviour OAS-028
@@ -281,6 +492,142 @@ describe('non-object input roots', () => {
     await using prod = await startApp({ routes, config: { development: false, openapi: true } });
     expect((await fetchValidDocument(prod)).paths['/list'].get).not.toHaveProperty('requestBody');
     expect(openapiWarnings(prod)).toEqual([]);
+  });
+});
+
+describe('generated allOf input roots', () => {
+  // Trees of JSON Schema allOfs, nested up to three deep, whose leaves are object schemas with any of
+  // `query`, `headers`, `cookies` and `body`. Names and schemas come from small pools, so branches often
+  // share a parameter, with the same schema or a different one, required or not.
+  type Param = { schema: number; required: boolean };
+  type Leaf = {
+    query?: Record<string, Param>;
+    headers?: Record<string, Param>;
+    cookies?: Record<string, Param>;
+    body?: Param;
+  };
+  type Tree = Leaf | Tree[];
+
+  const SECTIONS = [
+    ['query', 'query'],
+    ['headers', 'header'],
+    ['cookies', 'cookie'],
+  ] as const;
+  const PARAM_SCHEMAS: Json[] = [{ type: 'string' }, { type: 'integer' }, { type: 'string', minLength: 1 }];
+  const BODY_SCHEMAS: Json[] = [
+    { type: 'object', properties: { n: { type: 'number' } } },
+    { type: 'object', properties: { s: { type: 'string' } } },
+  ];
+
+  const param = (schemas: Json[]) => fc.record({ schema: fc.nat(schemas.length - 1), required: fc.boolean() });
+  const section = fc.option(fc.dictionary(fc.constantFrom('a', 'b', 'c'), param(PARAM_SCHEMAS), { maxKeys: 3 }), {
+    nil: undefined,
+  });
+  const leaf: fc.Arbitrary<Leaf> = fc.record({
+    query: section,
+    headers: section,
+    cookies: section,
+    body: fc.option(param(BODY_SCHEMAS), { nil: undefined }),
+  });
+  const { tree } = fc.letrec<{ tree: Tree }>((tie) => ({
+    tree: fc.oneof({ depthSize: 'small', maxDepth: 2 }, leaf, fc.array(tie('tree'), { minLength: 1, maxLength: 3 })),
+  }));
+  const allOfRoot = fc.array(tree, { minLength: 1, maxLength: 3 });
+
+  const toSchema = (node: Tree): Json => {
+    if (Array.isArray(node)) return { allOf: node.map(toSchema) };
+    const properties: Json = {};
+    for (const [key] of SECTIONS) {
+      if (!node[key]) continue;
+      const params = Object.entries(node[key]);
+      const required = params.filter(([, p]) => p.required).map(([name]) => name);
+      properties[key] = {
+        type: 'object',
+        properties: Object.fromEntries(params.map(([name, p]) => [name, PARAM_SCHEMAS[p.schema]])),
+        ...(required.length > 0 ? { required } : {}),
+      };
+    }
+    if (node.body) properties.body = BODY_SCHEMAS[node.body.schema];
+    return { type: 'object', properties, ...(node.body?.required ? { required: ['body'] } : {}) };
+  };
+  const leaves = (node: Tree): Leaf[] => (Array.isArray(node) ? node.flatMap(leaves) : [node]);
+
+  // What the document must say: each parameter and the body once, required when any leaf requires it, with
+  // the one schema the leaves give it or an allOf of the different ones, in the order they appear.
+  const expected = (entries: Tree[]) => {
+    const merged = new Map<string, { required: boolean; schemas: Json[] }>();
+    const add = (key: string, p: Param, schemas: Json[]) => {
+      const entry = merged.get(key) ?? { required: false, schemas: [] };
+      entry.required ||= p.required;
+      if (!entry.schemas.includes(schemas[p.schema]!)) entry.schemas.push(schemas[p.schema]!);
+      merged.set(key, entry);
+    };
+    for (const node of entries.flatMap(leaves)) {
+      for (const [key, location] of SECTIONS) {
+        for (const [name, p] of Object.entries(node[key] ?? {})) add(`${location}:${name}`, p, PARAM_SCHEMAS);
+      }
+      if (node.body) add('body', node.body, BODY_SCHEMAS);
+    }
+    const documented = (entry: { required: boolean; schemas: Json[] }) => ({
+      required: entry.required,
+      schema: entry.schemas.length === 1 ? entry.schemas[0] : { allOf: entry.schemas },
+    });
+    const { body, ...params } = Object.fromEntries([...merged].map(([key, entry]) => [key, documented(entry)]));
+    return { params, body };
+  };
+
+  // Default ~100 runs in PR CI; nightly sets FC_NUM_RUNS (e.g. 2000).
+  const numRuns = Number(process.env.FC_NUM_RUNS ?? 100);
+  // One validator per target for every run: compiling the meta-schema dominates validating a document.
+  const validators = new Map(TARGETS.map((target) => [target, new Validator()]));
+
+  // @behaviour OAS-028
+  test('every branch parameter and body is documented once, required when any branch requires it', async () => {
+    await fc.assert(
+      fc.asyncProperty(
+        fc.constantFrom(...TARGETS),
+        fc.array(allOfRoot, { minLength: 1, maxLength: 3 }),
+        async (target, roots) => {
+          await using app = await startApp({
+            routes: roots.map((entries, i) =>
+              route(
+                {
+                  method: 'POST',
+                  path: `/r${i}`,
+                  expose: true,
+                  schema: { input: jsonSchemaValidator({ allOf: entries.map(toSchema) }) },
+                },
+                () => ({})
+              )
+            ),
+            config: { development: true, openapi: { target } },
+          });
+          const doc = await fetchValidDocument(app, validators.get(target));
+
+          roots.forEach((entries, i) => {
+            const operation = doc.paths[`/r${i}`].post;
+            const { params, body } = expected(entries);
+            const parameters: Json[] = operation.parameters ?? [];
+            expect(
+              Object.fromEntries(
+                parameters.map((p) => [`${p.in}:${p.name}`, { required: p.required, schema: p.schema }])
+              )
+            ).toEqual(params);
+            expect(parameters).toHaveLength(Object.keys(params).length);
+            if (body) {
+              expect(operation.requestBody).toEqual({
+                required: body.required,
+                content: { 'application/json': { schema: body.schema } },
+              });
+            } else {
+              expect(operation).not.toHaveProperty('requestBody');
+            }
+          });
+          expect(openapiWarnings(app)).toHaveLength(0);
+        }
+      ),
+      { numRuns }
+    );
   });
 });
 
