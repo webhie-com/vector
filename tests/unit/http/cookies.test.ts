@@ -1,15 +1,18 @@
 import { describe, expect, it, spyOn } from 'bun:test';
 import { createResponse, type ResponseCookie } from '../../../src/http';
 
-function serializeCookie(cookie: ResponseCookie): string {
-  const response = createResponse(200, { ok: true }, { cookies: [cookie] });
+function serializeCookie(cookie: ResponseCookie, create = createResponse): string {
+  const response = create(200, { ok: true }, { cookies: [cookie] });
   return response.headers.getSetCookie()[0] as string;
 }
 
-// `bun test --rerun-each` re-evaluates this module per run, so the run count
-// lives on globalThis (stable within the process) to pair with the src-level
-// warn-once flag: only the first run may observe the warning.
-const cookieGlobals = globalThis as { __vectorSameSiteNoneRuns?: number };
+// The SameSite=None warning fires once per process, from a module-level flag. Any earlier test
+// that sends such a cookie fires it first: one in this file, or in another file, since `bun test`
+// shares modules across files (in any order under --randomize). The `?copy` query loads a second
+// module instance, whose flag is unset.
+async function loadHttpCopy(): Promise<{ createResponse: typeof createResponse }> {
+  return import(`../../../src/http.ts?copy=${Math.random()}`);
+}
 
 describe('serializeCookie (via createResponse)', () => {
   // @behaviour COOKIE-003
@@ -102,37 +105,35 @@ describe('serializeCookie (via createResponse)', () => {
   });
 
   // @behaviour COOKIE-007
-  it('adds Secure and warns once for SameSite=None without secure', () => {
+  it('adds Secure and warns once for SameSite=None without secure', async () => {
     expect.hasAssertions();
-    cookieGlobals.__vectorSameSiteNoneRuns = (cookieGlobals.__vectorSameSiteNoneRuns ?? 0) + 1;
+    const { createResponse: create } = await loadHttpCopy();
     const warn = spyOn(console, 'warn').mockImplementation(() => {});
     try {
-      const first = serializeCookie({ name: 'a', value: 'x', sameSite: 'None' });
-      const second = serializeCookie({ name: 'b', value: 'y', sameSite: 'None' });
+      const first = serializeCookie({ name: 'a', value: 'x', sameSite: 'None' }, create);
+      const second = serializeCookie({ name: 'b', value: 'y', sameSite: 'None' }, create);
 
       expect(first).toContain('SameSite=None');
       expect(first).toContain('Secure');
       expect(second).toContain('SameSite=None');
       expect(second).toContain('Secure');
 
-      // The module-level warn-once flag can only fire on the first call in the
-      // process; under `bun test --rerun-each` later runs must see no extra warning.
       const noneWarnings = warn.mock.calls.filter((args) => String(args[0]).includes('SameSite=None'));
-      expect(noneWarnings).toHaveLength(cookieGlobals.__vectorSameSiteNoneRuns === 1 ? 1 : 0);
-      if (cookieGlobals.__vectorSameSiteNoneRuns === 1) {
-        expect(String(noneWarnings[0]![0])).toContain('"a"');
-      }
+      expect(noneWarnings).toHaveLength(1);
+      expect(String(noneWarnings[0]![0])).toContain('"a"');
     } finally {
       warn.mockRestore();
     }
   });
 
   // @behaviour COOKIE-007
-  it('does not warn when SameSite=None already sets secure', () => {
+  it('does not warn when SameSite=None already sets secure', async () => {
     expect.hasAssertions();
+    // A fresh copy, so a warning would show even if an earlier test had already fired it.
+    const { createResponse: create } = await loadHttpCopy();
     const warn = spyOn(console, 'warn').mockImplementation(() => {});
     try {
-      const cookie = serializeCookie({ name: 'a', value: 'x', sameSite: 'None', secure: true });
+      const cookie = serializeCookie({ name: 'a', value: 'x', sameSite: 'None', secure: true }, create);
       expect(cookie).toContain('SameSite=None');
       expect(cookie).toContain('Secure');
       expect(warn).not.toHaveBeenCalled();

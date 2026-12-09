@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, spyOn } from 'bun:test';
+import { afterEach, beforeEach, describe, expect, it, spyOn } from 'bun:test';
 import * as fs from 'node:fs';
 import { graphql, renderGraphQLExplorer, requireGraphqlPeer } from '../../../src/graphql';
 import {
@@ -39,6 +39,13 @@ function extractAssetUrls(html: string): { jsUrl: string; cssUrl: string; hash: 
   expect(hashMatch).not.toBeNull();
   return { jsUrl, cssUrl, hash: hashMatch![1]! };
 }
+
+// The asset cache is module-level and `bun test` shares modules across files, so another file
+// (e.g. tests/integration/graphql/explorer.test.ts) may have loaded it before any test here runs,
+// in any order under --randomize. Reset it before each test as well as after.
+beforeEach(() => {
+  resetExplorerAssetCache();
+});
 
 afterEach(() => {
   resetExplorerAssetCache();
