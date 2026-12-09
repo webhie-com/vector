@@ -27,33 +27,33 @@ exclusions:
     reason: >-
       evict() stops if the key iterator is exhausted, but each loop only runs while the map is non-empty
       (size > maxEntries >= 1, or size > 0), so keys().next() always yields a key.
-    layers: [unit]
+    layers: [unit, integration]
   - file: src/core/route-cache.ts
     lines: [135]
     reason: >-
       The catch around parsing request.url when no routing state is passed in. A Request can only be
       built from a valid absolute URL, so parsing it again cannot throw.
-    layers: [unit]
+    layers: [unit, integration]
   - file: src/core/route-cache.ts
     lines: [197]
     reason: >-
       getSortedRouteCacheParams() returns [] when ctx.params is missing. The context constructor always
       sets ctx.params (to {} for a route without params); only middleware that breaks its declared type
       (ctx.params = undefined) could reach this, and that is not a supported input.
-    layers: [unit]
+    layers: [unit, integration]
   - file: src/utils/request-input.ts
     lines: [128, 146, 289]
     reason: >-
       Catches around reader.releaseLock() after cancel() or a finished read. Bun's releaseLock() rejects
       pending reads instead of throwing, and none is pending at these points, so the catch never runs.
-    layers: [unit]
+    layers: [unit, integration]
   - file: src/utils/request-input.ts
     lines: [277]
     reason: >-
       readBodyBytes() skips a read that yields no chunk. A request body only yields Uint8Array chunks
       (an empty one is still a Uint8Array and is counted as 0 bytes); only a hand-built stream that
       enqueues undefined, which is not a valid body and is not documented input, could reach it.
-    layers: [unit]
+    layers: [unit, integration]
   # --- GraphQL / OpenAPI (VEC-114 part 2) ---
   - file: src/graphql/ui/explorer.ts
     function: bootExplorer
@@ -206,4 +206,138 @@ exclusions:
       child process, which integration tests spawn, and the test runner's coverage does not include
       child processes, so it shows as never run there. Its bodyLimit check (VEC-123) and its
       registration are unit tested in tests/unit/checkpoint/child-runtime.test.ts.
+    layers: [integration]
+  # --- Integration layer: HTTP runtime (VEC-116 part 1) ---
+  # Code that the public API cannot reach, so no test through a real server can run it. The tests
+  # under tests/integration import only the package's public entry points (enforced by
+  # scripts/check-integration-imports.ts).
+  - file: src/cache/manager.ts
+    lines: [76, 80]
+    reason: >-
+      The CacheManager constructor's maxEntries/maxBytes options. The runtime always builds it as
+      `new CacheManager()` and applies `memoryCache` from the config through configure(), which the
+      MEMCACHE-001/003 tests cover; CacheManager itself is not exported.
+    layers: [integration]
+  - file: src/cache/manager.ts
+    function: CacheManager.size
+    reason: >-
+      Not called anywhere in src/, and CacheManager is not exported, so no public API reaches it.
+    layers: [integration]
+  - file: src/cache/manager.ts
+    function: CacheManager.clear
+    reason: >-
+      Not called anywhere in src/, and CacheManager is not exported: there is no public way to clear
+      the memory cache.
+    layers: [integration]
+  - file: src/cache/manager.ts
+    function: CacheManager.set
+    reason: >-
+      Not called anywhere in src/ (route caching and ctx.cache only go through get()), and
+      CacheManager is not exported.
+    layers: [integration]
+  - file: src/cache/manager.ts
+    function: CacheManager.delete
+    reason: >-
+      Not called anywhere in src/, and CacheManager is not exported: there is no public way to
+      delete a cache entry.
+    layers: [integration]
+  - file: src/cache/manager.ts
+    function: CacheManager.has
+    reason: >-
+      Not called anywhere in src/, and CacheManager is not exported.
+    layers: [integration]
+  - file: src/cache/manager.ts
+    function: CacheManager.cleanupExpired
+    reason: >-
+      The background sweep of expired memory-cache entries, run by a 60-second unref'd interval.
+      What a client can observe is expiry on read (CACHE-004: the first request after the TTL runs
+      the handler again), which tests/integration/cache/route-cache.test.ts covers; waiting a
+      minute per test run for a sweep that changes no response is not worth it.
+    layers: [integration]
+  - file: src/cache/manager.ts
+    lines: [273]
+    reason: >-
+      The 60-second interval callback that runs cleanupExpired() (see the entry above).
+    layers: [integration]
+  - file: src/utils/cors.ts
+    lines: ["84-86", "88-94"]
+    reason: >-
+      withMutableHeaders() rebuilds the Response when setting a header throws a TypeError (a
+      Response whose headers are immutable, as the Fetch spec makes them for Response.error() and
+      fetch() results). Bun 1.4 never makes them immutable: headers of Response.redirect(),
+      Response.error(), Response.json() and fetch() responses all accept writes, so the fallback
+      cannot run under Bun. It is unit-tested with a Response whose headers throw.
+    layers: [integration]
+  - file: src/auth/protected.ts
+    lines: [28]
+    reason: >-
+      authenticate() without an auth handler. Startup fails when a registered route needs auth and
+      no handler is configured (AUTH-005), and there is no public API to add routes or clear the
+      handler after startup (the open question on AUTH-006), so a request cannot get here.
+    layers: [integration]
+  - file: src/auth/protected.ts
+    lines: [31]
+    reason: >-
+      authenticate() with a context that has no `request`. The pipeline always builds the context
+      with the request (CTX-001); only middleware that breaks its declared type (deleting
+      ctx.request) could reach this, and that is not a supported input.
+    layers: [integration]
+  - file: src/cache/redis.ts
+    lines: ["71-73"]
+    reason: >-
+      The RangeError for a commandTimeoutMs or retryAfterMs that is not a positive number of
+      milliseconds, thrown by createRedisCache() itself before any server or Redis is involved.
+      REDIS-019 is a unit-layer behaviour, covered by tests/unit/cache/redis.test.ts and the
+      numeric-config property suite.
+    layers: [integration]
+  - file: src/core/router.ts
+    function: VectorRouter.routeMatchers
+    reason: >-
+      A getter nothing in src/ reads (it exists for tests that inspect the router); the router is
+      not exported.
+    layers: [integration]
+  - file: src/core/router.ts
+    lines: ["133-139", 144]
+    reason: >-
+      setRouteBooleanDefaults() re-wraps routes registered before it whose flags the new defaults
+      change. Both startVector() entries set the defaults before registering `routes` or
+      discovered files, and clear earlier routes first, so a route can only predate the defaults
+      through the internal addRoute() or a previous app's routes left on the root entry's shared
+      runtime (VEC-128). CFG-DEFAULTS-007 is covered through the public path.
+    layers: [integration]
+  - file: src/core/router.ts
+    lines: [328]
+    reason: >-
+      Serving a static Response route. Static routes are registered only through
+      VectorRouter.addStaticRoute(), which nothing in src/ calls: no public API creates one.
+    layers: [integration]
+  - file: src/core/route-table.ts
+    function: createStaticCorsMethodMap
+    reason: >-
+      Builds the native method map of a static Response route under static CORS headers. Static
+      routes are registered only through VectorRouter.addStaticRoute(), which nothing in src/
+      calls: no public API creates one.
+    layers: [integration]
+  - file: src/core/route-table.ts
+    lines: [122, 140, 183, 184, 292, "319-320", "324-328", 330, "332-334", 336, 395, 396]
+    reason: >-
+      The static Response route branches of the route table: conflicts between a static route and
+      method routes on one path, the exact-path static lookup, skipping static entries when
+      collecting allowed methods, selecting static entries for the native router, and removing the
+      path matcher a static route replaces. Static routes are registered only through
+      VectorRouter.addStaticRoute(), which nothing in src/ calls: no public API creates one.
+    layers: [integration]
+  - file: src/core/route-table.ts
+    function: RouteTable.routeMatchers
+    reason: >-
+      A getter nothing in src/ reads except the router's own routeMatchers getter (excluded above);
+      the route table is not exported.
+    layers: [integration]
+  - file: src/core/vector-runtime.ts
+    lines: ["86-87", "99-100", "111-112", "315-316", "319-320", "323-324", "327-328"]
+    reason: >-
+      Internal accessors of the runtime (getProtectedHandler, getCacheHandler, addRoute, getServer,
+      getRouter, getCacheManager, getAuthManager). Nothing in src/ calls them, and the app that
+      startVector() resolves to exposes only server, config, stop() and shutdown(), so no public
+      API reaches them.
     layers: [integration]
