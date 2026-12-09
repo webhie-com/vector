@@ -14,6 +14,7 @@ import {
   GraphQLInt,
   GraphQLInterfaceType,
   GraphQLList,
+  GraphQLNonNull,
   GraphQLObjectType,
   type GraphQLOutputType,
   GraphQLSchema,
@@ -131,6 +132,7 @@ const schema = new GraphQLSchema({
       nodes: { type: listOfType(Node), resolve: two },
       page: { type: listOfType(Node), args: listArgs, resolve: sized },
       pageDefault: { type: listOfType(Node), args: { first: { type: GraphQLInt, defaultValue: 99 } }, resolve: sized },
+      required: { type: listOfType(Node), args: { first: { type: new GraphQLNonNull(GraphQLInt) } }, resolve: sized },
       bounded: {
         type: listOfType(Node),
         args: { first: { type: GraphQLInt } },
@@ -402,6 +404,26 @@ describe.each(ENGINES)('$engine', ({ compiledExecution }) => {
         expectCostRejection(sent, before);
       }
     }
+  });
+
+  // A variable that fails coercion counts as missing, so the list falls back to its default size, and
+  // execution then rejects the request for its variables before any resolver runs (the `context`
+  // factory does run: only a request rejected by its cost skips it).
+  // @behaviour GQL-LIMIT-017
+  test.each([
+    ['nullable', 'query ($n: Int) { page(first: $n) { id } }'],
+    ['non-null', 'query ($n: Int!) { required(first: $n) { id } }'],
+  ])('a %s sizing variable that cannot be coerced is rejected for its variables, not for its cost', async (_kind, document) => {
+    await using app = await costApp({ compiledExecution, limits: { maxCost: 100 } });
+    const beforeValid = snapshot();
+    expectCostRejection(await post(app, document, { n: 1000 }), beforeValid);
+    const before = snapshot();
+    const sent = await post(app, document, { n: '1000' });
+    expect(sent.status).toBe(400);
+    expect(sent.body.errors?.length).toBeGreaterThan(0);
+    expect(codes(sent.body)).not.toContain('COST_LIMIT_EXCEEDED');
+    expect(sent.body).not.toHaveProperty('data');
+    expect(calls.resolvers).toBe(before.resolvers);
   });
 
   // @behaviour GQL-LIMIT-016 GQL-LIMIT-017

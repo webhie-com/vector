@@ -40,13 +40,64 @@ export const api = graphql({ schema });
   ...CODEGEN_PROBE,
 };
 
+// A code-first schema next to the raw one: createSchema() with Zod types and a request-scoped loader.
+const CODE_FIRST_FILES = {
+  'routes/catalog.ts': `import { z } from 'zod';
+import { createSchema, defineLoaders, gqlId, graphql, listOf, nullable, object, query } from 'vector-framework/graphql';
+
+z.config({ jitless: true });
+
+const users = new Map([
+  ['u1', { id: 'u1', name: 'Alice' }],
+  ['u2', { id: 'u2', name: 'Bob' }],
+]);
+const posts = [
+  { id: 'p1', authorId: 'u1' },
+  { id: 'p2', authorId: 'u2' },
+  { id: 'p3', authorId: 'u1' },
+];
+let batches = 0;
+const loaders = defineLoaders({
+  userById: async (ids: readonly string[]) => {
+    batches += 1;
+    return ids.map((id) => users.get(id) ?? null);
+  },
+});
+type AppLoaders = ReturnType<typeof loaders.create>;
+
+const Author = object({ name: 'Author', schema: z.object({ id: gqlId(z.string()), name: z.string() }) });
+const Post = object({
+  name: 'Post',
+  schema: z.object({ id: gqlId(z.string()), authorId: gqlId(z.string()) }),
+  fields: {
+    author: {
+      schema: { output: nullable(Author) },
+      handler: ({ parent, ctx }) => (ctx.loaders as AppLoaders).userById.load(parent.authorId),
+    },
+  },
+});
+
+export const catalog = graphql({
+  path: '/catalog',
+  schema: createSchema({
+    loaders,
+    objects: [Author, Post],
+    query: {
+      posts: query({ schema: { output: listOf(Post) }, handler: () => posts }),
+      batches: query({ schema: { output: z.number().int() }, handler: () => batches }),
+    },
+  }),
+});
+`,
+};
+
 async function graphqlProject(): Promise<VectorProject> {
   return vectorProject({ files: FILES, link: ['graphql'] });
 }
 
 /** Answers a query over HTTP, as a client would. */
-async function query(url: string, source: string): Promise<unknown> {
-  const res = await fetch(`${url}/graphql`, {
+async function query(url: string, source: string, path = '/graphql'): Promise<unknown> {
+  const res = await fetch(`${url}${path}`, {
     method: 'POST',
     headers: { 'content-type': 'application/json', accept: 'application/graphql-response+json' },
     body: JSON.stringify({ query: source }),
@@ -80,12 +131,23 @@ describe('graphql() groups in generated and built artifacts', () => {
   test(
     'vector compile without --external graphql bundles one graphql realm: the binary serves GraphQL with no node_modules',
     async () => {
-      const project = await graphqlProject();
+      const project = await vectorProject({ files: { ...FILES, ...CODE_FIRST_FILES }, link: ['graphql', 'zod'] });
       await vector(project, ['compile', '-o', 'out/app']);
       await using artifact = await detach(project, 'out/app');
 
       await using app = await startBinary(artifact.path);
       expect(await query(app.url, '{ hello marker }')).toEqual({ data: { hello: 'Hello, world!', marker: MARKER } });
+      // The code-first schema in the same binary; its loader fetches the three posts' authors in one batch.
+      expect(await query(app.url, '{ posts { id author { name } } }', '/catalog')).toEqual({
+        data: {
+          posts: [
+            { id: 'p1', author: { name: 'Alice' } },
+            { id: 'p2', author: { name: 'Bob' } },
+            { id: 'p3', author: { name: 'Alice' } },
+          ],
+        },
+      });
+      expect(await query(app.url, '{ batches }', '/catalog')).toEqual({ data: { batches: 1 } });
     },
     TEST_TIMEOUT_MS
   );
