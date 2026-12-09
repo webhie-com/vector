@@ -124,20 +124,20 @@ exclusions:
       Only a direct tryHandleOpenAPIRequest(request) call, which nothing in src/ makes, parses here.
     layers: [integration]
   - file: src/graphql/handler.ts
-    lines: [447]
+    lines: [448]
     reason: >-
       releaseLock() runs in a finally block after every read() has settled, so no read is
       pending and it does not throw (Bun and the Streams spec only reject pending reads). The
       empty catch is defensive.
     layers: [unit, integration]
   - file: src/graphql/handler.ts
-    lines: [660, 855, 871]
+    lines: [661, 856, 872]
     reason: >-
       `if (!err) continue` guards that exist for noUncheckedIndexedAccess: they index a dense
       readonly GraphQLError[] inside `for (i < errors.length)`, so the element is never undefined.
     layers: [unit, integration]
   - file: src/graphql/handler.ts
-    lines: ["1216-1222"]
+    lines: ["1220-1226"]
     reason: >-
       The pipeline always includes graphql-js specifiedRules. A parsed document with zero
       operations either has a non-executable definition (ExecutableDefinitionsRule) or only
@@ -145,7 +145,7 @@ exclusions:
       rejected in validation before operation selection checks operationCount === 0.
     layers: [unit, integration]
   - file: src/graphql/handler.ts
-    lines: ["1248-1254"]
+    lines: ["1252-1258"]
     reason: >-
       After operation selection, `operation` is set: one operation gives defaultOperation
       (that operation), zero or several operations return an error earlier, and an unknown

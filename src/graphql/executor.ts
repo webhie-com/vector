@@ -42,7 +42,7 @@ const ABORT_SENTINEL = Symbol('vector-framework.graphql.aborted');
  * needs more (a separate selection for each of hundreds of implementations at every level, say)
  * gets no plan and runs on graphql-js `execute()`, which only follows the paths its data takes.
  * A handler keeps the plans of the documents it caches, so it also caps the steps all of them hold
- * together: see `CACHED_PLAN_STEPS_PER_DOCUMENT` in handler.ts.
+ * together, with the documents' tokens: see `CACHED_WEIGHT_PER_DOCUMENT` in handler.ts.
  */
 const MAX_PLAN_COMPILE_STEPS = 20_000;
 

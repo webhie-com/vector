@@ -62,7 +62,7 @@ describe('GraphQL endpoint with default options, nested interface selections (VE
   // @behaviour GQL-HANDLER-004
   test('a small document cache filled with near-budget documents keeps a few MB of plans and answers every one', async () => {
     // Each document, `ALIASED_QUERY` behind its own comment, compiles to a plan of about 19 000 steps
-    // over 2400 implementations, about 5 MB. A 20-document cache keeps 20 000 steps of plans: one
+    // over 2400 implementations, about 5 MB. A 20-document cache keeps 20 000 tokens and steps: one
     // such plan, not 20 (about 110 MB).
     const schema = recursiveSchema({ ...SHAPE, implementations: 2400 });
     await using app = await startApp({ routes: [graphql({ path: '/graphql', schema, documentCache: 20 })] });
