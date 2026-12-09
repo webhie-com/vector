@@ -314,6 +314,16 @@ describe('Router — error handling', () => {
       return response;
     });
 
+    const INSPECT_CUSTOM = Symbol.for('nodejs.util.inspect.custom');
+    const makeThrowingInspectError = (): Error => {
+      const err = new Error('uninspectable failure');
+      Object.defineProperty(err, INSPECT_CUSTOM, {
+        value: () => {
+          throw new Error('custom inspect exploded');
+        },
+      });
+      return err;
+    };
     const makeSelfThrowingProxy = (): Response => {
       const proxy: Response = new Proxy(new Response('x'), {
         get(target, prop, receiver) {
@@ -326,6 +336,15 @@ describe('Router — error handling', () => {
       });
       return proxy;
     };
+    const makeInspectThrowingProxy = (): Response =>
+      new Proxy(new Response('x'), {
+        get(target, prop, receiver) {
+          if (prop === 'bodyUsed') {
+            throw makeThrowingInspectError();
+          }
+          return Reflect.get(target, prop, receiver);
+        },
+      });
 
     router.route({ method: 'GET', path: '/fake', expose: true }, () => {
       throw Object.create(Response.prototype);
@@ -333,6 +352,10 @@ describe('Router — error handling', () => {
     router.route({ method: 'GET', path: '/self-proxy', expose: true }, () => {
       throw makeSelfThrowingProxy();
     });
+    router.route({ method: 'GET', path: '/inspect-err', expose: true }, () => {
+      throw makeThrowingInspectError();
+    });
+    router.route({ method: 'GET', path: '/inspect-proxy', expose: true }, () => makeInspectThrowingProxy());
     router.route({ method: 'GET', path: '/ok', expose: true }, () => ({ ok: true }));
 
     let afterRuns = 0;
@@ -346,28 +369,46 @@ describe('Router — error handling', () => {
         afterRuns += 1;
         return makeSelfThrowingProxy();
       }
+      if (mode === 'inspect-proxy') {
+        afterRuns += 1;
+        return makeInspectThrowingProxy();
+      }
       return response;
     });
 
-    for (const [url, headers] of [
-      ['http://localhost/fake', {}],
-      ['http://localhost/self-proxy', {}],
-      ['http://localhost/ok', { 'x-after-hostile': 'fake' }],
-      ['http://localhost/ok', { 'x-after-hostile': 'self-proxy' }],
-      ['http://localhost/missing', { 'x-after-hostile': 'fake' }],
-      ['http://localhost/missing', { 'x-after-hostile': 'self-proxy' }],
-    ] as const) {
-      afterRuns = 0;
-      const res = await router.handle(new Request(url, { headers: { origin: 'https://app.example', ...headers } }));
-      expect(res.status).toBe(500);
-      expect(res.headers.get('access-control-allow-origin')).toBe('https://app.example');
-      expect(await json<{ error: boolean; statusCode: number; message: string }>(res)).toMatchObject({
-        error: true,
-        statusCode: 500,
-        message: 'Internal Server Error',
-      });
-      if ('x-after-hostile' in headers) {
-        expect(afterRuns).toBe(1);
+    const previousLogLevel = process.env.VECTOR_LOG_LEVEL;
+    process.env.VECTOR_LOG_LEVEL = 'error';
+    try {
+      for (const [url, headers] of [
+        ['http://localhost/fake', {}],
+        ['http://localhost/self-proxy', {}],
+        ['http://localhost/inspect-err', {}],
+        ['http://localhost/inspect-proxy', {}],
+        ['http://localhost/ok', { 'x-after-hostile': 'fake' }],
+        ['http://localhost/ok', { 'x-after-hostile': 'self-proxy' }],
+        ['http://localhost/ok', { 'x-after-hostile': 'inspect-proxy' }],
+        ['http://localhost/missing', { 'x-after-hostile': 'fake' }],
+        ['http://localhost/missing', { 'x-after-hostile': 'self-proxy' }],
+        ['http://localhost/missing', { 'x-after-hostile': 'inspect-proxy' }],
+      ] as const) {
+        afterRuns = 0;
+        const res = await router.handle(new Request(url, { headers: { origin: 'https://app.example', ...headers } }));
+        expect(res.status).toBe(500);
+        expect(res.headers.get('access-control-allow-origin')).toBe('https://app.example');
+        expect(await json<{ error: boolean; statusCode: number; message: string }>(res)).toMatchObject({
+          error: true,
+          statusCode: 500,
+          message: 'Internal Server Error',
+        });
+        if ('x-after-hostile' in headers) {
+          expect(afterRuns).toBe(1);
+        }
+      }
+    } finally {
+      if (previousLogLevel === undefined) {
+        delete process.env.VECTOR_LOG_LEVEL;
+      } else {
+        process.env.VECTOR_LOG_LEVEL = previousLogLevel;
       }
     }
   });

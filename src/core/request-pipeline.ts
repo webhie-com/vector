@@ -25,7 +25,7 @@ import {
 import { logger } from '../utils/logger';
 import { buildRouteRegex } from '../utils/path';
 import { assertContentLengthWithinLimit, createBoundedRequest, hasBodyLimit } from '../utils/request-input';
-import { isResponse } from '../utils/thrown-value';
+import { formatThrownMessage, isResponse } from '../utils/thrown-value';
 import { parseUrl } from '../utils/url-parse';
 import { buildCheckpointContextPayload, getRequestedCheckpointVersion } from './checkpoint-bridge';
 import {
@@ -82,6 +82,14 @@ export function createContext<TTypes extends VectorTypes = DefaultVectorTypes>(
 const BODY_ALREADY_USED_MESSAGE =
   'Response body already used. A Response body can only be sent once; create a new Response for each request.';
 
+function logRouteHandlerError(error: unknown): void {
+  try {
+    logger.error('Route handler error:', error);
+  } catch {
+    logger.error('Route handler error:', formatThrownMessage(error));
+  }
+}
+
 function createBodyUsedErrorResponse(development: boolean | undefined, responseContentType?: string): Response {
   const error = new TypeError(BODY_ALREADY_USED_MESSAGE);
   logger.error('Route handler error:', error);
@@ -97,7 +105,7 @@ function ensureUsableResponse(
   try {
     bodyUsed = response.bodyUsed;
   } catch (error) {
-    logger.error('Route handler error:', error);
+    logRouteHandlerError(error);
     return mapErrorToResponse(error, { development, contentType: responseContentType });
   }
   return bodyUsed ? createBodyUsedErrorResponse(development, responseContentType) : response;
@@ -197,7 +205,7 @@ function finalizeError<TTypes extends VectorTypes = DefaultVectorTypes>(
     return finalizeResponse(deps, error, context, options.responseContentType);
   }
 
-  logger.error('Route handler error:', error);
+  logRouteHandlerError(error);
   return finalizeResponse(
     deps,
     errorToResponse(error, {

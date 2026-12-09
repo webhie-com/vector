@@ -548,13 +548,26 @@ describe('a Response sent twice', () => {
 
   // @behaviour ERR-012
   test('fake-prototype and throwing-bodyUsed Proxy Responses (returned, thrown, or from after middleware) answer with Vector JSON 500 and per-request CORS', async () => {
-    const makeThrowingBodyUsedProxy = (throwSelf: boolean): Response => {
+    const INSPECT_CUSTOM = Symbol.for('nodejs.util.inspect.custom');
+    const makeThrowingInspectError = (): Error => {
+      const err = new Error('uninspectable failure');
+      Object.defineProperty(err, INSPECT_CUSTOM, {
+        value: () => {
+          throw new Error('custom inspect exploded');
+        },
+      });
+      return err;
+    };
+    const makeThrowingBodyUsedProxy = (mode: 'error' | 'self' | 'inspect'): Response => {
       const proxy: Response = new Proxy(new Response('proxied'), {
         get(target, prop, receiver) {
           if (prop === 'bodyUsed') {
-            if (throwSelf) {
+            if (mode === 'self') {
               // oxlint-disable-next-line no-throw-literal -- testing self-throwing Proxy(Response)
               throw proxy;
+            }
+            if (mode === 'inspect') {
+              throw makeThrowingInspectError();
             }
             throw new Error('bodyUsed getter exploded');
           }
@@ -582,7 +595,10 @@ describe('a Response sent twice', () => {
                   return Object.create(Response.prototype) as Response;
                 }
                 if (tag === 'self-proxy' || tag === 'self-proxy-404') {
-                  return makeThrowingBodyUsedProxy(true);
+                  return makeThrowingBodyUsedProxy('self');
+                }
+                if (tag === 'inspect-proxy' || tag === 'inspect-proxy-404') {
+                  return makeThrowingBodyUsedProxy('inspect');
                 }
               }
               return res;
@@ -597,13 +613,22 @@ describe('a Response sent twice', () => {
                 throw Object.create(Response.prototype);
               })
             ),
-          route({ method: 'GET', path: '/return-proxy-err', expose: true }, () => makeThrowingBodyUsedProxy(false)),
+          route({ method: 'GET', path: '/return-proxy-err', expose: true }, () => makeThrowingBodyUsedProxy('error')),
           route({ method: 'GET', path: '/throw-proxy-err', expose: true }, () => {
-            throw makeThrowingBodyUsedProxy(false);
+            throw makeThrowingBodyUsedProxy('error');
           }),
-          route({ method: 'GET', path: '/return-self-proxy', expose: true }, () => makeThrowingBodyUsedProxy(true)),
+          route({ method: 'GET', path: '/return-self-proxy', expose: true }, () => makeThrowingBodyUsedProxy('self')),
           route({ method: 'GET', path: '/throw-self-proxy', expose: true }, () => {
-            throw makeThrowingBodyUsedProxy(true);
+            throw makeThrowingBodyUsedProxy('self');
+          }),
+          route({ method: 'GET', path: '/throw-inspect-err', expose: true }, () => {
+            throw makeThrowingInspectError();
+          }),
+          route({ method: 'GET', path: '/return-inspect-proxy', expose: true }, () =>
+            makeThrowingBodyUsedProxy('inspect')
+          ),
+          route({ method: 'GET', path: '/throw-inspect-proxy', expose: true }, () => {
+            throw makeThrowingBodyUsedProxy('inspect');
           }),
           route({ method: 'GET', path: '/ok', expose: true }, () => ({ ok: true })),
         ],
@@ -633,8 +658,16 @@ describe('a Response sent twice', () => {
         await expectJson500WithCors(variant.path('1'));
       }
 
-      // Returned & thrown Proxy(Response) whose bodyUsed getter throws (including self-throwing)
-      for (const path of ['/return-proxy-err', '/throw-proxy-err', '/return-self-proxy', '/throw-self-proxy']) {
+      // Returned & thrown Proxy(Response) whose bodyUsed getter throws (including self-throwing and throwing inspect.custom)
+      for (const path of [
+        '/return-proxy-err',
+        '/throw-proxy-err',
+        '/return-self-proxy',
+        '/throw-self-proxy',
+        '/throw-inspect-err',
+        '/return-inspect-proxy',
+        '/throw-inspect-proxy',
+      ]) {
         await expectJson500WithCors(path);
       }
 
@@ -642,8 +675,10 @@ describe('a Response sent twice', () => {
       for (const [path, tag] of [
         ['/ok', 'fake-proto'],
         ['/ok', 'self-proxy'],
+        ['/ok', 'inspect-proxy'],
         ['/unmatched-hostile', 'fake-proto-404'],
         ['/unmatched-hostile', 'self-proxy-404'],
+        ['/unmatched-hostile', 'inspect-proxy-404'],
       ] as const) {
         afterCounts.clear();
         const res = await app.fetch(path, { headers: { origin: ALLOWED_ORIGIN, 'x-after-hostile': tag } });
