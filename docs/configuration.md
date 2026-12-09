@@ -5,7 +5,7 @@ Vector apps are configured with `vector.config.ts` using `VectorConfigSchema`.
 ## Config Schema
 
 ```ts
-import type { VectorContext, VectorTypes } from "vector-framework";
+import type { AuthUser, ProtectedHandler, VectorContext, VectorTypes } from "vector-framework";
 
 interface VectorConfigSchema {
   // Server
@@ -149,14 +149,14 @@ interface VectorConfigSchema {
   };
 
   // Handlers
-  auth?: (context: VectorContext) => Promise<unknown> | unknown;
+  auth?: ProtectedHandler; // (context, route) => AuthUser | boolean | null | undefined, or a Promise of one
   cache?: (
     key: string,
     factory: () => Promise<unknown>,
     ttl: number,
   ) => Promise<unknown>;
   cacheIdentity?: (
-    authUser: unknown,
+    authUser: AuthUser | true, // never called for a request without an authUser
   ) => string | null | undefined; // default: id ?? sub ?? userId
 
   // Built-in in-memory cache bounds (used when no custom `cache` handler is set)

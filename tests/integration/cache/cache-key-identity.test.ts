@@ -2,7 +2,13 @@
 // composition" and "Identity and `shared`"), through a real server on both routers. Every request in
 // a test goes to the same URL, so only the identity can tell two entries apart.
 import { describe, expect, test } from 'bun:test';
-import { type CacheOptions, createResponse, type ProtectedHandler, route } from '../../../src/index';
+import {
+  type CacheOptions,
+  createResponse,
+  type ProtectedHandler,
+  route,
+  type VectorConfigSchema,
+} from '../../../src/index';
 import { authenticate, routerMatrix, servedBy, startApp, type TestUser, user, users } from '../../harness';
 
 type IdentityResolver = (authUser: unknown) => string | null | undefined;
@@ -125,3 +131,35 @@ for (const kind of keyKinds) {
     }
   });
 }
+
+describe('cacheIdentity is not called for a request without an authUser', () => {
+  for (const variant of routerMatrix('/profile')) {
+    // @behaviour CACHE-033
+    test(`${variant.name}: a public cached route whose cacheIdentity reads authUser.id serves the anonymous entry`, async () => {
+      // Typed as the config option: `authUser` is the auth user or `true`, so narrowing away `true` is enough.
+      const calls: unknown[] = [];
+      const cacheIdentity: VectorConfigSchema['cacheIdentity'] = (authUser) => {
+        calls.push(authUser);
+        return authUser === true ? 'api-key' : authUser.id;
+      };
+      const runs = { count: 0 };
+      await using app = await startApp({
+        routes: [
+          route({ method: 'GET', path: variant.route, expose: true, cache: 60 }, (ctx) => {
+            runs.count += 1;
+            return whoami(ctx);
+          }),
+        ],
+        config: { auth: authenticate, cacheIdentity },
+      });
+
+      for (const who of [undefined, users.alice, undefined]) {
+        const response = await app.fetch(variant.path('me'), { method: variant.method, headers: who?.headers });
+        expect(response.status).toBe(200);
+        expect(response.headers.get('x-user')).toBe('-');
+      }
+      expect(runs.count).toBe(1);
+      expect(calls).toEqual([]);
+    });
+  }
+});

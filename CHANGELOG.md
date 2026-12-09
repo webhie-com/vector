@@ -57,7 +57,7 @@ _Breaking (types only): auth handlers may return a boolean, and `ctx.authUser` c
 
 - `ProtectedHandler` (the `auth` hook) may now return `true` or `false`, as well as the auth user, `null` or `undefined`, directly or as a promise. This matches what the runtime has done since VEC-91, so the documented `auth: (ctx) => ctx.request.headers.get('x-api-key') === API_KEY` compiles with the default types. Before, the handler had to return the auth user, and that example was a type error. Other return types, such as a string or an object missing `id` with the default types, are still type errors.
 - `ctx.authUser` is typed as the auth user or `true` (and `undefined` where it can be unset) wherever the auth result reaches: `VectorContext`, `cacheIdentity(authUser)`, the GraphQL resolver contexts, and the `graphql({ auth })` `context`, `formatError` and `handler` callbacks. A handler that returns `true` sets `ctx.authUser` to `true`, so the old type promised fields that were not there.
-- **Migration:** code that reads a field straight off `ctx.authUser` (`ctx.authUser?.id`, or `ctx.authUser.id` in a `graphql({ auth: true })` callback) no longer compiles. Narrow it first: `if (ctx.authUser === true) …`, or `typeof ctx.authUser === 'object' ? ctx.authUser.id : undefined`.
+- **Migration:** code that reads a field straight off `ctx.authUser` no longer compiles: `ctx.authUser?.id`, `ctx.authUser.id` in a `graphql({ auth: true })` callback, and `cacheIdentity: (u) => u.id`. Narrow it first: `if (ctx.authUser === true) …`, `typeof ctx.authUser === 'object' ? ctx.authUser.id : undefined`, or `cacheIdentity: (u) => (u === true ? null : u.id)`.
 
 ### Fixed
 
@@ -149,6 +149,10 @@ _HEAD responses carry the `GET` Content-Length (VEC-130)._
 _Behavior change: calling `startVector()` again no longer stops the previous app (VEC-128)._
 
 - `startVector()` from `vector-framework` now starts an app of its own on every call, as `vector-framework/static` already did. It used to reuse one runtime per process, so apps leaked into each other: after `shutdown()`, a new app's `cache: 60` route served the previous app's cached body; starting a second app while the first was running stopped the first app's server, and the first app's `shutdown()` then stopped the second app and ran the second app's `shutdown` hook; and once-per-route warnings already logged by one app were never logged by later ones. Calling `startVector()` again no longer stops the previous app: it keeps running and holds its port, so a second start on the same fixed port (without `reusePort`) now fails with `Port N is already in use`. Code that restarts this way must call `shutdown()` on the previous app first. [Several Apps in One Process](docs/configuration.md#several-apps-in-one-process) lists the state that stays process-wide on purpose.
+
+_`cacheIdentity` is not called without an `authUser` (VEC-135)._
+
+- A cached request without `ctx.authUser` (`null` or `undefined`, as on a public route) now uses the `anonymous` entry without calling `cacheIdentity`, as documented. Previously `cacheIdentity` was called with `undefined`, so a resolver that read a field such as `authUser.id` threw and the request got a `500`, and a resolver that returned an identity anyway gave such requests a `user:` entry instead of `anonymous`.
 
 ### Security
 

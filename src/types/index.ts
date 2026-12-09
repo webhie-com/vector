@@ -573,7 +573,7 @@ export interface AuthRouteInfo {
 /**
  * The `auth` handler. Returning the auth user or `true` authenticates the request, and the value
  * becomes `ctx.authUser`. Returning a falsy value (`false`, `null`, `undefined`) or throwing answers
- * `401`; a thrown `Response` or `vector-framework/errors` class keeps its own status.
+ * `401`; a thrown `Response` is returned as-is, and a thrown `vector-framework/errors` class keeps its status.
  */
 export type ProtectedHandler<TTypes extends VectorTypes = DefaultVectorTypes> = (
   context: VectorContext<TTypes>,

@@ -148,8 +148,9 @@ export function buildRouteCacheKey<TTypes extends VectorTypes = DefaultVectorTyp
  * The identity part of a route cache key. A request whose identity (the `cacheIdentity` result, or
  * `authUser.id ?? sub ?? userId`) is a non-empty string, a finite number or a bigint gets
  * `user:<identity>`; the prefix keeps every identity apart from the `anonymous` marker, which only a
- * request without an `authUser` (null or undefined) on a route without `auth` gets. Any other request
- * (a set `authUser` without a usable identity, on any route) returns `null`: bypass the cache.
+ * request without an `authUser` (null or undefined) on a route without `auth` gets, without calling
+ * `cacheIdentity`. Any other request (a set `authUser` without a usable identity, on any route)
+ * returns `null`: bypass the cache.
  */
 export function resolveRouteCacheIdentity<TTypes extends VectorTypes>(
   options: RouteOptions<TTypes>,
@@ -157,18 +158,11 @@ export function resolveRouteCacheIdentity<TTypes extends VectorTypes>(
   cacheIdentityResolver: ((authUser: GetAuthType<TTypes> | true) => string | null | undefined) | null
 ): string | null {
   const authUser = context.authUser;
-  // Public `cacheIdentity` signature is `(authUser: GetAuthType<TTypes> | true)`; unauthenticated
-  // routes may reach it with `undefined`.
-  const identity: unknown = cacheIdentityResolver
-    ? cacheIdentityResolver(authUser as GetAuthType<TTypes> | true)
-    : defaultCacheIdentity(authUser);
-  if (isUsableIdentity(identity)) {
-    return `user:${identity}`;
+  if (authUser === null || authUser === undefined) {
+    return options.auth ? null : 'anonymous';
   }
-  if (options.auth || (authUser !== null && authUser !== undefined)) {
-    return null;
-  }
-  return 'anonymous';
+  const identity: unknown = cacheIdentityResolver ? cacheIdentityResolver(authUser) : defaultCacheIdentity(authUser);
+  return isUsableIdentity(identity) ? `user:${identity}` : null;
 }
 
 /** `authUser.id ?? authUser.sub ?? authUser.userId`, unconverted (`undefined` for a non-object). */

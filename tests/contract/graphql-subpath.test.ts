@@ -449,7 +449,7 @@ export const explorerOptions: GraphQLExplorerOptions = { enabled: 'development',
 export const schemaInfo: GraphQLSchemaInfo = { tag: 'API', summary: 'GraphQL' };
 export const routeOptions: GraphQLRouteOptions = { schema, loaders: userLoaders, explorer: explorerOptions, schemaInfo };
 export const routeGroupExport: GraphQLRouteGroup = graphql(routeOptions);
-export const authedRouteGroup: GraphQLRouteGroup = graphql({ schema, auth: true, context: (ctx) => ({ id: ctx.authUser.id }) });
+export const authedRouteGroup: GraphQLRouteGroup = graphql({ schema, auth: true, context: (ctx) => ({ id: ctx.authUser === true ? undefined : ctx.authUser.id }) });
 export const devFlag: boolean = resolveDevFlag('development');
 export const masked: boolean = resolveMaskErrors('development');
 export const mapOpts: GraphQLErrorMappingOptions = { maskErrors: true };
@@ -575,7 +575,7 @@ export const schema = new GraphQLSchema({
   }),
 });
 export const graphqlHandler = createGraphQLHandler({ schema, loaders: loaderDefs });
-export const graphqlRoutes = graphql({ schema, loaders: loaderDefs, auth: true, context: (ctx) => ({ userId: ctx.authUser.id }) });
+export const graphqlRoutes = graphql({ schema, loaders: loaderDefs, auth: true, context: (ctx) => ({ userId: ctx.authUser === true ? undefined : ctx.authUser.id }) });
 `
     );
     await writeFile(

@@ -108,7 +108,8 @@ interface AppTypes extends VectorTypes {
     return { tenant: null };
   });
 
-  // `cacheIdentity` receives ctx.authUser, so it gets `true` too.
+  // `cacheIdentity` receives ctx.authUser, so it gets `true` too. It is never called without an
+  // authUser (a request without one uses the `anonymous` entry), so `undefined` is not in its type.
   const config: VectorConfigSchema<AppTypes> = {
     cacheIdentity: (authUser) => {
       expectTypeOf(authUser).toEqualTypeOf<MyUser | true>();
@@ -116,6 +117,13 @@ interface AppTypes extends VectorTypes {
     },
   };
   void config;
+  expectTypeOf<Parameters<NonNullable<VectorConfigSchema['cacheIdentity']>>[0]>().toEqualTypeOf<
+    DefaultAuthUser | true
+  >();
+  const publicCacheConfig: VectorConfigSchema = {
+    cacheIdentity: (authUser) => (authUser === true ? 'api-key' : authUser.id),
+  };
+  void publicCacheConfig;
 
   // `graphql({ auth: true })` callbacks: `authUser` is required but still includes `true`, and the
   // context is still a `VectorContext`.
