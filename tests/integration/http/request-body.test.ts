@@ -416,6 +416,7 @@ describe('streaming requests with schema.input', () => {
 
   // @behaviour BODY-012
   test('a failure without the body whose issues all have non-body paths is a 422 without reading the body', async () => {
+    const before = runs.tokenOptionalBody;
     const body = streamedBody();
     body.push('{"name":"Ada"'); // valid so far, and never finished before the response
 
@@ -424,7 +425,7 @@ describe('streaming requests with schema.input', () => {
 
     expect(res.status).toBe(422);
     expect(await issuePaths(res)).toEqual([['query', 'token']]);
-    expect(runs.tokenOptionalBody).toBe(0);
+    expect(runs.tokenOptionalBody).toBe(before);
     body.end();
   });
 
@@ -442,6 +443,7 @@ describe('streaming requests with schema.input', () => {
 
   // @behaviour BODY-013
   test('a failure without the body that also names the body is not an early reject: the body is read first', async () => {
+    const before = runs.strict;
     const body = streamedBody();
     body.push('{"name":42}'); // the body is required here, so its issue appears only once it is read
     body.end();
@@ -452,7 +454,7 @@ describe('streaming requests with schema.input', () => {
     const paths = await issuePaths(res);
     expect(paths).toContainEqual(['query', 'token']);
     expect(paths).toContainEqual(['body', 'name']);
-    expect(runs.strict).toBe(0);
+    expect(runs.strict).toBe(before);
   });
 
   // @behaviour BODY-013
@@ -543,6 +545,23 @@ describe('per-route bodyLimit', () => {
           runs.limitedBytes += 1;
           return { bytes: (await ctx.request.arrayBuffer()).byteLength };
         }),
+        // Raw routes whose handler stops reading: before the first chunk, or after it.
+        route(
+          { method: 'POST', path: '/limited-raw-cancel', expose: true, rawRequest: true, bodyLimit: LIMIT },
+          async (ctx) => {
+            await ctx.request.body?.cancel();
+            return { cancelled: true };
+          }
+        ),
+        route(
+          { method: 'POST', path: '/limited-raw-first-chunk', expose: true, rawRequest: true, bodyLimit: LIMIT },
+          async (ctx) => {
+            const reader = (ctx.request.body as ReadableStream<Uint8Array>).getReader();
+            const { value } = await reader.read();
+            await reader.cancel();
+            return { first: new TextDecoder().decode(value) };
+          }
+        ),
       ],
     });
   });
@@ -553,35 +572,38 @@ describe('per-route bodyLimit', () => {
 
   // @behaviour LIMIT-005
   test('a Content-Length over the limit is a 413 and the handler never runs', async () => {
+    const before = runs.limited;
     const res = await app.fetch('/limited', {
       method: 'POST',
       body: jsonOfLength(LIMIT + 1),
       headers: { 'content-type': 'application/json' },
     });
     expect(res.status).toBe(413);
-    expect(runs.limited).toBe(0);
+    expect(runs.limited).toBe(before);
   });
 
   // @behaviour LIMIT-005
   test('the Content-Length is checked before the body is read: the 413 comes although the body never arrives', async () => {
+    const before = runs.limited;
     const head = await rawResponseHead(
       app,
       'POST /limited HTTP/1.1\r\nHost: localhost\r\nContent-Type: application/json\r\n' +
         `Content-Length: ${LIMIT * 100}\r\n\r\n{"partial":`
     );
     expect(head).toStartWith('HTTP/1.1 413');
-    expect(runs.limited).toBe(0);
+    expect(runs.limited).toBe(before);
   });
 
   // @behaviour LIMIT-006
   test('a chunked body is counted while streaming: a 413 as soon as it crosses the limit, before it ends', async () => {
+    const before = runs.limited;
     const body = streamedBody();
     body.push('x'.repeat(LIMIT + 1)); // over the limit, and the stream stays open
 
     const res = await app.fetch('/limited', streaming(body.stream));
 
     expect(res.status).toBe(413);
-    expect(runs.limited).toBe(0);
+    expect(runs.limited).toBe(before);
     body.end();
   });
 
@@ -685,6 +707,32 @@ describe('per-route bodyLimit', () => {
     expect(over.status).toBe(413);
     expect(runs.limitedBytes).toBe(before);
   });
+
+  // The client never finishes these bodies: the handler stopped reading, so the response must not
+  // wait for the rest, and bytes the handler never read do not count toward the limit.
+  // @behaviour LIMIT-006 BODY-011
+  test('a rawRequest handler under a bodyLimit can cancel the body before reading it, and answers as usual', async () => {
+    const body = streamedBody();
+    body.push('x'.repeat(LIMIT - 1));
+
+    const res = await app.fetch('/limited-raw-cancel', streaming(body.stream, 'application/octet-stream'));
+
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ cancelled: true });
+    body.end();
+  });
+
+  // @behaviour LIMIT-006 BODY-011
+  test('a rawRequest handler under a bodyLimit can read a chunk and then cancel, and answers as usual', async () => {
+    const body = streamedBody();
+    body.push('first');
+
+    const res = await app.fetch('/limited-raw-first-chunk', streaming(body.stream, 'application/octet-stream'));
+
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ first: 'first' });
+    body.end();
+  });
 });
 
 describe('maxRequestBodySize on chunked bodies', () => {
@@ -716,9 +764,10 @@ describe('maxRequestBodySize on chunked bodies', () => {
 
   // @behaviour LIMIT-004
   test('a chunked body over maxRequestBodySize is a 413 and the route never runs', async () => {
+    const before = runs.echo;
     const res = await app.fetch('/echo', chunkedJsonOf(MAX * 4));
     expect(res.status).toBe(413);
-    expect(runs.echo).toBe(0);
+    expect(runs.echo).toBe(before);
   });
 
   // @behaviour LIMIT-004

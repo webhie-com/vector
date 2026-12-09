@@ -2178,7 +2178,7 @@ behaviours:
     source:
       - "docs/performance.md:39"
       - "type vector-framework/cache/redis#RedisCacheOptions.retryAfterMs"
-    layers: [unit]
+    layers: [unit, integration]
     status: active
   - id: REDIS-016
     area: redis-cache

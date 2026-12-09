@@ -22,6 +22,13 @@ function tokens(value: string | null): string[] {
     .filter(Boolean);
 }
 
+/** An app with one exposed `GET /items` route answering `{ ok: true }`, under the given `cors` config. */
+const corsApp = (cors: boolean | CorsOptions) =>
+  startApp({
+    routes: [route({ method: 'GET', path: '/items', expose: true }, () => ({ ok: true }))],
+    config: { cors },
+  });
+
 const preflight = (origin: string, method = 'POST') => ({
   method: 'OPTIONS',
   headers: { origin, 'access-control-request-method': method },
@@ -30,10 +37,7 @@ const preflight = (origin: string, method = 'POST') => ({
 describe('cors: true', () => {
   // @behaviour CORS-001
   test('sends Access-Control-Allow-Origin: * and never Access-Control-Allow-Credentials', async () => {
-    await using app = await startApp({
-      routes: [route({ method: 'GET', path: '/items', expose: true }, () => ({ ok: true }))],
-      config: { cors: true },
-    });
+    await using app = await corsApp(true);
 
     for (const headers of [{ origin: APP }, {}] as Record<string, string>[]) {
       const res = await app.fetch('/items', { headers });
@@ -85,10 +89,7 @@ describe('CORS off', () => {
 describe('credentials', () => {
   // @behaviour CORS-003 CORS-005
   test('default to false: an allowed origin is reflected without Access-Control-Allow-Credentials', async () => {
-    await using app = await startApp({
-      routes: [route({ method: 'GET', path: '/items', expose: true }, () => ({ ok: true }))],
-      config: { cors: { origin: [APP] } },
-    });
+    await using app = await corsApp({ origin: [APP] });
 
     const res = await app.fetch('/items', { headers: { origin: APP } });
 
@@ -98,21 +99,15 @@ describe('credentials', () => {
 
   // @behaviour CORS-004
   test('origin "*" with credentials: true fails startup', async () => {
-    await expect(
-      startApp({
-        routes: [route({ method: 'GET', path: '/items', expose: true }, () => ({ ok: true }))],
-        config: { cors: { origin: '*', credentials: true } },
-      })
-    ).rejects.toThrow('origin "*" cannot be combined with credentials: true');
+    await expect(corsApp({ origin: '*', credentials: true })).rejects.toThrow(
+      'origin "*" cannot be combined with credentials: true'
+    );
   });
 
   // @behaviour CORS-004
   test('control: origin "*" without credentials, and an origin list with credentials, both start', async () => {
     for (const cors of [{ origin: '*' }, { origin: [APP], credentials: true }]) {
-      await using app = await startApp({
-        routes: [route({ method: 'GET', path: '/items', expose: true }, () => ({ ok: true }))],
-        config: { cors },
-      });
+      await using app = await corsApp(cors);
       expect((await app.fetch('/items')).status).toBe(200);
     }
   });
@@ -156,7 +151,7 @@ describe('origin list, credentials and preflight options across the router matri
       expect(denied.headers.get('access-control-allow-origin')).toBeNull();
     });
 
-    // @behaviour CORS-009 CORS-012 CORS-013 CORS-015 CORS-010
+    // @behaviour CORS-009 CORS-012 CORS-013 CORS-015 CORS-010 CORS-005 CORS-006
     test(`${variant.name}: a preflight is answered 204 with the configured headers and never reaches the route`, async () => {
       const runs = { count: 0 };
       await using app = await startApp({
@@ -177,6 +172,15 @@ describe('origin list, credentials and preflight options across the router matri
       expect(tokens(res.headers.get('access-control-allow-headers'))).toEqual(['content-type', 'x-api-key']);
       expect(tokens(res.headers.get('access-control-allow-methods'))).toEqual(['get', 'post', 'delete']);
       expect(res.headers.get('access-control-max-age')).toBe('600');
+      // The answer depends on the Origin, so shared caches must key on it.
+      expect(tokens(res.headers.get('vary'))).toContain('origin');
+      expect(runs.count).toBe(0);
+
+      // A preflight from an origin outside the list is still answered, but without Allow-Origin, so the
+      // browser blocks the request.
+      const denied = await app.fetch(variant.path('42'), preflight(EVIL, 'DELETE'));
+      expect(denied.status).toBe(204);
+      expect(denied.headers.get('access-control-allow-origin')).toBeNull();
       expect(runs.count).toBe(0);
 
       // Without Origin or without Access-Control-Request-Method it is a plain OPTIONS: router rules apply.
@@ -215,10 +219,7 @@ describe('CORS on a redirect returned by a handler', () => {
 describe('preflight and plain OPTIONS on paths without a route', () => {
   // @behaviour CORS-011 CORS-010
   test('a preflight to an unknown path is still 204; a plain OPTIONS there is 404', async () => {
-    await using app = await startApp({
-      routes: [route({ method: 'GET', path: '/items', expose: true }, () => ({ ok: true }))],
-      config: { cors: { origin: [APP] } },
-    });
+    await using app = await corsApp({ origin: [APP] });
 
     const pre = await app.fetch('/nowhere/at/all', preflight(APP));
     expect(pre.status).toBe(204);
@@ -256,17 +257,12 @@ describe('origin predicate and single origin string', () => {
   // @behaviour CORS-007
   test('a predicate reflects the origins it accepts and no others', async () => {
     const asked: string[] = [];
-    await using app = await startApp({
-      routes: [route({ method: 'GET', path: '/items', expose: true }, () => ({ ok: true }))],
-      config: {
-        cors: {
-          origin: (origin: string) => {
-            asked.push(origin);
-            return origin.endsWith('.trusted.example');
-          },
-          credentials: true,
-        },
+    await using app = await corsApp({
+      origin: (origin: string) => {
+        asked.push(origin);
+        return origin.endsWith('.trusted.example');
       },
+      credentials: true,
     });
 
     const trusted = await app.fetch('/items', { headers: { origin: 'https://a.trusted.example' } });
@@ -280,10 +276,7 @@ describe('origin predicate and single origin string', () => {
 
   // @behaviour CORS-008
   test('a single non-* origin string allows that origin', async () => {
-    await using app = await startApp({
-      routes: [route({ method: 'GET', path: '/items', expose: true }, () => ({ ok: true }))],
-      config: { cors: { origin: APP, credentials: true } },
-    });
+    await using app = await corsApp({ origin: APP, credentials: true });
 
     const res = await app.fetch('/items', { headers: { origin: APP } });
 

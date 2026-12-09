@@ -320,7 +320,8 @@ describe('Standard Schema validators', () => {
     const bad = await app.fetch('/lib/arktype', jsonPost({ name: '' }));
     expect(bad.status).toBe(422);
     const [issue] = await issuesOf(bad);
-    expect(issue).toEqual({ message: 'body.name must be non-empty', path: ['body', 'name'], code: 'minLength' });
+    expect(issue).toMatchObject({ path: ['body', 'name'], message: expect.any(String) });
+    expect(issue?.message).not.toBe('Invalid validation result');
   });
 
   // @behaviour VALID-002

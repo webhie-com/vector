@@ -71,9 +71,14 @@ const throwers: Record<string, Thrower> = {
   },
 };
 
+/** A before middleware that throws when the request asks it to. */
+const beforeThatThrows = (ctx: { request: Request }) => {
+  if (ctx.request.headers.has('x-before-throws')) throw new Error('session store is down');
+};
+
 function errorApp(development: boolean): Promise<TestApp> {
   return startApp({
-    config: { development },
+    config: { development, before: [beforeThatThrows] },
     routes: [
       ...Object.entries(throwers).map(([name, thrower]) => route({ method: 'GET', path: `/throw/${name}` }, thrower)),
       route({ method: 'GET', path: '/validator-throws', schema: { input: explodingSchema } }, () => ({ ok: true })),
@@ -89,8 +94,8 @@ function errorApp(development: boolean): Promise<TestApp> {
   });
 }
 
-async function errorBody(app: TestApp, path: string) {
-  const res = await app.fetch(path);
+async function errorBody(app: TestApp, path: string, init?: RequestInit) {
+  const res = await app.fetch(path, init);
   return { status: res.status, body: (await res.json()) as Record<string, unknown> };
 }
 
@@ -135,6 +140,14 @@ describe('outside development', () => {
     expect(body).toMatchObject({ error: true, statusCode: 500, message: 'Internal Server Error' });
     expect(JSON.stringify(body)).not.toContain('hunter2');
     expect(errorLogs(app).some((line) => line.includes('db password is hunter2'))).toBe(true);
+  });
+
+  // @behaviour ERR-003 MW-008
+  test('an Error thrown in a before middleware is a 500 "Internal Server Error", and the original is logged', async () => {
+    const { status, body } = await errorBody(app, '/throw/string', { headers: { 'x-before-throws': '1' } });
+    expect(status).toBe(500);
+    expect(body).toMatchObject({ error: true, statusCode: 500, message: 'Internal Server Error' });
+    expect(errorLogs(app).some((line) => line.includes('session store is down'))).toBe(true);
   });
 
   // @behaviour ERR-005 ERR-006
@@ -201,6 +214,14 @@ describe('in development', () => {
     expect(await errorBody(app, '/throw/plain-error')).toMatchObject({
       status: 500,
       body: { statusCode: 500, message: 'db password is hunter2' },
+    });
+  });
+
+  // @behaviour ERR-004 MW-008
+  test('an Error thrown in a before middleware is a 500 with its original message', async () => {
+    expect(await errorBody(app, '/throw/string', { headers: { 'x-before-throws': '1' } })).toMatchObject({
+      status: 500,
+      body: { statusCode: 500, message: 'session store is down' },
     });
   });
 

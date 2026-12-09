@@ -66,7 +66,7 @@ describe('a Redis that is down or hung never blocks the request path', () => {
     { name: 'cuts its reply short and closes', start: () => closeMidResponse('$100\r\nonly part') },
   ];
 
-  // @behaviour REDIS-013 REDIS-007
+  // @behaviour REDIS-013 REDIS-007 REDIS-015
   test.each(outages)('Redis that $name: the handler serves every request; onError hears of it', async ({ start }) => {
     await using redis = start();
     // A long retry window keeps the circuit open for the whole test, however slow the machine.
@@ -199,7 +199,7 @@ describe.each(backends)('caching resumes after an outage without a restart, $nam
   ];
   const cases = outages.flatMap((outage) => clients.map((client) => ({ ...outage, ...client })));
 
-  // @behaviour REDIS-016 REDIS-017 REDIS-013 REDIS-007 REDIS-010
+  // @behaviour REDIS-016 REDIS-017 REDIS-013 REDIS-007 REDIS-010 REDIS-015
   test.each(cases)('$outage, $client: served throughout, cached again once Redis is back', async ({
     cachedBefore,
     supplied,
@@ -242,6 +242,18 @@ describe.each(backends)('caching resumes after an outage without a restart, $nam
         { timeoutMs: 5_000 }
       );
       expect(link.connections).toBeGreaterThan(connectionsBefore); // through a new connection
+
+      // The successful probe closed the circuit: a burst of concurrent requests is all hits, read
+      // over the connection already open, with no new error.
+      const [runsBeforeBurst, connectionsBeforeBurst, errorsBeforeBurst] = [
+        app.counter.runs,
+        link.connections,
+        app.errors.length,
+      ];
+      await Promise.all(Array.from({ length: 10 }, () => app.get('1')));
+      expect(app.counter.runs).toBe(runsBeforeBurst);
+      expect(link.connections).toBe(connectionsBeforeBurst);
+      expect(app.errors).toHaveLength(errorsBeforeBurst);
 
       const afterRecovery = app.counter.runs;
       await app.get('2');

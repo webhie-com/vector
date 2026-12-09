@@ -3,7 +3,14 @@
 // in `x-route` and the router that matched it in `x-served-by`, so HEAD requests can be checked too.
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { z } from 'zod';
-import { createResponse, ROUTE_GROUP_KIND, route, routeGroup, type VectorContext } from '../../../src/index';
+import {
+  createResponse,
+  type LegacyRouteEntry,
+  ROUTE_GROUP_KIND,
+  route,
+  routeGroup,
+  type VectorContext,
+} from '../../../src/index';
 import { authenticate, routerMatrix, servedBy, startApp, type TestApp, users } from '../../harness';
 
 /** A GET route at `path` that echoes its path pattern, params and router in headers and body. */
@@ -189,6 +196,64 @@ describe('the native and JS routers pick the same route', () => {
       }
     });
   }
+});
+
+// A legacy tuple's handler may return nothing to fall through, which only the JS router supports, so
+// its path stays off Bun's native router. A native route overlapping it must stay off too, or Bun
+// would answer the legacy path with the param route.
+// @behaviour MATCH-010 PROG-011
+test('a legacy tuple route keeps priority over an overlapping param route, on both routers', async () => {
+  const legacy: LegacyRouteEntry = ['GET', /^\/items\/special\/?$/, [() => new Response('legacy')], '/items/special'];
+  await using app = await startApp({
+    routes: [
+      route({ method: 'GET', path: '/items/:id', expose: true }, (ctx) =>
+        createResponse(200, { id: ctx.params.id }, { headers: { 'x-router': servedBy(ctx.request) } })
+      ),
+      // A native-eligible handler on the legacy path does not make the path native.
+      route({ method: 'POST', path: '/items/special', expose: true }, () => ({ posted: true })),
+      legacy,
+    ],
+  });
+
+  expect(await (await app.fetch('/items/special', { method: 'POST' })).json()).toEqual({ posted: true });
+  for (const path of ['/items/special', '/items/special/']) {
+    const res = await app.fetch(path);
+    expect({ path, status: res.status, body: await res.text() }).toEqual({ path, status: 200, body: 'legacy' });
+  }
+  const param = await app.fetch('/items/42');
+  expect(await param.json()).toEqual({ id: '42' });
+  // Kept off the native router because the legacy route overlaps it.
+  expect(param.headers.get('x-router')).toBe('js');
+});
+
+// Registering the same method and path twice keeps the later route (methods compare
+// case-insensitively), whether both are in one group or a group collides with a plain route; the
+// earlier handler is gone from both routers. Not documented yet.
+describe.each(routerMatrix('/dup'))('a route registered twice, $name', (variant) => {
+  const answer = (version: string) => () => createResponse(200, { version }, { headers: { 'x-version': version } });
+
+  // @behaviour ROUTE-GROUP-004
+  test('inside one group, the later route serves', async () => {
+    const group = routeGroup([
+      route({ method: 'GET', path: variant.route, expose: true }, answer('first')),
+      route({ method: 'get', path: variant.route, expose: true }, answer('second')),
+    ]);
+    await using app = await startApp({ routes: [group] });
+
+    const res = await app.fetch(variant.path('1'), { method: variant.method });
+    expect(res.status).toBe(200);
+    expect(res.headers.get('x-version')).toBe('second');
+  });
+
+  // @behaviour ROUTE-GROUP-004
+  test('a group route colliding with an earlier plain route serves instead of it', async () => {
+    const plain = route({ method: 'GET', path: variant.route, expose: true }, answer('plain'));
+    const group = routeGroup([route({ method: 'GET', path: variant.route, expose: true }, answer('group'))]);
+    await using app = await startApp({ routes: [plain, group] });
+
+    const res = await app.fetch(variant.path('1'), { method: variant.method });
+    expect(res.headers.get('x-version')).toBe('group');
+  });
 });
 
 // @behaviour OAS-006

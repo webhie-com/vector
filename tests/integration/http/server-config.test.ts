@@ -2,20 +2,14 @@
 // `startVector()` of `vector-framework/static`. Written from docs/configuration.md (the config
 // schema and reference) and README.md (Quick Start). These tests need to choose the port, so they
 // start the app themselves instead of through `startApp`, which always listens on port 0. A port is
-// always one the OS just handed out (bind port 0, read it, release it), never a fixed number.
+// always one the OS just handed out (`onFreePort`, which retries if another process takes it first),
+// never a fixed number.
 import { describe, expect, test } from 'bun:test';
 import { route, type StartedVectorApp, type StartVectorOptions, startVector } from '../../../src/static';
+import { onFreePort } from '../../harness';
 import { expectElapsedAtLeast, expectElapsedBelow } from '../../helpers/timing';
 
 const hello = route({ method: 'GET', path: '/hello', expose: true }, () => ({ hello: 'world' }));
-
-/** A port nothing listens on right now. */
-function freePort(): number {
-  const listener = Bun.listen({ hostname: '127.0.0.1', port: 0, socket: { data() {} } });
-  const { port } = listener;
-  listener.stop(true);
-  return port;
-}
 
 /** `startVector()` on 127.0.0.1 with the given config; `await using` shuts it down. */
 async function start(config: NonNullable<StartVectorOptions['config']>) {
@@ -42,20 +36,22 @@ async function accepts(hostname: string, port: number): Promise<boolean> {
 describe('port', () => {
   // @behaviour CFG-SERVER-001
   test('a numeric port makes the server listen on that port', async () => {
-    const port = freePort();
-    await using app = await start({ port });
+    await onFreePort(async (port) => {
+      await using app = await start({ port });
 
-    expect(app.server.port).toBe(port);
-    expect(await helloAt(`http://127.0.0.1:${port}`)).toEqual({ hello: 'world' });
+      expect(app.server.port).toBe(port);
+      expect(await helloAt(`http://127.0.0.1:${port}`)).toEqual({ hello: 'world' });
+    });
   });
 
   // @behaviour CFG-SERVER-002
   test('a string port is coerced to a number and the server listens on it', async () => {
-    const port = freePort();
-    await using app = await start({ port: String(port) });
+    await onFreePort(async (port) => {
+      await using app = await start({ port: String(port) });
 
-    expect(app.server.port).toBe(port);
-    expect(await helloAt(`http://127.0.0.1:${port}`)).toEqual({ hello: 'world' });
+      expect(app.server.port).toBe(port);
+      expect(await helloAt(`http://127.0.0.1:${port}`)).toEqual({ hello: 'world' });
+    });
   });
 });
 
@@ -77,6 +73,30 @@ describe('hostname', () => {
     expect(await accepts('127.0.0.1', app.server.port as number)).toBe(true);
     expect(await accepts('127.0.0.2', app.server.port as number)).toBe(false);
   });
+});
+
+// A port or hostname the server cannot listen on fails startup with an error naming it. The messages
+// are not in the docs yet (only CFG-SERVER-004's "Port N is already in use" is). Linux only, where
+// the errors are known: macOS lets unprivileged processes bind low ports. Root can bind them anywhere.
+describe('a port or hostname the server cannot listen on', () => {
+  const isRoot = typeof process.getuid === 'function' && process.getuid() === 0;
+
+  // @behaviour CFG-SERVER-001
+  test.skipIf(process.platform !== 'linux' || isRoot)(
+    'a privileged port fails startup with "Permission denied to bind to port N"',
+    async () => {
+      await expect(start({ port: 1 })).rejects.toThrow('Permission denied to bind to port 1');
+    }
+  );
+
+  // 192.0.2.1 is TEST-NET-1 (RFC 5737): never assigned to a local interface.
+  // @behaviour CFG-SERVER-003
+  test.skipIf(process.platform !== 'linux')(
+    'an address no local interface has fails startup with "Cannot bind to hostname <hostname>"',
+    async () => {
+      await expect(start({ port: 0, hostname: '192.0.2.1' })).rejects.toThrow('Cannot bind to hostname 192.0.2.1');
+    }
+  );
 });
 
 describe('reusePort', () => {
@@ -144,22 +164,28 @@ describe('idleTimeout', () => {
   // Bun checks idle connections on a coarse timer (every few seconds), so a 1 s timeout closes the
   // connection somewhat later than 1 s; the bound below is generous.
   // @behaviour CFG-SERVER-006
-  test('a keep-alive connection idle for longer than idleTimeout is closed, one under the default is not', async () => {
+  test('a keep-alive connection idle for longer than idleTimeout is closed; under the default or idleTimeout: 0 it is not', async () => {
     await using short = await start({ port: 0, idleTimeout: 1 });
     await using standard = await start({ port: 0 });
+    await using unlimited = await start({ port: 0, idleTimeout: 0 });
     expect(standard.config.idleTimeout).toBe(60);
+    expect(unlimited.config.idleTimeout).toBe(0);
     const idle = idleConnection(short.server.port as number);
-    const control = idleConnection(standard.server.port as number);
+    const controls = [idleConnection(standard.server.port as number), idleConnection(unlimited.server.port as number)];
 
     const closedAt = await idle.closed;
 
     expect(idle.repliedAt()).toBeGreaterThan(0);
     expectElapsedAtLeast(closedAt - idle.repliedAt(), 1000);
     expectElapsedBelow(closedAt - idle.repliedAt(), 20_000);
-    // The same idle time under the default 60 s timeout leaves the connection open.
-    expect(control.repliedAt()).toBeGreaterThan(0);
-    expect(control.isClosed()).toBe(false);
+    // The same idle time under the default 60 s timeout, or with no idle timeout (0), leaves the
+    // connection open.
+    for (const control of controls) {
+      expect(control.repliedAt()).toBeGreaterThan(0);
+      expect(control.isClosed()).toBe(false);
+    }
     await standard.shutdown();
-    await control.closed;
+    await unlimited.shutdown();
+    await Promise.all(controls.map((control) => control.closed));
   }, 30_000);
 });

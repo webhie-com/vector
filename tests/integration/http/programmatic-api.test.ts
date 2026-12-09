@@ -6,9 +6,9 @@
 // read what `startVector()` resolves to, so they start apps themselves (one at a time: the root entry
 // shares one runtime per process, VEC-128) and shut them down with `await using`.
 import { describe, expect, test } from 'bun:test';
-import { watch } from 'node:fs';
+import { realpathSync, watch } from 'node:fs';
 import { writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import {
   type CacheHandler,
   createResponse,
@@ -19,13 +19,15 @@ import {
   startVector,
 } from '../../../src/index';
 import { startVector as startStaticVector } from '../../../src/static';
-import { tempDir } from '../../harness';
+import { onFreePort, tempDir } from '../../harness';
 import { track } from '../../harness/live';
 
 const REPO_ROOT = join(import.meta.dir, '..', '..', '..');
 const VECTOR_IMPORT = JSON.stringify(join(REPO_ROOT, 'src', 'index.ts'));
 const LOCAL = { port: 0, hostname: '127.0.0.1' } as const;
 const ENTRIES = ['root', 'static'] as const;
+/** How long the no-watching test waits for its own file watcher before failing (FSEvents can lag). */
+const WATCH_DEADLINE_MS = 10_000;
 type Entry = (typeof ENTRIES)[number];
 
 /** `startVector()` of the given entry; `await using` (or the harness safety net) shuts it down. */
@@ -38,14 +40,6 @@ async function start(entry: Entry, options: StartVectorOptions) {
   };
   track(shutdown);
   return Object.assign(app, { url: `http://127.0.0.1:${app.server.port}`, [Symbol.asyncDispose]: shutdown });
-}
-
-/** A port nothing listens on right now. */
-function freePort(): number {
-  const listener = Bun.listen({ hostname: '127.0.0.1', port: 0, socket: { data() {} } });
-  const { port } = listener;
-  listener.stop(true);
-  return port;
 }
 
 const get = async (url: string, init?: RequestInit) => {
@@ -87,6 +81,62 @@ describe('the started app', () => {
     await expect(fetch(`${app.url}/prog-hello`)).rejects.toThrow();
   });
 
+  // The root entry reuses one runtime (VEC-128), so each start must reset what the previous app set.
+  // @behaviour CORS-002 LIFE-006
+  test("root: an app started after another one shut down gets none of the first one's CORS, middleware or shutdown hook", async () => {
+    const counts = { before: 0, finally: 0, shutdown: 0 };
+    const origin = 'https://first.example';
+    const routes = [route({ method: 'GET', path: '/prog-isolation' }, () => ({ ok: true }))];
+    {
+      await using first = await start('root', {
+        routes,
+        config: {
+          ...LOCAL,
+          cors: { origin: [origin] },
+          before: [
+            () => {
+              counts.before += 1;
+            },
+          ],
+          finally: [
+            (res: Response) => {
+              counts.finally += 1;
+              return res;
+            },
+          ],
+          shutdown: () => {
+            counts.shutdown += 1;
+          },
+        },
+      });
+      const res = await fetch(`${first.url}/prog-isolation`, { headers: { origin } });
+      expect(res.headers.get('access-control-allow-origin')).toBe(origin);
+      expect(counts).toEqual({ before: 1, finally: 1, shutdown: 0 });
+    }
+    expect(counts.shutdown).toBe(1);
+
+    {
+      await using second = await start('root', { routes, config: LOCAL });
+      const res = await fetch(`${second.url}/prog-isolation`, { headers: { origin } });
+      expect(res.status).toBe(200);
+      expect([...res.headers.keys()].filter((name) => name.startsWith('access-control-'))).toEqual([]);
+      expect(counts).toEqual({ before: 1, finally: 1, shutdown: 1 });
+    }
+    expect(counts.shutdown).toBe(1);
+  });
+
+  // `idleTimeout: 0` is a valid value (Bun's "no idle timeout"), so the default of 60 must not replace it.
+  // @behaviour PROG-001 CFG-SERVER-006
+  test.each(
+    ENTRIES
+  )('%s: idleTimeout: 0 is kept in the resolved config, not replaced by the default', async (entry) => {
+    const hello = route({ method: 'GET', path: `/${entry}-idle-zero` }, () => 'ok');
+    await using app = await start(entry, { routes: [hello], config: { ...LOCAL, idleTimeout: 0 } });
+
+    expect(app.config.idleTimeout).toBe(0);
+    expect((await get(`${app.url}/${entry}-idle-zero`)).status).toBe(200);
+  });
+
   /** Starts two apps of `entry` side by side and checks that each one serves only its own route. */
   async function twoAppsAtOnce(entry: Entry) {
     const one = route({ method: 'GET', path: `/${entry}-side-one` }, () => ({ app: 'one' }));
@@ -119,23 +169,41 @@ describe('the started app', () => {
     expect(await get(`${app.url}/prog-watch`)).toEqual({ status: 200, body: '{"version":"v1"}' });
 
     // Wait until a file watcher on the directory has seen both changes, so a server that watched
-    // its routes would have been told about them too.
+    // its routes would have been told about them too. On macOS the temp dir is under /var, a
+    // symlink to /private/var, and FSEvents reports the real path: watch that, and compare base
+    // names. The files are written again until the watcher has seen both, in case the first
+    // writes land before the watcher is listening.
+    const watched = realpathSync(dir.path);
     const seen = new Set<string>();
-    const watcher = watch(dir.path, (_event, file) => file && seen.add(String(file)));
-    const changed = new Promise<void>((resolve) => {
-      watcher.on('change', () => seen.has('route.ts') && seen.has('added.ts') && resolve());
+    let onChange: (() => void) | undefined;
+    const watcher = watch(watched, (_event, file) => {
+      if (file) seen.add(basename(String(file)));
+      onChange?.();
     });
     try {
-      await writeFile(join(dir.path, 'route.ts'), versionedRoute('/prog-watch', 'v2'));
-      await writeFile(join(dir.path, 'added.ts'), versionedRoute('/prog-added', 'v1'));
-      await changed;
+      const deadline = performance.now() + WATCH_DEADLINE_MS;
+      while (!(seen.has('route.ts') && seen.has('added.ts'))) {
+        if (performance.now() > deadline) {
+          const saw = [...seen].join(', ') || 'nothing';
+          throw new Error(
+            `a file watcher on ${watched} saw ${saw} in ${WATCH_DEADLINE_MS} ms, not route.ts and added.ts`
+          );
+        }
+        await writeFile(join(watched, 'route.ts'), versionedRoute('/prog-watch', 'v2'));
+        await writeFile(join(watched, 'added.ts'), versionedRoute('/prog-added', 'v1'));
+        // The next watcher event, or a retry after 250 ms.
+        await new Promise<void>((resolve) => {
+          onChange = resolve;
+          setTimeout(resolve, 250);
+        });
+      }
     } finally {
       watcher.close();
     }
 
     expect(await get(`${app.url}/prog-watch`)).toEqual({ status: 200, body: '{"version":"v1"}' });
     expect((await get(`${app.url}/prog-added`)).status).toBe(404);
-  });
+  }, 15_000);
 });
 
 describe('config files', () => {
@@ -201,10 +269,12 @@ describe('config files', () => {
   test('root: with configPath the file is loaded, and config given alongside it is applied on top', async () => {
     await using dir = await tempDir('vec-prog-config-');
     const configPath = join(dir.path, 'app.config.ts');
+    // Never bound unless the file's port wrongly wins over the port 0 given in config.
+    const filePort = 1;
     await writeFile(
       configPath,
       `export default {
-  port: ${freePort()},
+  port: ${filePort},
   cors: { origin: 'https://file.example' },
   after: [(res) => { res.headers.set('x-config', 'file'); return res; }],
 };
@@ -223,10 +293,33 @@ describe('config files', () => {
     });
 
     expect(sources).toEqual(['user']);
-    expect(app.config.port).toBe(app.server.port); // the port 0 given in config won over the file's
+    // The port 0 given in config won over the file's.
+    expect(app.server.port).not.toBe(filePort);
+    expect(app.config.port).toBe(app.server.port);
     const res = await fetch(`${app.url}/prog-file`, { headers: { origin: 'https://file.example' } });
     expect(res.headers.get('x-config')).toBe('file');
     expect(res.headers.get('access-control-allow-origin')).toBe('https://file.example');
+  });
+
+  // With a config file, `config` is applied after mutateConfig, so it wins over both. (Without a
+  // file, mutateConfig's result is final: see "handlers and config mutation".)
+  // @behaviour PROG-003 PROG-009
+  test('root: with a config file loaded, config given alongside it wins over mutateConfig', async () => {
+    await using dir = await tempDir('vec-prog-precedence-');
+    const configPath = join(dir.path, 'app.config.ts');
+    await writeFile(configPath, `export default { cors: { origin: ['https://file.example'] } };\n`);
+    await using app = await start('root', {
+      configPath,
+      routes: [route({ method: 'GET', path: '/prog-precedence' }, () => ({ ok: true }))],
+      config: { ...LOCAL, cors: { origin: ['https://config.example'] } },
+      mutateConfig: (config) => ({ ...config, cors: { origin: ['https://mutated.example'] } }),
+    });
+
+    const allowed = async (origin: string) =>
+      (await fetch(`${app.url}/prog-precedence`, { headers: { origin } })).headers.get('access-control-allow-origin');
+    expect(await allowed('https://config.example')).toBe('https://config.example');
+    expect(await allowed('https://mutated.example')).toBeNull();
+    expect(await allowed('https://file.example')).toBeNull();
   });
 });
 
@@ -235,49 +328,50 @@ describe('config shapes', () => {
   test.each(
     ENTRIES
   )('%s: accepts the VectorConfigSchema shape (after, cors: true, auth, cache, string port)', async (entry) => {
-    const port = freePort();
-    const cacheKeys: string[] = [];
-    const store = new Map<string, unknown>();
-    let runs = 0;
-    await using app = await start(entry, {
-      routes: [
-        route({ method: 'GET', path: '/shape-me', auth: true }, (ctx) => ctx.authUser),
-        route({ method: 'GET', path: '/shape-cached', cache: 60 }, () => ({ runs: ++runs })),
-      ],
-      config: {
-        port: String(port),
-        hostname: '127.0.0.1',
-        cors: true,
-        after: [
-          (res) => {
-            res.headers.set('x-after', 'schema');
-            return res;
-          },
+    await onFreePort(async (port) => {
+      const cacheKeys: string[] = [];
+      const store = new Map<string, unknown>();
+      let runs = 0;
+      await using app = await start(entry, {
+        routes: [
+          route({ method: 'GET', path: '/shape-me', auth: true }, (ctx) => ctx.authUser),
+          route({ method: 'GET', path: '/shape-cached', cache: 60 }, () => ({ runs: ++runs })),
         ],
-        auth: (ctx) => {
-          if (ctx.request.headers.get('authorization') !== 'Bearer shape') throw new Error('no');
-          return { id: 'shape-user' };
+        config: {
+          port: String(port),
+          hostname: '127.0.0.1',
+          cors: true,
+          after: [
+            (res) => {
+              res.headers.set('x-after', 'schema');
+              return res;
+            },
+          ],
+          auth: (ctx) => {
+            if (ctx.request.headers.get('authorization') !== 'Bearer shape') throw new Error('no');
+            return { id: 'shape-user' };
+          },
+          cache: async (key, factory) => {
+            cacheKeys.push(key);
+            if (!store.has(key)) store.set(key, await factory());
+            return store.get(key);
+          },
         },
-        cache: async (key, factory) => {
-          cacheKeys.push(key);
-          if (!store.has(key)) store.set(key, await factory());
-          return store.get(key);
-        },
-      },
-    });
+      });
 
-    expect(app.server.port).toBe(port);
-    const denied = await fetch(`${app.url}/shape-me`, { headers: { origin: 'https://any.example' } });
-    expect(denied.status).toBe(401);
-    expect(denied.headers.get('x-after')).toBe('schema');
-    expect(denied.headers.get('access-control-allow-origin')).toBe('*');
-    expect(await get(`${app.url}/shape-me`, { headers: { authorization: 'Bearer shape' } })).toEqual({
-      status: 200,
-      body: '{"id":"shape-user"}',
+      expect(app.server.port).toBe(port);
+      const denied = await fetch(`${app.url}/shape-me`, { headers: { origin: 'https://any.example' } });
+      expect(denied.status).toBe(401);
+      expect(denied.headers.get('x-after')).toBe('schema');
+      expect(denied.headers.get('access-control-allow-origin')).toBe('*');
+      expect(await get(`${app.url}/shape-me`, { headers: { authorization: 'Bearer shape' } })).toEqual({
+        status: 200,
+        body: '{"id":"shape-user"}',
+      });
+      expect(await get(`${app.url}/shape-cached`)).toEqual({ status: 200, body: '{"runs":1}' });
+      expect(await get(`${app.url}/shape-cached`)).toEqual({ status: 200, body: '{"runs":1}' });
+      expect(cacheKeys).toHaveLength(2);
     });
-    expect(await get(`${app.url}/shape-cached`)).toEqual({ status: 200, body: '{"runs":1}' });
-    expect(await get(`${app.url}/shape-cached`)).toEqual({ status: 200, body: '{"runs":1}' });
-    expect(cacheKeys).toHaveLength(2);
   });
 
   // @behaviour PROG-004

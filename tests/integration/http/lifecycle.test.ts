@@ -8,18 +8,10 @@ import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { route, startVector } from '../../../src/index';
 import { startVector as startStaticVector } from '../../../src/static';
-import { startApp, tempDir } from '../../harness';
+import { onFreePort, startApp, tempDir } from '../../harness';
 
 const REPO_ROOT = join(import.meta.dir, '..', '..', '..');
 const VECTOR_IMPORT = JSON.stringify(join(REPO_ROOT, 'src', 'index.ts'));
-
-/** A port nothing listens on right now. */
-function freePort(): number {
-  const listener = Bun.listen({ hostname: '127.0.0.1', port: 0, socket: { data() {} } });
-  const { port } = listener;
-  listener.stop(true);
-  return port;
-}
 
 /** Source of an `accepts(port)` helper for generated files: true when a TCP connection opens. */
 const ACCEPTS_SOURCE = `async function accepts(port) {
@@ -46,23 +38,23 @@ describe('startup', () => {
     'async',
     'sync',
   ])('root: the config loads, then the %s startup hook runs to completion, then route files are imported, then the server listens', async (kind) => {
-    await using dir = await tempDir('vec-lifecycle-');
-    const port = freePort();
-    const log = eventLog('order');
-    const startup =
-      kind === 'async'
-        ? `async () => {
+    await onFreePort(async (port) => {
+      await using dir = await tempDir('vec-lifecycle-');
+      const log = eventLog('order');
+      const startup =
+        kind === 'async'
+          ? `async () => {
     events.push('startup begins');
     events.push(\`port \${(await accepts(${port})) ? 'open' : 'closed'} during startup\`);
     events.push('startup ends');
   }`
-        : `() => {
+          : `() => {
     events.push('startup begins');
     events.push('startup ends');
   }`;
-    await writeFile(
-      join(dir.path, 'vector.config.ts'),
-      `${ACCEPTS_SOURCE}
+      await writeFile(
+        join(dir.path, 'vector.config.ts'),
+        `${ACCEPTS_SOURCE}
 const events = ${log.source};
 events.push('config loaded');
 export default {
@@ -72,49 +64,53 @@ export default {
   startup: ${startup},
 };
 `
-    );
-    await Bun.write(
-      join(dir.path, 'routes', 'probe.ts'),
-      `import { route } from ${VECTOR_IMPORT};
+      );
+      await Bun.write(
+        join(dir.path, 'routes', 'probe.ts'),
+        `import { route } from ${VECTOR_IMPORT};
 ${ACCEPTS_SOURCE}
 const events = ${log.source};
 events.push('route file imported');
 events.push(\`port \${(await accepts(${port})) ? 'open' : 'closed'} during import\`);
 export const probe = route({ method: 'GET', path: '/lifecycle-probe' }, () => ({ events }));
 `
-    );
+      );
 
-    const app = await startVector({ configPath: join(dir.path, 'vector.config.ts') });
-    try {
-      const expected = [
-        'config loaded',
-        'startup begins',
-        ...(kind === 'async' ? ['port closed during startup'] : []),
-        'startup ends',
-        'route file imported',
-        'port closed during import',
-      ];
-      expect(log.events).toEqual(expected);
-      const res = await fetch(`http://127.0.0.1:${port}/lifecycle-probe`);
-      expect(await res.json()).toEqual({ events: expected });
-    } finally {
-      await app.shutdown();
-    }
+      const app = await startVector({ configPath: join(dir.path, 'vector.config.ts') });
+      try {
+        const expected = [
+          'config loaded',
+          'startup begins',
+          ...(kind === 'async' ? ['port closed during startup'] : []),
+          'startup ends',
+          'route file imported',
+          'port closed during import',
+        ];
+        expect(log.events).toEqual(expected);
+        const res = await fetch(`http://127.0.0.1:${port}/lifecycle-probe`);
+        expect(await res.json()).toEqual({ events: expected });
+      } finally {
+        await app.shutdown();
+      }
+    });
   });
 
   // @behaviour LIFE-002
   test('a startup hook that throws fails startup, and the server never listens', async () => {
-    const port = freePort();
-    const config = {
-      port,
-      hostname: '127.0.0.1',
-      startup: async () => {
-        throw new Error('startup failed: database unreachable');
-      },
-    };
+    await onFreePort(async (port) => {
+      const config = {
+        port,
+        hostname: '127.0.0.1',
+        startup: async () => {
+          throw new Error('startup failed: database unreachable');
+        },
+      };
 
-    await expect(startStaticVector({ config })).rejects.toThrow('startup failed: database unreachable');
-    await expect(fetch(`http://127.0.0.1:${port}/`)).rejects.toThrow();
+      await expect(startStaticVector({ config })).rejects.toThrow('startup failed: database unreachable');
+      // Nothing holds the port: it can be bound right away. (If another process took it in the
+      // meantime, this fails with EADDRINUSE and onFreePort runs the test again on a new port.)
+      Bun.listen({ hostname: '127.0.0.1', port, socket: { data() {} } }).stop(true);
+    });
   });
 
   // @behaviour LIFE-003
