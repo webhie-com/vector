@@ -69,6 +69,7 @@ export class CacheManager<TTypes extends VectorTypes = DefaultVectorTypes> {
   private maxBytes: number | null;
   private totalBytes = 0;
   private cloneWarned = false;
+  private stopped = false;
 
   constructor(options: MemoryCacheOptions = {}) {
     this.maxEntries =
@@ -125,6 +126,10 @@ export class CacheManager<TTypes extends VectorTypes = DefaultVectorTypes> {
   }
 
   private async getFromMemoryCache<T>(key: string, factory: () => Promise<T>, ttl: number): Promise<T> {
+    if (this.stopped) {
+      return factory();
+    }
+
     const now = Date.now();
     const cached = this.memoryCache.get(key);
 
@@ -293,6 +298,17 @@ export class CacheManager<TTypes extends VectorTypes = DefaultVectorTypes> {
     }
   }
 
+  /** Re-enables in-memory caching after `stop()` (e.g. when a runtime starts again). */
+  start(): void {
+    this.stopped = false;
+  }
+
+  /** Stops the sweep interval, drops cached entries, and ignores late writes until `start()`. */
+  stop(): void {
+    this.stopped = true;
+    this.clear();
+  }
+
   clear(): void {
     this.clearGeneration += 1;
     for (const entry of this.inflight.values()) {
@@ -335,6 +351,10 @@ export class CacheManager<TTypes extends VectorTypes = DefaultVectorTypes> {
           `[vector] CacheManager.set("${key}") did not overwrite an existing entry because the custom cacheHandler only implements get-or-compute; attach a .set(key, value, ttl) method to support direct writes`
         );
       }
+      return;
+    }
+
+    if (this.stopped) {
       return;
     }
 
