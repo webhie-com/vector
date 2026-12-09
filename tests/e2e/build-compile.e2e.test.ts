@@ -422,19 +422,33 @@ describe('NODE_ENV in a compiled server', () => {
     'routes/env.ts': `export default async () => Response.json({ nodeEnv: process.env.NODE_ENV ?? null });\n`,
   };
 
-  // One binary for both tests, which only run it.
+  /** `vector compile`, and `vector build` writing an executable (its default) or a bundle bun runs. */
+  const OUTPUTS = ['compile', 'build', 'build --no-compile'];
+  type Start = (nodeEnv: string) => Promise<CliApp>;
+
+  // One project for every test, and one compiled binary for the tests that only run it.
   let project: VectorProject | undefined;
-  let binary: string;
+  let compiled: Start;
   beforeAll(async () => {
     project = await vectorProject({ files: FILES });
-    await vector(project, ['compile', '-o', 'out/app']);
-    binary = join(project.dir, `out/app${EXE}`);
+    compiled = await build('compile');
   }, TEST_TIMEOUT_MS);
   afterAll(() => project?.remove());
 
-  /** Spawned processes inherit the runner's environment, so NODE_ENV is always set, if only to ''. */
-  function startWithNodeEnv(nodeEnv: string): Promise<CliApp> {
-    return startBinary(binary, { env: { NODE_ENV: nodeEnv } });
+  let outputs = 0;
+  /**
+   * Run `vector <command> <flags>` in the project, writing a new output, and resolve with a function that
+   * starts it with a NODE_ENV. Spawned processes inherit the runner's environment, so NODE_ENV is always
+   * set, if only to ''.
+   */
+  async function build(command: string, flags: string[] = []): Promise<Start> {
+    const bundle = command.endsWith('--no-compile');
+    const path = join(project!.dir, 'out', `${++outputs}${bundle ? '.js' : EXE}`);
+    await vector(project!, [...command.split(' '), '-o', path, ...flags]);
+    return (nodeEnv) =>
+      bundle
+        ? startBinary(process.execPath, { args: [path], env: { NODE_ENV: nodeEnv } })
+        : startBinary(path, { env: { NODE_ENV: nodeEnv } });
   }
 
   // An empty NODE_ENV is neither "development" nor "production": the fail-safe treats it as production.
@@ -446,7 +460,7 @@ describe('NODE_ENV in a compiled server', () => {
   ])(
     'the binary decides development mode from NODE_ENV when it runs, not when it was compiled (NODE_ENV=%j)',
     async (nodeEnv, development) => {
-      await using app = await startWithNodeEnv(nodeEnv);
+      await using app = await compiled(nodeEnv);
       const boom = await fetch(`${app.url}/boom`);
       expect(boom.status).toBe(500);
       expect((await boom.text()).includes('secret failure detail')).toBe(development);
@@ -455,16 +469,34 @@ describe('NODE_ENV in a compiled server', () => {
     TEST_TIMEOUT_MS
   );
 
-  // Known bug VEC-126: Bun's compiler replaces `process.env.NODE_ENV` in
-  // the project's own code with "development", so route code in a `vector build`/`vector compile`
-  // binary reads "development" even when the binary runs with NODE_ENV=production. Vector's own
-  // checks (the test above, the control) read the real value.
+  // VEC-126: Bun's bundler replaces `process.env.NODE_ENV` in the code it bundles with the NODE_ENV the
+  // build runs with (`bun test` sets "test"), or "development" when that is unset ("production" with
+  // `--production`), so route code in the output read that value whatever NODE_ENV it ran with, while
+  // Vector's own checks (the test above) read the real value.
   // @behaviour COMPILE-012
-  test.failing(
-    'route code in the binary reads the NODE_ENV it runs with',
-    async () => {
-      await using app = await startWithNodeEnv('production');
-      expect(await json(app.url, '/env')).toEqual({ nodeEnv: 'production' });
+  test.each(OUTPUTS)(
+    'route code in the vector %s output reads the NODE_ENV it runs with, also when built with --production',
+    async (command) => {
+      for (const flags of [[], ['--production']]) {
+        const start = await build(command, flags);
+        for (const nodeEnv of ['production', 'development', '']) {
+          await using app = await start(nodeEnv);
+          expect(await json(app.url, '/env')).toEqual({ nodeEnv });
+        }
+      }
+    },
+    TEST_TIMEOUT_MS
+  );
+
+  // @behaviour COMPILE-013
+  test.each(OUTPUTS)(
+    'a forwarded --define process.env.NODE_ENV=<value> fixes NODE_ENV in the vector %s output at build time',
+    async (command) => {
+      const defined = await build(command, ['--define', 'process.env.NODE_ENV="staging"']);
+      for (const nodeEnv of ['production', 'development']) {
+        await using app = await defined(nodeEnv);
+        expect(await json(app.url, '/env')).toEqual({ nodeEnv: 'staging' });
+      }
     },
     TEST_TIMEOUT_MS
   );

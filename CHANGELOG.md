@@ -117,6 +117,10 @@ _Per-route `bodyLimit` when the handler reads the body (VEC-129)._
 
 - `docs/routing.md` said the handler never runs for a chunked body over a route's `bodyLimit`. That holds only when Vector reads the body before the handler, to parse it or to validate it against `schema.input` on a `rawRequest: true` route. On a `rawRequest: true` route without `schema.input` (or with `validate: false`), and for a media type Vector leaves unread such as `application/octet-stream`, the handler runs first so the body can stream without being buffered, and its read of the body rejects with the `413` response once the count crosses the limit. Side effects before the read still happen, and a handler that never reads the body answers as usual. The docs now say so; behaviour is unchanged. A `Content-Length` over the limit is still `413` before the handler on every route that takes a body.
 
+_Behavior change: `NODE_ENV` in `vector build` and `vector compile` output (VEC-126)._
+
+- Project code in what `vector build` and `vector compile` write, and the packages bundled with it, now read `process.env.NODE_ENV` when the output runs, as Vector's own development-mode check already did. Bun's bundler replaced it with the `NODE_ENV` the build ran with, or `"development"` when that was unset (`"production"` with a forwarded `--production`), so a server built on a machine without `NODE_ENV` ran its dev-only code paths in production even with `NODE_ENV=production`. A forwarded `--production` still minifies but no longer fixes `NODE_ENV`. **Migration:** to fix it at build time, forward `--define process.env.NODE_ENV='"production"'`, which still wins.
+
 ### Security
 
 _BREAKING (security)._

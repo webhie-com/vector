@@ -145,6 +145,14 @@ const BUN_BUILD_VALUE_FLAGS = new Set([
   '--windows-copyright',
 ]);
 
+/**
+ * Bun's bundler replaces `process.env.NODE_ENV` in the code it bundles with the NODE_ENV of the build
+ * (or "development" when unset), so project code would not read the NODE_ENV the output runs with
+ * (VEC-126). Defining it as itself leaves the read to run time, as Vector's own checks do. Bun applies
+ * the last `--define` of a name, so a `--define process.env.NODE_ENV=...` forwarded after it still wins.
+ */
+const RUNTIME_NODE_ENV = ['--define', 'process.env.NODE_ENV=process.env.NODE_ENV'];
+
 function defaultLog(message: string, level: 'info' | 'error' = 'info'): void {
   if (level === 'error') {
     console.error(message);
@@ -656,7 +664,7 @@ export async function runBuildCli(argv: string[], deps: GenerateBuildCliDeps = {
       cmd.push('--outfile', parsed.outfile);
     }
 
-    cmd.push(...parsed.forwardedFlags);
+    cmd.push(...RUNTIME_NODE_ENV, ...parsed.forwardedFlags);
     cmd.push(buildEntry);
 
     const buildResult = await spawn(cmd, { cwd });
@@ -832,6 +840,7 @@ export async function runCompileCli(argv: string[], deps: GenerateBuildCliDeps =
 
   try {
     const capabilities = deps.capabilities ?? detectBunAotSupport(bunExecPath);
+    const forwardedFlags = [...RUNTIME_NODE_ENV, ...parsed.forwardedFlags];
 
     // Fail fast on unsupported AOT-only flags before generating files or spawning Bun.
     buildCompileArgs(
@@ -843,7 +852,7 @@ export async function runCompileCli(argv: string[], deps: GenerateBuildCliDeps =
         recordOrder: parsed.recordOrder,
         orderFile: parsed.orderFile,
         explain: parsed.explain,
-        forwardedFlags: parsed.forwardedFlags,
+        forwardedFlags,
       },
       capabilities
     );
@@ -893,7 +902,7 @@ export async function runCompileCli(argv: string[], deps: GenerateBuildCliDeps =
         recordOrder: parsed.recordOrder,
         orderFile: parsed.orderFile,
         explain: parsed.explain,
-        forwardedFlags: parsed.forwardedFlags,
+        forwardedFlags,
       },
       capabilities
     );
