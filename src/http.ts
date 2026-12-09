@@ -230,8 +230,14 @@ function serializeCookie(cookie: ResponseCookie): string {
 
   const segments = [`${name}=${value}`];
 
-  if (cookie.maxAge !== undefined && Number.isFinite(cookie.maxAge)) {
-    segments.push(`Max-Age=${Math.trunc(cookie.maxAge)}`);
+  if (cookie.maxAge !== undefined) {
+    // A safe integer always prints in plain decimal; from 1e21 up String() uses an exponent (VEC-123).
+    if (!Number.isSafeInteger(cookie.maxAge)) {
+      throw new TypeError(
+        `Invalid cookie maxAge for "${name}": ${String(cookie.maxAge)}. It must be a whole number of seconds (a safe integer).`
+      );
+    }
+    segments.push(`Max-Age=${cookie.maxAge}`);
   }
 
   if (cookie.domain) {

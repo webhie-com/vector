@@ -94,7 +94,7 @@ describe('Router — response customization', () => {
     expect(cookie).toContain('Priority=High');
   });
 
-  it('ignores invalid cookie fallback fields but keeps valid attributes', async () => {
+  it('ignores an unparseable cookie expires but keeps valid attributes', async () => {
     const { router } = makeRouter();
 
     router.route({ method: 'GET', path: '/response-options-cookie-fallback', expose: true }, async () =>
@@ -106,7 +106,6 @@ describe('Router — response customization', () => {
             {
               name: 'session',
               value: 'safe',
-              maxAge: Number.NaN,
               expires: 'not-a-date',
               sameSite: 'Lax',
               path: '/',
@@ -125,7 +124,6 @@ describe('Router — response customization', () => {
     expect(cookie).toContain('session=safe');
     expect(cookie).toContain('Path=/');
     expect(cookie).toContain('SameSite=Lax');
-    expect(cookie).not.toContain('Max-Age=');
     expect(cookie).not.toContain('Expires=');
   });
 

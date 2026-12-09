@@ -60,7 +60,7 @@ interface VectorConfigSchema {
         allowHeaders?: string | string[];
         allowMethods?: string | string[];
         exposeHeaders?: string | string[];
-        maxAge?: number;
+        maxAge?: number; // whole seconds, 0 to Number.MAX_SAFE_INTEGER (default 86400); other values fail startup
       };
 
   // OpenAPI
@@ -238,7 +238,7 @@ GraphQL route groups created with `graphql()` explicitly set `rawRequest: true`,
 - Use `context.params`, `context.query`, and `context.cookies` for baseline route/query/cookie access. Repeated query keys become arrays, cookies keep the last duplicate, and prototype-named keys (`__proto__`, `constructor`, `toString`) are plain own properties.
 - Use `context.content`, `context.validatedInput`, `context.authUser`, `context.state`, and `context.metadata` for framework values (`state` and `metadata` always exist and default to `{}`), and `context.clientIp` for the IP address of the connection (`null` when unknown; `X-Forwarded-For` and other forwarding headers are never read).
 - Body parsing by media type: `application/json` and `*/*+json` parse as JSON (empty body → `content: undefined`, malformed → `400 "Malformed JSON body"`), urlencoded repeats become arrays, `multipart/form-data` stays a `FormData`, `text/*` or missing content types become text, and any other type (e.g. `application/octet-stream`) is left **unread** (`content: undefined`; read `context.request` in the handler) so binary data is never corrupted.
-- `maxRequestBodySize` (default 10 MB) rejects oversized requests with `413` before any handler runs; per-route `bodyLimit` adds a tighter cap (`Content-Length` is checked up front, chunked bodies while reading). GraphQL routes additionally apply `limits.bodyBytes` (default 1 MB; see [GraphQL Request Body Limits](./graphql.md#request-body-limits-vs-server-max-body-size)).
+- `maxRequestBodySize` (default 10 MB) rejects oversized requests with `413` before any handler runs; per-route `bodyLimit` adds a tighter cap (`Content-Length` is checked up front, chunked bodies while reading; it must be a finite number of bytes, at least `0`, or the route fails to register, see [Body size limits](./routing.md#body-size-limits)). GraphQL routes additionally apply `limits.bodyBytes` (default 1 MB; see [GraphQL Request Body Limits](./graphql.md#request-body-limits-vs-server-max-body-size)).
 - Do not mutate `context.request`; store per-request middleware values in `context.state` (for example, `context.state.startTime`), and reserve `context.metadata` for static route metadata declared in route options.
 - For checkpoint compatibility, avoid adding custom top-level fields on `context`; current checkpoint bundles (`readyProtocol >= 3`) forward `metadata`, `validatedInput`, and `authUser`, re-parse `params`/`query`/`cookies`/`content` in the child, and keep `state` in the parent (see [Checkpoints](./checkpoints.md#forwarded-context-fields)).
 
@@ -361,7 +361,7 @@ const config: VectorConfigSchema = {
     allowMethods: ["GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS"],
     // string | string[]
     exposeHeaders: ["x-request-id"],
-    // number (seconds)
+    // number (whole seconds, 0 to Number.MAX_SAFE_INTEGER; other values fail startup)
     maxAge: 86400,
   },
 

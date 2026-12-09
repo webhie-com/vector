@@ -141,6 +141,40 @@ describe('serializeCookie (via createResponse)', () => {
     }
   });
 
+  // VEC-123: Max-Age is delta-seconds. From 1e21 up it used to be sent with an exponent (`Max-Age=1e+21`),
+  // which browsers drop, a fraction was truncated and NaN or ±Infinity were left out.
+  // @behaviour COOKIE-010
+  it('sends a safe-integer maxAge in plain decimal, the safe-integer limits, 0 and negatives included', () => {
+    const maxAge = (value: number) => serializeCookie({ name: 'a', value: 'x', maxAge: value });
+    expect(maxAge(Number.MAX_SAFE_INTEGER)).toBe('a=x; Max-Age=9007199254740991');
+    expect(maxAge(-Number.MAX_SAFE_INTEGER)).toBe('a=x; Max-Age=-9007199254740991');
+    expect(maxAge(3600)).toBe('a=x; Max-Age=3600');
+    expect(maxAge(0)).toBe('a=x; Max-Age=0');
+    expect(maxAge(-0)).toBe('a=x; Max-Age=0');
+    expect(maxAge(-1)).toBe('a=x; Max-Age=-1');
+  });
+
+  // @behaviour COOKIE-010
+  it('throws TypeError for a maxAge that is not a safe integer', () => {
+    const invalid: unknown[] = [
+      Number.MAX_SAFE_INTEGER + 1,
+      -(Number.MAX_SAFE_INTEGER + 1),
+      1e21,
+      1.5,
+      -0.5,
+      Number.NaN,
+      Number.POSITIVE_INFINITY,
+      Number.NEGATIVE_INFINITY,
+      '60',
+      null,
+    ];
+    for (const maxAge of invalid) {
+      const serialize = () => serializeCookie({ name: 'a', value: 'x', maxAge: maxAge as number });
+      expect(serialize).toThrow(TypeError);
+      expect(serialize).toThrow('Invalid cookie maxAge for "a"');
+    }
+  });
+
   // @behaviour COOKIE-008
   it('passes raw string cookies through unchanged', () => {
     // Not validated: a raw string the object form would reject is still sent as written.

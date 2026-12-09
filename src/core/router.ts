@@ -1,6 +1,7 @@
 import type { AuthManager } from '../auth/protected';
 import type { CacheManager } from '../cache/manager';
 import { STATIC_RESPONSES } from '../constants';
+import { ConfigurationError } from '../errors';
 import { APIError } from '../http';
 import type { MiddlewareManager } from '../middleware/manager';
 import {
@@ -197,6 +198,13 @@ export class VectorRouter<TTypes extends VectorTypes = DefaultVectorTypes> {
       throw new Error(
         `Route ${method} ${path} mixes "*" with the param ":${reservedParam}"; ` +
           'the names wildcard, wildcard2, ... are reserved for "*" captures, so rename the param'
+      );
+    }
+    // A negative, NaN or infinite limit used to mean no limit at all (VEC-123).
+    const { bodyLimit } = resolvedOptions;
+    if (bodyLimit !== undefined && !(Number.isFinite(bodyLimit) && bodyLimit >= 0)) {
+      throw new ConfigurationError(
+        `Invalid bodyLimit for route ${method} ${path}: ${String(bodyLimit)}. It must be a finite number of bytes, at least 0 (0 accepts only an empty body).`
       );
     }
     warnIfCacheIgnored(method, path, resolvedOptions.cache);
