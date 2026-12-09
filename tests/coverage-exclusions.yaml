@@ -210,16 +210,6 @@ exclusions:
       array the resolver has just filled with one entry per representation, so the entry is
       never undefined.
     layers: [unit, integration]
-  - file: src/graphql/with-args.ts
-    lines: [82, 85]
-    reason: >-
-      withArgs() throws ConfigurationError for an input schema that is not a Standard Schema, or a
-      resolver that is not a function, while the GraphQL schema is being built, before any server
-      runs. createSchema() rejects a non-Standard-Schema `schema.input` itself and always passes its
-      own resolver, so no request reaches these throws. tests/unit/graphql/with-args.test.ts covers
-      both. (VEC-138 moved withArgs() result reading into src/utils/schema-validation.ts, so these
-      two lines are now a larger share of the file.)
-    layers: [integration]
   - file: src/openapi/generator.ts
     lines: ["149-151"]
     reason: >-
