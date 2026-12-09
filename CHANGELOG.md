@@ -175,7 +175,7 @@ _Coalesced requests to a cached route that throws a `Response` (VEC-137)._
 _Behavior change: `openapi.auth.securitySchemes` replaces the default scheme (VEC-144)._
 
 - A scheme set in `openapi.auth.securitySchemes` is now emitted exactly as configured. Before, it was merged into the kind's default scheme, so a scheme of another type kept the default's fields and the document failed OpenAPI validation: `HttpBearer: { type: 'apiKey', name: 'X-Session', in: 'cookie' }` kept `scheme: 'bearer'` and `bearerFormat: 'JWT'`. An `OAuth2` scheme without an `authorizationCode` flow also kept the placeholder one (`https://example.com/...`), with no placeholder warning.
-- A scheme of the same type no longer picks up the default's fields either: `HttpBearer: { type: 'http', scheme: 'bearer' }` now has no `bearerFormat`. Add `bearerFormat: 'JWT'` to keep it.
+- A scheme of the same type no longer picks up the default's fields either: `HttpBearer: { type: 'http', scheme: 'bearer' }` now has no `bearerFormat`. Add `bearerFormat: 'JWT'` to keep it. An incomplete scheme is also emitted as given, which makes the document invalid: `OAuth2: { type: 'oauth2' }` without `flows` used to inherit the placeholder flow silently. Give the complete scheme.
 
 ### Security
 

@@ -2736,7 +2736,7 @@ behaviours:
     statement: "`openapi.auth.securitySchemes` replaces a kind's default scheme object entirely: the emitted scheme is exactly the configured one, whatever its type, with no field of the default (such as `bearerFormat` or the placeholder OAuth2 flow) kept."
     source:
       - "docs/openapi.md:44"
-      - "docs/configuration.md:416"
+      - "docs/configuration.md:415"
     layers: [integration]
     status: active
   - id: OAS-049
