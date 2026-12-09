@@ -159,6 +159,14 @@ _Legacy tuple exports in discovered route files (VEC-139)._
 - `startVector()` from `vector-framework`, `vector dev` and `vector start` now serve a deprecated legacy tuple (`[method, regex, handlers, path]`) exported from a route file, named or default, as `vector build`, `vector compile` and `startVector({ routes })` already did. Before, discovery skipped it silently and the route answered `404`. It takes the same priority as any other route: a more specific route wins over it, and it wins over a less specific one.
 - Registering legacy tuples now logs one deprecation warning per app, however many there are, on every entry point: discovery, `startVector({ routes })` and the servers `vector build` and `vector compile` produce. It names the first tuple registered (`(first: GET /legacy)`). Before, none of them warned. `vector dev` logs it again after each reload, because each reload starts a new app.
 
+_ArkType validation failures keep their issues (VEC-138)._
+
+- A failed ArkType `schema.input` now answers `422` with ArkType's own issues, normalized to `{ message, path, code }` as for Zod and Valibot, e.g. `{ message: 'body.name must be non-empty', path: ['body', 'name'], code: 'minLength' }`. Before, every ArkType failure carried one generic issue, `{ message: 'Invalid validation result', path: [] }`: ArkType returns a failure as `ArkErrors`, an `Array` subclass with Standard Schema `issues`, and Vector rejected array results before reading `issues`. A result with an `issues` array is now a failure whatever its prototype, as GraphQL `withArgs()` already treated it.
+
+_Behavior change: production `422` messages hide header and cookie issues, and header or cookie values of 8+ characters (VEC-138)._
+
+- Outside development, a `422` issue now has the message `"Invalid value"` when its `path` is empty (the whole input) or starts with `headers` or `cookies`, or when its message contains a request header or cookie value of 8 or more characters, as sent or JSON-escaped. This applies to every validator: Zod and Valibot header and cookie issues lose their messages too. `path` and `code` are kept, and development still returns the validator's message. Validators may print the failing value: ArkType's root-level `.narrow()` prints the whole input whatever path it reports (its documented cross-field pattern), so with its issues now passed through, a `422` would have echoed every request header and cookie, `Authorization` and HttpOnly session cookies included.
+
 ### Security
 
 _BREAKING (security)._

@@ -1,7 +1,7 @@
 import type { GraphQLError, GraphQLResolveInfo } from 'graphql';
 import { ConfigurationError } from '../errors';
 import type { StandardSchemaV1 } from '../types';
-import { extractThrownIssues, normalizeValidationIssues } from '../utils/schema-validation';
+import { extractThrownIssues, normalizeValidationIssues, readStandardResult } from '../utils/schema-validation';
 import { resolveDevFlag } from './env';
 import { GRAPHQL_NO_INFO_SYMBOL } from './executor';
 import { requireGraphqlPeer } from './require-peer';
@@ -42,21 +42,11 @@ function createBadUserInputError(issues: readonly unknown[], ctx: unknown): Grap
 }
 
 function unwrapStandardResult<TOutput>(result: unknown, ctx: unknown): TOutput {
-  if (result === null || result === undefined || typeof result !== 'object') {
-    throw createBadUserInputError([{ message: 'Invalid validation result' }], ctx);
+  const read = readStandardResult(result);
+  if (!read.success) {
+    throw createBadUserInputError(read.issues, ctx);
   }
-
-  // Note: Check `.issues` BEFORE `Array.isArray(result)` because ArkType's `ArkErrors`
-  // extends `Array` while exposing Standard Schema `.issues`.
-  const record = result as { issues?: unknown; value?: unknown };
-  if (Array.isArray(record.issues)) {
-    throw createBadUserInputError(record.issues, ctx);
-  }
-  if (record.issues !== undefined || Array.isArray(result)) {
-    throw createBadUserInputError([{ message: 'Invalid validation result' }], ctx);
-  }
-
-  return record.value as TOutput;
+  return read.value as TOutput;
 }
 
 function mapThrownValidationError(error: unknown, ctx: unknown): never {

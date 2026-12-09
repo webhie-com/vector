@@ -67,7 +67,7 @@
       "src/graphql/require-peer.ts": { "lines": 27.5 },
       "src/graphql/route.ts": { "lines": 91.99 },
       "src/graphql/rules.ts": { "lines": 99.59 },
-      "src/graphql/with-args.ts": { "lines": 96.88 },
+      "src/graphql/with-args.ts": { "lines": 96.67 },
       "src/http.ts": { "lines": 87.37 },
       "src/index.ts": { "lines": 100 },
       "src/middleware/manager.ts": { "lines": 97.56 },

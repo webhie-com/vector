@@ -31,26 +31,29 @@ export function isStandardRouteSchema(schema: unknown): schema is StandardRouteS
   return typeof candidate.validate === 'function' && candidate.version === 1;
 }
 
+/** Reads a resolved Standard Schema `validate()` result. */
+export function readStandardResult(result: unknown): StandardValidationResult {
+  const record = result && typeof result === 'object' ? (result as { issues?: unknown; value?: unknown }) : undefined;
+
+  // Standard Schema presence rule: any `issues` array (even `[]`) means validation failed. Check it before
+  // `Array.isArray(result)`: ArkType's failure result, `ArkErrors`, is an Array subclass that carries `issues`.
+  const issues = record?.issues;
+  if (Array.isArray(issues)) {
+    return { success: false, issues };
+  }
+  // Not a result object (null, a primitive, an array without `issues`), or `issues` that is not an array.
+  if (!record || issues !== undefined || Array.isArray(result)) {
+    return { success: false, issues: [{ message: 'Invalid validation result' }] };
+  }
+
+  return { success: true, value: record.value };
+}
+
 export async function runStandardValidation(
   schema: StandardRouteSchema,
   value: unknown
 ): Promise<StandardValidationResult> {
-  const result = await schema['~standard'].validate(value);
-  if (!result || typeof result !== 'object' || Array.isArray(result)) {
-    return { success: false, issues: [{ message: 'Invalid validation result' }] };
-  }
-
-  const issues = (result as { issues?: unknown }).issues;
-
-  // Standard Schema presence rule: any `issues` array (even `[]`) means validation failed.
-  if (Array.isArray(issues)) {
-    return { success: false, issues };
-  }
-  if (issues !== undefined) {
-    return { success: false, issues: [{ message: 'Invalid validation result' }] };
-  }
-
-  return { success: true, value: (result as { value?: unknown }).value };
+  return readStandardResult(await schema['~standard'].validate(value));
 }
 
 export function extractThrownIssues(error: unknown): readonly unknown[] | null {

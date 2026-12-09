@@ -23,6 +23,13 @@ interface Issue {
 /** The `issues` of a 422 response. */
 const issuesOf = async (res: Response) => ((await res.json()) as { issues: Issue[] }).issues;
 
+/** ArkType's own issues for a failing `input`, in the documented 422 issue shape `{ message, path, code }`. */
+function arktypeIssues(schema: (input: unknown) => unknown, input: unknown): Issue[] {
+  const out = schema(input);
+  if (!(out instanceof arktype.errors)) throw new Error(`expected ${JSON.stringify(input)} to fail`);
+  return Array.from(out, ({ message, path, code }) => ({ message, path: [...path], code }));
+}
+
 /** Issue paths of a 422 response, e.g. `[['body', 'email']]`. */
 const issuePaths = async (res: Response) => (await issuesOf(res)).map((issue) => issue.path);
 
@@ -54,6 +61,16 @@ describe('Standard Schema validators', () => {
           route({ method: 'POST', path: `/lib/${name}`, expose: true, schema: { input: schema } }, (ctx) => ({
             validated: ctx.validatedInput,
           }))
+        ),
+        route(
+          {
+            method: 'POST',
+            path: '/array-result',
+            expose: true,
+            // An array without `issues` is not a Standard Schema result object.
+            schema: { input: standardSchema(() => [] as never) },
+          },
+          () => 'never'
         ),
         route(
           {
@@ -271,6 +288,16 @@ describe('Standard Schema validators', () => {
         ),
         route(
           {
+            method: 'POST',
+            path: '/undefined-issues',
+            expose: true,
+            // The Standard Schema `SuccessResult` shape with its optional `issues` key present.
+            schema: { input: standardSchema(() => ({ value: { accepted: true }, issues: undefined })) },
+          },
+          (ctx) => ({ validated: ctx.validatedInput })
+        ),
+        route(
+          {
             method: 'GET',
             path: '/output-map',
             expose: true,
@@ -311,17 +338,13 @@ describe('Standard Schema validators', () => {
     expect(issue?.message).not.toBe('Invalid validation result');
   });
 
-  // VEC-138: ArkType returns its failure as `ArkErrors`, an Array subclass that carries the Standard
-  // Schema `issues` property. Vector rejects any array result as malformed, so an ArkType failure is a
-  // 422 with the single issue `{ message: 'Invalid validation result', path: [] }` instead of ArkType's
-  // own issues. The controls are the zod and valibot cases above and the ArkType 422 status.
-  // @behaviour VALID-001 VALID-005
-  test.failing('an arktype failure keeps the validator issues, normalized (VEC-138)', async () => {
-    const bad = await app.fetch('/lib/arktype', jsonPost({ name: '' }));
-    expect(bad.status).toBe(422);
-    const [issue] = await issuesOf(bad);
-    expect(issue).toMatchObject({ path: ['body', 'name'], message: expect.any(String) });
-    expect(issue?.message).not.toBe('Invalid validation result');
+  // ArkType's case runs on both routers, in "ArkType results on both routers (VEC-138)" below.
+
+  // VEC-138: reading `issues` first must not make an array without `issues` a success.
+  // @behaviour VALID-003
+  test('a validate result that is an array without issues answers 422', async () => {
+    const res = await app.fetch('/array-result', jsonPost({}));
+    expect(res.status).toBe(422);
   });
 
   // @behaviour VALID-002
@@ -508,8 +531,11 @@ describe('Standard Schema validators', () => {
   });
 
   // @behaviour VALID-015
-  test('a result without an issues property is a success', async () => {
-    const res = await app.fetch('/no-issues-key', jsonPost({}));
+  test.each([
+    ['without an issues property', '/no-issues-key'],
+    ['with issues: undefined', '/undefined-issues'],
+  ])('a result %s is a success', async (_label, path) => {
+    const res = await app.fetch(path, jsonPost({}));
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({ validated: { accepted: true } });
   });
@@ -553,6 +579,188 @@ describe('raw validator output in development', () => {
   });
 });
 
+// VEC-138: a validator may print the failing value in an issue message. ArkType's root-level `.narrow()` prints
+// the whole input, headers and cookies included, and an ArkType header or cookie check prints the value it got.
+// Outside development such issues (empty path, or a path under `headers` or `cookies`) say "Invalid value".
+describe('422 issue messages that could echo headers or cookies (VEC-138)', () => {
+  const TOKEN = 'Bearer tok-7f3a91-secret';
+  const SESSION = 'sess-c0ffee-secret';
+  const credentials = { authorization: TOKEN, cookie: `session=${SESSION}` };
+
+  const rootSchema = arktype({ body: 'object' }).narrow(() => false);
+  const credentialSchema = arktype({ headers: { authorization: "'Bearer ok'" }, cookies: { session: "'ok'" } });
+  const bodySchema = arktype({ body: { name: 'string > 0' } });
+  /** ArkType's cross-field pattern: a root `.narrow()` that reports on `path` but prints the whole input. */
+  const crossField = (path: string[]) =>
+    arktype({ body: { password: 'string', confirm: 'string' } }).narrow(
+      (d, ctx) => d.body.password === d.body.confirm || ctx.reject({ expected: 'identical to password', path })
+    );
+  const pipeError = arktype({ body: 'object' }).pipe((_d, ctx) =>
+    ctx.error({ expected: 'a valid order', path: ['body'] })
+  );
+  /** A body issue that prints the `x-client-cert` header as JSON, as a validator printing its input does. */
+  const printsCert = standardSchema((value) => {
+    const cert = (value as { headers: Record<string, string> }).headers['x-client-cert'];
+    return { issues: [{ message: `body must match the client (was ${JSON.stringify(cert)})`, path: ['body'] }] };
+  });
+  /**
+   * An ArkType `.narrow()` on `cookies` that rejects on a body path, printing only the cookies. A root `.narrow()`
+   * prints every header too, and the `host` header alone (always 8+ characters) already blanks that message.
+   */
+  const printsCookies = arktype({
+    cookies: arktype({ session: 'string' }).narrow((_c, ctx) =>
+      ctx.reject({ expected: 'a known session', path: ['body'] })
+    ),
+  });
+  /** An ArkType check on the `x-k` header alone that rejects on a body path: it prints the value as a JSON string. */
+  const printsHeader = arktype({
+    headers: { 'x-k': arktype('string').narrow((_v, ctx) => ctx.reject({ expected: 'a known key', path: ['body'] })) },
+  });
+  /** Throws an issue on `headers.authorization` or `body` whose message is the bearer token. */
+  const throwsToken = standardSchema((value) => {
+    const { where } = (value as { params: { where: string } }).params;
+    const path = where === 'headers' ? ['headers', 'authorization'] : ['body'];
+    throw Object.assign(new Error('invalid'), { issues: [{ message: TOKEN, path }] });
+  });
+  /** Zod messages that hold no request value, so only the issue's path decides. */
+  const zodRoot = z.object({}).refine(() => false, 'Never valid');
+  const zodCredentials = z.object({
+    headers: z.object({ 'x-api-key': z.literal('expected-key') }),
+    cookies: z.object({ session: z.literal('ok') }),
+  });
+  const routes = Object.entries({
+    'zod/root': zodRoot,
+    'zod/credentials': zodCredentials,
+    root: rootSchema,
+    credentials: credentialSchema,
+    body: bodySchema,
+    'cross-field/body': crossField(['body', 'confirm']),
+    'cross-field/query': crossField(['query', 'x']),
+    'pipe-error': pipeError,
+    'prints-cert': printsCert,
+    'prints-cookies': printsCookies,
+    'prints-header': printsHeader,
+    'thrown/:where': throwsToken,
+  }).map(([name, schema]) =>
+    route({ method: 'POST', path: `/${name}`, expose: true, schema: { input: schema } }, () => 'never')
+  );
+
+  let prod: TestApp;
+  let dev: TestApp;
+  beforeAll(async () => {
+    prod = await startApp({ routes, config: { development: false } });
+    dev = await startApp({ routes, config: { development: true } });
+  });
+  afterAll(async () => {
+    await Promise.all([prod.stop(), dev.stop()]);
+  });
+
+  /** The issues of a 422 whose body holds neither credential. */
+  const credentialFreeIssues = async (res: Response) => {
+    expect(res.status).toBe(422);
+    const text = await res.text();
+    expect(text).not.toContain(TOKEN);
+    expect(text).not.toContain(SESSION);
+    return (JSON.parse(text) as { issues: Issue[] }).issues;
+  };
+
+  // @behaviour VALID-018
+  test('outside development, a failure of the whole input keeps its path and code, not its message', async () => {
+    const issues = await credentialFreeIssues(await prod.fetch('/root', jsonPost({}, credentials)));
+    expect(issues).toEqual([{ message: 'Invalid value', path: [], code: 'predicate' }]);
+  });
+
+  // @behaviour VALID-018
+  test('outside development, header and cookie issues keep their paths and codes, not their messages', async () => {
+    const issues = await credentialFreeIssues(await prod.fetch('/credentials', jsonPost({}, credentials)));
+    const own = arktypeIssues(credentialSchema, { headers: { authorization: TOKEN }, cookies: { session: SESSION } });
+    expect(own).toHaveLength(2);
+    expect(issues).toEqual(own.map((issue) => ({ ...issue, message: 'Invalid value' })));
+  });
+
+  // @behaviour VALID-018
+  test('outside development, zod issues at the root or under headers or cookies say "Invalid value"', async () => {
+    const root = await issuesOf(await prod.fetch('/zod/root', jsonPost({}, credentials)));
+    const res = await prod.fetch('/zod/credentials', jsonPost({}, { ...credentials, 'x-api-key': 'wrong' }));
+    expect([...root, ...(await issuesOf(res))].map(({ message, path }) => ({ message, path }))).toEqual([
+      { message: 'Invalid value', path: [] },
+      { message: 'Invalid value', path: ['headers', 'x-api-key'] },
+      { message: 'Invalid value', path: ['cookies', 'session'] },
+    ]);
+  });
+
+  // A root `.narrow()` or `.pipe()` failure reported on another path still prints the whole input.
+  // @behaviour VALID-018
+  test.each([
+    ['a root .narrow() rejecting on body.confirm', '/cross-field/body', ['body', 'confirm']],
+    ['a root .narrow() rejecting on query.x', '/cross-field/query', ['query', 'x']],
+    ['a root .pipe() erroring on body', '/pipe-error', ['body']],
+  ])('outside development, %s keeps its path, not a message with header or cookie values', async (_label, url, path) => {
+    const res = await prod.fetch(url as string, jsonPost({ password: 'a', confirm: 'b' }, credentials));
+    const issues = await credentialFreeIssues(res);
+    expect(issues.map((issue) => ({ message: issue.message, path: issue.path }))).toEqual([
+      { message: 'Invalid value', path },
+    ]);
+  });
+
+  // @behaviour VALID-018
+  test('outside development, a message holding a header value in its JSON-escaped form says "Invalid value"', async () => {
+    const res = await prod.fetch('/prints-cert', jsonPost({}, { 'x-client-cert': 'Subject="CN=vault-7f3a91"' }));
+    expect(res.status).toBe(422);
+    const text = await res.text();
+    expect(text).not.toContain('vault-7f3a91');
+    expect((JSON.parse(text) as { issues: Issue[] }).issues).toEqual([{ message: 'Invalid value', path: ['body'] }]);
+  });
+
+  // A lone string is printed JSON-escaped (one `\` becomes `\\`); a string inside an object, with its
+  // backslashes doubled first (`\\\\`).
+  // @behaviour VALID-018
+  test.each([
+    ['a header value with a backslash on its own', '/prints-header', { 'x-k': 'b\\SECRET-333' }, 'SECRET-333'],
+    [
+      'a cookie value with a backslash inside an object',
+      '/prints-cookies',
+      { cookie: 'session=sess\\c0ffee-9b1d' },
+      'c0ffee-9b1d',
+    ],
+  ])('outside development, a message printing %s says "Invalid value"', async (_label, url, headers, secret) => {
+    const res = await prod.fetch(url, jsonPost({}, headers));
+    expect(res.status).toBe(422);
+    const text = await res.text();
+    expect(text).not.toContain(secret);
+    expect((JSON.parse(text) as { issues: Issue[] }).issues).toMatchObject([
+      { message: 'Invalid value', path: ['body'] },
+    ]);
+  });
+
+  // @behaviour VALID-018
+  test.each([
+    ['headers', ['headers', 'authorization']],
+    ['body', ['body']],
+  ])('outside development, a thrown issue on %s whose message is the token says "Invalid value"', async (where, path) => {
+    const issues = await credentialFreeIssues(await prod.fetch(`/thrown/${where}`, jsonPost({}, credentials)));
+    expect(issues).toEqual([{ message: 'Invalid value', path }]);
+  });
+
+  // The message `body.name must be non-empty` contains each `x-field` value below: 7 characters do not count, 8 do.
+  // @behaviour VALID-018
+  test.each([
+    ['7', 'keeps its message', 'non-emp', false],
+    ['8', 'says "Invalid value"', 'non-empt', true],
+  ])('outside development, a body issue containing a header value of %s characters %s', async (_n, _label, value, blanked) => {
+    const res = await prod.fetch('/body', jsonPost({ name: '' }, { ...credentials, 'x-field': value as string }));
+    const own = arktypeIssues(bodySchema, { body: { name: '' } });
+    expect(await issuesOf(res)).toEqual(blanked ? own.map((issue) => ({ ...issue, message: 'Invalid value' })) : own);
+  });
+
+  // @behaviour VALID-018
+  test('in development, a failure of the whole input keeps its message', async () => {
+    const [issue] = await issuesOf(await dev.fetch('/root', jsonPost({}, credentials)));
+    expect(issue).toMatchObject({ path: [], code: 'predicate' });
+    expect(issue?.message).toContain('anonymous predicate');
+  });
+});
+
 describe('validation on both routers', () => {
   for (const variant of routerMatrix('/items')) {
     // @behaviour VALID-003
@@ -588,6 +796,60 @@ describe('validation on both routers', () => {
       expect(ok.status).toBe(200);
       expect(ok.headers.get('x-served-by')).toBe(variant.router);
       expect(runs).toBe(1);
+    });
+  }
+});
+
+// VEC-138: ArkType returns a failure as `ArkErrors`, an Array subclass that carries the Standard Schema `issues`.
+// Those issues reach the 422 normalized like any validator's, e.g. `{ message: 'body.name must be non-empty',
+// path: ['body', 'name'], code: 'minLength' }`, not one generic issue, and a valid output that happens to be an
+// array is still a value. The bodies need POST, so each GET variant's route and path serve a POST route; HEAD
+// has no body to carry issues (its 422 is covered by "validation on both routers" above).
+describe('ArkType results on both routers (VEC-138)', () => {
+  /** A non-empty `name` and non-empty `tags`. The output is the tags, so a valid result's value is an array. */
+  const arktypeTags = arktype({ body: { name: 'string > 0', tags: arktype('string > 0').array() } }).pipe(
+    ({ body }) => body.tags
+  );
+
+  for (const variant of routerMatrix('/tags').filter(({ method }) => method === 'GET')) {
+    describe(variant.name, () => {
+      let app: TestApp;
+      beforeAll(async () => {
+        app = await startApp({
+          config: { development: false },
+          routes: [
+            route({ method: 'POST', path: variant.route, expose: true, schema: { input: arktypeTags } }, (ctx) =>
+              createResponse(
+                200,
+                { validated: ctx.validatedInput },
+                { headers: { 'x-served-by': servedBy(ctx.request) } }
+              )
+            ),
+          ],
+        });
+      });
+      afterAll(() => app.stop());
+
+      // @behaviour VALID-001 VALID-005
+      test.each([
+        [{ name: '', tags: ['a'] }],
+        [{ tags: ['a'] }],
+        [{ name: 3, tags: ['a'] }],
+        [[]],
+        [{ name: '', tags: ['a', '', 3] }],
+      ])('an arktype failure keeps the validator issues, normalized: %j', async (body: unknown) => {
+        const res = await app.fetch(variant.path('t1'), jsonPost(body));
+        expect(res.status).toBe(422);
+        expect(await issuesOf(res)).toEqual(arktypeIssues(arktypeTags, { body }));
+      });
+
+      // @behaviour VALID-001
+      test('an arktype schema whose output is an array hands that array to the handler', async () => {
+        const res = await app.fetch(variant.path('t1'), jsonPost({ name: 'Ada', tags: ['a', 'b'] }));
+        expect(res.status).toBe(200);
+        expect(res.headers.get('x-served-by')).toBe(variant.router);
+        expect(await res.json()).toEqual({ validated: ['a', 'b'] });
+      });
     });
   }
 });
