@@ -69,6 +69,10 @@ Tests must pass on a busy machine, for example while another suite runs:
 - **Temp directories.** Create them with `tempDir(prefix)` from `tests/helpers/tmp.ts` and `await using`, or with `withTempDir` for a directory a whole file shares, and give them a `vec-` prefix. CI fails when a test run leaves a new `vec-*` entry in the OS temp directory (`scripts/check-temp-dirs.ts`).
 - **Ports.** Servers listen on port `0` (an ephemeral port), never a fixed one; the harness's `startApp` does this for you.
 
+### Integration tests use the public API only
+
+Tests under `tests/integration/` and `tests/harness/` drive Vector through a real server (`startApp`, `routerMatrix`; see [`tests/harness/README.md`](tests/harness/README.md)) and import only its public entry points: `src/index.ts`, `src/static.ts`, `src/types/index.ts`, `src/errors/index.ts`, `src/cache/redis.ts`, `src/graphql/index.ts` and `src/checkpoint/index.ts`, the sources of the package's `exports`. They never mock or spy on Vector's own modules. `bun run check:integration-imports` enforces this in CI, also through any `tests/` helper they import. Legacy files waiting for their rewrite are listed in the script's `PENDING` table with their ticket; remove a file from it once it passes, or the check fails.
+
 ### Updating the baseline
 
 Some covered lines depend on timing or on the machine: a concurrency race, or whether a temp directory already exists. A baseline taken from one run can then fail the next run, with every test green. So:
@@ -113,6 +117,7 @@ Branches follow `<type>/<short-description>` in kebab-case, using the same Conve
   - `bun run lint`
   - `bun run format:check`
   - `bun run typecheck`
+  - `bun run check:integration-imports`
   - `bun run test:coverage`, then `bun run coverage:gate unit` and `bun run coverage:gate integration` (see [Coverage gate](#coverage-gate))
 - **Docs with behavior changes:** update `README.md` and the relevant `docs/*.md` guide in the same PR whenever user-visible behavior changes (new config options, changed defaults, new error codes, etc.).
 
