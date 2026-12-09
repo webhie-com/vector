@@ -4906,10 +4906,12 @@ behaviours:
     status: active
   - id: GQL-HANDLER-004
     area: graphql
-    statement: "A handler's document cache caps the compiled plans it keeps at 1000 compile steps per cached document in total and drops its least recently used documents with plans past that, so unique documents with near-budget plans cannot fill memory: a 20-document cache filled with 60 of them keeps a few MB of plans, not the 20 plans of about 5 MB each, and every document is still answered."
+    statement: "A handler's document cache weighs each cached document by its tokens, plus the compile steps of its plans, plus one per 8 characters of its text, keeps at most 1000 per document it can hold and drops its least recently used documents past that, so unique documents cannot fill memory however they are written: a 20-document cache filled with 60 documents with near-budget plans keeps a few MB of plans; a cache filled with unique documents at the default selection, token or 32 KB cache limits, comment and string-escape padding included, keeps under 0.55 MB per document it can hold (under about 0.4 GB at the default 1000); documents weighing about 750 each all stay cached; and every document is still answered."
     source:
-      - "docs/graphql.md: 1000 compile steps (about one per"
-      - "CHANGELOG.md: 1000 compile steps per cached document, about"
+      - "docs/graphql.md: plus one per 8 characters of its text"
+      - "docs/graphql.md: under about 0.4 GB at the default size"
+      - "CHANGELOG.md: count toward its memory cap"
+      - "CHANGELOG.md: plus one per 8 characters of its text"
     layers: [unit, integration]
     status: active
   - id: GQL-PEER-001
