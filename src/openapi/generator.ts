@@ -976,9 +976,19 @@ function resolveObjectIntersection(schema: unknown, registry: ComponentRegistry)
   const properties: Record<string, unknown> = {};
   for (const [key, distinct] of schemas) {
     const values = [...distinct.values()];
-    properties[key] = values.length === 1 ? values[0] : { allOf: values };
+    properties[key] = values.length === 1 ? values[0] : allOfSchema(values);
   }
   return { properties, required };
+}
+
+// The `allOf` of different schemas. `true` and `{}` accept every value, so they add nothing and are left
+// out; `false` accepts none and is written `{ not: {} }`, since OpenAPI 3.0 has no boolean schemas.
+// A single schema left is used bare.
+function allOfSchema(values: unknown[]): unknown {
+  const schemas = values
+    .filter((value) => value !== true && !isEmptyObjectSchema(value))
+    .map((value) => (value === false ? { not: {} } : value));
+  return schemas.length <= 1 ? (schemas[0] ?? {}) : { allOf: schemas };
 }
 
 function addStructuredInputToOperation(

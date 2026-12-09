@@ -377,6 +377,54 @@ describe('non-object input roots', () => {
     expect(openapiWarnings(app)).toHaveLength(0);
   });
 
+  // `true` and `{}` accept every value, so a branch giving one adds nothing to another branch's schema;
+  // `false` accepts none and is written `{ not: {} }`, since OpenAPI 3.0 has no boolean schemas.
+  // @behaviour OAS-028
+  test.each(TARGETS)('%s: true, {} and false branch schemas merge into a valid document', async (target) => {
+    const json = jsonSchemaValidator({
+      allOf: [
+        {
+          type: 'object',
+          properties: { query: { type: 'object', properties: { a: true, b: {}, c: false, d: true } }, body: true },
+        },
+        {
+          type: 'object',
+          properties: {
+            query: {
+              type: 'object',
+              properties: { a: { type: 'string' }, b: { type: 'integer' }, c: { type: 'string' }, d: {} },
+            },
+            body: { type: 'object', properties: { n: { type: 'number' } } },
+          },
+        },
+      ],
+    });
+    const anyAndString = z.intersection(
+      z.object({ query: z.object({ e: z.any() }) }),
+      z.object({ query: z.object({ e: z.string() }) })
+    );
+    await using app = await startApp({
+      routes: [
+        route({ method: 'POST', path: '/json', expose: true, schema: { input: json } }, () => ({})),
+        route({ method: 'POST', path: '/zod', expose: true, schema: { input: anyAndString } }, () => ({})),
+      ],
+      config: { development: true, openapi: { target } },
+    });
+    const doc = await fetchValidDocument(app);
+    const schemasOf = (operation: Json) =>
+      Object.fromEntries(operation.parameters.map((p: Json) => [`${p.in}:${p.name}`, p.schema]));
+
+    expect(schemasOf(doc.paths['/json'].post)).toEqual({
+      'query:a': { type: 'string' },
+      'query:b': { type: 'integer' },
+      'query:c': { allOf: [{ not: {} }, { type: 'string' }] },
+      'query:d': {},
+    });
+    expect(bodyOf(doc.paths['/json'].post)).toEqual({ type: 'object', properties: { n: { type: 'number' } } });
+    expect(schemasOf(doc.paths['/zod'].post)).toEqual({ 'query:e': { type: 'string' } });
+    expect(openapiWarnings(app)).toHaveLength(0);
+  });
+
   // @behaviour OAS-028
   test.each(TARGETS)('%s: a root $ref and $ref or allOf sections are resolved', async (target) => {
     const paging = z.object({ page: z.number(), size: z.number().optional() }).meta({ id: 'Paging' });

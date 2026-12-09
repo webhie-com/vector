@@ -183,11 +183,12 @@ _Behavior change: `vector dev` and `vector start` reject an argument after the c
 - `-h=<host>` and `-h<host>` (`vector start -h=0.0.0.0`, `vector -h0.0.0.0`) now exit `2` with the hint `-h is now --help; use -H/--host`, as `-h <host>` does, instead of a generic `Unknown option '='` (or `'0'`) error and the usage. Short flags grouped after `-h`, as in `-hw`, are still flags.
 - `--help` now prints the usage and exits `0` whatever follows it. Before, `vector --help 0.0.0.0 start` and `vector --help bogus` exited `2` with the `-h` hint, which only `-h`, once `--host`, gives now.
 
-_OpenAPI: an intersection `schema.input` documents every branch's parameters (VEC-145)._
+_Behavior change: an intersection `schema.input` documents every branch's parameters (VEC-145)._
 
 - When the branches of an `allOf` input root (`z.intersection()`, `.and()`, a zod 3 or zod/mini intersection, or a JSON Schema `allOf`) share a section, the document now lists the parameters of every branch. Before, a later branch's `query`, `params`, `headers`, `cookies` or `body` replaced an earlier one's, so `z.intersection(z.object({ query: z.object({ a: z.string() }) }), z.object({ query: z.object({ b: z.string() }) }))` documented only `b`.
-- A parameter several branches declare is listed once, and required when any branch requires it. When the branches give it different schemas it gets an `allOf` of them, and so does a `body` the branches give different schemas.
-- A nested intersection (an `allOf` inside an `allOf`, as zod 3 and zod/mini give for `intersection(intersection(a, b), c)`) is split the same way. Before, it was not split: with a warning, it became the whole `requestBody`, or was left out for `GET`, `HEAD` and `DELETE`.
+- A parameter several branches declare is listed once, and required when any branch requires it. When the branches give it different schemas it gets an `allOf` of them, and so does a `body` the branches give different schemas. A `true` or `{}` schema adds nothing to that `allOf`, and `false` is written `{ not: {} }`.
+- A nested intersection (an `allOf` inside an `allOf`, as zod 3 and zod/mini give for `intersection(intersection(a, b), c)`) is now split into parameters and a `requestBody` the same way. Before, it was not split: with a warning, it became the whole `requestBody`, or was left out for `GET`, `HEAD` and `DELETE`.
+- A section that is itself an intersection, on a plain object root (`z.object({ query: z.intersection(X, Y) })`), merges a key both sides declare the same way: different schemas get an `allOf`, where before the last one won.
 
 ### Security
 

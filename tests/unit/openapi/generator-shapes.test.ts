@@ -10,7 +10,7 @@ import * as zm from 'zod/mini';
 import type { RegisteredRouteDefinition } from '../../../src/core/router';
 import { generateOpenAPIDocument } from '../../../src/openapi/generator';
 import { AuthKind } from '../../../src/types';
-import { assertOpenAPISemantics, assertValidOpenAPIDocument } from '../../helpers/openapi-assert';
+import { assertOpenAPISemantics, assertValidOpenAPIDocument, jsonSchemaValidator } from '../../helpers/openapi-assert';
 
 function route(method: string, path: string, options: Record<string, unknown> = {}): RegisteredRouteDefinition {
   return { method, path, options: { method, path, expose: true, ...options } } as RegisteredRouteDefinition;
@@ -108,6 +108,28 @@ describe.each(['openapi-3.0', 'draft-2020-12'] as const)('OpenAPI route shapes (
         expect.stringMatching(/\/search: input schema root is not an object schema.*omitting requestBody/),
       ])
     );
+  });
+
+  // @behaviour OAS-028
+  test('allOf branches that give a parameter different schemas combine them, leaving out true and {} and writing false as { not: {} }', async () => {
+    const query = (properties: Record<string, unknown>) => ({
+      type: 'object',
+      properties: { query: { type: 'object', properties } },
+    });
+    const input = jsonSchemaValidator({
+      allOf: [
+        query({ a: true, b: {}, c: false, d: { type: 'string' } }),
+        query({ a: { type: 'string' }, b: true, c: { type: 'string' }, d: { type: 'string', minLength: 1 } }),
+      ],
+    });
+    const { paths } = await generate([route('GET', '/merged', { schema: { input } })], target);
+    const parameters: Array<{ name: string; schema: unknown }> = paths['/merged']?.get.parameters;
+    expect(Object.fromEntries(parameters.map((p) => [p.name, p.schema]))).toEqual({
+      a: { type: 'string' },
+      b: {},
+      c: { allOf: [{ not: {} }, { type: 'string' }] },
+      d: { allOf: [{ type: 'string' }, { type: 'string', minLength: 1 }] },
+    });
   });
 });
 
