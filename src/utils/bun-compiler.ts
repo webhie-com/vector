@@ -50,6 +50,59 @@ export interface BuildCheckpointAotCompileArgsOptions {
  */
 export const RUNTIME_NODE_ENV = ['--define', 'process.env.NODE_ENV=process.env.NODE_ENV'] as const;
 
+/**
+ * Known `bun build` flags that consume the following argv token as a value when passed
+ * without `=`. Identifying them prevents their argument from being misread as a positional
+ * entrypoint in `vector build`/`vector compile` or as another Bun flag when scanning
+ * forwarded flags. `--sourcemap` is intentionally omitted because Bun accepts it as a bare
+ * boolean flag (only `--sourcemap=<val>` takes a value).
+ */
+export const BUN_BUILD_VALUE_FLAGS: ReadonlySet<string> = new Set([
+  '-e',
+  '--external',
+  '--allow-unresolved',
+  '--asset',
+  '--outdir',
+  '--outfile',
+  '--target',
+  '--format',
+  '--root',
+  '--min-chunk-size',
+  '--public-path',
+  '--define',
+  '--loader',
+  '--naming',
+  '--entry-naming',
+  '--chunk-naming',
+  '--asset-naming',
+  '--conditions',
+  '--env',
+  '--jsx',
+  '--jsx-factory',
+  '--jsx-fragment',
+  '--jsx-import-source',
+  '--jsx-runtime',
+  '--tsconfig-override',
+  '--banner',
+  '--footer',
+  '--drop',
+  '--feature',
+  '--metafile',
+  '--metafile-md',
+  '--packages',
+  '--compile-exec-argv',
+  '--compile-executable-path',
+  '--bytecode-order',
+  '--bytecode-depth',
+  '--compile-jit-policy',
+  '--windows-icon',
+  '--windows-title',
+  '--windows-publisher',
+  '--windows-version',
+  '--windows-description',
+  '--windows-copyright',
+]);
+
 const capabilitiesCache = new Map<string, BunCompilerCapabilities>();
 
 function defaultHelpProbe(cmd: string[]): BunHelpProbeResult {
@@ -154,7 +207,8 @@ export function resetBunAotSupportCache(): void {
  * - On stable Bun builds without AOT (or when `aot: false` is set), emits
  *   `bun build --compile --outfile <path>`, maps `--order <file>` to
  *   `--bytecode --format esm --bytecode-order <file>` (preserving ESM for
- *   top-level `await`), and fails fast with actionable errors if AOT-only flags
+ *   top-level `await`, as it does for a forwarded `--bytecode` without
+ *   `--format`), and fails fast with actionable errors if AOT-only flags
  *   (`--record-order`, `--explain`, or explicit `--aot`) are set.
  */
 export function buildCompileArgs(options: BuildCompileArgsOptions, capabilities: BunCompilerCapabilities): string[] {
@@ -222,6 +276,28 @@ export function buildCompileArgs(options: BuildCompileArgsOptions, capabilities:
   }
 
   const cmd = [bunExecPath, 'build', '--compile'];
+  let hasBytecodeFlag = false;
+  let hasDisabledBytecode = false;
+  // `--bytecode` flips Bun's default module format from `esm` to `cjs`, which breaks
+  // top-level `await` in generated static entrypoints unless `--format esm` is preserved.
+  let hasFormatFlag = false;
+
+  for (let i = 0; i < forwarded.length; i += 1) {
+    const flag = forwarded[i] ?? '';
+    if (flag === '--') {
+      break;
+    }
+    if (flag === '--bytecode' || flag === '--bytecode=true') {
+      hasBytecodeFlag = true;
+    } else if (flag === '--no-bytecode' || flag === '--bytecode=false') {
+      hasDisabledBytecode = true;
+    } else if (flag === '--format' || flag.startsWith('--format=')) {
+      hasFormatFlag = true;
+    }
+    if (BUN_BUILD_VALUE_FLAGS.has(flag)) {
+      i += 1;
+    }
+  }
 
   if (options.orderFile) {
     if (!capabilities.hasBytecodeOrder) {
@@ -229,23 +305,20 @@ export function buildCompileArgs(options: BuildCompileArgsOptions, capabilities:
         "Option '--order' requires Bun `--bytecode-order` or AOT support, which is not available in the installed Bun binary."
       );
     }
-    const hasDisabledBytecode = forwarded.some((flag) => flag === '--no-bytecode' || flag === '--bytecode=false');
     if (hasDisabledBytecode) {
       throw new Error(
         "Cannot combine '--order' with '--no-bytecode' or '--bytecode=false': `--bytecode-order` requires `--bytecode`."
       );
     }
-    const hasBytecodeFlag = forwarded.some((flag) => flag === '--bytecode' || flag === '--bytecode=true');
     if (!hasBytecodeFlag) {
       cmd.push('--bytecode');
     }
-    // `--bytecode` flips Bun's default module format from `esm` to `cjs`, which breaks
-    // top-level `await` in generated static entrypoints unless `--format esm` is preserved.
-    const hasFormatFlag = forwarded.some((flag) => flag === '--format' || flag.startsWith('--format='));
     if (!hasFormatFlag) {
       cmd.push('--format', 'esm');
     }
     cmd.push('--bytecode-order', options.orderFile);
+  } else if (hasBytecodeFlag && !hasFormatFlag) {
+    cmd.push('--format', 'esm');
   }
 
   cmd.push('--outfile', options.outfile);

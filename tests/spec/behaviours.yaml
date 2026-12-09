@@ -3831,6 +3831,15 @@ behaviours:
       - "cli: vector compile --help"
     layers: [e2e]
     status: active
+  - id: COMPILE-014
+    area: static-build
+    statement: "On stable Bun, `vector compile` with a forwarded `--bytecode` and no forwarded `--format` builds ESM (`--format esm`), so a bytecode binary of the generated entrypoint, which uses top-level `await`, builds and serves the routes; a forwarded `--format` reaches Bun as given."
+    source:
+      - "docs/cli-and-discovery.md: a forwarded `--bytecode` also gets `--format esm`"
+      - "docs/cli-and-discovery.md: A forwarded `--format` is passed on as given instead"
+      - "cli: vector compile --help"
+    layers: [unit, e2e]
+    status: active
 
   # --- graphql ---
   - id: GQL-ROUTE-001
