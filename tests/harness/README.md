@@ -19,6 +19,7 @@ import { authenticate, routerMatrix, startApp, users } from '../harness'; // adj
 | --- | --- |
 | `startApp({ routes, config, entry })` | A Vector app on a real server, in-process |
 | `routerMatrix(base)` | Running one test across Bun's native router and Vector's JS router |
+| `onFreePort(use)` | A test that must know its port before the server binds it (a numeric `port`, a config file) |
 | `users`, `user(id)`, `authenticate` | Distinct authenticated identities |
 | `acceptNeverReply()`, `refuseConnections()`, `closeMidResponse()` | Misbehaving Redis servers or upstreams |
 | `fakeRedis()`, `tcpProxy(target)` | A working Redis, and taking it (or a live one) down and back up |
@@ -108,6 +109,8 @@ test.each(routerMatrix('/items'))('$name: serves its own id', async (variant) =>
 | `native HEAD` | `/items/:id` | `HEAD /items/42` | native |
 | `native percent-encoded` | `/items/:id` | `GET /items/%34%32` | native |
 | `js trailing slash` | `/items/:id` | `GET /items/42/` | JS |
+| `js HEAD` | `/items/:id` | `HEAD /items/42/` | JS |
+| `js percent-encoded` | `/items/:id` | `GET /items/%34%32/` | JS |
 | `js :param+` | `/items/:id+` | `GET /items/42` | JS |
 | `js wildcard` | `/items/*` | `GET /items/42` | JS |
 

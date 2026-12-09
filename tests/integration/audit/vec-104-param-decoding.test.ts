@@ -73,8 +73,8 @@ describe('VEC-104: malformed percent-encoding in a param decodes the same on bot
     expect(await paramFrom(app, '/items/%ZZ/')).toEqual({ router: 'js', id: R });
   });
 
-  // The percent-encoded variant escapes every byte of the value, so its segment is never malformed.
-  const variants = routerMatrix('/items').filter((variant) => variant.name !== 'native percent-encoded');
+  // The percent-encoded variants escape every byte of the value, so their segment is never malformed.
+  const variants = routerMatrix('/items').filter((variant) => !variant.name.endsWith('percent-encoded'));
 
   // @behaviour MATCH-015
   test.each(variants)('$name: each malformed sequence decodes to U+FFFD', async (variant) => {

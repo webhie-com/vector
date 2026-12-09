@@ -29,8 +29,9 @@ function percentEncodeAll(value: string): string {
 
 /**
  * Request variants under `base` (e.g. `'/items'`) for `test.each`, covering Bun's native router and
- * Vector's JS router: plain `:id`, `HEAD`, a percent-encoded segment, a trailing slash, an `:id+`
- * param and a `*` wildcard. Each variant names the route to register and builds the request path.
+ * Vector's JS router: plain `:id`, `HEAD` and a percent-encoded segment on each router, a trailing
+ * slash, an `:id+` param and a `*` wildcard. Each variant names the route to register and builds the
+ * request path.
  */
 export function routerMatrix(base: string): RouterVariant[] {
   if (!base.startsWith('/') || base.endsWith('/')) {
@@ -48,6 +49,15 @@ export function routerMatrix(base: string): RouterVariant[] {
       path: (v) => `${base}/${percentEncodeAll(v)}`,
     },
     { name: 'js trailing slash', router: 'js', method: 'GET', route: param, path: (v) => `${base}/${v}/` },
+    // A trailing slash keeps the request off the native router, so these reach the JS router.
+    { name: 'js HEAD', router: 'js', method: 'HEAD', route: param, path: (v) => `${base}/${v}/` },
+    {
+      name: 'js percent-encoded',
+      router: 'js',
+      method: 'GET',
+      route: param,
+      path: (v) => `${base}/${percentEncodeAll(v)}/`,
+    },
     { name: 'js :param+', router: 'js', method: 'GET', route: `${base}/:id+`, path: (v) => `${base}/${v}` },
     { name: 'js wildcard', router: 'js', method: 'GET', route: `${base}/*`, path: (v) => `${base}/${v}` },
   ];

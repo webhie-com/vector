@@ -6,7 +6,7 @@
 // headers of the request that filled it, a 401 losing its CORS headers, a HEAD hit carrying a body,
 // coalesced in-flight requests of different users sharing one response.
 //
-// Dimensions: every `routerMatrix` variant (native :param, native HEAD, native percent-encoded, js
+// Dimensions: every `routerMatrix` variant (:param, HEAD and percent-encoded on each router, js
 // trailing slash, js :param+, js wildcard) x auth on/off x CORS on/off x four cache modes (default,
 // string and function key, and `shared: true`). The full product is cheap (an app starts in about a
 // millisecond) and every axis can change the code path of every other one: the router decides how the
