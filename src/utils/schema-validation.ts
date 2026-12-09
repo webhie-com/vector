@@ -31,26 +31,32 @@ export function isStandardRouteSchema(schema: unknown): schema is StandardRouteS
   return typeof candidate.validate === 'function' && candidate.version === 1;
 }
 
-export async function runStandardValidation(
-  schema: StandardRouteSchema,
-  value: unknown
-): Promise<StandardValidationResult> {
-  const result = await schema['~standard'].validate(value);
-  if (!result || typeof result !== 'object' || Array.isArray(result)) {
+/** Reads a resolved Standard Schema `validate()` result. */
+export function readStandardResult(result: unknown): StandardValidationResult {
+  if (!result || typeof result !== 'object') {
     return { success: false, issues: [{ message: 'Invalid validation result' }] };
   }
 
-  const issues = (result as { issues?: unknown }).issues;
+  // Check `issues` before `Array.isArray(result)`: ArkType's failure result, `ArkErrors`, is an Array
+  // subclass that carries Standard Schema `issues`.
+  const { issues, value } = result as { issues?: unknown; value?: unknown };
 
   // Standard Schema presence rule: any `issues` array (even `[]`) means validation failed.
   if (Array.isArray(issues)) {
     return { success: false, issues };
   }
-  if (issues !== undefined) {
+  if (issues !== undefined || Array.isArray(result)) {
     return { success: false, issues: [{ message: 'Invalid validation result' }] };
   }
 
-  return { success: true, value: (result as { value?: unknown }).value };
+  return { success: true, value };
+}
+
+export async function runStandardValidation(
+  schema: StandardRouteSchema,
+  value: unknown
+): Promise<StandardValidationResult> {
+  return readStandardResult(await schema['~standard'].validate(value));
 }
 
 export function extractThrownIssues(error: unknown): readonly unknown[] | null {
