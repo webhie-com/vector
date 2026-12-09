@@ -851,6 +851,42 @@ describe('CacheManager memory cache contract', () => {
       }
     });
 
+    it('a pending late get() started while stopped does not coalesce with or pollute a post-start() get()', async () => {
+      jest.useFakeTimers();
+      try {
+        const cache = new CacheManager();
+        cache.stop();
+
+        let resolveStale!: (value: { version: string }) => void;
+        const stalePending = cache.get(
+          'shared-key',
+          () => new Promise<{ version: string }>((resolve) => (resolveStale = resolve)),
+          60
+        );
+
+        // Restart while the stopped-era factory is still pending.
+        cache.start();
+
+        // A post-restart get() must run its own factory rather than coalescing onto the stale call.
+        const fresh = await cache.get('shared-key', async () => ({ version: 'fresh' }), 60);
+        expect(fresh).toEqual({ version: 'fresh' });
+        expect(cache.size).toBe(1);
+        expect(jest.getTimerCount()).toBe(1);
+
+        // Resolving the stale stopped-era factory returns its value to its caller without overwriting the cache.
+        resolveStale({ version: 'stale' });
+        expect(await stalePending).toEqual({ version: 'stale' });
+        expect(await cache.get('shared-key', async () => ({ version: 'recomputed' }), 60)).toEqual({
+          version: 'fresh',
+        });
+
+        cache.stop();
+        expect(jest.getTimerCount()).toBe(0);
+      } finally {
+        jest.useRealTimers();
+      }
+    });
+
     it('stop() preserves a configured custom cacheHandler and creates no sweep interval', async () => {
       jest.useFakeTimers();
       try {

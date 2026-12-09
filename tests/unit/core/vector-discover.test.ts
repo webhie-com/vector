@@ -380,6 +380,24 @@ describe('VectorRuntime cache sweep lifecycle (VEC-151)', () => {
         })
       ).rejects.toThrow('restart startup failed');
       expect(active.size).toBe(0);
+
+      // A failure inside nextServer.start() (e.g. port already in use) rolls cacheManager back to stopped.
+      const blocker = Bun.serve({ port: 0, hostname: '127.0.0.1', fetch: () => new Response('busy') });
+      try {
+        await expect(
+          vector.startServer({
+            port: blocker.port,
+            hostname: '127.0.0.1',
+            autoDiscover: false,
+            openapi: false,
+          })
+        ).rejects.toThrow(`Port ${blocker.port} is already in use`);
+      } finally {
+        await blocker.stop(true);
+      }
+      await vector.getCacheManager().set('after-failed-bind', { ok: false }, 60);
+      expect(vector.getCacheManager().size).toBe(0);
+      expect(active.size).toBe(0);
     } finally {
       await vector.shutdown().catch(() => {});
       globalThis.setInterval = originalSetInterval;

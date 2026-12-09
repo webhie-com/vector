@@ -126,6 +126,10 @@ export class CacheManager<TTypes extends VectorTypes = DefaultVectorTypes> {
   }
 
   private async getFromMemoryCache<T>(key: string, factory: () => Promise<T>, ttl: number): Promise<T> {
+    if (this.stopped) {
+      return factory();
+    }
+
     const now = Date.now();
     const cached = this.memoryCache.get(key);
 
@@ -181,10 +185,6 @@ export class CacheManager<TTypes extends VectorTypes = DefaultVectorTypes> {
 
   /** Callers (get() and set()) only call this with a valid TTL. */
   private setInMemoryCache(key: string, value: unknown, ttl: number): void {
-    if (this.stopped) {
-      return;
-    }
-
     const isInternalEnvelope = isInternalResponseEnvelope(value);
     const bytes = estimateEntryBytes(value, isInternalEnvelope);
     const previous = this.memoryCache.get(key);
@@ -351,6 +351,10 @@ export class CacheManager<TTypes extends VectorTypes = DefaultVectorTypes> {
           `[vector] CacheManager.set("${key}") did not overwrite an existing entry because the custom cacheHandler only implements get-or-compute; attach a .set(key, value, ttl) method to support direct writes`
         );
       }
+      return;
+    }
+
+    if (this.stopped) {
       return;
     }
 

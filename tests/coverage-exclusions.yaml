@@ -389,7 +389,7 @@ exclusions:
       way to start it again.
     layers: [integration]
   - file: src/core/vector-runtime.ts
-    lines: ["86-87", "99-100", "111-112", "323-324", "327-328", "331-332", "335-336"]
+    lines: ["86-87", "99-100", "111-112", "329-330", "333-334", "337-338", "341-342"]
     reason: >-
       Internal accessors of the runtime (getProtectedHandler, getCacheHandler, addRoute, getServer,
       getRouter, getCacheManager, getAuthManager). Nothing in src/ calls them, and the app that

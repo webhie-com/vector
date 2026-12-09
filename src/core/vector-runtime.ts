@@ -201,7 +201,13 @@ export class VectorRuntime<TTypes extends VectorTypes = DefaultVectorTypes> {
 
     const nextServer = new VectorServer<TTypes>(this.router, this.config);
     this.cacheManager.start();
-    const bunServer = await nextServer.start();
+    let bunServer: Server<undefined>;
+    try {
+      bunServer = await nextServer.start();
+    } catch (error) {
+      this.cacheManager.stop();
+      throw error;
+    }
     this.server = nextServer;
 
     if (startsCheckpoints) {
