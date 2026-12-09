@@ -109,6 +109,10 @@ _Checkpoints on Bun 1.4.0 (VEC-131)._
 
 - Checkpoints (experimental) on Bun 1.4.0, the `engines.bun` floor: when a checkpoint child had crashed, the gateway answered `503` instead of respawning it and retrying `GET`/`HEAD` once. Bun 1.4.0's `fetch` reports a dead unix socket as `FailedToOpenSocket` rather than `ECONNREFUSED`/`ENOENT`, which the gateway did not recognise. CI's engines-floor leg now blocks merges.
 
+_Behavior change: GraphQL loaders reject a batch with the wrong number of results (VEC-96)._
+
+- `defineLoaders()`: a batch function that resolves to more or fewer entries than keys now rejects every `load()` in that batch with an `Error` naming the loader and both lengths (with `maskErrors` on, the resolver reports `"Unexpected error."`), and the keys are evicted. Previously entries were matched to keys by position whatever their number: a batch that left out missing rows, as `SELECT ... WHERE id IN (...)` does, resolved a key to another key's record and the last keys to `null`, and extra entries were ignored. An `Error` instance in the results now rejects only its key's `load()` and evicts that key; previously the load resolved to the `Error` object. **Migration:** return one entry per key in key order, with `null` for a missing row (see [Loaders and Caching](docs/graphql.md#loaders-and-caching)).
+
 ### Security
 
 _BREAKING (security)._

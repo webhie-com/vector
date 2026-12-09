@@ -18,9 +18,16 @@ export type LoaderKey<F> = F extends (...args: never[]) => Promise<readonly unkn
     : string
   : string;
 
+/**
+ * Drops `Error` types from a batch entry type, since an `Error` entry rejects its `load()`. A type
+ * counts as an `Error` when it is assignable to `Error` and has `stack`, as `Error` and its
+ * subclasses do, so a row type that merely has `name` and `message` fields is kept.
+ */
+type WithoutErrors<V> = V extends Error ? ('stack' extends keyof V ? never : V) : V;
+
 export type LoaderValue<F> = F extends AnyLoaderBatchFn
   ? F extends (keys: never[]) => Promise<readonly (infer V)[]>
-    ? Exclude<V, undefined | null>
+    ? WithoutErrors<Exclude<V, undefined | null>>
     : never
   : never;
 
@@ -45,7 +52,10 @@ interface PendingEntry<K, R> {
   readonly reject: (reason: unknown) => void;
 }
 
-function createLoader<K, V>(batchFn: LoaderBatchFn<K, V>): Loader<K, V> {
+/** `1 key`, `2 keys`. */
+const count = (n: number, noun: string): string => `${n} ${noun}${n === 1 ? '' : 's'}`;
+
+function createLoader<K, V>(name: string, batchFn: LoaderBatchFn<K, V>): Loader<K, V> {
   type Result = Exclude<V, undefined> | null;
 
   const cache = new Map<K, Promise<Result>>();
@@ -82,16 +92,32 @@ function createLoader<K, V>(batchFn: LoaderBatchFn<K, V>): Loader<K, V> {
       (results) => {
         if (!Array.isArray(results)) {
           const actualType = results === null ? 'null' : typeof results;
-          failBatch(batch, new TypeError(`Loader batch function must resolve to an array, received ${actualType}`));
+          failBatch(
+            batch,
+            new TypeError(`Loader "${name}" batch function must resolve to an array, received ${actualType}`)
+          );
           return;
         }
 
-        let index = 0;
-        for (const entry of batch) {
-          const rawValue = index < results.length ? results[index] : undefined;
-          entry.resolve((rawValue === undefined ? null : rawValue) as Result);
-          index += 1;
+        // Results are matched to keys by position, which is only sound with exactly one result per key.
+        if (results.length !== batch.length) {
+          failBatch(
+            batch,
+            new Error(
+              `Loader "${name}" batch function returned ${count(results.length, 'result')} for ${count(batch.length, 'key')}; it must return one result per key, in key order`
+            )
+          );
+          return;
         }
+
+        batch.forEach((entry, index) => {
+          const rawValue = results[index];
+          if (rawValue instanceof Error) {
+            failBatch([entry], rawValue);
+          } else {
+            entry.resolve((rawValue === undefined ? null : rawValue) as Result);
+          }
+        });
       },
       (error: unknown) => {
         failBatch(batch, error);
@@ -176,7 +202,7 @@ export function defineLoaders<S extends { [Name in keyof S]: LoaderBatchFn<strin
     const loaders: Record<string, Loader<unknown, unknown>> = {};
     for (const [name, batchFn] of entries) {
       Object.defineProperty(loaders, name, {
-        value: createLoader(batchFn),
+        value: createLoader(name, batchFn),
         enumerable: true,
         writable: true,
         configurable: true,

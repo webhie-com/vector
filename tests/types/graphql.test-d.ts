@@ -224,3 +224,31 @@ type AppContext = GraphQLResolverContext<{ db: { readonly name: string } }, AppT
     },
   });
 }
+
+// 6. `Error` entries reject their `load()`, so `Loaders` drops `Error` types from the resolved value
+// @behaviour TYPES-GQL-006
+{
+  class NotFoundError extends Error {
+    readonly code = 404;
+  }
+  // A row whose `name` and `message` fields make it look like an `Error`.
+  interface MessageRow {
+    id: string;
+    name: string;
+    message: string;
+  }
+  type Row = { id: string; name: string };
+  const errorLoaders = defineLoaders({
+    rowOrError: async (ids: readonly string[]) => ids.map((id) => (id ? { id, name: id } : new Error('missing'))),
+    rowOrNotFound: async (ids: readonly string[]) => ids.map((id) => (id ? { id, name: id } : new NotFoundError())),
+    rowOrTypeError: async (ids: readonly string[]): Promise<(Row | TypeError | null)[]> => ids.map(() => null),
+    messages: async (ids: readonly string[]): Promise<(MessageRow | Error)[]> =>
+      ids.map((id) => ({ id, name: 'Ada', message: 'hello' })),
+  }).create();
+
+  expectTypeOf(errorLoaders.rowOrError.load('u1')).toEqualTypeOf<Promise<Row | null>>();
+  expectTypeOf(errorLoaders.rowOrError.loadMany(['u1'])).toEqualTypeOf<Promise<(Row | null)[]>>();
+  expectTypeOf(errorLoaders.rowOrNotFound.load('u1')).toEqualTypeOf<Promise<Row | null>>();
+  expectTypeOf(errorLoaders.rowOrTypeError.load('u1')).toEqualTypeOf<Promise<Row | null>>();
+  expectTypeOf(errorLoaders.messages.load('m1')).toEqualTypeOf<Promise<MessageRow | null>>();
+}
