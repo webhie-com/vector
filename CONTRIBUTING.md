@@ -83,6 +83,22 @@ Some covered lines depend on timing or on the machine: a concurrency race, or wh
 
 Commit the baseline diff for review.
 
+## Behaviour spec
+
+[`tests/spec/behaviours.yaml`](tests/spec/behaviours.yaml) lists the behaviours the public surface promises, and tests tag the IDs they cover (`// @behaviour CACHE-001`). `bun run check:behaviours` checks both, in CI and in the docs workflow, so a doc-only PR runs it too. A `source:` that points into a file quotes a few words of it instead of naming a line:
+
+```yaml
+    source:
+      - "docs/routing.md: store and read, so mutating a value returned"
+      - "package.json#exports"
+```
+
+- **Doc edits.** Inserting, moving or rewrapping lines never touches a citation, so a doc PR needs no spec change for them, and parallel doc PRs don't conflict over citations. The check compares only the quoted words, with whitespace and line breaks collapsed: it fails, naming the entry, when a file no longer contains them. Then update the quote, and the statement if the promise changed. An edit elsewhere in the same sentence passes unnoticed, so quote the words that carry the promise.
+- **New citations.** Copy a few words verbatim from one line, choosing words that occur only once in the file. The check doesn't require uniqueness, so later text that repeats the phrase breaks nothing. Any other source that starts with a file name and a colon (`docs/x.md:3-4`, `docs/x.md:quote`) fails the check.
+- **Citing by line.** You may draft a source as a double-quoted item, `- "docs/routing.md:248"` or `source: "docs/routing.md:248"`, and run `bun run scripts/quote-spec-sources.ts`. It rewrites each one as a quote of that line, preferring the words the entry's statement uses, and prints each rewrite for you to check. A line repeated verbatim elsewhere, such as a code sample, is quoted whole. It exits `1` and lists any line source it left: a blank or missing line, or another YAML form (unquoted, single-quoted, with a trailing comment, or in a flow list). The check rejects a `file:line` source and names this command.
+- **Statements and questions** name the file and quote its text; the check rejects a `file:line` reference there too.
+- **A branch that still cites line numbers** converts them before it rebases, while the numbers still match its files. A `file:line` rebased over lines inserted on main can point at the wrong line, and the converter would quote that wrong line without complaint. The converter imports nothing else from the repo, so main's copy runs on an older branch: `git checkout origin/main -- scripts/quote-spec-sources.ts && bun run scripts/quote-spec-sources.ts`. Amend or squash the result into your own commit, then rebase. A separate conversion commit makes the rebase stop in `behaviours.yaml` twice. The rebase still conflicts on sources main changed after converting, such as the hand-picked quotes from VEC-134 and OAS-048 from VEC-144. Take main's side there, and for every entry you didn't change.
+
 ## Commit conventions
 
 This repository uses [Conventional Commits](https://www.conventionalcommits.org/):
@@ -118,6 +134,7 @@ Branches follow `<type>/<short-description>` in kebab-case, using the same Conve
   - `bun run format:check`
   - `bun run typecheck`
   - `bun run check:integration-imports`
+  - `bun run check:behaviours` (see [Behaviour spec](#behaviour-spec))
   - `bun run test:coverage`, then `bun run coverage:gate unit` and `bun run coverage:gate integration` (see [Coverage gate](#coverage-gate))
 - **Docs with behavior changes:** update `README.md` and the relevant `docs/*.md` guide in the same PR whenever user-visible behavior changes (new config options, changed defaults, new error codes, etc.).
 
