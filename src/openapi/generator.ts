@@ -153,26 +153,10 @@ function toOpenApiSecurityScheme(kind: AuthKind): OpenAPISecurityScheme {
   }
 }
 
+// A configured scheme replaces the default one whole: merging would keep fields of the default's type
+// (an apiKey scheme with `bearerFormat`) or its placeholder OAuth2 flow.
 function resolveSecurityScheme(kind: AuthKind, authOptions?: OpenAPIAuthOptions): OpenAPISecurityScheme {
-  const defaultScheme = toOpenApiSecurityScheme(kind);
-  const override = authOptions?.securitySchemes?.[kind];
-  if (!override) {
-    return defaultScheme;
-  }
-
-  const merged: OpenAPISecurityScheme = {
-    ...defaultScheme,
-    ...override,
-  };
-
-  if (isRecord(defaultScheme.flows) && isRecord(override.flows)) {
-    merged.flows = {
-      ...defaultScheme.flows,
-      ...override.flows,
-    };
-  }
-
-  return merged;
+  return authOptions?.securitySchemes?.[kind] || toOpenApiSecurityScheme(kind);
 }
 
 function isJSONSchemaCapable(schema: unknown): schema is StandardJSONSchemaCapable {

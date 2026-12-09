@@ -2,7 +2,14 @@
 // change at runtime. Documented contract: docs/openapi.md ("Route Auth -> OpenAPI Security"),
 // docs/configuration.md (`openapi.auth`) and docs/routing.md ("Authentication").
 import { describe, expect, test } from 'bun:test';
-import { AuthKind, HttpAuthScheme, OpenApiSecuritySchemeType, type ProtectedHandler, route } from '../../../src/index';
+import {
+  AuthKind,
+  HttpAuthScheme,
+  type OpenAPISecurityScheme,
+  OpenApiSecuritySchemeType,
+  type ProtectedHandler,
+  route,
+} from '../../../src/index';
 import { authenticate, startApp, users } from '../../harness';
 import { fetchValidDocument, openapiWarnings } from '../../helpers/openapi-assert';
 
@@ -251,13 +258,11 @@ describe('openapi.auth customisation', () => {
     expect(doc.components.securitySchemes).toEqual({ bearerAuth: bearer, openIdConnectAuth: oidc });
   });
 
-  // VEC-144: the override is shallow-merged into the default scheme instead of replacing it
-  // (docs/configuration.md: `securitySchemes` defines "what the OpenAPI scheme actually is" for a kind).
-  // An apiKey scheme for HttpBearer keeps `scheme: "bearer"` and `bearerFormat: "JWT"`, which makes the
-  // document invalid, and an OAuth2 scheme with only a clientCredentials flow still publishes the
-  // placeholder authorizationCode flow (https://example.com/...), now without the placeholder warning.
+  // VEC-144: the configured scheme used to be merged into the default one, so this apiKey scheme kept
+  // `scheme: "bearer"` and `bearerFormat: "JWT"` (an invalid document) and the OAuth2 scheme kept the
+  // placeholder authorizationCode flow (https://example.com/...) without the placeholder warning.
   // @behaviour OAS-048 OAS-049
-  test.failing('a scheme of another type replaces the default one (VEC-144)', async () => {
+  test('a scheme of another type replaces the default one (VEC-144)', async () => {
     const apiKey = { type: OpenApiSecuritySchemeType.ApiKey, name: 'X-Session', in: 'cookie' as const };
     const oauth = {
       type: OpenApiSecuritySchemeType.OAuth2,
@@ -277,6 +282,92 @@ describe('openapi.auth customisation', () => {
     const doc = await fetchValidDocument(app);
 
     expect(doc.components.securitySchemes).toEqual({ bearerAuth: apiKey, oauth2Auth: oauth });
+  });
+
+  // Each scheme below is given to every kind at once, so each kind's default meets a scheme of every type.
+  // The http bearer one has no `bearerFormat`: the default HttpBearer scheme's `bearerFormat: "JWT"` must
+  // not come back. mutualTLS exists only in OpenAPI 3.1, so on openapi-3.0 neither the mutualTLS scheme
+  // nor the MutualTls route is checked.
+  // @behaviour OAS-048
+  test.each<[string, OpenAPISecurityScheme]>([
+    ['apiKey', { type: 'apiKey', name: 'X-Session', in: 'cookie' }],
+    ['http basic', { type: 'http', scheme: 'basic', description: 'E-mail and password.' }],
+    ['http bearer', { type: 'http', scheme: 'bearer' }],
+    ['http digest', { type: 'http', scheme: 'digest' }],
+    [
+      'oauth2 (no authorizationCode flow)',
+      {
+        type: 'oauth2',
+        flows: {
+          clientCredentials: { tokenUrl: 'https://id.test/token', scopes: { read: 'Read' } },
+          password: { tokenUrl: 'https://id.test/token', scopes: {} },
+        },
+      },
+    ],
+    [
+      'oauth2 (own authorizationCode flow)',
+      {
+        type: 'oauth2',
+        flows: {
+          authorizationCode: {
+            authorizationUrl: 'https://id.test/authorize',
+            tokenUrl: 'https://id.test/token',
+            refreshUrl: 'https://id.test/refresh',
+            scopes: { write: 'Write' },
+          },
+          implicit: { authorizationUrl: 'https://id.test/authorize', scopes: {} },
+        },
+      },
+    ],
+    ['openIdConnect', { type: 'openIdConnect', openIdConnectUrl: 'https://id.test/.well-known/openid-configuration' }],
+    ['mutualTLS', { type: 'mutualTLS', description: 'Client certificate.' }],
+  ])('a configured %s scheme replaces the default scheme of every kind', async (_, scheme) => {
+    for (const target of ['openapi-3.0', 'draft-2020-12'] as const) {
+      if (target === 'openapi-3.0' && scheme.type === 'mutualTLS') continue;
+      const kinds = Object.values(AuthKind).filter((kind) => target !== 'openapi-3.0' || kind !== AuthKind.MutualTls);
+      await using app = await startApp({
+        routes: kinds.map((kind) => route({ method: 'GET', path: `/${kind}`, expose: true, auth: kind }, ok)),
+        config: {
+          development: true,
+          auth: authenticate,
+          openapi: { target, auth: { securitySchemes: Object.fromEntries(kinds.map((kind) => [kind, scheme])) } },
+        },
+      });
+      const doc = await fetchValidDocument(app);
+
+      for (const kind of kinds) {
+        expect(doc.paths[`/${kind}`].get.security).toEqual([{ [DEFAULT_SCHEMES[kind][0]]: [] }]);
+      }
+      expect(doc.components.securitySchemes).toEqual(
+        Object.fromEntries(kinds.map((kind) => [DEFAULT_SCHEMES[kind][0], scheme]))
+      );
+    }
+  });
+
+  // @behaviour OAS-047 OAS-048
+  test('a replaced scheme under a renamed key is the one every operation of that kind references', async () => {
+    const session = { type: OpenApiSecuritySchemeType.ApiKey, name: 'sid', in: 'cookie' as const };
+    await using app = await startApp({
+      routes: [
+        route({ method: 'GET', path: '/me', expose: true, auth: true }, ok),
+        route({ method: 'GET', path: '/admin', expose: true, auth: AuthKind.HttpBearer }, ok),
+      ],
+      config: {
+        development: true,
+        auth: authenticate,
+        openapi: {
+          auth: {
+            securitySchemeNames: { [AuthKind.HttpBearer]: 'session' },
+            securitySchemes: { [AuthKind.HttpBearer]: session },
+          },
+        },
+      },
+    });
+    const doc = await fetchValidDocument(app);
+
+    expect(doc.paths['/me'].get.security).toEqual([{ session: [] }]);
+    expect(doc.paths['/admin'].get.security).toEqual([{ session: [] }]);
+    expect(doc.components.securitySchemes).toEqual({ session });
   });
 
   // `openapi.auth` is documentation only: the handler, the routes it guards and the kind it is told
