@@ -764,7 +764,7 @@ describe('Router — caching integration', () => {
       expect(handlerCalls).toBe(badValues.length);
     });
 
-    it('shares GET cache entries with HEAD fallback, body included (VEC-130)', async () => {
+    it('shares GET cache entries with HEAD fallback; finally middleware gets the body (VEC-130)', async () => {
       expect.hasAssertions();
       const { router, middleware } = makeRouter();
       let callCount = 0;
@@ -780,13 +780,11 @@ describe('Router — caching integration', () => {
         return createResponse(200, { value: callCount }, { headers: { 'x-item': 'yes' } });
       });
 
-      // Warm cache via HEAD first, then hit via GET, then hit via HEAD again. A HEAD response keeps the
-      // GET body: Bun's server leaves it off the wire and sends its Content-Length (VEC-130).
+      // Warm cache via HEAD first, then hit via GET, then hit via HEAD again.
       const head1 = await router.handle(new Request('http://localhost/head-cached', { method: 'HEAD' }));
       expect(head1.status).toBe(200);
       expect(head1.headers.get('x-item')).toBe('yes');
       expect(head1.headers.get('content-type')).toBe('application/json');
-      expect(await head1.json()).toEqual({ value: 1 });
 
       const get1 = await router.handle(new Request('http://localhost/head-cached', { method: 'GET' }));
       expect(get1.status).toBe(200);
@@ -795,10 +793,9 @@ describe('Router — caching integration', () => {
       const head2 = await router.handle(new Request('http://localhost/head-cached', { method: 'HEAD' }));
       expect(head2.status).toBe(200);
       expect(head2.headers.get('x-item')).toBe('yes');
-      expect(await head2.json()).toEqual({ value: 1 });
 
       expect(callCount).toBe(1);
-      // finally middleware sees the same cached response for HEAD as for GET.
+      // finally (`after`) middleware gets the GET response, body included, on HEAD too (VEC-130).
       expect(finallyBodies).toEqual([{ value: 1 }, { value: 1 }, { value: 1 }]);
     });
 

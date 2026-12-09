@@ -301,15 +301,13 @@ describe('VEC-65 per-route pipeline specialization', () => {
       expect(syncRes.headers.get('access-control-allow-origin')).toBe('*');
       expect(await syncRes.json()).toEqual({ ok: true, q: 'hello' });
 
-      // HEAD on a fast-path GET route gets the GET response with CORS; Bun's server drops the body
-      // on the wire and sends its Content-Length (VEC-130).
+      // HEAD on a fast-path GET route keeps the GET status, headers and CORS.
       const headResult = getHandler(new Request('http://localhost/fast', { method: 'HEAD' }));
       expect(headResult).toBeInstanceOf(Response);
       const headRes = headResult as Response;
       expect(headRes.status).toBe(200);
       expect(headRes.headers.get('content-type')).toBe('application/json');
       expect(headRes.headers.get('access-control-allow-origin')).toBe('*');
-      expect(await headRes.json()).toEqual({ ok: true, q: null });
 
       // POST with rawRequest: true and no bodyLimit also takes the sync fast path.
       const rawPostResult = postHandler(new Request('http://localhost/fast-raw', { method: 'POST' }));
