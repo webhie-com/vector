@@ -154,6 +154,11 @@ _`cacheIdentity` is not called without an `authUser` (VEC-135)._
 
 - A cached request without `ctx.authUser` (`null` or `undefined`, as on a public route) now uses the `anonymous` entry without calling `cacheIdentity`, as documented. Previously `cacheIdentity` was called with `undefined`, so a resolver that read a field such as `authUser.id` threw and the request got a `500`, and a resolver that returned an identity anyway gave such requests a `user:` entry instead of `anonymous`. To split anonymous traffic into several entries, use `cache.key`.
 
+_Legacy tuple exports in discovered route files (VEC-139)._
+
+- `startVector()` from `vector-framework`, `vector dev` and `vector start` now serve a deprecated legacy tuple (`[method, regex, handlers, path]`) exported from a route file, named or default, as `vector build`, `vector compile` and `startVector({ routes })` already did. Before, discovery skipped it silently and the route answered `404`. It takes the same priority as any other route: a more specific route wins over it, and it wins over a less specific one.
+- Registering legacy tuples now logs one deprecation warning per app, however many there are, on every entry point: discovery, `startVector({ routes })` and the servers `vector build` and `vector compile` produce. Before, none of them warned. `vector dev` logs it again after each reload, because each reload starts a new app.
+
 ### Security
 
 _BREAKING (security)._

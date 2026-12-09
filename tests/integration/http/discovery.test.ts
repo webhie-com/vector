@@ -5,7 +5,7 @@
 import { describe, expect, test } from 'bun:test';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
-import { type LegacyRouteEntry, startVector } from '../../../src/index';
+import type { LegacyRouteEntry } from '../../../src/index';
 import { type LogEntry, startApp, tempDir } from '../../harness';
 
 const REPO_ROOT = join(import.meta.dir, '..', '..', '..');
@@ -40,6 +40,8 @@ async function answer(
 }
 
 const errorLines = (logs: LogEntry[]) => logs.filter((entry) => entry.level === 'error').map((entry) => entry.text);
+const legacyWarnings = (logs: LogEntry[]) =>
+  logs.filter((entry) => entry.level === 'warn' && /legacy/i.test(entry.text));
 
 describe('discovering route files', () => {
   // @behaviour DISC-001 ROUTE-DEF-003 DISC-005 ROUTE-GROUP-004
@@ -151,41 +153,58 @@ export const orders = routeGroup([
   });
 
   // VEC-139. CHANGELOG.md: route files may still export the deprecated tuple, which is registered with
-  // a one-time warning. Discovery drops it silently instead: no route and no warning. `vector build`
-  // and `vector compile` do serve it (tests/e2e/build-compile.e2e.test.ts), and so does
-  // `startVector({ routes })` (the control below).
-  // @behaviour DISC-006
-  test.failing('a legacy tuple exported from a route file is served, with one deprecation warning (VEC-139)', async () => {
+  // a one-time warning. Legacy routes take the same priority order as any other route
+  // (docs/performance.md): a static legacy path beats an overlapping `:param` route, and a static route
+  // beats an overlapping legacy `:param` path.
+  // @behaviour DISC-006 MATCH-010
+  test('legacy tuples exported from route files are served in priority order, with one deprecation warning (VEC-139)', async () => {
     await using dir = await routesDir({
       'legacy.ts': `export const a = ['GET', /^\\/legacy-a$/, [() => new Response('legacy a')], '/legacy-a'];
 export const b = ['GET', /^\\/legacy-b$/, [() => new Response('legacy b')], '/legacy-b'];
+export const special = ['GET', /^\\/legacy-items\\/special$/, [() => new Response('legacy special')], '/legacy-items/special'];
+export const thing = ['GET', /^\\/legacy-things\\/([^/]+)$/, [() => new Response('legacy thing')], '/legacy-things/:id'];
 `,
-      'modern.ts': routeFile(['modern', 'GET', '/legacy-modern']),
+      'legacy-default.ts': `export default ['GET', /^\\/legacy-default$/, [() => new Response('legacy default')], '/legacy-default'];\n`,
+      'modern.ts': routeFile(
+        ['modern', 'GET', '/legacy-modern'],
+        ['item', 'GET', '/legacy-items/:id'],
+        ['fixed', 'GET', '/legacy-things/fixed']
+      ),
     });
     await using app = await startApp({ entry: 'root', config: { routesDir: dir.path } });
-    expect((await app.fetch('/legacy-modern')).status).toBe(200);
 
-    expect(await (await app.fetch('/legacy-a')).text()).toBe('legacy a');
-    expect(await (await app.fetch('/legacy-b')).text()).toBe('legacy b');
-    const warnings = app.logs.filter((entry) => entry.level === 'warn' && /legacy/i.test(entry.text));
-    expect(warnings).toHaveLength(1);
+    for (const [path, body] of [
+      ['/legacy-a', 'legacy a'],
+      ['/legacy-b', 'legacy b'],
+      ['/legacy-default', 'legacy default'],
+      ['/legacy-items/special', 'legacy special'],
+      ['/legacy-things/other', 'legacy thing'],
+    ] as const) {
+      const res = await app.fetch(path);
+      expect({ path, status: res.status, body: await res.text() }).toEqual({ path, status: 200, body });
+    }
+    for (const [path, served] of [
+      ['/legacy-modern', 'GET /legacy-modern'],
+      ['/legacy-items/7', 'GET /legacy-items/:id'],
+      ['/legacy-things/fixed', 'GET /legacy-things/fixed'],
+    ] as const) {
+      expect({ path, ...(await answer(app, path)) }).toEqual({ path, status: 200, body: { route: served } });
+    }
+    expect(legacyWarnings(app.logs)).toHaveLength(1);
   });
 
+  // Static routes, which is also how the servers `vector build` and `vector compile` produce register them.
   // @behaviour DISC-006
-  test('control: the same legacy tuple given to the root startVector({ routes }) is served', async () => {
-    const tuple: LegacyRouteEntry = [
-      'GET',
-      /^\/legacy-static$/,
-      [() => new Response('legacy static')],
-      '/legacy-static',
+  test('legacy tuples given to the root startVector({ routes }) are served, with one deprecation warning (VEC-139)', async () => {
+    const tuples: LegacyRouteEntry[] = [
+      ['GET', /^\/legacy-static-a$/, [() => new Response('legacy static a')], '/legacy-static-a'],
+      ['GET', /^\/legacy-static-b$/, [() => new Response('legacy static b')], '/legacy-static-b'],
     ];
-    const app = await startVector({ routes: [tuple], config: { port: 0, hostname: '127.0.0.1' } });
-    try {
-      const res = await fetch(`http://127.0.0.1:${app.server.port}/legacy-static`);
-      expect(await res.text()).toBe('legacy static');
-    } finally {
-      await app.shutdown();
-    }
+    await using app = await startApp({ entry: 'root', routes: tuples });
+
+    expect(await (await app.fetch('/legacy-static-a')).text()).toBe('legacy static a');
+    expect(await (await app.fetch('/legacy-static-b')).text()).toBe('legacy static b');
+    expect(legacyWarnings(app.logs)).toHaveLength(1);
   });
 });
 

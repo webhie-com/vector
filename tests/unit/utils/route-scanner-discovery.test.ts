@@ -9,8 +9,8 @@ import { withTempDir } from '../../helpers/tmp';
 
 /**
  * VEC-41: `RouteScanner` over a temp fixture tree (nested dirs, non-route
- * files, `__tests__` exclusion, multiple exports). `RouteGenerator` and the
- * legacy tuple entry format were removed by VEC-45.
+ * files, `__tests__` exclusion, multiple exports). `RouteGenerator` was removed
+ * by VEC-45.
  */
 async function makeFixtureTree(): Promise<string> {
   const root = await withTempDir('vec-scanner-fixture-');
