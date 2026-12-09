@@ -419,8 +419,20 @@ describe('NODE_ENV in a compiled server', () => {
   const FILES = {
     ...SIMPLE,
     'routes/boom.ts': `export default async () => { throw new Error('secret failure detail'); };\n`,
-    'routes/env.ts': `export default async () => Response.json({ nodeEnv: process.env.NODE_ENV ?? null });\n`,
+    // A bundled package that branches on NODE_ENV, as React does.
+    'node_modules/env-branch/package.json': JSON.stringify({ name: 'env-branch', type: 'module', main: 'index.js' }),
+    'node_modules/env-branch/index.js': `export const branch = () => (process.env.NODE_ENV === 'production' ? 'production' : 'development');\n`,
+    'routes/env.ts': `import { branch } from 'env-branch';
+export default async () =>
+  Response.json({ nodeEnv: process.env.NODE_ENV ?? null, bracket: process.env['NODE_ENV'] ?? null, branch: branch() });
+`,
   };
+  /** What `GET /env` answers when every read of NODE_ENV happens at run time. */
+  const readAtRunTime = (nodeEnv: string) => ({
+    nodeEnv,
+    bracket: nodeEnv,
+    branch: nodeEnv === 'production' ? 'production' : 'development',
+  });
 
   /** `vector compile`, and `vector build` writing an executable (its default) or a bundle bun runs. */
   const OUTPUTS = ['compile', 'build', 'build --no-compile'];
@@ -470,18 +482,19 @@ describe('NODE_ENV in a compiled server', () => {
   );
 
   // VEC-126: Bun's bundler replaces `process.env.NODE_ENV` in the code it bundles with the NODE_ENV the
-  // build runs with (`bun test` sets "test"), or "development" when that is unset ("production" with
-  // `--production`), so route code in the output read that value whatever NODE_ENV it ran with, while
-  // Vector's own checks (the test above) read the real value.
+  // build runs with (`bun test` sets "test") or, when the build has none, with "development"
+  // ("production" under `--production`, which keeps a value the build has). So route code and bundled
+  // packages read that value whatever NODE_ENV the output ran with, while Vector's own checks (the test
+  // above) read the real value. `--production` also minifies, which turns the bracket form into the dot form.
   // @behaviour COMPILE-012
   test.each(OUTPUTS)(
-    'route code in the vector %s output reads the NODE_ENV it runs with, also when built with --production',
+    'route code and bundled packages in the vector %s output read the NODE_ENV it runs with, also when built with --production',
     async (command) => {
       for (const flags of [[], ['--production']]) {
         const start = await build(command, flags);
         for (const nodeEnv of ['production', 'development', '']) {
           await using app = await start(nodeEnv);
-          expect(await json(app.url, '/env')).toEqual({ nodeEnv });
+          expect(await json(app.url, '/env')).toEqual(readAtRunTime(nodeEnv));
         }
       }
     },
@@ -495,7 +508,7 @@ describe('NODE_ENV in a compiled server', () => {
       const defined = await build(command, ['--define', 'process.env.NODE_ENV="staging"']);
       for (const nodeEnv of ['production', 'development']) {
         await using app = await defined(nodeEnv);
-        expect(await json(app.url, '/env')).toEqual({ nodeEnv: 'staging' });
+        expect(await json(app.url, '/env')).toMatchObject({ nodeEnv: 'staging' });
       }
     },
     TEST_TIMEOUT_MS
