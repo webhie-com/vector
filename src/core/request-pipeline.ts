@@ -2,6 +2,7 @@ import type { AuthManager } from '../auth/protected';
 import {
   type CachedResponseEnvelope,
   envelopeToResponse,
+  hasShareableHeaders,
   isCacheableResponse,
   isCachedResponseEnvelope,
   isInternalResponseEnvelope,
@@ -261,16 +262,17 @@ const MAX_COPIED_THROWN_BODY_BYTES = 64 * 1024;
 
 /**
  * What the cache factory rethrows for a `Response` the handler threw: every coalesced waiter shares
- * the rejection, so it gets an envelope to rebuild its own copy from (VEC-137). A response that sets
- * a cookie is never copied to another request, and a body over 64 KiB, such as a stream that never
- * ends, is not buffered whole: the request that ran the handler gets the response as thrown, and
- * each waiter runs the handler again, as for other uncacheable responses (CACHE-016).
+ * the rejection, so it gets an envelope to rebuild its own copy from (VEC-137). A response whose
+ * headers forbid sharing (`Set-Cookie`, `private`, `no-store`, `Vary`) is never copied to another
+ * request, and a body over 64 KiB is not buffered whole: the request that ran the handler gets the
+ * response as thrown, and each waiter runs the handler again, as for uncacheable returned responses
+ * (CACHE-016). A body that stalls under 64 KiB holds every waiter, as a stalled cached 2xx body does.
  */
 async function shareThrownResponse(
   thrown: Response,
   owner: symbol
 ): Promise<CachedResponseEnvelope | UncacheableResult> {
-  if (thrown.headers.has('set-cookie')) {
+  if (!hasShareableHeaders(thrown)) {
     return new UncacheableResult(thrown, owner);
   }
   // Measure a copy (a tee for streams), so the original keeps its whole body. Bun lets a stream
@@ -282,7 +284,7 @@ async function shareThrownResponse(
     if (done) {
       break;
     }
-    size += typeof value === 'string' ? value.length : value.byteLength;
+    size += typeof value === 'string' ? Buffer.byteLength(value) : value.byteLength;
     if (size > MAX_COPIED_THROWN_BODY_BYTES) {
       // Not awaited: cancelling one branch of a tee settles only once the other branch ends.
       reader.cancel().catch(() => {});

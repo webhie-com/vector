@@ -626,12 +626,12 @@ function streamedLetters(size: number): ReadableStream<Uint8Array> {
   });
 }
 
-/** What a client saw of a response: status, headers (`date` left out) and body. */
+/** What a client saw of a response: status, headers (`date` left out) and body, one character per byte. */
 async function seen(response: Response) {
   return {
     status: response.status,
     headers: [...response.headers].filter(([name]) => name !== 'date'),
-    body: await response.text(),
+    body: Buffer.from(await response.arrayBuffer()).toString('latin1'),
   };
 }
 
@@ -664,11 +664,13 @@ async function throwWhileCoalesced(
   await using cache = backend.start();
   const gate = arrivalGate(requests.length);
   let runs = 0;
+  let runsWhileParked = 0;
   await using app = await startApp({
     routes: [
       route({ method: 'GET', path: variant.route, expose: true, cache: 60 }, async (ctx) => {
-        runs += 1;
+        const run = ++runs;
         await gate.released();
+        if (run === 1) runsWhileParked = runs;
         throw thrown(ctx.request);
       }),
     ],
@@ -677,6 +679,8 @@ async function throwWhileCoalesced(
 
   const send = async (init: RequestInit) => seen(await app.fetch(variant.path('1'), init));
   const coalesced = await Promise.all(requests.map(send));
+  // They coalesced: until the first run threw, every request waited on it and no other run started.
+  expect(runsWhileParked).toBe(1);
   const coalescedRuns = runs;
   const alone = await send({ method: variant.method });
   return { coalesced, alone, runs: [coalescedRuns, runs - coalescedRuns] };
@@ -745,32 +749,87 @@ describe.each(cacheBackends)('a cached handler that throws while requests are co
       for (const response of coalesced) expect(response).toEqual(coalesced[0]!);
     });
 
-    // @behaviour CACHE-016 CACHE-042
-    test(`${variant.name}: a thrown Response that sets a cookie is never copied: each waiter runs the handler for its own`, async () => {
-      const whos = ['ann', 'ben', 'cat', 'dan', 'eve'];
+    // Headers that keep a returned response out of the cache keep a thrown one from being copied.
+    const perClient: { name: string; headers: (who: string) => [string, string][] }[] = [
+      {
+        name: 'sets cookies',
+        headers: (who) => [
+          ['set-cookie', `session=${who}`],
+          ['set-cookie', `csrf=${who}-token`],
+        ],
+      },
+      { name: 'is cache-control: private', headers: () => [['cache-control', 'private']] },
+      { name: 'is cache-control: no-store', headers: () => [['cache-control', 'no-store']] },
+      { name: 'varies on Accept-Language', headers: () => [['vary', 'Accept-Language']] },
+    ];
+    for (const { name, headers } of perClient) {
+      // @behaviour CACHE-016 CACHE-042
+      test(`${variant.name}: a thrown Response that ${name} is never copied: each waiter runs the handler for its own`, async () => {
+        const whos = ['ann', 'ben', 'cat', 'dan', 'eve'];
+        const { coalesced, runs } = await throwWhileCoalesced(
+          backend,
+          variant,
+          (request) => {
+            const who = request.headers.get('x-who') ?? 'nobody';
+            return new Response(`sign in, ${who}`, { status: 401, headers: [['x-who', who], ...headers(who)] });
+          },
+          whos.map((who) => ({ method: variant.method, headers: { 'x-who': who } }))
+        );
+
+        expect(runs).toEqual([CONCURRENT, 1]);
+        for (const [i, response] of coalesced.entries()) {
+          const who = whos[i]!;
+          expect(response.status).toBe(401);
+          expect(response.headers).toEqual(expect.arrayContaining([['x-who', who], ...headers(who)]));
+          expect(response.headers.filter(([header]) => header === 'set-cookie')).toEqual(
+            headers(who).filter(([header]) => header === 'set-cookie')
+          );
+          expect(response.body).toBe(isHead ? '' : `sign in, ${who}`);
+        }
+      });
+    }
+
+    // @behaviour CACHE-013 CACHE-008
+    test(`${variant.name}: a thrown binary body is copied byte for byte for every waiter`, async () => {
+      const everyByte = Uint8Array.from({ length: 256 }, (_, i) => 255 - i);
       const { coalesced, runs } = await throwWhileCoalesced(
         backend,
         variant,
-        (request) => {
-          const who = request.headers.get('x-who') ?? 'nobody';
-          const headers = new Headers({ 'x-who': who });
-          headers.append('set-cookie', `session=${who}`);
-          headers.append('set-cookie', `csrf=${who}-token`);
-          return new Response(`sign in, ${who}`, { status: 401, headers });
-        },
-        whos.map((who) => ({ method: variant.method, headers: { 'x-who': who } }))
+        () => new Response(everyByte, { status: 500, headers: { 'content-type': 'application/octet-stream' } })
       );
 
-      expect(runs).toEqual([CONCURRENT, 1]);
-      for (const [i, response] of coalesced.entries()) {
-        const who = whos[i]!;
-        expect(response.status).toBe(401);
-        expect(response.headers).toContainEqual(['x-who', who]);
-        expect(response.headers.filter(([name]) => name === 'set-cookie')).toEqual([
-          ['set-cookie', `session=${who}`],
-          ['set-cookie', `csrf=${who}-token`],
-        ]);
-        expect(response.body).toBe(isHead ? '' : `sign in, ${who}`);
+      expect(runs).toEqual([1, 1]);
+      for (const response of coalesced) {
+        expect(response.status).toBe(500);
+        expect(response.headers).toEqual(
+          expect.arrayContaining([
+            ['content-type', 'application/octet-stream'],
+            ['content-length', '256'],
+          ])
+        );
+        expect(response.body).toBe(isHead ? '' : Buffer.from(everyByte).toString('latin1'));
+      }
+    });
+
+    // @behaviour CACHE-042 CACHE-013
+    test(`${variant.name}: a thrown stream that errors before 64 KiB gives every waiter the 500 error body`, async () => {
+      const { coalesced, runs } = await throwWhileCoalesced(backend, variant, () => {
+        let pulls = 0;
+        const failing = new ReadableStream<Uint8Array>({
+          pull(controller) {
+            if (++pulls > 2) return controller.error(new Error('upstream reset'));
+            controller.enqueue(letters(0, CHUNK));
+          },
+        });
+        return new Response(failing, { status: 502 });
+      });
+
+      expect(runs).toEqual([1, 1]);
+      for (const response of coalesced) {
+        expect(response.status).toBe(500);
+        if (!isHead) {
+          expect(JSON.parse(response.body)).toMatchObject({ error: true, statusCode: 500 });
+        }
       }
     });
 
@@ -812,14 +871,18 @@ describe.each(cacheBackends)('a cached handler that throws while requests are co
     });
 
     // @behaviour CACHE-042
-    test(`${variant.name}: a thrown stream that never ends is never buffered: each request streams its own`, async () => {
+    test(`${variant.name}: a thrown stream that keeps sending past 64 KiB is never buffered whole: each request streams its own`, async () => {
       await using cache = backend.start();
       const gate = arrivalGate(CONCURRENT);
       const streams = { started: 0, cancelled: 0 };
+      let runs = 0;
+      let runsWhileParked = 0;
       await using app = await startApp({
         routes: [
           route({ method: 'GET', path: variant.route, expose: true, cache: 60 }, async () => {
+            const run = ++runs;
             await gate.released();
+            if (run === 1) runsWhileParked = runs;
             let sent = 0;
             const endless = new ReadableStream<Uint8Array>({
               start: () => void (streams.started += 1),
@@ -838,7 +901,8 @@ describe.each(cacheBackends)('a cached handler that throws while requests are co
       const responses = await Promise.all(
         Array.from({ length: CONCURRENT }, () => app.fetch(variant.path('1'), { method: variant.method }))
       );
-      expect(streams.started).toBe(CONCURRENT); // the waiters ran the handler, each for a stream of its own
+      expect(runsWhileParked).toBe(1); // the waiters were parked on the first run
+      expect(streams.started).toBe(CONCURRENT); // then ran the handler, each for a stream of its own
       for (const response of responses) {
         expect(response.status).toBe(503);
         if (isHead) {

@@ -426,6 +426,24 @@ describe('Router — caching integration', () => {
     });
 
     // @behaviour CACHE-042
+    it('counts the 64 KiB in bytes, also for a stream of strings', async () => {
+      const chunk = 'é'.repeat(16 * 1024); // 16 Ki UTF-16 code units, 32 KiB of UTF-8
+      const { runs, bodies } = await throwWhileCoalesced(() => {
+        const strings = new ReadableStream<string>({
+          start(controller) {
+            for (let i = 0; i < 3; i += 1) controller.enqueue(chunk);
+            controller.close();
+          },
+        });
+        return new Response(strings as unknown as ReadableStream<Uint8Array>, { status: 502 });
+      });
+
+      // 48 Ki code units, but 96 KiB: over the limit, so the waiting request runs the handler itself.
+      expect(runs).toBe(2);
+      expect(bodies).toEqual([chunk.repeat(3), chunk.repeat(3)]);
+    });
+
+    // @behaviour CACHE-042
     it('does not copy a thrown Response that sets a cookie: the waiting request runs the handler for its own', async () => {
       let issued = 0;
       const { runs, statuses, cookies } = await throwWhileCoalesced(() => {
