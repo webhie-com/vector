@@ -285,10 +285,11 @@ exclusions:
   - file: src/cache/redis.ts
     lines: ["71-73"]
     reason: >-
-      The RangeError for a commandTimeoutMs or retryAfterMs that is not a positive number of
-      milliseconds, thrown by createRedisCache() itself before any server or Redis is involved.
-      REDIS-019 is a unit-layer behaviour, covered by tests/unit/cache/redis.test.ts and the
-      numeric-config property suite.
+      Reachable through the public createRedisCache({ commandTimeoutMs: 0 }), but it is a unit-layer
+      behaviour (REDIS-019): the RangeError for a commandTimeoutMs or retryAfterMs that is not a
+      positive number of milliseconds is thrown by createRedisCache() itself, before any server or
+      Redis is involved, and is covered there (tests/unit/cache/redis.test.ts and the numeric-config
+      property suite).
     layers: [integration]
   - file: src/core/router.ts
     function: VectorRouter.routeMatchers
@@ -299,11 +300,12 @@ exclusions:
   - file: src/core/router.ts
     lines: ["133-139", 144]
     reason: >-
-      setRouteBooleanDefaults() re-wraps routes registered before it whose flags the new defaults
-      change. Both startVector() entries set the defaults before registering `routes` or
-      discovered files, and clear earlier routes first, so a route can only predate the defaults
-      through the internal addRoute() or a previous app's routes left on the root entry's shared
-      runtime (VEC-128). CFG-DEFAULTS-007 is covered through the public path.
+      Reachable only through the root entry's shared runtime (VEC-128): setRouteBooleanDefaults()
+      re-wraps routes registered before it, and the only routes that can predate it are a previous
+      root app's, still on the shared router when the next startVector() sets its defaults. Both
+      entries otherwise set the defaults before registering `routes` or discovered files.
+      CFG-DEFAULTS-007 is covered through that public path. Once VEC-128 gives each app its own
+      runtime, this code has no public caller at all.
     layers: [integration]
   - file: src/core/router.ts
     lines: [328]
@@ -340,4 +342,44 @@ exclusions:
       getRouter, getCacheManager, getAuthManager). Nothing in src/ calls them, and the app that
       startVector() resolves to exposes only server, config, stop() and shutdown(), so no public
       API reaches them.
+    layers: [integration]
+  - file: src/utils/request-input.ts
+    lines: [85]
+    reason: >-
+      createBoundedRequest() returns the request unchanged when it has no body. Both callers in
+      request-pipeline.ts check `request.body !== null` before calling it, so it never runs.
+    layers: [integration]
+  - file: src/utils/request-input.ts
+    lines: [107]
+    reason: >-
+      The bounded body stream skips an empty chunk. A request body that reaches a handler never
+      yields one: in chunked encoding a zero-size chunk ends the body, and Bun delivers
+      Content-Length bodies in non-empty pieces. Same reason as line 263 (readBodyBytes).
+    layers: [integration]
+  - file: src/core/server.ts
+    function: VectorServer.getServer
+    reason: >-
+      Not called anywhere in src/, and VectorServer is not exported; apps reach their server
+      through the `server` that startVector() resolves to.
+    layers: [integration]
+  - file: src/core/server.ts
+    function: VectorServer.getPort
+    reason: >-
+      Only called by getUrl() (excluded below); VectorServer is not exported.
+    layers: [integration]
+  - file: src/core/server.ts
+    function: VectorServer.getHostname
+    reason: >-
+      Only called by getUrl() (excluded below); VectorServer is not exported.
+    layers: [integration]
+  - file: src/core/server.ts
+    function: VectorServer.getUrl
+    reason: >-
+      Not called anywhere in src/, and VectorServer is not exported.
+    layers: [integration]
+  - file: src/utils/url-parse.ts
+    function: setUrlParser
+    reason: >-
+      A test-only seam (VEC-16) that lets unit tests count URL parses; nothing in src/ calls it and
+      it is not exported from any public entry point.
     layers: [integration]
