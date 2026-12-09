@@ -281,19 +281,6 @@ exclusions:
     reason: >-
       Not called anywhere in src/, and CacheManager is not exported.
     layers: [integration]
-  - file: src/cache/manager.ts
-    function: CacheManager.cleanupExpired
-    reason: >-
-      The background sweep of expired memory-cache entries, run by a 60-second unref'd interval.
-      What a client can observe is expiry on read (CACHE-004: the first request after the TTL runs
-      the handler again), which tests/integration/cache/route-cache.test.ts covers; waiting a
-      minute per test run for a sweep that changes no response is not worth it.
-    layers: [integration]
-  - file: src/cache/manager.ts
-    lines: [273]
-    reason: >-
-      The 60-second interval callback that runs cleanupExpired() (see the entry above).
-    layers: [integration]
   - file: src/utils/cors.ts
     lines: ["84-86", "88-94"]
     reason: >-
@@ -440,8 +427,8 @@ exclusions:
     reason: >-
       The router's routes-changed listener on a running server (drop the OpenAPI caches, log late
       reserved-path conflicts, reload Bun's native routes). Every public entry registers all routes
-      before the server starts, and a second root startVector() stops the previous server, which
-      unsubscribes the listener, before it clears the shared router. No public API adds or clears
+      before the server starts, and each startVector() call builds its own runtime and router
+      (VEC-128), so no later call touches a running server's router. No public API adds or clears
       routes on a running server.
     layers: [integration]
   - file: src/core/config-normalizer.ts
