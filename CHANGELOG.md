@@ -190,6 +190,10 @@ _Behavior change: an intersection `schema.input` documents every branch's parame
 - A nested intersection (an `allOf` inside an `allOf`, as zod 3 and zod/mini give for `intersection(intersection(a, b), c)`) is now split into parameters and a `requestBody` the same way. Before, it was not split: with a warning, it became the whole `requestBody`, or was left out for `GET`, `HEAD` and `DELETE`.
 - A section that is itself an intersection, on a plain object root (`z.object({ query: z.intersection(X, Y) })`), merges a key both sides declare the same way: different schemas get an `allOf`, where before the last one won.
 
+_Checkpoints read `NODE_ENV` when they run (VEC-142)._
+
+- Route code in a checkpoint (experimental), and the packages bundled with it, now read `process.env.NODE_ENV` (dot or bracket form) when the checkpoint child runs, as the output of `vector build` and `vector compile` does since VEC-126. `vector checkpoint publish` replaced it with the `NODE_ENV` of the process that published, or `"development"` when that had none, both in `checkpoint.js` and with `--aot`. So route code that branches on `NODE_ENV` took its development path in a checkpoint published from a shell without `NODE_ENV`, even when the server ran with `NODE_ENV=production`. A child gets `NODE_ENV` from the server that spawns it, so set it there. Checkpoints published before this fix keep the value they were built with.
+
 ### Security
 
 _BREAKING (security)._

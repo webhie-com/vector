@@ -69,6 +69,8 @@ export class CheckpointBundler {
         target: 'bun',
         format: 'esm',
         minify: true,
+        // Route code reads NODE_ENV when the child runs, as with RUNTIME_NODE_ENV in the AOT path.
+        define: { 'process.env.NODE_ENV': 'process.env.NODE_ENV' },
         naming: { entry: outfile },
       });
     } catch (err) {

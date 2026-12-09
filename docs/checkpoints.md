@@ -158,6 +158,8 @@ bun vector checkpoint publish --version <ver> [--routes <dir>] [--storage <dir>]
 
 Discovers `route()` exports under `--routes` (default `./routes`), generates an entrypoint, bundles it with `Bun.build` into `checkpoint.js` (or compiles a native standalone executable `checkpoint` when `--aot` is passed), collects declared assets, stages `_archives/<version>.tar.gz`, writes `manifest.json` (`readyProtocol: 4`), atomically swaps the version directory into place, and prunes versions beyond `maxCheckpoints` (default `10`).
 
+In both modes, your route code and the packages bundled with it read `process.env.NODE_ENV` when the checkpoint child runs, as in `vector build` output: they see the `NODE_ENV` the child inherits from your server, not the one `publish` ran with. Bun's bundler would otherwise replace it with the publishing process's `NODE_ENV`, or `"development"` when that is unset.
+
 - `-v, --version <ver>` (required): Version identifier matching the [version-format rules](#version-format-rules).
 - `-r, --routes <dir>` (default: `./routes`): Route discovery directory. Default-export function routes are skipped; only `route()` definitions are registered in checkpoint bundles.
 - `-s, --storage <dir>` (default: `.vector/checkpoints`): Checkpoint storage directory.

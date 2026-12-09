@@ -1,6 +1,7 @@
 import { describe, expect, it, spyOn } from 'bun:test';
 import { existsSync, promises as fs } from 'node:fs';
 import { join } from 'node:path';
+import { pathToFileURL } from 'node:url';
 import { sha256Hex } from '../../../src/checkpoint/artifacts/hasher';
 import { CheckpointPackager } from '../../../src/checkpoint/artifacts/packager';
 import { CheckpointBundler, defaultCheckpointEntrypoint } from '../../../src/checkpoint/bundler';
@@ -229,21 +230,50 @@ describe('CheckpointBundler AOT helpers & CheckpointPackager executable permissi
         { bunExecPath: '/bin/bun', entrypointPath: '/s/entry.ts', outputPath: '/s/checkpoint' },
         stableCaps
       )
-    ).toEqual(['/bin/bun', 'build', '--compile', '--minify', '--outfile', '/s/checkpoint', '/s/entry.ts']);
+    ).toEqual([
+      '/bin/bun',
+      'build',
+      '--compile',
+      '--minify',
+      '--outfile',
+      '/s/checkpoint',
+      '--define',
+      'process.env.NODE_ENV=process.env.NODE_ENV',
+      '/s/entry.ts',
+    ]);
 
     expect(
       buildCheckpointAotCompileArgs(
         { bunExecPath: '/bin/bun', entrypointPath: '/s/entry.ts', outputPath: '/s/checkpoint' },
         buildFlagCaps
       )
-    ).toEqual(['/bin/bun', 'build', '--compile', '--aot', '--minify', '--outfile', '/s/checkpoint', '/s/entry.ts']);
+    ).toEqual([
+      '/bin/bun',
+      'build',
+      '--compile',
+      '--aot',
+      '--minify',
+      '--outfile',
+      '/s/checkpoint',
+      '--define',
+      'process.env.NODE_ENV=process.env.NODE_ENV',
+      '/s/entry.ts',
+    ]);
 
     expect(
       buildCheckpointAotCompileArgs(
         { bunExecPath: '/bin/bun', entrypointPath: '/s/entry.ts', outputPath: '/s/checkpoint' },
         subcmdCaps
       )
-    ).toEqual(['/bin/bun', 'compile', '--outfile', '/s/checkpoint', '/s/entry.ts']);
+    ).toEqual([
+      '/bin/bun',
+      'compile',
+      '--outfile',
+      '/s/checkpoint',
+      '--define',
+      'process.env.NODE_ENV=process.env.NODE_ENV',
+      '/s/entry.ts',
+    ]);
   });
 
   it('preserves 0o755 executable permissions when packaging an AOT checkpoint binary archive', async () => {
@@ -309,6 +339,56 @@ describe('CheckpointBundler AOT helpers & CheckpointPackager executable permissi
 
       expect(existsSync(outputPath)).toBe(false);
     } finally {
+      await fs.rm(workDir, { recursive: true, force: true });
+    }
+  });
+
+  it('bundles default JS checkpoints without baking build-time NODE_ENV', async () => {
+    const workDir = await makeTempDir('vec-bundler-js-node-env-');
+    const previousNodeEnv = process.env.NODE_ENV;
+    const sentinel = 'vec-bundler-build-time-sentinel';
+
+    try {
+      const entrypointPath = join(workDir, 'entry.ts');
+      const outputDir = join(workDir, 'out');
+      await fs.writeFile(
+        entrypointPath,
+        `export function readNodeEnv() {
+  return {
+    dot: process.env.NODE_ENV,
+    bracket: process.env['NODE_ENV'],
+  };
+}
+`,
+        'utf-8'
+      );
+
+      process.env.NODE_ENV = sentinel;
+      const bundler = new CheckpointBundler();
+      const result = await bundler.bundle({ entrypointPath, outputDir });
+
+      expect(result.outputPath).toBe(join(outputDir, 'checkpoint.js'));
+      expect(result.hash).toMatch(/^[a-f0-9]{64}$/);
+      expect(result.size).toBeGreaterThan(0);
+
+      const emittedCode = await fs.readFile(result.outputPath, 'utf-8');
+      expect(emittedCode).not.toContain(sentinel);
+
+      const mod = (await import(pathToFileURL(result.outputPath).href)) as {
+        readNodeEnv: () => { dot: string | undefined; bracket: string | undefined };
+      };
+
+      process.env.NODE_ENV = 'runtime-staging';
+      expect(mod.readNodeEnv()).toEqual({ dot: 'runtime-staging', bracket: 'runtime-staging' });
+
+      delete process.env.NODE_ENV;
+      expect(mod.readNodeEnv()).toEqual({ dot: undefined, bracket: undefined });
+    } finally {
+      if (previousNodeEnv === undefined) {
+        delete process.env.NODE_ENV;
+      } else {
+        process.env.NODE_ENV = previousNodeEnv;
+      }
       await fs.rm(workDir, { recursive: true, force: true });
     }
   });
