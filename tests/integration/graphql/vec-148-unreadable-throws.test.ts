@@ -13,6 +13,7 @@ import { describe, expect, test } from 'bun:test';
 import {
   GraphQLError,
   GraphQLList,
+  GraphQLNonNull,
   GraphQLObjectType,
   GraphQLScalarType,
   GraphQLSchema,
@@ -407,7 +408,7 @@ describe('VEC-148: hostile VectorError, GraphQLError, Response, and custom inspe
       label: string;
       make: () => GraphQLError;
       expectedMessage: string;
-      expectedPath: string[];
+      expectedPath: string[] | undefined;
       expectedExt?: Record<string, unknown>;
     }> = [
       {
@@ -479,6 +480,78 @@ describe('VEC-148: hostile VectorError, GraphQLError, Response, and custom inspe
         expectedMessage: 'domain',
         expectedPath: ['sync'],
         expectedExt: { code: 'SAFE_CODE' },
+      },
+      {
+        label: 'with path + unserializable revoked Proxy extension value',
+        make: () =>
+          new GraphQLError('domain', {
+            path: ['sync'],
+            extensions: { code: 'SAFE_REV', bad: revocable.proxy },
+          }),
+        expectedMessage: 'domain',
+        expectedPath: ['sync'],
+        expectedExt: { code: 'SAFE_REV' },
+      },
+      {
+        label: 'with path + throwing toJSON extension value',
+        make: () =>
+          new GraphQLError('domain', {
+            path: ['sync'],
+            extensions: {
+              code: 'SAFE_JSON',
+              bad: {
+                toJSON() {
+                  throw new Error('toJSON boom');
+                },
+              },
+            },
+          }),
+        expectedMessage: 'domain',
+        expectedPath: ['sync'],
+        expectedExt: { code: 'SAFE_JSON' },
+      },
+      {
+        label: 'with path + exception object without stacktrace that has throwing enumerable getter',
+        make: () =>
+          new GraphQLError('domain', {
+            path: ['sync'],
+            extensions: {
+              code: 'SAFE_EXC_GETTER',
+              exception: Object.defineProperty({ a: 1 }, 'bar', { enumerable: true, get: fail('bar') }),
+            },
+          }),
+        expectedMessage: 'domain',
+        expectedPath: ['sync'],
+        expectedExt: { code: 'SAFE_EXC_GETTER' },
+      },
+      {
+        label: 'with path containing a revoked Proxy segment',
+        make: () =>
+          new GraphQLError('domain', {
+            path: ['sync', revocable.proxy as unknown as string],
+            extensions: { code: 'SAFE_PATH' },
+          }),
+        expectedMessage: 'domain',
+        expectedPath: ['sync'],
+        expectedExt: { code: 'SAFE_PATH' },
+      },
+      {
+        label: 'with path array element getter that throws',
+        make: () => {
+          const badPath = Object.defineProperty(['sync'], 0, {
+            enumerable: true,
+            get() {
+              throw revocable.proxy;
+            },
+          });
+          return new GraphQLError('domain', {
+            path: badPath,
+            extensions: { code: 'SAFE_THROWING_PATH' },
+          });
+        },
+        expectedMessage: 'domain',
+        expectedPath: undefined,
+        expectedExt: { code: 'SAFE_THROWING_PATH' },
       },
       {
         label: 'without path + throwing extensions property and exception.stacktrace',
@@ -602,6 +675,40 @@ describe('VEC-148: hostile VectorError, GraphQLError, Response, and custom inspe
                 throw revocable.proxy;
               })(),
           },
+          badSyncIter: {
+            type: new GraphQLList(GraphQLString),
+            resolve: () => ({
+              [Symbol.iterator]() {
+                throw revocable.proxy;
+              },
+            }),
+          },
+          syncDoneThrows: {
+            type: new GraphQLList(GraphQLString),
+            resolve: () => ({
+              [Symbol.iterator]: () => ({
+                next: () => ({
+                  get done(): boolean {
+                    throw revocable.proxy;
+                  },
+                  value: undefined,
+                }),
+              }),
+            }),
+          },
+          syncValueThrows: {
+            type: new GraphQLList(GraphQLString),
+            resolve: () => ({
+              [Symbol.iterator]: () => ({
+                next: () => ({
+                  done: false,
+                  get value(): unknown {
+                    throw revocable.proxy;
+                  },
+                }),
+              }),
+            }),
+          },
           asyncGen: {
             type: new GraphQLList(GraphQLString),
             resolve: () =>
@@ -609,6 +716,76 @@ describe('VEC-148: hostile VectorError, GraphQLError, Response, and custom inspe
                 yield 'first';
                 throw revocable.proxy;
               })(),
+          },
+          badAsyncIter: {
+            type: new GraphQLList(GraphQLString),
+            resolve: () => ({
+              [Symbol.asyncIterator]() {
+                throw revocable.proxy;
+              },
+            }),
+          },
+          asyncDoneThrows: {
+            type: new GraphQLList(GraphQLString),
+            resolve: () => ({
+              [Symbol.asyncIterator]: () => ({
+                next: async () => ({
+                  get done(): boolean {
+                    throw revocable.proxy;
+                  },
+                  value: undefined,
+                }),
+              }),
+            }),
+          },
+          asyncValueThrows: {
+            type: new GraphQLList(GraphQLString),
+            resolve: () => ({
+              [Symbol.asyncIterator]: () => ({
+                next: async () => ({
+                  done: false,
+                  get value(): unknown {
+                    throw revocable.proxy;
+                  },
+                }),
+              }),
+            }),
+          },
+          asyncReturnThrows: {
+            type: new GraphQLList(new GraphQLNonNull(GraphQLString)),
+            resolve: () => ({
+              [Symbol.asyncIterator]: () => {
+                let yielded = false;
+                return {
+                  next: async () => {
+                    if (yielded) {
+                      return { done: true as const, value: undefined };
+                    }
+                    yielded = true;
+                    return { done: false as const, value: null };
+                  },
+                  return: () => {
+                    throw revocable.proxy;
+                  },
+                };
+              },
+            }),
+          },
+          asyncProxyIter: {
+            type: new GraphQLList(GraphQLString),
+            resolve: async () =>
+              new Proxy(
+                {},
+                {
+                  get() {
+                    throw revocable.proxy;
+                  },
+                }
+              ),
+          },
+          listBadItem: {
+            type: new GraphQLList(new GraphQLList(GraphQLString)),
+            resolve: () => [['ok'], revocable.proxy],
           },
           withArgsSync: {
             type: GraphQLString,
@@ -631,7 +808,7 @@ describe('VEC-148: hostile VectorError, GraphQLError, Response, and custom inspe
 
     const { status, body } = await send(
       app,
-      '{ ok unionField { ... on GoodObj { name } } isTypeOfField { name } scalarField listRejected syncGen asyncGen withArgsSync(x: "a") withArgsAsync(x: "a") }'
+      '{ ok unionField { ... on GoodObj { name } } isTypeOfField { name } scalarField listRejected syncGen badSyncIter syncDoneThrows syncValueThrows asyncGen badAsyncIter asyncDoneThrows asyncValueThrows asyncReturnThrows asyncProxyIter listBadItem withArgsSync(x: "a") withArgsAsync(x: "a") }'
     );
 
     expect(status).toBe(200);
@@ -642,16 +819,34 @@ describe('VEC-148: hostile VectorError, GraphQLError, Response, and custom inspe
       scalarField: null,
       listRejected: ['ok', null, 'still-ok'],
       syncGen: null,
+      badSyncIter: null,
+      syncDoneThrows: null,
+      syncValueThrows: null,
       asyncGen: null,
+      badAsyncIter: null,
+      asyncDoneThrows: null,
+      asyncValueThrows: null,
+      asyncReturnThrows: null,
+      asyncProxyIter: null,
+      listBadItem: [['ok'], null],
       withArgsSync: null,
       withArgsAsync: null,
     });
     const expectedPaths = [
+      ['asyncDoneThrows'],
       ['asyncGen'],
+      ['asyncProxyIter'],
+      ['asyncReturnThrows', 0],
+      ['asyncValueThrows'],
+      ['badAsyncIter'],
+      ['badSyncIter'],
       ['isTypeOfField'],
+      ['listBadItem', 1],
       ['listRejected', 1],
       ['scalarField'],
+      ['syncDoneThrows'],
       ['syncGen'],
+      ['syncValueThrows'],
       ['unionField'],
       ['withArgsAsync'],
       ['withArgsSync'],
@@ -873,5 +1068,20 @@ describe('VEC-148: hostile VectorError, GraphQLError, Response, and custom inspe
       );
       expect(JSON.stringify(variable.body)).not.toContain(SECRET_MARKER);
     }
+
+    // Custom scalar parseLiteral throwing a GraphQLError with unserializable extensions returns 400 (not 500)
+    scalarThrow = new GraphQLError('custom scalar rejection', {
+      extensions: { code: 'SCALAR_BAD', bad: revocable.proxy },
+    });
+    const badExtLit = await send(app, '{ echo(value: "bad-ext") }');
+    expect({
+      status: badExtLit.status,
+      message: badExtLit.body.errors?.[0]?.message,
+      extensions: badExtLit.body.errors?.[0]?.extensions,
+    }).toEqual({
+      status: 400,
+      message: 'custom scalar rejection',
+      extensions: { code: 'SCALAR_BAD' },
+    });
   });
 });

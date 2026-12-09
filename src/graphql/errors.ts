@@ -47,7 +47,49 @@ function safeRead<T>(read: () => T, fallback?: T): T | undefined {
   }
 }
 
-/** Reads location and path metadata from a `GraphQLError`, ignoring any throwing getter. */
+function bigIntReplacer(_key: string, value: unknown): unknown {
+  return typeof value === 'bigint' ? value.toString() : value;
+}
+
+function isJsonSerializable(value: unknown): boolean {
+  if (
+    value === null ||
+    value === undefined ||
+    typeof value === 'string' ||
+    typeof value === 'number' ||
+    typeof value === 'boolean' ||
+    typeof value === 'bigint'
+  ) {
+    return true;
+  }
+  try {
+    JSON.stringify(value, bigIntReplacer);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+function readSafePath(base: GraphQLError): GraphQLError['path'] {
+  try {
+    const raw: unknown = base.path;
+    if (!Array.isArray(raw)) {
+      return undefined;
+    }
+    const safe: Array<string | number> = [];
+    for (let i = 0; i < raw.length; i += 1) {
+      const seg: unknown = raw[i];
+      if (typeof seg === 'string' || typeof seg === 'number') {
+        safe.push(seg);
+      }
+    }
+    return safe.length > 0 ? safe : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/** Reads location and path metadata from a `GraphQLError`, ignoring any throwing getter or invalid path segment. */
 export function readErrorLocation(base: GraphQLError | undefined): {
   nodes: GraphQLError['nodes'];
   source: GraphQLError['source'];
@@ -61,13 +103,13 @@ export function readErrorLocation(base: GraphQLError | undefined): {
     nodes: safeRead(() => base.nodes),
     source: safeRead(() => base.source),
     positions: safeRead(() => base.positions),
-    path: safeRead(() => base.path),
+    path: readSafePath(base),
   };
 }
 
 /**
- * Returns a shallow copy of `extensions` with `stack` and `exception.stacktrace`
- * removed without mutating the caller's objects.
+ * Returns a shallow copy of `extensions` with `stack`, `exception.stacktrace`,
+ * and any JSON-unserializable values removed without mutating the caller's objects.
  */
 export function stripStackFromExtensions(
   extensions: Readonly<Record<string, unknown>> | undefined
@@ -105,7 +147,10 @@ export function stripStackFromExtensions(
                 continue;
               }
               try {
-                excCopy[excKey] = excRecord[excKey];
+                const excVal = excRecord[excKey];
+                if (isJsonSerializable(excVal)) {
+                  excCopy[excKey] = excVal;
+                }
               } catch {
                 // Skip unreadable exception property.
               }
@@ -120,7 +165,9 @@ export function stripStackFromExtensions(
         continue;
       }
     }
-    copy[key] = value;
+    if (isJsonSerializable(value)) {
+      copy[key] = value;
+    }
   }
   return copy;
 }

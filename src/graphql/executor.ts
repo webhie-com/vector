@@ -376,10 +376,6 @@ function isNoInfoResolver(fn: unknown): boolean {
   }
 }
 
-function getActivePeer(): GraphQLPeerModule {
-  return activeGraphQLPeer.getStore() ?? requireGraphqlPeer();
-}
-
 /** Runs `fn` with `gql` bound as the active GraphQL peer for schema-level error guards. */
 export function runWithGraphQLPeer<T>(gql: GraphQLPeerModule, fn: () => T): T {
   return activeGraphQLPeer.run(gql, fn);
@@ -531,6 +527,22 @@ function unwrapNonNullType(gql: GraphQLPeerModule, type: GraphQLOutputType | und
   return type !== undefined && gql.isNonNullType(type) ? type.ofType : type;
 }
 
+function closeSyncIterator(getPeer: () => GraphQLPeerModule, iterator: Iterator<unknown>): void {
+  try {
+    iterator.return?.();
+  } catch (error) {
+    throw toLocatable(getPeer(), error);
+  }
+}
+
+async function closeAsyncIterator(getPeer: () => GraphQLPeerModule, iterator: AsyncIterator<unknown>): Promise<void> {
+  try {
+    await iterator.return?.();
+  } catch (error) {
+    throw toLocatable(getPeer(), error);
+  }
+}
+
 function guardSyncIterable(
   getPeer: () => GraphQLPeerModule,
   iterable: Iterable<unknown>,
@@ -547,22 +559,27 @@ function guardSyncIterable(
       let done = false;
       try {
         while (true) {
-          let result: IteratorResult<unknown>;
+          let isDone: boolean;
+          let item: unknown;
           try {
-            result = iterator.next();
+            const result = iterator.next();
+            isDone = Boolean(result.done);
+            if (!isDone) {
+              item = result.value;
+            }
           } catch (error) {
             done = true;
             throw toLocatable(getPeer(), error);
           }
-          if (result.done) {
+          if (isDone) {
             done = true;
             return;
           }
-          yield guardItem(result.value);
+          yield guardItem(item);
         }
       } finally {
         if (!done) {
-          iterator.return?.();
+          closeSyncIterator(getPeer, iterator);
         }
       }
     },
@@ -585,22 +602,27 @@ function guardAsyncIterable(
       let done = false;
       try {
         while (true) {
-          let result: IteratorResult<unknown>;
+          let isDone: boolean;
+          let item: unknown;
           try {
-            result = await iterator.next();
+            const result = await iterator.next();
+            isDone = Boolean(result.done);
+            if (!isDone) {
+              item = result.value;
+            }
           } catch (error) {
             done = true;
             throw toLocatable(getPeer(), error);
           }
-          if (result.done) {
+          if (isDone) {
             done = true;
             return;
           }
-          yield guardItem(result.value);
+          yield guardItem(item);
         }
       } finally {
         if (!done) {
-          await iterator.return?.();
+          await closeAsyncIterator(getPeer, iterator);
         }
       }
     },
@@ -629,7 +651,7 @@ function guardResolvedValue(
       }
     );
   }
-  if (value instanceof Error) {
+  if (isError(value)) {
     return toLocatable(getPeer(), value);
   }
   const gql = getPeer();
@@ -673,11 +695,13 @@ function wrapResolver<TSource, TContext>(
     return resolve;
   }
   const guarded: GraphQLFieldResolver<TSource, TContext> = (source, args, context, info) => {
+    const peer = getPeer();
+    const fixedPeer = (): GraphQLPeerModule => peer;
     try {
       const result: unknown = resolve(source, args, context, info);
-      return guardResolvedValue(getPeer, result, info?.returnType);
+      return guardResolvedValue(fixedPeer, result, info?.returnType);
     } catch (error) {
-      throw toLocatable(getPeer(), error);
+      throw toLocatable(peer, error);
     }
   };
   originalByGuarded.set(guarded, resolve);
@@ -686,22 +710,23 @@ function wrapResolver<TSource, TContext>(
 
 function guardAsyncMethod<TArgs extends unknown[], TResult>(
   fn: (this: unknown, ...args: TArgs) => TResult,
-  getPeer: () => GraphQLPeerModule = getActivePeer
+  getPeer: () => GraphQLPeerModule
 ): (this: unknown, ...args: TArgs) => TResult {
   if (originalByGuarded.has(fn)) {
     return fn;
   }
   const guarded = function (this: unknown, ...args: TArgs): TResult {
+    const peer = getPeer();
     try {
       const result = fn.apply(this, args);
       if (isPromiseLike(result)) {
         return result.then(undefined, (error: unknown) => {
-          throw toLocatable(getPeer(), error);
+          throw toLocatable(peer, error);
         }) as TResult;
       }
       return result;
     } catch (error) {
-      throw toLocatable(getPeer(), error);
+      throw toLocatable(peer, error);
     }
   };
   originalByGuarded.set(guarded, fn);
@@ -710,7 +735,8 @@ function guardAsyncMethod<TArgs extends unknown[], TResult>(
 
 function guardSyncMethod<TArgs extends unknown[], TResult>(
   fn: (this: unknown, ...args: TArgs) => TResult,
-  wrapError: (gql: GraphQLPeerModule, error: unknown) => unknown
+  wrapError: (gql: GraphQLPeerModule, error: unknown) => unknown,
+  getPeer: () => GraphQLPeerModule
 ): (this: unknown, ...args: TArgs) => TResult {
   if (originalByGuarded.has(fn)) {
     return fn;
@@ -719,7 +745,7 @@ function guardSyncMethod<TArgs extends unknown[], TResult>(
     try {
       return fn.apply(this, args);
     } catch (error) {
-      throw wrapError(getActivePeer(), error);
+      throw wrapError(getPeer(), error);
     }
   };
   originalByGuarded.set(guarded, fn);
@@ -744,40 +770,45 @@ export function guardTypeResolver<TSource, TContext>(
 
 /**
  * Guards every field resolver, `isTypeOf`, `resolveType`, and custom scalar hook of `schema`, in place
- * and once. The wrappers read the active peer from `runWithGraphQLPeer()` so reusing a schema across
- * handlers never leaks peer bindings. The compiled plan unwraps and calls the original functions directly.
+ * and once. The wrappers read the active peer from `runWithGraphQLPeer()` (falling back to the schema's
+ * own peer via WeakRef so reusing a schema across handlers never leaks peer bindings). The compiled plan
+ * unwraps and calls the original functions directly.
  */
 export function guardResolvers(gql: GraphQLPeerModule, schema: GraphQLSchema): void {
+  const schemaPeerRef = new WeakRef(gql);
+  const getSchemaPeer = (): GraphQLPeerModule =>
+    activeGraphQLPeer.getStore() ?? schemaPeerRef.deref() ?? requireGraphqlPeer();
+
   for (const type of Object.values(schema.getTypeMap())) {
     if (gql.isIntrospectionType(type)) {
       continue;
     }
     if (gql.isObjectType(type)) {
       if (typeof type.isTypeOf === 'function') {
-        type.isTypeOf = guardAsyncMethod(type.isTypeOf);
+        type.isTypeOf = guardAsyncMethod(type.isTypeOf, getSchemaPeer);
       }
       for (const field of Object.values(type.getFields())) {
         if (field.resolve !== undefined) {
-          field.resolve = wrapResolver(getActivePeer, field.resolve);
+          field.resolve = wrapResolver(getSchemaPeer, field.resolve);
         }
       }
     } else if (gql.isAbstractType(type)) {
       if (typeof type.resolveType === 'function') {
-        type.resolveType = guardAsyncMethod(type.resolveType);
+        type.resolveType = guardAsyncMethod(type.resolveType, getSchemaPeer);
       }
     } else if (gql.isScalarType(type) && !gql.isSpecifiedScalarType(type)) {
       const scalar = type as ScalarWithV17Hooks;
-      scalar.serialize = guardSyncMethod(scalar.serialize, toLocatable);
+      scalar.serialize = guardSyncMethod(scalar.serialize, toLocatable, getSchemaPeer);
       if (typeof scalar.coerceOutputValue === 'function') {
-        scalar.coerceOutputValue = guardSyncMethod(scalar.coerceOutputValue, toLocatable);
+        scalar.coerceOutputValue = guardSyncMethod(scalar.coerceOutputValue, toLocatable, getSchemaPeer);
       }
-      scalar.parseValue = guardSyncMethod(scalar.parseValue, toInputThrowable);
+      scalar.parseValue = guardSyncMethod(scalar.parseValue, toInputThrowable, getSchemaPeer);
       if (typeof scalar.coerceInputValue === 'function') {
-        scalar.coerceInputValue = guardSyncMethod(scalar.coerceInputValue, toInputThrowable);
+        scalar.coerceInputValue = guardSyncMethod(scalar.coerceInputValue, toInputThrowable, getSchemaPeer);
       }
-      scalar.parseLiteral = guardSyncMethod(scalar.parseLiteral, toInputThrowable);
+      scalar.parseLiteral = guardSyncMethod(scalar.parseLiteral, toInputThrowable, getSchemaPeer);
       if (typeof scalar.coerceInputLiteral === 'function') {
-        scalar.coerceInputLiteral = guardSyncMethod(scalar.coerceInputLiteral, toInputThrowable);
+        scalar.coerceInputLiteral = guardSyncMethod(scalar.coerceInputLiteral, toInputThrowable, getSchemaPeer);
       }
     }
   }
@@ -2273,7 +2304,11 @@ class PlanRunner {
 
     const closeIterator = (): void => {
       if (!done && typeof iterator.return === 'function') {
-        Promise.resolve(iterator.return()).catch(() => {});
+        try {
+          Promise.resolve(iterator.return()).catch(() => {});
+        } catch {
+          // Ignore synchronous throw when closing an async iterator.
+        }
       }
     };
 

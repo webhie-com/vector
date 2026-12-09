@@ -233,6 +233,42 @@ describe('stripStackFromExtensions', () => {
       ),
     };
     expect(stripStackFromExtensions(throwingHasExc)).toEqual({ code: 'SAFE_HAS' });
+
+    // Drops JSON-unserializable extension values (revoked Proxy, throwing toJSON, throwing getter without stacktrace, cycles)
+    const circular: Record<string, unknown> = {};
+    circular.self = circular;
+    const throwingToJson = {
+      toJSON() {
+        throw new Error('toJSON failed');
+      },
+    };
+    const throwingExcNoStack = Object.defineProperty({ a: 1 }, 'bar', {
+      enumerable: true,
+      get() {
+        throw new Error('bar failed');
+      },
+    });
+    expect(
+      stripStackFromExtensions({
+        code: 'KEEP',
+        big: 7n,
+        revoked: revocable.proxy,
+        badJson: throwingToJson,
+        cycle: circular,
+        exception: throwingExcNoStack,
+      })
+    ).toEqual({ code: 'KEEP', big: 7n });
+
+    expect(
+      stripStackFromExtensions({
+        code: 'KEEP_EXC',
+        exception: {
+          stacktrace: ['at secret.ts:1'],
+          ok: 'yes',
+          bad: revocable.proxy,
+        },
+      })
+    ).toEqual({ code: 'KEEP_EXC', exception: { ok: 'yes' } });
   });
 });
 
@@ -814,6 +850,14 @@ describe('toGraphQLError: non-Error throws and foreign GraphQLErrors', () => {
       const mappedHostileNodes = await toGraphQLError(hostileNodes, { maskErrors: true });
       expect(mappedHostileNodes.message).toBe('domain');
       expect(mappedHostileNodes.path).toEqual(['field']);
+
+      // GraphQLError whose `path` contains a revoked Proxy or only invalid segments
+      const revPath = Proxy.revocable({}, {});
+      revPath.revoke();
+      const mixedPath = new GraphQLError('domain', { path: ['field', revPath.proxy as unknown as string] });
+      expect((await toGraphQLError(mixedPath, { maskErrors: true })).path).toEqual(['field']);
+      const onlyBadPath = new GraphQLError('domain', { path: [revPath.proxy as unknown as string] });
+      expect((await toGraphQLError(onlyBadPath, { maskErrors: true })).path).toBeUndefined();
 
       // 3. Response: Object.create(Response.prototype), Proxy(Response), and throwing status/statusText/bodyUsed
       const fakeResponse = Object.create(Response.prototype) as Response;
@@ -1591,7 +1635,7 @@ describe('createGraphQLHandler error mapping integration', () => {
     });
   });
 
-  // @behaviour GQL-ERR-011 GQL-ERR-012
+  // @behaviour GQL-ERR-012
   it('returns 500 from contextErrorStatus when Response or VectorError status getters throw', async () => {
     const schema = buildErrorSchema();
     const errorSpy = spyOn(console, 'error').mockImplementation(() => {});

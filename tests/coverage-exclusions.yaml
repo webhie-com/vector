@@ -124,7 +124,7 @@ exclusions:
       Only a direct tryHandleOpenAPIRequest(request) call, which nothing in src/ makes, parses here.
     layers: [integration]
   - file: src/graphql/handler.ts
-    lines: [430]
+    lines: [441]
     reason: >-
       The body reader skips an empty chunk. A request body that reaches a handler over HTTP never
       yields one: in chunked encoding a zero-size chunk ends the body, and Bun delivers
@@ -138,13 +138,13 @@ exclusions:
       empty catch is defensive.
     layers: [unit, integration]
   - file: src/graphql/handler.ts
-    lines: [681, 881, 897]
+    lines: [683, 883, 899]
     reason: >-
       `if (!err) continue` guards that exist for noUncheckedIndexedAccess: they index a dense
       readonly GraphQLError[] inside `for (i < errors.length)`, so the element is never undefined.
     layers: [unit, integration]
   - file: src/graphql/handler.ts
-    lines: [1226]
+    lines: [1237]
     reason: >-
       The pipeline always includes graphql-js specifiedRules. A parsed document with zero
       operations either has a non-executable definition (ExecutableDefinitionsRule) or only
@@ -152,7 +152,7 @@ exclusions:
       rejected in validation before operation selection checks operationCount === 0.
     layers: [unit, integration]
   - file: src/graphql/handler.ts
-    lines: [1250]
+    lines: [1261]
     reason: >-
       After operation selection, `operation` is set: one operation gives defaultOperation
       (that operation), zero or several operations return an error earlier, and an unknown
@@ -181,7 +181,7 @@ exclusions:
       a tagged callable schema is covered by tests/unit/graphql/scalar-tagging.test.ts.
     layers: [unit, integration]
   - file: src/graphql/executor.ts
-    lines: [1204, 1234]
+    lines: [1235, 1265]
     reason: >-
       The `serialize` fallbacks for scalars and enums (`rawSerialize.call(scalar, value)`,
       `enumType.serialize(value)`) run only on graphql-js 16, whose types have no
