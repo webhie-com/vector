@@ -1,7 +1,7 @@
 import type { ASTNode, DocumentNode, GraphQLError } from 'graphql';
 import { isVectorError } from '../errors';
 import type { DefaultVectorTypes, VectorTypes } from '../types';
-import { formatUnknownErrorValue } from '../utils/format-error-value';
+import { formatUnknownErrorValue } from '../utils/thrown-value';
 import { resolveMaskErrors } from './env';
 import { type GraphQLPeerModule, requireGraphqlPeer } from './require-peer';
 import type { GraphQLHandlerContext } from './types';

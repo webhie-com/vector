@@ -117,14 +117,15 @@ describe('auth handler results (property)', () => {
     );
   });
 
+  // @behaviour CTX-013
   it('turns any other thrown value into an Error and never resolves a user', async () => {
     const thrown = fc.oneof(
       fc.string().map((message) => new Error(message)),
       fc.string().map((message) => new TypeError(message)),
       fc.oneof(fc.string(), fc.integer(), fc.double(), fc.boolean(), fc.constant(null), fc.constant(undefined)),
-      // Null-prototype objects and the other values String() cannot convert included (VEC-122).
-      fc.anything({ withMap: true, withSet: true, withDate: true, withNullPrototype: true }),
-      fc.constantFrom(...UNPRINTABLE.map((c) => c.value))
+      // Null-prototype objects included (VEC-122). The other values String() cannot convert are the
+      // fixtures in the next test: fast-check reads properties of the values it generates.
+      fc.anything({ withMap: true, withSet: true, withDate: true, withNullPrototype: true })
     );
     await fc.assert(
       fc.asyncProperty(thrown, fc.boolean(), async (error, rejectAsync) => {
@@ -151,14 +152,24 @@ describe('auth handler results (property)', () => {
 
   // VEC-122: the message used to be built with String(error), which throws for these values, so the
   // TypeError raised while formatting ("No default value", "Cannot convert object to primitive
-  // value"), or the error the value's own toString threw, escaped instead.
+  // value"), or the error the value's own toString threw, escaped instead; a Proxy that throws on
+  // `instanceof` failed the Response/VectorError check first.
+  // @behaviour CTX-013
   it('a thrown value String() cannot convert still becomes an "Authentication failed" Error', async () => {
-    for (const { value } of UNPRINTABLE) {
-      const caught = await managerReturning(() => Promise.reject(value))
-        .authenticate(context())
-        .catch((reason: unknown) => reason);
-      expect(caught).toBeInstanceOf(Error);
-      expect((caught as Error).message).toStartWith('Authentication failed: ');
+    const raise = (value: unknown) => {
+      throw value;
+    };
+    for (const { label, value } of UNPRINTABLE) {
+      for (const rejectAsync of [false, true]) {
+        const ctx = context();
+        const caught = await managerReturning(() => (rejectAsync ? Promise.reject(value) : raise(value)))
+          .authenticate(ctx)
+          .catch((reason: unknown) => reason);
+        const where = { label, rejectAsync };
+        expect({ ...where, isError: caught instanceof Error }).toEqual({ ...where, isError: true });
+        expect((caught as Error).message).toStartWith('Authentication failed: ');
+        expect('authUser' in ctx).toBe(false);
+      }
     }
   });
 

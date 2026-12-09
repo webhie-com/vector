@@ -127,7 +127,11 @@ _`vector dev` with port `0` keeps its port across reloads (VEC-132)._
 
 _Thrown values that `String()` cannot convert (VEC-122)._
 
-- An `auth` or route handler that throws a null-prototype object (`Object.create(null)`), or an object whose `toString`/`valueOf` are missing or throw, now gets the documented error response. For an `auth` handler that is still `401`, but in development the message was the error raised while formatting the value (such as `No default value`) instead of `Authentication failed: ...`. A route handler in development got a plain-text `Internal Server Error` instead of the standard `500` error body, and `finally` middleware did not run, because building the message threw; `mapErrorToResponse()` threw the same way. Development messages now show such a value as `[Object: null prototype]` or `[Object]`.
+- An `auth` handler, route handler, `before` middleware or cached route now gets the documented error response when it throws a value that `String()` cannot convert. Such values are a null-prototype object (`Object.create(null)`), an object or function whose `toString`/`valueOf` are missing or throw, an `Error` whose `message` getter throws, and a Proxy that is revoked or whose traps throw.
+  - **Auth handler:** the response was already `401`, but in development its message was the error raised while reading or formatting the value (such as `No default value`) instead of `Authentication failed: ...`.
+  - **Route handler, `before` middleware or cached route:** the response was the server's plain-text `Internal Server Error` instead of the standard `500` error body, and `finally` middleware did not run. In development this happened because building the message threw, and `mapErrorToResponse()` threw the same way. For a Proxy thrown by a route handler or `before` middleware it happened outside development too, because checking whether the value was a `Response` or a `VectorError` threw.
+  - `isVectorError()` now returns `false` for such a Proxy instead of throwing.
+  - Development messages show these values as `[Object: null prototype]`, `[Object]` or `function`.
 
 ### Security
 

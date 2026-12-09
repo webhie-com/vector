@@ -662,6 +662,9 @@ describe('repository coverage-gate wiring (VEC-113)', () => {
       'src/core/config-loader.ts',
       'src/utils/request-input.ts',
       'src/utils/cors.ts',
+      // VEC-122: the thrown-value helpers moved out of the critical src/graphql/errors.ts and
+      // src/auth/** depends on them.
+      'src/utils/thrown-value.ts',
       'src/cache/**',
       'src/graphql/handler.ts',
       'src/graphql/rules.ts',

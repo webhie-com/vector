@@ -232,6 +232,14 @@ describe('VectorError subclass identity', () => {
     expect(isVectorError(0)).toBe(false);
     expect(isVectorError({})).toBe(false);
   });
+
+  // VEC-122: a Proxy that throws on `instanceof` or on property reads used to make isVectorError throw.
+  // @behaviour ERRMOD-007
+  it('isVectorError is false, without throwing, for thrown values String() cannot convert', () => {
+    for (const { label, value } of UNPRINTABLE) {
+      expect({ label, isVectorError: isVectorError(value) }).toEqual({ label, isVectorError: false });
+    }
+  });
 });
 
 describe('mapErrorToResponse contract', () => {
@@ -271,23 +279,30 @@ describe('mapErrorToResponse contract', () => {
   // so mapErrorToResponse() itself threw instead of answering.
   // @behaviour ERRMOD-008
   it('answers 500 in and outside development for a thrown value String() cannot convert', async () => {
-    const unprintable = fc.oneof(
-      fc.constantFrom(...UNPRINTABLE.map((c) => c.value)),
-      fc.dictionary(fc.string(), fc.anything()).map((entries) => Object.assign(Object.create(null), entries))
-    );
+    const answers500 = async (error: unknown, development: boolean, label = 'generated') => {
+      const { status, body } = await read(mapErrorToResponse(error, { development }));
+      expect({ label, development, status, body }).toEqual({
+        label,
+        development,
+        status: 500,
+        body: { error: true, message: expect.any(String), statusCode: 500, timestamp: expect.any(String) },
+      });
+      expect(body.message.length).toBeGreaterThan(0);
+    };
+    // The fixtures stay out of fast-check, which reads properties of the values it generates.
+    for (const { label, value } of UNPRINTABLE) {
+      for (const development of [true, false]) {
+        await answers500(value, development, label);
+      }
+    }
+    const nullPrototype = fc
+      .dictionary(fc.string(), fc.anything())
+      .map((entries) => Object.assign(Object.create(null), entries));
     await fc.assert(
-      fc.asyncProperty(unprintable, fc.boolean(), async (error, development) => {
-        const { status, body } = await read(mapErrorToResponse(error, { development }));
-        expect(status).toBe(500);
-        expect(body).toEqual({
-          error: true,
-          message: expect.any(String),
-          statusCode: 500,
-          timestamp: expect.any(String),
-        });
-        expect(body.message.length).toBeGreaterThan(0);
-      }),
-      { numRuns: Number(process.env.FC_NUM_RUNS ?? 100) }
+      fc.asyncProperty(nullPrototype, fc.boolean(), (error, development) => answers500(error, development)),
+      {
+        numRuns: Number(process.env.FC_NUM_RUNS ?? 100),
+      }
     );
   });
 
