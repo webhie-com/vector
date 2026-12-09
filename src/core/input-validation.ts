@@ -65,7 +65,12 @@ function validationFailure(
     // Each value as printed raw and as JSON (ArkType prints the input as JSON).
     const secrets = [...request.headers.values(), ...Object.values(cookies)]
       .filter((value) => value.length >= 8)
-      .flatMap((value) => [value, JSON.stringify(value).slice(1, -1)]);
+      .flatMap((value) => [
+        value,
+        JSON.stringify(value).slice(1, -1),
+        // ArkType doubles backslashes before `JSON.stringify` when it prints an object.
+        JSON.stringify(value.replace(/\\/g, '\\\\')).slice(1, -1),
+      ]);
     for (const issue of normalized) {
       const [root] = issue.path;
       if (

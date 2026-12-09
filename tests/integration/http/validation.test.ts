@@ -603,6 +603,15 @@ describe('422 issue messages that could echo headers or cookies (VEC-138)', () =
     const cert = (value as { headers: Record<string, string> }).headers['x-client-cert'];
     return { issues: [{ message: `body must match the client (was ${JSON.stringify(cert)})`, path: ['body'] }] };
   });
+  /**
+   * An ArkType `.narrow()` on `cookies` that rejects on a body path, printing only the cookies. A root `.narrow()`
+   * prints every header too, and the `host` header alone (always 8+ characters) already blanks that message.
+   */
+  const printsCookies = arktype({
+    cookies: arktype({ session: 'string' }).narrow((_c, ctx) =>
+      ctx.reject({ expected: 'a known session', path: ['body'] })
+    ),
+  });
   /** Throws an issue on `headers.authorization` or `body` whose message is the bearer token. */
   const throwsToken = standardSchema((value) => {
     const { where } = (value as { params: { where: string } }).params;
@@ -625,6 +634,7 @@ describe('422 issue messages that could echo headers or cookies (VEC-138)', () =
     'cross-field/query': crossField(['query', 'x']),
     'pipe-error': pipeError,
     'prints-cert': printsCert,
+    'prints-cookies': printsCookies,
     'thrown/:where': throwsToken,
   }).map(([name, schema]) =>
     route({ method: 'POST', path: `/${name}`, expose: true, schema: { input: schema } }, () => 'never')
@@ -695,6 +705,17 @@ describe('422 issue messages that could echo headers or cookies (VEC-138)', () =
     const text = await res.text();
     expect(text).not.toContain('vault-7f3a91');
     expect((JSON.parse(text) as { issues: Issue[] }).issues).toEqual([{ message: 'Invalid value', path: ['body'] }]);
+  });
+
+  // @behaviour VALID-018
+  test('outside development, a message printing a cookie value with a backslash says "Invalid value"', async () => {
+    const res = await prod.fetch('/prints-cookies', jsonPost({}, { cookie: 'session=sess\\c0ffee-9b1d' }));
+    expect(res.status).toBe(422);
+    const text = await res.text();
+    expect(text).not.toContain('c0ffee-9b1d');
+    expect((JSON.parse(text) as { issues: Issue[] }).issues).toMatchObject([
+      { message: 'Invalid value', path: ['body'] },
+    ]);
   });
 
   // @behaviour VALID-018
