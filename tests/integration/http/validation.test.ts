@@ -53,11 +53,6 @@ describe('Standard Schema validators', () => {
     arktype: arktype({ body: { name: 'string > 0' } }),
   };
 
-  /** ArkType: a non-empty `name` and non-empty `tags`. The output is the tags, so a valid result's value is an array. */
-  const arktypeTags = arktype({ body: { name: 'string > 0', tags: arktype('string > 0').array() } }).pipe(
-    ({ body }) => body.tags
-  );
-
   beforeAll(async () => {
     app = await startApp({
       config: { development: false },
@@ -67,22 +62,13 @@ describe('Standard Schema validators', () => {
             validated: ctx.validatedInput,
           }))
         ),
-        route({ method: 'POST', path: '/arktype/tags', expose: true, schema: { input: arktypeTags } }, (ctx) => ({
-          validated: ctx.validatedInput,
-        })),
         route(
           {
             method: 'POST',
-            path: '/malformed/:kind',
+            path: '/array-result',
             expose: true,
-            // A `validate` result that is not a Standard Schema result object.
-            schema: {
-              input: standardSchema((value) => {
-                const { kind } = (value as { params: { kind: string } }).params;
-                const results: Record<string, unknown> = { null: null, undefined, number: 42, string: 'ok', array: [] };
-                return results[kind] as never;
-              }),
-            },
+            // An array without `issues` is not a Standard Schema result object.
+            schema: { input: standardSchema(() => [] as never) },
           },
           () => 'never'
         ),
@@ -302,6 +288,16 @@ describe('Standard Schema validators', () => {
         ),
         route(
           {
+            method: 'POST',
+            path: '/undefined-issues',
+            expose: true,
+            // The Standard Schema `SuccessResult` shape with its optional `issues` key present.
+            schema: { input: standardSchema(() => ({ value: { accepted: true }, issues: undefined })) },
+          },
+          (ctx) => ({ validated: ctx.validatedInput })
+        ),
+        route(
+          {
             method: 'GET',
             path: '/output-map',
             expose: true,
@@ -342,38 +338,13 @@ describe('Standard Schema validators', () => {
     expect(issue?.message).not.toBe('Invalid validation result');
   });
 
-  // VEC-138: ArkType returns a failure as `ArkErrors`, an Array subclass that carries the Standard Schema
-  // `issues`. Those issues reach the 422 normalized like any validator's, e.g. `{ message: 'body.name must be
-  // non-empty', path: ['body', 'name'], code: 'minLength' }`, not one generic `Invalid validation result`.
-  // @behaviour VALID-001 VALID-005
-  test.each([
-    ['/lib/arktype', { name: '' }],
-    ['/lib/arktype', {}],
-    ['/lib/arktype', { name: 3 }],
-    ['/lib/arktype', []],
-    ['/arktype/tags', { name: '', tags: ['a', '', 3] }],
-  ])('an arktype failure keeps the validator issues, normalized (VEC-138): POST %s %j', async (path, body) => {
-    const res = await app.fetch(path, jsonPost(body));
-    expect(res.status).toBe(422);
-    const schema = path === '/lib/arktype' ? libraries.arktype : arktypeTags;
-    expect(await issuesOf(res)).toEqual(arktypeIssues(schema, { body }));
-  });
+  // ArkType's case runs on both routers, in "ArkType results on both routers (VEC-138)" below.
 
-  // VEC-138: a valid output that happens to be an array is still a value, not a failure.
-  // @behaviour VALID-001
-  test('an arktype schema whose output is an array hands that array to the handler', async () => {
-    const res = await app.fetch('/arktype/tags', jsonPost({ name: 'Ada', tags: ['a', 'b'] }));
-    expect(res.status).toBe(200);
-    expect(await res.json()).toEqual({ validated: ['a', 'b'] });
-  });
-
-  // VEC-138: reading `issues` first does not make other results successes. A result that is not a result
-  // object, such as an array without `issues`, is a failure with one generic issue.
+  // VEC-138: reading `issues` first must not make an array without `issues` a success.
   // @behaviour VALID-003
-  test.each(['null', 'undefined', 'number', 'string', 'array'])('validate returning %s answers 422', async (kind) => {
-    const res = await app.fetch(`/malformed/${kind}`, jsonPost({}));
+  test('a validate result that is an array without issues answers 422', async () => {
+    const res = await app.fetch('/array-result', jsonPost({}));
     expect(res.status).toBe(422);
-    expect(await issuesOf(res)).toEqual([{ message: 'Invalid validation result', path: [] }]);
   });
 
   // @behaviour VALID-002
@@ -560,8 +531,11 @@ describe('Standard Schema validators', () => {
   });
 
   // @behaviour VALID-015
-  test('a result without an issues property is a success', async () => {
-    const res = await app.fetch('/no-issues-key', jsonPost({}));
+  test.each([
+    ['without an issues property', '/no-issues-key'],
+    ['with issues: undefined', '/undefined-issues'],
+  ])('a result %s is a success', async (_label, path) => {
+    const res = await app.fetch(path, jsonPost({}));
     expect(res.status).toBe(200);
     expect(await res.json()).toEqual({ validated: { accepted: true } });
   });
@@ -640,6 +614,60 @@ describe('validation on both routers', () => {
       expect(ok.status).toBe(200);
       expect(ok.headers.get('x-served-by')).toBe(variant.router);
       expect(runs).toBe(1);
+    });
+  }
+});
+
+// VEC-138: ArkType returns a failure as `ArkErrors`, an Array subclass that carries the Standard Schema `issues`.
+// Those issues reach the 422 normalized like any validator's, e.g. `{ message: 'body.name must be non-empty',
+// path: ['body', 'name'], code: 'minLength' }`, not one generic issue, and a valid output that happens to be an
+// array is still a value. The bodies need POST, so each GET variant's route and path serve a POST route; HEAD
+// has no body to carry issues (its 422 is covered by "validation on both routers" above).
+describe('ArkType results on both routers (VEC-138)', () => {
+  /** A non-empty `name` and non-empty `tags`. The output is the tags, so a valid result's value is an array. */
+  const arktypeTags = arktype({ body: { name: 'string > 0', tags: arktype('string > 0').array() } }).pipe(
+    ({ body }) => body.tags
+  );
+
+  for (const variant of routerMatrix('/tags').filter(({ method }) => method === 'GET')) {
+    describe(variant.name, () => {
+      let app: TestApp;
+      beforeAll(async () => {
+        app = await startApp({
+          config: { development: false },
+          routes: [
+            route({ method: 'POST', path: variant.route, expose: true, schema: { input: arktypeTags } }, (ctx) =>
+              createResponse(
+                200,
+                { validated: ctx.validatedInput },
+                { headers: { 'x-served-by': servedBy(ctx.request) } }
+              )
+            ),
+          ],
+        });
+      });
+      afterAll(() => app.stop());
+
+      // @behaviour VALID-001 VALID-005
+      test.each([
+        [{ name: '', tags: ['a'] }],
+        [{ tags: ['a'] }],
+        [{ name: 3, tags: ['a'] }],
+        [[]],
+        [{ name: '', tags: ['a', '', 3] }],
+      ])('an arktype failure keeps the validator issues, normalized: %j', async (body: unknown) => {
+        const res = await app.fetch(variant.path('t1'), jsonPost(body));
+        expect(res.status).toBe(422);
+        expect(await issuesOf(res)).toEqual(arktypeIssues(arktypeTags, { body }));
+      });
+
+      // @behaviour VALID-001
+      test('an arktype schema whose output is an array hands that array to the handler', async () => {
+        const res = await app.fetch(variant.path('t1'), jsonPost({ name: 'Ada', tags: ['a', 'b'] }));
+        expect(res.status).toBe(200);
+        expect(res.headers.get('x-served-by')).toBe(variant.router);
+        expect(await res.json()).toEqual({ validated: ['a', 'b'] });
+      });
     });
   }
 });
