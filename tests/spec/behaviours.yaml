@@ -5405,6 +5405,12 @@ behaviours:
     source: "docs/checkpoints.md: directory depth as `<version>/`"
     layers: [e2e]
     status: experimental
+  - id: CKPT-CLI-024
+    area: checkpoints
+    statement: "Route code that `publish` bundles, with or without `--aot`, reads `process.env.NODE_ENV` (dot or bracket form) from the environment the checkpoint child runs in, not the `NODE_ENV` the publish ran with."
+    source: "docs/checkpoints.md: they see the `NODE_ENV` the child inherits from your server, not the one `publish` ran with"
+    layers: [integration]
+    status: experimental
   - id: CKPT-VER-001
     area: checkpoints
     statement: "Versions of 1 to 64 characters from `[A-Za-z0-9._-]` that start with a letter or digit (e.g. `1.2.0`, `v1`, `2026.04.1-rc.1`) are accepted."

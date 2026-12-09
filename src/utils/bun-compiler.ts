@@ -41,6 +41,15 @@ export interface BuildCheckpointAotCompileArgsOptions {
   outputPath: string;
 }
 
+/**
+ * Bun's bundler replaces `process.env.NODE_ENV` in the code it bundles with the NODE_ENV of the build
+ * (or "development" when unset), so project code would not read the NODE_ENV the output runs with
+ * (VEC-126, and VEC-142 for checkpoints). Defining it as itself leaves the read to run time, as Vector's
+ * own checks do. Bun applies the last `--define` of a name, so a `--define process.env.NODE_ENV=...`
+ * forwarded after it still wins, and so does a forwarded `--env` that inlines NODE_ENV.
+ */
+export const RUNTIME_NODE_ENV = ['--define', 'process.env.NODE_ENV=process.env.NODE_ENV'] as const;
+
 const capabilitiesCache = new Map<string, BunCompilerCapabilities>();
 
 function defaultHelpProbe(cmd: string[]): BunHelpProbeResult {
@@ -256,7 +265,7 @@ export function buildCheckpointAotCompileArgs(
 
   if (capabilities.hasAotCompile) {
     if (capabilities.hasCompileSubcommand) {
-      return [bunExecPath, 'compile', '--outfile', options.outputPath, options.entrypointPath];
+      return [bunExecPath, 'compile', '--outfile', options.outputPath, ...RUNTIME_NODE_ENV, options.entrypointPath];
     }
     return [
       bunExecPath,
@@ -266,9 +275,19 @@ export function buildCheckpointAotCompileArgs(
       '--minify',
       '--outfile',
       options.outputPath,
+      ...RUNTIME_NODE_ENV,
       options.entrypointPath,
     ];
   }
 
-  return [bunExecPath, 'build', '--compile', '--minify', '--outfile', options.outputPath, options.entrypointPath];
+  return [
+    bunExecPath,
+    'build',
+    '--compile',
+    '--minify',
+    '--outfile',
+    options.outputPath,
+    ...RUNTIME_NODE_ENV,
+    options.entrypointPath,
+  ];
 }

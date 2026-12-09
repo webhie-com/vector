@@ -3,7 +3,12 @@ import { isAbsolute, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { ConfigLoader } from '../core/config-loader';
 import { RouteGenerator } from '../dev/route-generator';
-import { type BunCompilerCapabilities, buildCompileArgs, detectBunAotSupport } from '../utils/bun-compiler';
+import {
+  type BunCompilerCapabilities,
+  buildCompileArgs,
+  detectBunAotSupport,
+  RUNTIME_NODE_ENV,
+} from '../utils/bun-compiler';
 import { readStaticConfigMetadata } from './static-config-extract';
 
 export interface BuildSpawnResult {
@@ -146,15 +151,6 @@ const BUN_BUILD_VALUE_FLAGS = new Set([
   '--windows-description',
   '--windows-copyright',
 ]);
-
-/**
- * Bun's bundler replaces `process.env.NODE_ENV` in the code it bundles with the NODE_ENV of the build
- * (or "development" when unset), so project code would not read the NODE_ENV the output runs with
- * (VEC-126). Defining it as itself leaves the read to run time, as Vector's own checks do. Bun applies
- * the last `--define` of a name, so a `--define process.env.NODE_ENV=...` forwarded after it still wins,
- * and so does a forwarded `--env` that inlines NODE_ENV.
- */
-const RUNTIME_NODE_ENV = ['--define', 'process.env.NODE_ENV=process.env.NODE_ENV'];
 
 function defaultLog(message: string, level: 'info' | 'error' = 'info'): void {
   if (level === 'error') {
