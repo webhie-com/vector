@@ -39,16 +39,6 @@ const pendingOn = (ticket: string, files: string[]): PendingEntry[] => files.map
 
 /** Test files that still break the rule, each with the ticket that rewrites it. */
 export const PENDING: readonly PendingEntry[] = [
-  // GraphQL-over-HTTP and OpenAPI serving.
-  ...pendingOn('VEC-116 part 2', [
-    'tests/integration/graphql/compiled-binary.test.ts',
-    'tests/integration/graphql/server.test.ts',
-    'tests/integration/server/openapi-server-caching.test.ts',
-    'tests/integration/server/openapi-server-conflicts.test.ts',
-    'tests/integration/server/openapi-server-docs.test.ts',
-    'tests/integration/server/openapi-server-openapi.test.ts',
-    'tests/integration/server/openapi-server-security.test.ts',
-  ]),
   // Checkpoints (experimental), with real child processes.
   ...pendingOn(
     'VEC-117',

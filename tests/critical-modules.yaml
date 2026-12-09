@@ -57,8 +57,10 @@ layers:
     build: { mode: ratchet, lines: 90, functions: 90 }
     experimental: { mode: ratchet, lines: 90, functions: 90 }
   integration:
-    critical: { mode: ratchet, lines: 95 }
-    runtime: { mode: ratchet, lines: 85 }
+    # Measured from tests that start a real server (VEC-116). Pending: the critical
+    # checkpoint modules, whose integration tests VEC-117 rewrites.
+    critical: { mode: target, lines: 95, pending: [src/checkpoint/**] }
+    runtime: { mode: target, lines: 85 }
     experimental: { mode: ratchet, lines: 80 }
     # build: omitted, so off (VEC-109: no integration target for build/CLI/dev).
   # E2E is gated by the behaviour inventory (CLI, binaries, tarball, signals),

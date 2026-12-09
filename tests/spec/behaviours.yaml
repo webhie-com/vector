@@ -2618,6 +2618,7 @@ behaviours:
     source: "docs/openapi.md:199"
     layers: [unit, integration]
     status: active
+    question: "Not reachable over HTTP: with OpenAPI enabled, a route on the OpenAPI JSON path fails startup (OAS-037), and no public API adds a route after start (OAS-039). Does the docs statement still hold (VEC-133)?"
   - id: OAS-036
     area: openapi
     statement: "The docs UI path is excluded from the document only when the docs UI is enabled."

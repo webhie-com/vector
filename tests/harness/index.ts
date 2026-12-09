@@ -1,5 +1,5 @@
 export { type TempDir, tempDir } from '../helpers/tmp';
-export { type LogEntry, type StartAppOptions, startApp, type TestApp } from './app';
+export { type LogEntry, type StartAppOptions, startApp, startupError, type TestApp } from './app';
 export {
   type BuildBinaryOptions,
   type BuiltBinary,
@@ -14,6 +14,7 @@ export {
   type VectorProjectOptions,
   vectorProject,
 } from './cli';
+export { withNodeEnv } from './env';
 export {
   acceptNeverReply,
   closeMidResponse,

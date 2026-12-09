@@ -5,7 +5,8 @@
 #
 # The file is a mapping with one key, `exclusions:`, holding a list. Each entry needs:
 #   file:      repo-relative path under src/
-#   lines:     a line number, a "start-end" range, or a list of either  -- or --
+#   lines:     a line number, a "start-end" range, or a list of either; or `all`, which
+#              takes the whole file out of the layer  -- or --
 #   function:  a function, method or function-valued const (`name` or `Class.name`);
 #              removes its lines and its function count
 #   reason:    why the code cannot or should not be reached at this layer
@@ -14,6 +15,8 @@
 #
 # An exclusion fails the gate when it is stale: its file, lines or function no
 # longer exist in the layer's lcov report, or the excluded code is now covered.
+# A `lines: all` exclusion goes stale only when its file leaves the report (its
+# module-level lines run on import).
 #
 # Example:
 #   - file: src/core/server.ts
@@ -63,6 +66,22 @@ exclusions:
       enqueues undefined, which is not a valid body and is not documented input, could reach it.
     layers: [unit, integration]
   # --- GraphQL / OpenAPI (VEC-114 part 2) ---
+  - file: src/graphql/ui/lib.ts
+    lines: all
+    reason: >-
+      Browser code of the GraphQL Explorer page (query editing, history, schema browsing), bundled into
+      explorer.js and run in the browser, so no request to the server runs it. The server imports only
+      escapeAttr() from it, for the Explorer HTML that tests/integration/graphql checks. The whole file is
+      unit tested (tests/unit/graphql/explorer-lib*.test.ts).
+    layers: [integration]
+  - file: src/openapi/ui/lib.ts
+    lines: all
+    reason: >-
+      Browser code of the OpenAPI docs page (markdown, schema rendering, try-it requests), bundled into
+      docs.js and run in the browser, so no request to the server runs it. The server imports only
+      escapeHtmlAttribute() from it, for the docs HTML that tests/integration/openapi checks. The whole
+      file is unit tested (tests/unit/openapi/docs-ui-*.test.ts).
+    layers: [integration]
   - file: src/graphql/ui/explorer.ts
     function: bootExplorer
     reason: >-
@@ -88,7 +107,7 @@ exclusions:
       generateOpenAPIDocument always returns a document whose `paths` is an object (the
       OpenAPIDocument type requires it), so the docs.exposePaths filter's `{}` fallback for a
       missing or non-object `paths` cannot run.
-    layers: [unit]
+    layers: [unit, integration]
   - file: src/openapi/serve.ts
     lines: ["607-608"]
     reason: >-
@@ -97,19 +116,26 @@ exclusions:
       else), so the default parser does not throw. The catch is reached only through
       setUrlParser(), the test seam in src/utils/url-parse.ts, with a parser that throws.
     layers: [unit]
+  - file: src/openapi/serve.ts
+    lines: ["605-608"]
+    reason: >-
+      Over HTTP the pathname is always passed in: the server's fetch handler parses the URL once and
+      hands its pathname over, and the native handlers of the reserved paths pass their own path.
+      Only a direct tryHandleOpenAPIRequest(request) call, which nothing in src/ makes, parses here.
+    layers: [integration]
   - file: src/graphql/handler.ts
     lines: [447]
     reason: >-
       releaseLock() runs in a finally block after every read() has settled, so no read is
       pending and it does not throw (Bun and the Streams spec only reject pending reads). The
       empty catch is defensive.
-    layers: [unit]
+    layers: [unit, integration]
   - file: src/graphql/handler.ts
     lines: [660, 855, 871]
     reason: >-
       `if (!err) continue` guards that exist for noUncheckedIndexedAccess: they index a dense
       readonly GraphQLError[] inside `for (i < errors.length)`, so the element is never undefined.
-    layers: [unit]
+    layers: [unit, integration]
   - file: src/graphql/handler.ts
     lines: ["1216-1222"]
     reason: >-
@@ -117,7 +143,7 @@ exclusions:
       operations either has a non-executable definition (ExecutableDefinitionsRule) or only
       fragments (NoUnusedFragmentsRule), and an empty document does not parse. So it is
       rejected in validation before operation selection checks operationCount === 0.
-    layers: [unit]
+    layers: [unit, integration]
   - file: src/graphql/handler.ts
     lines: ["1248-1254"]
     reason: >-
@@ -125,7 +151,7 @@ exclusions:
       (that operation), zero or several operations return an error earlier, and an unknown
       operationName returns "Unknown operation named". The final `!operation` check is
       defensive.
-    layers: [unit]
+    layers: [unit, integration]
   - file: src/graphql/rules.ts
     lines: [196, 203, 294, 332, 373, 377, 407, 412, 427, 431, "499-501", 528, 597, 674, "705-706", 737, 769,
             773, "815-817", 824, 861, 880, 906, 927, 938, 975, 989, 1054, 1071, 1081, 1117, 1132, 1152]
@@ -137,7 +163,7 @@ exclusions:
       entry per definition, SCCs that are never empty). So the value is never undefined. The
       real paths are covered by tests/unit/graphql/limits.test.ts and
       tests/property/graphql-limits.prop.test.ts.
-    layers: [unit]
+    layers: [unit, integration]
   - file: src/graphql/define.ts
     function: forwarder
     reason: >-
@@ -146,43 +172,44 @@ exclusions:
       schemas). The target never escapes the Proxy, and the apply and construct traps call the
       original function directly, so the forwarder's own body never runs. createSchema() reading
       a tagged callable schema is covered by tests/unit/graphql/scalar-tagging.test.ts.
-    layers: [unit]
+    layers: [unit, integration]
   - file: src/graphql/executor.ts
     lines: [831, 834, 864]
     reason: >-
       The `serialize` fallbacks for scalars and enums (`: 'serialize'`, `scalar.serialize(value)`,
       `enumType.serialize(value)`) run only on graphql-js 16, whose types have no
-      `coerceOutputValue`. Every graphql-js 17 scalar and enum has it, and the unit layer runs on
-      17. The CI graphql@16 job runs the GraphQL unit and property suites through these lines.
-    layers: [unit]
+      `coerceOutputValue`. Every graphql-js 17 scalar and enum has it, and coverage is measured on
+      17. The CI graphql@16 job runs the GraphQL unit, property and integration suites through
+      these lines.
+    layers: [unit, integration]
   - file: src/graphql/federation.ts
     lines: [451]
     reason: >-
       `_service` throws "Federation schema is not initialized" if it runs before bindSchema().
       createSchema() binds the schema right after constructing it, before returning it, so no
       request can reach the resolver first.
-    layers: [unit]
+    layers: [unit, integration]
   - file: src/graphql/federation.ts
     lines: ["516-518"]
     reason: >-
       The `_Entity` resolveType falls back to an explicit `__typename` for objects it has not
       tagged. Values reach it only from the `_entities` resolver, which tags every object result
       (sync, or when its promise settles) in the WeakMap first, so the fallback never runs.
-    layers: [unit]
+    layers: [unit, integration]
   - file: src/graphql/federation.ts
     lines: ["532-534"]
     reason: >-
       `_entities(representations: [_Any!]!)` receives its argument after GraphQL input coercion,
       which turns a single non-list value into a one-item list, so `representations` is always
       an array and this BAD_USER_INPUT throw cannot run.
-    layers: [unit]
+    layers: [unit, integration]
   - file: src/graphql/federation.ts
     lines: [576]
     reason: >-
       A noUncheckedIndexedAccess guard (`if (!item) continue`) in a loop over `validated`, a dense
       array the resolver has just filled with one entry per representation, so the entry is
       never undefined.
-    layers: [unit]
+    layers: [unit, integration]
   - file: src/openapi/generator.ts
     lines: ["149-151"]
     reason: >-
@@ -190,7 +217,7 @@ exclusions:
       (`const exhaustiveCheck: never = kind`). Route auth values that are not an AuthKind are
       replaced by the default kind before this switch (with a warning), so every value matches a
       case.
-    layers: [unit]
+    layers: [unit, integration]
   - file: src/graphql/ui/lib.ts
     lines: [2178]
     reason: >-
@@ -254,19 +281,6 @@ exclusions:
     reason: >-
       Not called anywhere in src/, and CacheManager is not exported.
     layers: [integration]
-  - file: src/cache/manager.ts
-    function: CacheManager.cleanupExpired
-    reason: >-
-      The background sweep of expired memory-cache entries, run by a 60-second unref'd interval.
-      What a client can observe is expiry on read (CACHE-004: the first request after the TTL runs
-      the handler again), which tests/integration/cache/route-cache.test.ts covers; waiting a
-      minute per test run for a sweep that changes no response is not worth it.
-    layers: [integration]
-  - file: src/cache/manager.ts
-    lines: [273]
-    reason: >-
-      The 60-second interval callback that runs cleanupExpired() (see the entry above).
-    layers: [integration]
   - file: src/utils/cors.ts
     lines: ["84-86", "88-94"]
     reason: >-
@@ -320,6 +334,12 @@ exclusions:
       Serving a static Response route. Static routes are registered only through
       VectorRouter.addStaticRoute(), which nothing in src/ calls: no public API creates one.
     layers: [integration]
+  - file: src/core/router.ts
+    function: VectorRouter.addStaticRoute
+    reason: >-
+      Registers a static Response route. Nothing in src/ calls it, and the router is not exported:
+      no public API creates one.
+    layers: [integration]
   - file: src/core/route-table.ts
     function: createStaticCorsMethodMap
     reason: >-
@@ -328,13 +348,24 @@ exclusions:
       calls: no public API creates one.
     layers: [integration]
   - file: src/core/route-table.ts
-    lines: [122, 140, 183, 184, 292, "319-320", "324-328", 330, "332-334", 336, 395, 396]
+    lines: [122, 183, 184, 292, "319-320", "324-328", 330, "332-334", 336]
     reason: >-
-      The static Response route branches of the route table: conflicts between a static route and
-      method routes on one path, the exact-path static lookup, skipping static entries when
-      collecting allowed methods, selecting static entries for the native router, and removing the
-      path matcher a static route replaces. Static routes are registered only through
+      The static Response route branches of the route table: a method route on a static route's
+      path, the exact-path static lookup, skipping static entries when collecting allowed methods,
+      and selecting static entries for the native router. Static routes are registered only through
       VectorRouter.addStaticRoute(), which nothing in src/ calls: no public API creates one.
+    layers: [integration]
+  - file: src/core/route-table.ts
+    function: RouteTable.addStatic
+    reason: >-
+      Registers a static Response route. Its only caller is VectorRouter.addStaticRoute(), which
+      nothing in src/ calls: no public API creates one.
+    layers: [integration]
+  - file: src/core/route-table.ts
+    function: RouteTable.removeRouteMatcher
+    reason: >-
+      Removes the path matcher a static route replaces; only RouteTable.addStatic() (excluded above)
+      calls it.
     layers: [integration]
   - file: src/core/route-table.ts
     function: RouteTable.routeMatchers
@@ -390,6 +421,22 @@ exclusions:
     function: VectorServer.getUrl
     reason: >-
       Not called anywhere in src/, and VectorServer is not exported.
+    layers: [integration]
+  - file: src/core/server.ts
+    lines: [196, "199-201", 204, "207-215"]
+    reason: >-
+      The router's routes-changed listener on a running server (drop the OpenAPI caches, log late
+      reserved-path conflicts, reload Bun's native routes). Every public entry registers all routes
+      before the server starts, and each startVector() call builds its own runtime and router
+      (VEC-128), so no later call touches a running server's router. No public API adds or clears
+      routes on a running server.
+    layers: [integration]
+  - file: src/core/config-normalizer.ts
+    lines: [28]
+    reason: >-
+      normalizePort() of an unset port, which makes the server bind the default port 3000.
+      Integration tests never bind a fixed port (port 0 or onFreePort), so a server started from
+      them always has one. tests/unit/core covers the default.
     layers: [integration]
   - file: src/utils/url-parse.ts
     function: setUrlParser

@@ -4,7 +4,8 @@ import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { route } from '../../src/index';
 import { tempDir } from '../helpers/tmp';
-import { startApp } from './app';
+import { startApp, startupError } from './app';
+import { withNodeEnv } from './env';
 import { authenticate, user, users } from './users';
 
 const REPO_ROOT = join(import.meta.dir, '..', '..');
@@ -73,6 +74,12 @@ describe('startApp', () => {
     expect(console.error).toBe(consoleError);
   });
 
+  test('startupError() returns the rejection message, and throws for an app that starts', async () => {
+    const guarded = route({ method: 'GET', path: '/guarded', expose: true, auth: true }, () => 'never');
+    expect(await startupError({ routes: [guarded] })).toMatch(/no auth handler is configured/);
+    await expect(startupError({ routes: [hello] })).rejects.toThrow('expected startup to fail');
+  });
+
   test('ignores the repo vector.config.ts and serves only the routes it was given', async () => {
     // The repo config points routesDir at ./examples/routes, which serves GET /health.
     expect(existsSync(join(REPO_ROOT, 'vector.config.ts'))).toBe(true);
@@ -99,6 +106,9 @@ describe('startApp', () => {
   });
 
   test('captures console output while running into logs, and restores the console on stop', async () => {
+    // The first capture in a process installs pass-through wrappers that stay; start one app first so
+    // the comparison below does not depend on whether another test ran before this one.
+    await (await startApp()).stop();
     const consoleWarn = console.warn;
     const noisy = route({ method: 'GET', path: '/noisy', expose: true }, () => {
       console.warn('handler warning', { id: 1 });
@@ -233,6 +243,20 @@ describe('safety net', () => {
     expect(output).toContain(' 1 fail');
     expect(code).toBe(1);
   }, 30_000);
+});
+
+describe('withNodeEnv', () => {
+  test('sets or unsets NODE_ENV for the callback and restores it, even when the callback throws', async () => {
+    const original = process.env.NODE_ENV;
+    expect(await withNodeEnv('production', async () => process.env.NODE_ENV)).toBe('production');
+    expect(await withNodeEnv(undefined, async () => 'NODE_ENV' in process.env)).toBe(false);
+    await expect(
+      withNodeEnv('development', async () => {
+        throw new Error('boom');
+      })
+    ).rejects.toThrow('boom');
+    expect(process.env.NODE_ENV).toBe(original);
+  });
 });
 
 describe('users', () => {

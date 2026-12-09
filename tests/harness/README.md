@@ -18,6 +18,8 @@ import { authenticate, routerMatrix, startApp, users } from '../harness'; // adj
 | Helper | Use it for |
 | --- | --- |
 | `startApp({ routes, config, entry })` | A Vector app on a real server, in-process |
+| `startupError(options)` | The message `startApp` rejects with, for a config or route table that must fail startup |
+| `withNodeEnv(value, fn)` | Running `fn` with `NODE_ENV` set (or unset for `undefined`), restored afterwards |
 | `routerMatrix(base)` | Running one test across Bun's native router and Vector's JS router |
 | `onFreePort(use)` | A test that must know its port before the server binds it (a numeric `port`, a config file) |
 | `users`, `user(id)`, `authenticate` | Distinct authenticated identities |

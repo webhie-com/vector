@@ -12,7 +12,7 @@ import ts from 'typescript';
  *   (`ratchet`: no per-file or tier decrease from the baseline; `target`: tier at or above
  *   its target, and still no per-file decrease, except the files its `pending` globs list,
  *   which only keep the per-file ratchet and so must have a baseline floor; `off`: reported only).
- * - tests/coverage-exclusions.yaml: reasoned line/function exclusions; stale ones fail.
+ * - tests/coverage-exclusions.yaml: reasoned line, function or whole-file exclusions; stale ones fail.
  * - tests/coverage-baseline.json: the per-file and tier floor, rewritten by `--update-baseline`.
  *
  * Without `--runs`, the gate reads the existing lcov once. `--runs=N` (N >= 1) first runs
@@ -59,7 +59,8 @@ export interface GateConfig {
 export interface Exclusion {
   index: number;
   file: string;
-  lines?: number[];
+  /** Line numbers, or `'all'` for the whole file. */
+  lines?: number[] | 'all';
   function?: string;
   reason: string;
   layers: string[];
@@ -225,7 +226,8 @@ function parseLineSpec(value: unknown): number[] | undefined {
 
 /**
  * Validates tests/coverage-exclusions.yaml. Each entry needs `file`, exactly one of
- * `lines` (numbers and/or "start-end" ranges) or `function`, and a non-empty `reason`.
+ * `lines` (numbers and/or "start-end" ranges, or `all` for the whole file) or `function`,
+ * and a non-empty `reason`.
  * `layers` defaults to every layer with at least one gated tier.
  */
 export function parseExclusions(raw: unknown, config: GateConfig): { exclusions: Exclusion[]; errors: string[] } {
@@ -251,8 +253,8 @@ export function parseExclusions(raw: unknown, config: GateConfig): { exclusions:
     if ((e.lines === undefined) === (e.function === undefined)) {
       problems.push('needs exactly one of `lines` or `function`');
     } else if (e.lines !== undefined) {
-      exclusion.lines = parseLineSpec(e.lines);
-      if (!exclusion.lines) problems.push('`lines` must be line numbers or "start-end" ranges');
+      exclusion.lines = e.lines === 'all' ? 'all' : parseLineSpec(e.lines);
+      if (!exclusion.lines) problems.push('`lines` must be line numbers, "start-end" ranges or `all`');
     } else if (typeof e.function === 'string' && e.function.trim()) {
       exclusion.function = e.function.trim();
     } else {
@@ -334,7 +336,11 @@ export function resolveExclusions(
       continue;
     }
     let candidate: ResolvedExclusion;
-    if (exclusion.lines) {
+    if (exclusion.lines === 'all') {
+      // The whole file leaves the layer. Its module-level lines run on import, so it goes stale only
+      // when the file leaves the report.
+      candidate = { exclusion, lines: [...file.lines.keys()], mustBeUnhit: [], functions: file.functionsFound };
+    } else if (exclusion.lines) {
       candidate = { exclusion, lines: exclusion.lines, mustBeUnhit: exclusion.lines, functions: 0 };
     } else {
       const source = readSource(exclusion.file);
@@ -352,7 +358,7 @@ export function resolveExclusions(
     }
     const problems: string[] = [];
     const missing = candidate.lines.filter((line) => !file.lines.has(line));
-    if (candidate.lines.length === 0 || (exclusion.lines && missing.length > 0)) {
+    if (candidate.lines.length === 0 || missing.length > 0) {
       problems.push(`points at no instrumented line${missing.length > 0 ? ` (${missing.join(', ')})` : ''}`);
     }
     const hit = candidate.mustBeUnhit.filter((line) => (file.lines.get(line) ?? 0) > 0);
@@ -370,6 +376,10 @@ export function applyExclusions(coverage: Coverage, resolved: ResolvedExclusion[
     result.set(file, { lines: new Map(cov.lines), functionsFound: cov.functionsFound, functionsHit: cov.functionsHit });
   }
   for (const { exclusion, lines, functions } of resolved) {
+    if (exclusion.lines === 'all') {
+      result.delete(exclusion.file);
+      continue;
+    }
     const cov = result.get(exclusion.file);
     if (!cov) continue;
     for (const line of lines) cov.lines.delete(line);
@@ -483,7 +493,7 @@ export function evaluateLayer(input: {
     if (!coverage.has(file)) {
       failures.push(
         `[ratchet] ${file} is in the baseline but missing from the ${layer} lcov report ` +
-          '(if it was deleted or renamed, update the baseline)'
+          '(if it was deleted, renamed or excluded with `lines: all`, update the baseline)'
       );
     }
   }
