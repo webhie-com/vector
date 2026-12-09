@@ -83,6 +83,21 @@ Some covered lines depend on timing or on the machine: a concurrency race, or wh
 
 Commit the baseline diff for review.
 
+## Behaviour spec
+
+[`tests/spec/behaviours.yaml`](tests/spec/behaviours.yaml) lists the behaviours the public surface promises, and tests tag the IDs they cover (`// @behaviour CACHE-001`). `bun run check:behaviours` checks both in CI. A `source:` that points into a file quotes a few words of it instead of naming a line:
+
+```yaml
+    source:
+      - "docs/routing.md: Values are `structuredClone`d on store and read"
+      - "package.json#exports"
+```
+
+- **Doc edits.** Inserting, moving or rewrapping lines never touches a citation, so a doc PR needs no spec change for them and parallel doc PRs don't conflict over citations. The check fails when a file no longer contains a quote (whitespace and line breaks are collapsed before comparing) and names the entry. Changing or removing promised text therefore fails until you update the entry and its quote.
+- **New citations.** Copy a few words verbatim from one line, choosing words that occur only once in the file. The check doesn't require uniqueness, so later text that repeats the phrase breaks nothing. To cite a line instead, write `docs/routing.md:248` and run `bun run scripts/quote-spec-sources.ts`. It rewrites every `file:line` source as a quote of that line, preferring the words the entry's statement uses, and prints each rewrite for you to check. A line repeated verbatim elsewhere, such as a code sample, is quoted whole. The check rejects a `file:line` source and names this command.
+- **Statements and questions** name the file and quote its text; the check rejects a `file:line` reference there too.
+- **Rebasing a branch that still cites line numbers.** Resolve conflicts in `behaviours.yaml` by keeping main's version of entries you didn't change, since line shifts no longer need re-anchoring. Keep your own new or edited entries with their `file:line` sources, make sure each number points at the intended line of the rebased file, then run `bun run scripts/quote-spec-sources.ts`.
+
 ## Commit conventions
 
 This repository uses [Conventional Commits](https://www.conventionalcommits.org/):
@@ -118,6 +133,7 @@ Branches follow `<type>/<short-description>` in kebab-case, using the same Conve
   - `bun run format:check`
   - `bun run typecheck`
   - `bun run check:integration-imports`
+  - `bun run check:behaviours` (see [Behaviour spec](#behaviour-spec))
   - `bun run test:coverage`, then `bun run coverage:gate unit` and `bun run coverage:gate integration` (see [Coverage gate](#coverage-gate))
 - **Docs with behavior changes:** update `README.md` and the relevant `docs/*.md` guide in the same PR whenever user-visible behavior changes (new config options, changed defaults, new error codes, etc.).
 

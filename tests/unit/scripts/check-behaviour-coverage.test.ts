@@ -27,7 +27,7 @@ const entry = (overrides: Record<string, unknown> = {}) => ({
   id: 'AREA-001',
   area: 'area',
   statement: 'Something observable happens.',
-  source: 'docs/x.md:1',
+  source: 'docs/x.md: A documented promise',
   layers: ['unit'],
   status: 'active',
   ...overrides,
@@ -39,7 +39,7 @@ const behaviour = (
   id: string,
   layers: Behaviour['layers'],
   status = 'active',
-  source = ['docs/x.md:1']
+  source = ['docs/x.md: A documented promise']
 ): Behaviour => ({
   id,
   area: 'area',
@@ -87,7 +87,7 @@ describe('parseSpec', () => {
         id: 'AREA-001',
         area: 'area',
         statement: 'Something observable happens.',
-        source: ['docs/x.md:1'],
+        source: ['docs/x.md: A documented promise'],
         layers: ['unit'],
         status: 'active',
         question: 'Why?',
@@ -160,6 +160,24 @@ describe('parseSpec', () => {
     expect(parseSpec(specText([entry(), entry()])).errors).toEqual(['behaviours[1] (AREA-001): duplicate id']);
   });
 
+  it('rejects a file:line reference in a statement or question, and allows other colon-number text', () => {
+    const cited = ['docs/routing.md:239', 'CHANGELOG.md:160', 'src/core/router.ts:12', 'tests/spec/behaviours.yaml:3'];
+    for (const reference of cited) {
+      const { errors } = parseSpec(
+        specText([
+          entry({ statement: `As ${reference} says.` }),
+          entry({ id: 'AREA-002', question: `See ${reference}?` }),
+        ])
+      );
+      expect(errors).toEqual([
+        `behaviours[0] (AREA-001): "statement" cites ${reference}; name the file and quote its text instead`,
+        `behaviours[1] (AREA-002): "question" cites ${reference}; name the file and quote its text instead`,
+      ]);
+    }
+    const allowed = 'Listens on `127.0.0.1:3000` and `http://localhost:8080`; docs/routing.md says so (`a:1`).';
+    expect(parseSpec(specText([entry({ statement: allowed, question: allowed })])).errors).toHaveLength(0);
+  });
+
   it('reports invalid YAML and a missing top-level list instead of throwing', () => {
     expect(parseSpec('behaviours: [').errors[0]).toStartWith('invalid YAML');
     expect(parseSpec('other: []').errors).toEqual(['top-level "behaviours" list is missing']);
@@ -168,17 +186,63 @@ describe('parseSpec', () => {
 });
 
 describe('validateSources', () => {
-  it('flags file:line sources that are missing, past the end or blank, and ignores other source kinds', () => {
-    const root = makeRepo({ 'docs/x.md': 'first\n\nthird' });
-    const behaviours = [
-      behaviour('A-001', ['unit'], 'active', ['docs/x.md:1', 'docs/x.md:3', 'cli: vector --help', 'package.json#bin']),
-      behaviour('A-002', ['unit'], 'active', ['docs/x.md:2', 'docs/x.md:9', 'docs/gone.md:1']),
-    ];
-    expect(validateSources(behaviours, root)).toEqual([
-      'A-002: docs/x.md:2 is blank or past the end',
-      'A-002: docs/x.md:9 is blank or past the end',
-      'A-002: docs/gone.md:1 does not exist',
+  const doc = [
+    '# Caching',
+    '',
+    'A cached route returns `304` when the',
+    'request carries a matching `If-None-Match`.',
+    'Entries expire after `ttl` seconds.',
+  ].join('\n');
+  const cites = (...source: string[]) => [behaviour('A-001', ['unit'], 'active', source)];
+
+  it('accepts a quote found anywhere in its file, whitespace and line breaks collapsed, and ignores other kinds', () => {
+    const root = makeRepo({ 'docs/x.md': doc });
+    const sources = cites(
+      'docs/x.md: Entries expire after `ttl` seconds.',
+      'docs/x.md: returns `304` when the request carries a matching',
+      'docs/x.md:   `304`   when\tthe ',
+      'cli: vector --help',
+      'package.json#bin',
+      'type vector-framework#CacheOptions'
+    );
+    expect(validateSources(sources, root)).toHaveLength(0);
+  });
+
+  it('flags a quote its file does not contain, a missing file, and a file:line source', () => {
+    const root = makeRepo({ 'docs/x.md': doc });
+    expect(
+      validateSources(cites('docs/x.md: returns `200` when', 'docs/gone.md: anything', 'docs/x.md:3'), root)
+    ).toEqual([
+      'A-001: docs/x.md no longer contains "returns `200` when"',
+      'A-001: docs/gone.md does not exist',
+      'A-001: docs/x.md:3 cites a line number; run `bun run scripts/quote-spec-sources.ts` to quote it',
     ]);
+  });
+
+  it('keeps every citation valid when lines are inserted around the quoted text or it is rewrapped', () => {
+    const sources = cites('docs/x.md: returns `304` when the request', 'docs/x.md: Entries expire after `ttl`');
+    const edited = [
+      '# Caching',
+      '',
+      'New paragraph above.',
+      '',
+      'Another one, with a list:',
+      '- one',
+      '- two',
+      '',
+      'A cached route returns `304`',
+      'when the request carries a matching `If-None-Match`. Entries expire after `ttl` seconds.',
+    ].join('\n');
+    expect(validateSources(sources, makeRepo({ 'docs/x.md': doc }))).toHaveLength(0);
+    expect(validateSources(sources, makeRepo({ 'docs/x.md': edited }))).toHaveLength(0);
+  });
+
+  it('catches a drifted citation: the cited text changed while every line stays non-blank', () => {
+    const sources = cites('docs/x.md: returns `304` when the');
+    expect(validateSources(sources, makeRepo({ 'docs/x.md': doc }))).toHaveLength(0);
+    // Same line count, same line non-blank: only the promise changed.
+    const drifted = makeRepo({ 'docs/x.md': doc.replace('returns `304` when the', 'returns `200` unless the') });
+    expect(validateSources(sources, drifted)).toEqual(['A-001: docs/x.md no longer contains "returns `304` when the"']);
   });
 });
 
@@ -270,9 +334,8 @@ describe('formatReport', () => {
     const lines = formatReport(input);
     expect(lines[0]).toContain('2 behaviours (1 active, 0 experimental, 1 known-bug); 2 tags in 2 test files');
     expect(lines[1]).toContain('active layer coverage: unit 1/1, integration 0/0, e2e 0/1');
-    expect(lines[2]).toContain('tag errors (always fail): 0 unknown IDs, 0 malformed tags');
-    expect(lines[3]).toContain('1 active behaviours lack a tagged test, 0 stale sources');
-    expect(lines[3]).toContain('blank or past-the-end lines only, not changed text');
+    expect(lines[2]).toContain('errors (always fail): 0 unknown IDs, 0 malformed tags, 0 stale sources');
+    expect(lines[3]).toContain('gaps (fail with --strict): 1 active behaviours lack a tagged test');
     expect(lines.join('\n')).not.toContain('A-001: e2e');
   });
 
@@ -284,7 +347,9 @@ describe('formatReport', () => {
 });
 
 describe('collectTags and main', () => {
-  const spec = specText([entry({ id: 'A-001', layers: ['unit', 'integration'], source: 'docs/x.md:1' })]);
+  const spec = specText([
+    entry({ id: 'A-001', layers: ['unit', 'integration'], source: 'docs/x.md: A documented promise' }),
+  ]);
   const base = { [SPEC_PATH]: spec, 'docs/x.md': 'A documented promise.' };
 
   it('collects tags from test files only, with their layer', () => {
@@ -341,12 +406,11 @@ describe('collectTags and main', () => {
     expect(report.out).toContain(detail);
   });
 
-  it('lists a stale source and fails only under --strict', () => {
-    const root = makeRepo({ ...covered, 'docs/x.md': '' });
-    const report = run([], root);
-    expect(report.code).toBe(0);
-    expect(report.out).toContain('A-001: docs/x.md:1 is blank or past the end');
-    expect(run(['--strict'], root).code).toBe(1);
+  it('lists a stale source and fails even without --strict', () => {
+    const report = run([], makeRepo({ ...covered, 'docs/x.md': 'A revised promise.' }));
+    expect(report.code).toBe(1);
+    expect(report.out).toContain('A-001: docs/x.md no longer contains "A documented promise"');
+    expect(run([], makeRepo(covered)).code).toBe(0);
   });
 
   it('exits 1 when the spec is missing or invalid, even without --strict', () => {
@@ -369,10 +433,10 @@ describe('collectTags and main', () => {
 });
 
 describe('committed spec', () => {
-  it('tests/spec/behaviours.yaml is valid and every file:line source exists', async () => {
+  it('tests/spec/behaviours.yaml is valid and every file it quotes still contains the quote', async () => {
     const { behaviours, errors } = parseSpec(await Bun.file(join(REPO_ROOT, SPEC_PATH)).text());
     expect(errors).toEqual([]);
     expect(behaviours.length).toBeGreaterThan(0);
-    expect(validateSources(behaviours, REPO_ROOT)).toEqual([]);
+    expect(validateSources(behaviours, REPO_ROOT)).toHaveLength(0);
   });
 });

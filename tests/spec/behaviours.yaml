@@ -11,8 +11,12 @@
 #   id        stable ID, <GROUP>-<NNN>; never reuse or renumber a published ID
 #   area      feature area (used for reporting)
 #   statement one observable behaviour
-#   source    where the promise is made: `file:line` (docs, CHANGELOG.md, SECURITY.md,
-#             examples/), `package.json#<field>`, `type <export>#<Name>`, or `cli: <command>`
+#   source    where the promise is made: `<file>: <quote>` (docs, CHANGELOG.md, SECURITY.md,
+#             examples/), `package.json#<field>`, `type <export>#<Name>`, or `cli: <command>`.
+#             A quote is a few words copied from one line, unique in the file if possible; no line
+#             numbers, here or in a statement or question. `bun run check:behaviours` fails when
+#             the file no longer contains the quote (whitespace collapsed). Draft a source as
+#             `<file>:<line>` and `bun run scripts/quote-spec-sources.ts` turns it into a quote.
 #   layers    where it must be tested: unit | integration | e2e
 #             (HTTP behaviour -> integration, CLI/process/package -> e2e, exported pure helpers -> unit)
 #   status    active | experimental | known-bug: VEC-<n>  (only `active` is enforced)
@@ -65,7 +69,7 @@ behaviours:
       - "package.json#peerDependenciesMeta"
     layers: [e2e]
     status: active
-    question: "README.md:25 documents `@types/bun >= 1.2.3`, but `package.json#peerDependencies` declares `>=1.4.0`. Which range is intended?"
+    question: "README.md documents `@types/bun >= 1.2.3`, but `package.json#peerDependencies` declares `>=1.4.0`. Which range is intended?"
   - id: PKG-EXPORT-001
     area: package
     statement: "The root entry `vector-framework` resolves for both ESM `import` and CJS `require`, each with its own type declarations."
@@ -2092,7 +2096,7 @@ behaviours:
       - "CHANGELOG.md:79"
     layers: [integration]
     status: active
-    question: "docs/routing.md:239 says `cacheManager.get`, which is not a public API; `ctx.cache` is assumed to be the observable path."
+    question: "docs/routing.md says mutating a value returned by `cacheManager.get` never affects the next read, but `cacheManager.get` is not a public API; `ctx.cache` is assumed to be the observable path."
   - id: MEMCACHE-005
     area: cache
     statement: "Non-cloneable values (e.g. functions) are stored by reference and a warning is logged once."
@@ -5044,7 +5048,7 @@ behaviours:
       - "docs/checkpoints-architecture.md:5"
     layers: [integration]
     status: experimental
-    question: "docs/checkpoints.md:5 says the server logs one warning \"with the opt-in\", and checkpoints-architecture.md:5 says it warns \"when it is set\". Is the warning also logged when the flag is set but no gateway starts (no `checkpoint` block, or `enabled: false`)?"
+    question: "docs/checkpoints.md says the server logs one warning \"with the opt-in\", and docs/checkpoints-architecture.md says it warns \"when it is set\". Is the warning also logged when the flag is set but no gateway starts (no `checkpoint` block, or `enabled: false`)?"
   - id: CKPT-OPTIN-009
     area: checkpoints
     statement: "Every `vector checkpoint` subcommand run without `--experimental`, where `./vector.config.ts` is absent or loads without `experimental.checkpoints`, prints the opt-in error and exits `1` without touching storage."

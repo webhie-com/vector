@@ -9,12 +9,14 @@ import { join, relative, resolve, sep } from 'node:path';
 // Block comments are not recognised, and every token after `@behaviour` must be an ID.
 // A tag's layer comes from its directory (see LAYER_DIRS).
 //
-// Always exit 1: a structurally invalid spec, tags naming IDs the spec does not define,
-// and malformed tags.
-// Exit 1 only with `--strict`: active behaviours with no tagged test at a required layer,
-// and stale sources. A stale source is a `file:line` whose file is missing or whose line is
-// blank or past the end; a line whose text changed is NOT detected, so "0 stale sources"
-// does not prove every citation still says what the entry claims.
+// A source citing a file quotes it, `docs/routing.md: returns 304 when` (VEC-134), so inserting lines into a doc
+// never moves a citation. The quote must occur in the file, compared with whitespace collapsed; it need not be
+// unique. A `file:line` source is stale: `bun run scripts/quote-spec-sources.ts` rewrites it as a quote.
+//
+// Always exit 1: a structurally invalid spec (including a `file:line` reference in a statement or question),
+// tags naming IDs the spec does not define, malformed tags, and stale sources: a quote its file no longer
+// contains, a missing file, or a `file:line` source.
+// Exit 1 only with `--strict`: active behaviours with no tagged test at a required layer.
 // Warning only: tags at a layer the entry does not list.
 // YAML is parsed with Bun's built-in `Bun.YAML`.
 
@@ -41,7 +43,11 @@ const USAGE = 'Usage: bun run scripts/check-behaviour-coverage.ts [--strict] [--
 const ID_PATTERN = /^[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)*-\d{3}$/;
 const STATUS_PATTERN = /^(?:active|experimental|known-bug: VEC-\d+)$/;
 const TAG_PATTERN = /\/\/\s*@behaviour\b(.*)$/;
-const FILE_LINE_SOURCE = /^([\w./-]+\.\w+):(\d+)$/;
+const QUOTE_SOURCE = /^([\w./-]+\.\w+): (.+)$/;
+const LINE_SOURCE = /^[\w./-]+\.\w+:\d+$/;
+/** A `file:line` reference inside prose, e.g. `docs/routing.md:239`. */
+const LINE_REFERENCE = /[\w./-]+\.(?:md|[cm]?[jt]sx?|json|ya?ml):\d+/;
+const QUOTE_COMMAND = 'bun run scripts/quote-spec-sources.ts';
 const TEST_FILE_PATTERN = /[._](?:test|spec)(?:-d)?\.[cm]?[jt]sx?$/;
 /** Compile-time type tests: never executed, so they count only in tests/types (checked by typecheck). */
 const TYPE_TEST_PATTERN = /[._]test-d\.[cm]?tsx?$/;
@@ -75,6 +81,9 @@ export interface CoverageResult {
   unknown: BehaviourTag[];
   offLayer: BehaviourTag[];
 }
+
+/** Collapses every run of whitespace, line breaks included, to one space. */
+export const normalizeWhitespace = (text: string): string => text.split(/\s+/).filter(Boolean).join(' ');
 
 const isLayer = (value: unknown): value is Layer => LAYERS.includes(value as Layer);
 const isNonEmptyString = (value: unknown): value is string => typeof value === 'string' && value.trim() !== '';
@@ -116,6 +125,10 @@ function validateEntry(raw: unknown, index: number, errors: string[]): Behaviour
   }
   if (entry.question !== undefined && !isNonEmptyString(entry.question)) {
     errors.push(`${label}: "question" must be a non-empty string when present`);
+  }
+  for (const key of ['statement', 'question']) {
+    const reference = typeof entry[key] === 'string' ? LINE_REFERENCE.exec(entry[key])?.[0] : undefined;
+    if (reference) errors.push(`${label}: "${key}" cites ${reference}; name the file and quote its text instead`);
   }
 
   if (errors.length > before) return null;
@@ -160,24 +173,29 @@ export function parseSpec(text: string): { behaviours: Behaviour[]; errors: stri
 }
 
 /**
- * Reports `file:line` sources whose file is missing or whose line is out of range or blank.
- * It cannot tell whether a non-blank line still says what the entry claims.
+ * Reports `file: quote` sources whose file is missing or no longer contains the quote (whitespace collapsed), and
+ * `file:line` sources. Other source kinds (`package.json#field`, `type ...`, `cli: ...`) are not checked.
  */
 export function validateSources(behaviours: Behaviour[], root: string): string[] {
   const problems: string[] = [];
-  const cache = new Map<string, string[] | null>();
+  const files = new Map<string, string | null>();
   for (const behaviour of behaviours) {
     for (const source of behaviour.source) {
-      const match = FILE_LINE_SOURCE.exec(source);
-      if (!match) continue;
-      const [, file = '', line = ''] = match;
-      if (!cache.has(file)) {
-        const path = join(root, file);
-        cache.set(file, existsSync(path) ? readFileSync(path, 'utf8').split('\n') : null);
+      if (LINE_SOURCE.test(source)) {
+        problems.push(`${behaviour.id}: ${source} cites a line number; run \`${QUOTE_COMMAND}\` to quote it`);
+        continue;
       }
-      const text = cache.get(file)?.[Number(line) - 1];
-      if (text === undefined || text.trim() === '') {
-        problems.push(`${behaviour.id}: ${source} ${cache.get(file) ? 'is blank or past the end' : 'does not exist'}`);
+      const match = QUOTE_SOURCE.exec(source);
+      if (!match) continue;
+      const [, file = '', quote = ''] = match;
+      if (!files.has(file)) {
+        const path = join(root, file);
+        files.set(file, existsSync(path) ? normalizeWhitespace(readFileSync(path, 'utf8')) : null);
+      }
+      const text = files.get(file) ?? null;
+      if (text === null) problems.push(`${behaviour.id}: ${file} does not exist`);
+      else if (!text.includes(normalizeWhitespace(quote))) {
+        problems.push(`${behaviour.id}: ${file} no longer contains "${quote}"`);
       }
     }
   }
@@ -281,8 +299,8 @@ export function formatReport(input: ReportInput, verbose = false): string[] {
   const lines = [
     `${LOG_PREFIX} ${behaviours.length} behaviours (${active.length} active, ${count('experimental')} experimental, ${count('known-bug')} known-bug); ${tags.length} tags in ${files} test files`,
     `${LOG_PREFIX} active layer coverage: ${perLayer.join(', ')}`,
-    `${LOG_PREFIX} tag errors (always fail): ${result.unknown.length} unknown IDs, ${malformed.length} malformed tags`,
-    `${LOG_PREFIX} gaps (fail with --strict): ${result.missing.length} active behaviours lack a tagged test, ${staleSources.length} stale sources (detects missing files and blank or past-the-end lines only, not changed text)`,
+    `${LOG_PREFIX} errors (always fail): ${result.unknown.length} unknown IDs, ${malformed.length} malformed tags, ${staleSources.length} stale sources`,
+    `${LOG_PREFIX} gaps (fail with --strict): ${result.missing.length} active behaviours lack a tagged test`,
     `${LOG_PREFIX} warnings: ${result.offLayer.length} off-layer tags`,
   ];
   const section = (title: string, items: string[]) => {
@@ -354,16 +372,16 @@ export function main(argv: string[], options: MainOptions = {}): number {
     log(line);
   }
 
-  if (result.unknown.length > 0 || malformed.length > 0) {
-    log(`${LOG_PREFIX} FAIL: fix the tag errors above`);
+  if (result.unknown.length > 0 || malformed.length > 0 || staleSources.length > 0) {
+    log(`${LOG_PREFIX} FAIL: fix the errors above`);
     return 1;
   }
-  if (result.missing.length === 0 && staleSources.length === 0) {
+  if (result.missing.length === 0) {
     log(`${LOG_PREFIX} OK`);
     return 0;
   }
   if (argv.includes('--strict')) return 1;
-  log(`${LOG_PREFIX} report-only (pass --strict to fail on gaps and stale sources)`);
+  log(`${LOG_PREFIX} report-only (pass --strict to fail on gaps)`);
   return 0;
 }
 
