@@ -13,7 +13,7 @@ import {
   VectorError,
 } from '../../../src/errors/index';
 import { APIError, route, type StandardSchemaV1 } from '../../../src/index';
-import { startApp, type TestApp } from '../../harness';
+import { routerMatrix, startApp, type TestApp } from '../../harness';
 import { withTempDir } from '../../helpers/tmp';
 
 type Thrower = () => unknown;
@@ -281,4 +281,36 @@ describe('errors from another bundle copy', () => {
     expect(await errorBody(app, '/validation')).toMatchObject({ status: 400, body: { message: 'foreign field' } });
     expect(await errorBody(app, '/server')).toMatchObject({ status: 500, body: { message: 'Internal Server Error' } });
   });
+});
+
+describe('a Response sent twice', () => {
+  for (const variant of routerMatrix('/once').filter(({ method }) => method === 'GET')) {
+    for (const how of ['returns', 'throws'] as const) {
+      // @behaviour ERR-012
+      test(`${variant.name}: a route that ${how} one Response object twice answers the second request with a plain-text 500`, async () => {
+        const reused = new Response('first and only', { headers: { 'content-type': 'text/plain' } });
+        await using app = await startApp({
+          routes: [
+            route({ method: 'GET', path: variant.route, expose: true }, () => {
+              if (how === 'throws') throw reused;
+              return reused;
+            }),
+          ],
+          config: { cors: true },
+        });
+        const send = () => app.fetch(variant.path('1'), { headers: { origin: 'https://app.example' } });
+
+        const first = await send();
+        expect(first.status).toBe(200);
+        expect(await first.text()).toBe('first and only');
+
+        const second = await send();
+        expect(second.status).toBe(500);
+        expect(await second.text()).toBe('Internal Server Error');
+        expect(second.headers.get('access-control-allow-origin')).toBe('*');
+        const logged = app.logs.filter(({ level }) => level === 'error').map(({ text }) => text);
+        expect(logged).toContainEqual(expect.stringMatching(/Server error:.*Response body already used/s));
+      });
+    }
+  }
 });
