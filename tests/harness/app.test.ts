@@ -106,6 +106,9 @@ describe('startApp', () => {
   });
 
   test('captures console output while running into logs, and restores the console on stop', async () => {
+    // The first capture in a process installs pass-through wrappers that stay; start one app first so
+    // the comparison below does not depend on whether another test ran before this one.
+    await (await startApp()).stop();
     const consoleWarn = console.warn;
     const noisy = route({ method: 'GET', path: '/noisy', expose: true }, () => {
       console.warn('handler warning', { id: 1 });
