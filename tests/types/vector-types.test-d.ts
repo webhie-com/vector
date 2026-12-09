@@ -96,7 +96,7 @@ interface CustomCacheTypes extends VectorTypes {
 {
   type Ctx = VectorContext<AppTypes>;
 
-  expectTypeOf<Ctx['authUser']>().toEqualTypeOf<MyUser | undefined>();
+  expectTypeOf<Ctx['authUser']>().toEqualTypeOf<MyUser | true | undefined>();
   expectTypeOf<Ctx['metadata']>().toEqualTypeOf<MyMetadata>();
   expectTypeOf<Ctx['state']>().toEqualTypeOf<Record<string, unknown>>();
 }
@@ -112,16 +112,18 @@ interface CustomCacheTypes extends VectorTypes {
       cache: {
         ttl: 60,
         key: (ctx) => {
-          expectTypeOf(ctx.authUser).toEqualTypeOf<MyUser | undefined>();
+          expectTypeOf(ctx.authUser).toEqualTypeOf<MyUser | true | undefined>();
           expectTypeOf(ctx.metadata).toEqualTypeOf<MyMetadata>();
           expectTypeOf(ctx.state).toEqualTypeOf<Record<string, unknown>>();
-          return `${ctx.authUser?.roles.join(',') ?? 'anon'}:${ctx.metadata.requestId}`;
+          return `${typeof ctx.authUser === 'object' ? ctx.authUser.roles.join(',') : 'anon'}:${ctx.metadata.requestId}`;
         },
       },
     },
     (ctx) => {
-      expectTypeOf(ctx.authUser).toEqualTypeOf<MyUser | undefined>();
-      expectTypeOf(ctx.authUser?.roles).toEqualTypeOf<string[] | undefined>();
+      expectTypeOf(ctx.authUser).toEqualTypeOf<MyUser | true | undefined>();
+      if (typeof ctx.authUser === 'object') {
+        expectTypeOf(ctx.authUser.roles).toEqualTypeOf<string[]>();
+      }
       expectTypeOf(ctx.metadata).toEqualTypeOf<MyMetadata>();
       expectTypeOf(ctx.metadata.requestId).toEqualTypeOf<string>();
       expectTypeOf(ctx.state).toEqualTypeOf<Record<string, unknown>>();
@@ -143,12 +145,12 @@ interface CustomCacheTypes extends VectorTypes {
       cache: {
         ttl: 30,
         key: (ctx) => {
-          expectTypeOf(ctx.authUser).toEqualTypeOf<MyUser | undefined>();
+          expectTypeOf(ctx.authUser).toEqualTypeOf<MyUser | true | undefined>();
           return ctx.metadata.requestId;
         },
       },
     },
-    (ctx) => ctx.authUser?.id
+    (ctx) => (ctx.authUser === true ? 'token' : ctx.authUser?.id)
   );
 
   expectTypeOf(legacy.options.metadata).toEqualTypeOf<MyMetadata | undefined>();
@@ -164,8 +166,9 @@ route<AppTypes>(
     cache: {
       ttl: 60,
       key: (ctx) => {
+        const user = typeof ctx.authUser === 'object' ? ctx.authUser : undefined;
         // @ts-expect-error — `nonexistent` is not on MyUser
-        const invalid = ctx.authUser?.nonexistent;
+        const invalid = user?.nonexistent;
         return String(invalid);
       },
     },

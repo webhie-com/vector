@@ -47,7 +47,7 @@ describe('Checkpoint config hooks', () => {
         return {
           source: 'live',
           beforeSeen: context.metadata?.fromBefore === true,
-          userId: context.authUser?.id ?? null,
+          userId: (context.authUser === true ? undefined : context.authUser?.id) ?? null,
         };
       }
     );

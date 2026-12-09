@@ -93,7 +93,7 @@ describe('VEC-91: an auth handler result is checked for truthiness', () => {
   // @behaviour AUTH-008 CTX-013
   test('original repro: auth: (ctx) => x-key === SECRET denies a request without the key', async () => {
     await using app = await protectedApp({
-      auth: () => (ctx) => (ctx.request.headers.get('x-key') === SECRET) as never,
+      auth: () => (ctx) => ctx.request.headers.get('x-key') === SECRET,
     });
 
     const denied = await app.fetch('/secret');

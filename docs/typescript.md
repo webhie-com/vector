@@ -18,7 +18,7 @@ interface AppTypes extends VectorTypes {
 }
 
 const config: VectorConfigSchema<AppTypes> = {
-  // (context) => Promise<AppTypes["auth"]> | AppTypes["auth"]
+  // (context) => AppTypes["auth"] | boolean | null | undefined, or a Promise of one
   auth: async () => ({
     id: "u1",
     email: "admin@example.com",
@@ -40,14 +40,17 @@ import type { AppTypes } from "../vector.config";
 export const adminOnly = route<AppTypes>(
   { method: "GET", path: "/admin", auth: AuthKind.HttpBearer },
   async (ctx) => {
-    if (ctx.authUser?.role !== "admin") {
+    const user = ctx.authUser;
+    if (user === true || user?.role !== "admin") {
       throw APIError.forbidden("Admin access required");
     }
 
-    return { user: ctx.authUser.email };
+    return { user: user.email };
   },
 );
 ```
+
+`ctx.authUser` is typed `AppTypes["auth"] | true | undefined`. It is `true` when the auth handler returned `true`, for example from a boolean check such as `(ctx) => ctx.request.headers.get("x-api-key") === API_KEY`. Narrow it before reading user fields: `ctx.authUser === true` or `typeof ctx.authUser === "object"`. `cacheIdentity(authUser)` and the GraphQL resolver context type `authUser` the same way.
 
 ## Typed Utility Functions (Middleware-Safe)
 
@@ -96,7 +99,7 @@ import type { VectorContext } from "vector-framework";
 import type { AppTypes } from "../vector.config";
 
 export function sendNewRelicEvent(context: VectorContext<AppTypes>) {
-  // context.authUser is typed from your AppTypes["auth"]
+  // context.authUser is typed AppTypes["auth"] | true | undefined
   // context.state is typed from your AppTypes["state"]
   // context.metadata is typed from your AppTypes["metadata"]
 }

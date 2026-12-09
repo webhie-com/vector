@@ -102,7 +102,8 @@ export type VectorContextCacheFn = <T>(key: string, factory: () => Promise<T>, t
 
 export type VectorContext<TTypes extends VectorTypes = DefaultVectorTypes, TValidatedInput = undefined> = {
   request: VectorRequest<TTypes, TValidatedInput>;
-  authUser?: GetAuthType<TTypes>;
+  /** What the auth handler returned: the auth user, or `true` from a boolean check. Narrow it before reading fields. */
+  authUser?: GetAuthType<TTypes> | true;
   metadata: GetMetadataType<TTypes>;
   /**
    * Request-scoped state bag: the place for middleware-attached data. Initialized to a
@@ -343,7 +344,7 @@ export interface VectorConfig<TTypes extends VectorTypes = DefaultVectorTypes> {
   idleTimeout?: number;
   maxRequestBodySize?: number; // bytes; framework default 10 MB, 0/Infinity → Bun's default
   defaults?: VectorDefaults;
-  cacheIdentity?: (authUser: GetAuthType<TTypes>) => string | null | undefined;
+  cacheIdentity?: (authUser: GetAuthType<TTypes> | true) => string | null | undefined;
   memoryCache?: MemoryCacheOptions;
   openapi?: OpenAPIOptions | boolean;
   startup?: StartupHandler;
@@ -474,7 +475,7 @@ export interface VectorConfigSchema<TTypes extends VectorTypes = DefaultVectorTy
   idleTimeout?: number;
   maxRequestBodySize?: number; // bytes; framework default 10 MB, 0/Infinity → Bun's default
   defaults?: VectorDefaults;
-  cacheIdentity?: (authUser: GetAuthType<TTypes>) => string | null | undefined;
+  cacheIdentity?: (authUser: GetAuthType<TTypes> | true) => string | null | undefined;
   memoryCache?: MemoryCacheOptions;
 
   // Middleware functions
@@ -569,11 +570,16 @@ export interface AuthRouteInfo {
   readonly path: string;
 }
 
+/**
+ * The `auth` handler. Returning the auth user or `true` authenticates the request, and the value
+ * becomes `ctx.authUser`. Returning a falsy value (`false`, `null`, `undefined`) or throwing answers
+ * `401`; a thrown `Response` or `vector-framework/errors` class keeps its own status.
+ */
 export type ProtectedHandler<TTypes extends VectorTypes = DefaultVectorTypes> = (
   context: VectorContext<TTypes>,
   /** Always passed by Vector; optional so existing one-argument calls keep compiling. */
   route?: AuthRouteInfo
-) => Promise<GetAuthType<TTypes>> | GetAuthType<TTypes>;
+) => Promise<GetAuthType<TTypes> | boolean | null | undefined> | GetAuthType<TTypes> | boolean | null | undefined;
 
 export type CacheHandler = (key: string, factory: () => Promise<any>, ttl: number) => Promise<any>;
 

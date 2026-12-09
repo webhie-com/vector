@@ -86,7 +86,7 @@ type InferredInput = { body: { id: string }; params: { eventId: string } };
   expectTypeOf<Ctx['query']>().toEqualTypeOf<Record<string, string | string[]>>();
   expectTypeOf<Ctx['cookies']>().toEqualTypeOf<Record<string, string>>();
   expectTypeOf<Ctx['content']>().toEqualTypeOf<unknown>();
-  expectTypeOf<Ctx['authUser']>().toEqualTypeOf<DefaultVectorTypes['auth'] | undefined>();
+  expectTypeOf<Ctx['authUser']>().toEqualTypeOf<DefaultVectorTypes['auth'] | true | undefined>();
   expectTypeOf<Ctx['metadata']>().toEqualTypeOf<DefaultVectorTypes['metadata']>();
 }
 
@@ -94,7 +94,7 @@ type InferredInput = { body: { id: string }; params: { eventId: string } };
 // @behaviour TYPES-012
 {
   expectTypeOf<VectorContext['authUser']>().toEqualTypeOf<
-    { id: string; email?: string; role?: string; permissions?: string[]; [key: string]: any } | undefined
+    { id: string; email?: string; role?: string; permissions?: string[]; [key: string]: any } | true | undefined
   >();
 }
 

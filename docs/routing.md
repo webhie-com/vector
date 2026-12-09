@@ -85,7 +85,7 @@ Each handler receives a `VectorContext` object:
 - `ctx.cookies`: parsed cookies object from `cookie` header (default `{}`)
 - `ctx.content`: parsed request body (non-raw, non-GET/HEAD)
 - `ctx.validatedInput`: validator output (`schema.input`)
-- `ctx.authUser`: auth payload for `auth: true` routes
+- `ctx.authUser`: auth payload for `auth: true` routes: what the auth handler returned, typed as your auth user or `true` (see [Authentication](#authentication))
 - `ctx.state`: request-scoped state bag (always present; initialized to a fresh `{}` per request; recommended place for `before`/`after` middleware to store per-request values, typed via `VectorTypes["state"]`)
 - `ctx.metadata`: static route metadata from route options (cloned per request; defaults to `{}`)
 - `ctx.<customField>`: legacy top-level properties (prefer `ctx.state` for per-request values)
@@ -289,5 +289,7 @@ The auth handler's return value decides the outcome by its truthiness:
 - A truthy value (a user object, a non-empty string, a non-zero number, or `true`) authenticates the request and becomes `context.authUser`.
 - A falsy value (`false`, `0`, `-0`, `0n`, `''`, `NaN`, `null` or `undefined`) fails authentication with `401`, and the route handler does not run. A check such as `(ctx) => ctx.request.headers.get("x-api-key") === API_KEY` therefore denies requests without the right key.
 - Throwing (or rejecting) fails authentication with `401` too. A thrown `Response` (such as `APIError.forbidden(...)`) is returned as-is, and thrown `vector-framework/errors` classes keep their status codes (see [Error Handling](#error-handling)).
+
+In TypeScript the handler may return the auth user (`VectorTypes["auth"]`), a boolean, `null` or `undefined`, directly or as a promise. Other truthy values authenticate at runtime but are type errors unless your `auth` type includes them. `ctx.authUser` is therefore typed as your auth user or `true`, so narrow away `true` before reading user fields (see [TypeScript Types](./typescript.md#typed-routes)).
 
 `AuthKind` also controls OpenAPI `securitySchemes` generation for the route.

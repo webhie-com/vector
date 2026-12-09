@@ -329,7 +329,7 @@ describe('startVector static config + static routes', () => {
     const lifecycle: string[] = [];
 
     const secretRoute = route({ method: 'GET', path: '/secret' }, (ctx) => ({
-      user: ctx.authUser?.id,
+      user: ctx.authUser === true ? undefined : ctx.authUser?.id,
       trace: ctx.state.trace,
     }));
 
@@ -422,7 +422,11 @@ describe('startVector static config + static routes', () => {
           cacheCalls += 1;
           return factory();
         },
-        routes: [route({ method: 'GET', path: '/me', auth: true, cache: 30 }, (ctx) => ({ id: ctx.authUser?.id }))],
+        routes: [
+          route({ method: 'GET', path: '/me', auth: true, cache: 30 }, (ctx) => ({
+            id: ctx.authUser === true ? undefined : ctx.authUser?.id,
+          })),
+        ],
       });
 
       expect(loadSpy).not.toHaveBeenCalled();
@@ -614,7 +618,9 @@ describe('vector-framework/static entrypoint', () => {
         },
       },
       routes: [
-        route({ method: 'GET', path: '/protected' }, (ctx) => ({ who: ctx.authUser?.id })),
+        route({ method: 'GET', path: '/protected' }, (ctx) => ({
+          who: ctx.authUser === true ? undefined : ctx.authUser?.id,
+        })),
         route({ method: 'GET', path: '/public', auth: false }, () => ({ open: true })),
       ],
     });

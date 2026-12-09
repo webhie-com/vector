@@ -161,7 +161,7 @@ describe('DefaultGraphQLResolverContext and buildGraphQLResolverContext', () => 
           ctxCheck: {
             type: GraphQLString,
             resolve: (_p, _a, ctx: GraphQLResolverContext) =>
-              `${ctx instanceof DefaultGraphQLResolverContext}:${ctx.request.method}:${ctx.authUser?.id ?? 'none'}`,
+              `${ctx instanceof DefaultGraphQLResolverContext}:${ctx.request.method}:${(ctx.authUser === true ? undefined : ctx.authUser?.id) ?? 'none'}`,
           },
         },
       }),
@@ -415,7 +415,7 @@ describe('DefaultGraphQLResolverContext and buildGraphQLResolverContext', () => 
 
     expectTypeOf<AppResolverCtx['tenantId']>().toEqualTypeOf<string>();
     expectTypeOf<AppResolverCtx['requestId']>().toEqualTypeOf<number>();
-    expectTypeOf<AppResolverCtx['authUser']>().toEqualTypeOf<AppAuth | undefined>();
+    expectTypeOf<AppResolverCtx['authUser']>().toEqualTypeOf<AppAuth | true | undefined>();
     expectTypeOf<AppResolverCtx['request']>().toEqualTypeOf<Request>();
     expectTypeOf<AppResolverCtx['vector']>().toEqualTypeOf<VectorContext<AppTypes>>();
     expectTypeOf<AppResolverCtx['vector']['cache']>().toEqualTypeOf<VectorContextCacheFn | undefined>();
@@ -424,7 +424,7 @@ describe('DefaultGraphQLResolverContext and buildGraphQLResolverContext', () => 
     expectTypeOf<AppResolverCtx['loaders']['counts']>().toEqualTypeOf<Loader<number, number>>();
 
     type DefaultCtx = DefaultGraphQLResolverContext<AppTypes, AppLoaders>;
-    expectTypeOf<DefaultCtx['authUser']>().toEqualTypeOf<AppAuth | undefined>();
+    expectTypeOf<DefaultCtx['authUser']>().toEqualTypeOf<AppAuth | true | undefined>();
     expectTypeOf<DefaultCtx['loaders']>().toEqualTypeOf<AppLoaders>();
 
     expect(typeof defs.create).toBe('function');

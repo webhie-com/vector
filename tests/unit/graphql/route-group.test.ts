@@ -73,7 +73,7 @@ function buildTestSchema() {
         whoami: {
           type: GraphQLString,
           resolve: (_parent, _args, ctx: GraphQLResolverContext<{ roleTag?: string }>) =>
-            `${ctx.authUser?.id ?? 'anonymous'}:${ctx.roleTag ?? 'none'}:${String(ctx.vector.state.traceId ?? 'no-trace')}`,
+            `${(ctx.authUser === true ? undefined : ctx.authUser?.id) ?? 'anonymous'}:${ctx.roleTag ?? 'none'}:${String(ctx.vector.state.traceId ?? 'no-trace')}`,
         },
         secretFailure: {
           type: GraphQLString,
@@ -270,7 +270,7 @@ describe('graphql() route group shape, defaults immunity, and VEC-65 fast path',
             type: GraphQLString,
             resolve: (_p, _a, ctx: GraphQLResolverContext<{ roleTag: string }>) => {
               resolverExecuted += 1;
-              return `${ctx.authUser?.id ?? 'none'}:${ctx.roleTag}:${String(ctx.vector.state.traceId ?? '')}`;
+              return `${(ctx.authUser === true ? undefined : ctx.authUser?.id) ?? 'none'}:${ctx.roleTag}:${String(ctx.vector.state.traceId ?? '')}`;
             },
           },
         },
@@ -280,7 +280,7 @@ describe('graphql() route group shape, defaults immunity, and VEC-65 fast path',
     const api = graphql({
       schema: guardedSchema,
       auth: true,
-      context: (ctx) => ({ roleTag: ctx.authUser.role ?? 'member' }),
+      context: (ctx) => ({ roleTag: (ctx.authUser === true ? undefined : ctx.authUser.role) ?? 'member' }),
     });
     const publicApi = graphql({ schema, path: '/public-graphql' });
 
@@ -533,7 +533,7 @@ describe('graphql() escape hatch handler', () => {
           method: req.method,
           bodyUsedBeforeRead,
           rawBody,
-          userId: ctx.authUser?.id ?? null,
+          userId: (ctx.authUser === true ? undefined : ctx.authUser?.id) ?? null,
         });
         return Response.json({ ok: true, rawBody });
       },
@@ -1215,70 +1215,70 @@ describe('compile-time TypeScript inference for graphql() authUser & options', (
 
     const schema = buildTestSchema();
 
-    // 1. DefaultVectorTypes with auth: true -> ctx.authUser is DefaultAuthUser (non-undefined)
+    // 1. DefaultVectorTypes with auth: true -> ctx.authUser is DefaultAuthUser | true (non-undefined)
     const authedDefault = graphql({
       schema,
       auth: true,
       context: (ctx) => {
-        expectTypeOf(ctx.authUser).toEqualTypeOf<DefaultAuthUser>();
-        return { actorId: ctx.authUser.id };
+        expectTypeOf(ctx.authUser).toEqualTypeOf<DefaultAuthUser | true>();
+        return { actorId: ctx.authUser === true ? undefined : ctx.authUser.id };
       },
       formatError: (err, ctx) => {
-        expectTypeOf(ctx.authUser).toEqualTypeOf<DefaultAuthUser>();
+        expectTypeOf(ctx.authUser).toEqualTypeOf<DefaultAuthUser | true>();
         return { message: err.message };
       },
     });
     expectTypeOf(authedDefault).toEqualTypeOf<GraphQLRouteGroup>();
     expectTypeOf(authedDefault).toExtend<StaticRouteInput>();
 
-    // 2. DefaultVectorTypes with auth: AuthKind.HttpBearer -> ctx.authUser is DefaultAuthUser (non-undefined)
+    // 2. DefaultVectorTypes with auth: AuthKind.HttpBearer -> ctx.authUser is DefaultAuthUser | true (non-undefined)
     const authedKind = graphql({
       schema,
       auth: AuthKind.HttpBearer,
       context: (ctx) => {
-        expectTypeOf(ctx.authUser).toEqualTypeOf<DefaultAuthUser>();
-        return { actorId: ctx.authUser.id };
+        expectTypeOf(ctx.authUser).toEqualTypeOf<DefaultAuthUser | true>();
+        return { actorId: ctx.authUser === true ? undefined : ctx.authUser.id };
       },
     });
 
-    // 3. DefaultVectorTypes without auth / auth: false -> ctx.authUser is DefaultAuthUser | undefined
+    // 3. DefaultVectorTypes without auth / auth: false -> ctx.authUser is DefaultAuthUser | true | undefined
     const publicDefault = graphql({
       schema,
       context: (ctx) => {
-        expectTypeOf(ctx.authUser).toEqualTypeOf<DefaultAuthUser | undefined>();
-        return { actorId: ctx.authUser?.id ?? null };
+        expectTypeOf(ctx.authUser).toEqualTypeOf<DefaultAuthUser | true | undefined>();
+        return { actorId: (ctx.authUser === true ? undefined : ctx.authUser?.id) ?? null };
       },
     });
     const explicitFalseDefault = graphql({
       schema,
       auth: false,
       context: (ctx) => {
-        expectTypeOf(ctx.authUser).toEqualTypeOf<DefaultAuthUser | undefined>();
-        return { actorId: ctx.authUser?.id ?? null };
+        expectTypeOf(ctx.authUser).toEqualTypeOf<DefaultAuthUser | true | undefined>();
+        return { actorId: (ctx.authUser === true ? undefined : ctx.authUser?.id) ?? null };
       },
     });
 
-    // 4. Custom VectorTypes <AppTypes> with auth: true -> ctx.authUser is AppAuth (non-undefined)
+    // 4. Custom VectorTypes <AppTypes> with auth: true -> ctx.authUser is AppAuth | true (non-undefined)
     const authedApp = graphql<AppTypes>({
       schema,
       auth: true,
       metadata: { service: 'billing' },
       context: (ctx) => {
-        expectTypeOf(ctx.authUser).toEqualTypeOf<AppAuth>();
+        expectTypeOf(ctx.authUser).toEqualTypeOf<AppAuth | true>();
         expectTypeOf(ctx.metadata).toEqualTypeOf<{ service: string }>();
         expectTypeOf(ctx.state).toEqualTypeOf<{ requestId: string }>();
-        return { orgId: ctx.authUser.orgId };
+        return { orgId: ctx.authUser === true ? undefined : ctx.authUser.orgId };
       },
     });
     expectTypeOf(authedApp).toEqualTypeOf<GraphQLRouteGroup<AppTypes>>();
     expectTypeOf(authedApp).toExtend<StaticRouteInput<AppTypes>>();
 
-    // 5. Custom VectorTypes <AppTypes> without auth -> ctx.authUser is AppAuth | undefined
+    // 5. Custom VectorTypes <AppTypes> without auth -> ctx.authUser is AppAuth | true | undefined
     const publicApp = graphql<AppTypes>({
       schema,
       context: (ctx) => {
-        expectTypeOf(ctx.authUser).toEqualTypeOf<AppAuth | undefined>();
-        return { orgId: ctx.authUser?.orgId ?? null };
+        expectTypeOf(ctx.authUser).toEqualTypeOf<AppAuth | true | undefined>();
+        return { orgId: (ctx.authUser === true ? undefined : ctx.authUser?.orgId) ?? null };
       },
     });
 
@@ -1287,8 +1287,8 @@ describe('compile-time TypeScript inference for graphql() authUser & options', (
       auth: true,
       handler: (req, ctx) => {
         expectTypeOf(req).toEqualTypeOf<Request>();
-        expectTypeOf(ctx.authUser).toEqualTypeOf<AppAuth>();
-        return new Response(ctx.authUser.orgId);
+        expectTypeOf(ctx.authUser).toEqualTypeOf<AppAuth | true>();
+        return new Response(ctx.authUser === true ? undefined : ctx.authUser.orgId);
       },
     });
 

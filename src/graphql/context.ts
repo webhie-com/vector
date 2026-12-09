@@ -16,7 +16,7 @@ export type GraphQLResolverContext<
 > = TExtra & {
   vector: VectorContext<TTypes>;
   request: Request;
-  authUser?: GetAuthType<TTypes>;
+  authUser?: GetAuthType<TTypes> | true;
   loaders: TLoaders;
 };
 
@@ -32,13 +32,13 @@ export interface LoaderDefinitionSetLike<TLoaders = unknown> {
 export class DefaultGraphQLResolverContext<TTypes extends VectorTypes = DefaultVectorTypes, TLoaders = unknown> {
   readonly vector: VectorContext<TTypes>;
   readonly request: Request;
-  readonly authUser: GetAuthType<TTypes> | undefined;
+  readonly authUser: GetAuthType<TTypes> | true | undefined;
   readonly loaders: TLoaders;
 
   constructor(
     vector: VectorContext<TTypes>,
     request: Request,
-    authUser: GetAuthType<TTypes> | undefined,
+    authUser: GetAuthType<TTypes> | true | undefined,
     loaders: TLoaders
   ) {
     this.vector = vector;
@@ -82,8 +82,8 @@ export function resolveSchemaLoaderDefs(
 
 function readAuthUser<TTypes extends VectorTypes>(
   vectorCtx: GraphQLHandlerContext<TTypes>
-): GetAuthType<TTypes> | undefined {
-  return (vectorCtx as { authUser?: GetAuthType<TTypes> }).authUser;
+): GetAuthType<TTypes> | true | undefined {
+  return (vectorCtx as { authUser?: GetAuthType<TTypes> | true }).authUser;
 }
 
 function mergeResolverContext<TExtra, TTypes extends VectorTypes, TLoaders>(

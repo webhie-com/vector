@@ -20,7 +20,7 @@ export interface RouteCacheDeps<TTypes extends VectorTypes = DefaultVectorTypes>
   /** Live gateway accessor: `setCheckpointGateway()` may run after route registration. */
   getCheckpointGateway: () => CheckpointGatewayLike | null;
   /** Live identity resolver accessor: `setCacheIdentity()` may run after route registration. */
-  getCacheIdentityResolver: () => ((authUser: GetAuthType<TTypes>) => string | null | undefined) | null;
+  getCacheIdentityResolver: () => ((authUser: GetAuthType<TTypes> | true) => string | null | undefined) | null;
   /** Warning-once bookkeeping, shared for the router's lifetime. */
   identityWarningRoutes: Set<string>;
   /** Routes already warned about a `cache.key` function result that is not a valid key. */
@@ -154,13 +154,13 @@ export function buildRouteCacheKey<TTypes extends VectorTypes = DefaultVectorTyp
 export function resolveRouteCacheIdentity<TTypes extends VectorTypes>(
   options: RouteOptions<TTypes>,
   context: VectorContext<TTypes>,
-  cacheIdentityResolver: ((authUser: GetAuthType<TTypes>) => string | null | undefined) | null
+  cacheIdentityResolver: ((authUser: GetAuthType<TTypes> | true) => string | null | undefined) | null
 ): string | null {
   const authUser = context.authUser;
-  // Public `cacheIdentity` signature is `(authUser: GetAuthType<TTypes>)`; unauthenticated
+  // Public `cacheIdentity` signature is `(authUser: GetAuthType<TTypes> | true)`; unauthenticated
   // routes may reach it with `undefined`.
   const identity: unknown = cacheIdentityResolver
-    ? cacheIdentityResolver(authUser as GetAuthType<TTypes>)
+    ? cacheIdentityResolver(authUser as GetAuthType<TTypes> | true)
     : defaultCacheIdentity(authUser);
   if (isUsableIdentity(identity)) {
     return `user:${identity}`;

@@ -24,7 +24,7 @@ export class AuthManager<TTypes extends VectorTypes = DefaultVectorTypes> {
     return this.protectedHandler !== null;
   }
 
-  async authenticate(context: VectorContext<TTypes>, route?: AuthRouteInfo): Promise<GetAuthType<TTypes>> {
+  async authenticate(context: VectorContext<TTypes>, route?: AuthRouteInfo): Promise<GetAuthType<TTypes> | true> {
     if (!this.protectedHandler) {
       throw new Error('Protected handler not configured. Set the "auth" option in vector.config.ts.');
     }
@@ -32,7 +32,7 @@ export class AuthManager<TTypes extends VectorTypes = DefaultVectorTypes> {
       throw new Error('Authentication context is invalid: missing request');
     }
 
-    let authUser: GetAuthType<TTypes>;
+    let authUser: GetAuthType<TTypes> | boolean | null | undefined;
     try {
       authUser = await this.protectedHandler(context, route);
     } catch (error) {

@@ -11,7 +11,7 @@ export const GRAPHQL_NULLABLE_REF_SYMBOL = Symbol.for('vector-framework.graphql.
 export type DefaultGraphQLSchemaContext<TLoaders = unknown, TTypes extends VectorTypes = VectorTypes> = {
   readonly vector: VectorContext<TTypes>;
   readonly request: Request;
-  readonly authUser?: GetAuthType<TTypes>;
+  readonly authUser?: GetAuthType<TTypes> | true;
   readonly loaders: TLoaders;
 };
 
