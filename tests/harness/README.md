@@ -229,7 +229,7 @@ await fetch(`${app.url}/hello`);
 
 const reloaded = app.nextReady(); // the next readiness line after this call
 await writeFile(join(app.dir, 'routes', 'hello.ts'), "export default async () => Response.json({ v: 2 });\n");
-const url = await reloaded; // dev rebinds port 0 on every reload; `app.url` follows the latest line
+const url = await reloaded; // dev keeps the port it got for port 0, so this is app.url again
 await fetch(`${url}/hello`);
 
 const exitCode = await app.stop(); // SIGTERM, then SIGKILL to the group; 143 after a graceful exit

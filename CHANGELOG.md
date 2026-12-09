@@ -121,6 +121,10 @@ _CLI: `-h <value>` after the command (VEC-125)._
 
 - `vector start -h 0.0.0.0` and `vector dev -h 0.0.0.0` now exit `2` with the hint `-h is now --help; use -H/--host`, as `vector -h 0.0.0.0 start` already did. Since `-h` became `--help` (_Breaking (CLI)_ under Changed) they printed the usage and exited `0`, so a script or Dockerfile still passing the host as `-h <host>` after the command started no server and reported success. A `-h` with no value after it (last, or followed by another flag or `--`) still prints the usage, and `generate`, `build`, `compile` and `checkpoint`, which take no host option, still read `-h <value>` after the command as `--help`.
 
+_`vector dev` with port `0` keeps its port across reloads (VEC-132)._
+
+- `vector dev` with port `0` (`--port 0`, or `port: 0` in the config) restarted the server on a new ephemeral port on every reload, so the `Listening on` URL changed on each save and broke the browser tabs, proxies and test harnesses pointed at it. It now keeps the port the first server got for as long as `dev` runs. If another process takes that port during a reload, the restart fails with `Port <n> is already in use` and the next file change tries the same port again. A non-zero port is used as given, as before.
+
 ### Security
 
 _BREAKING (security)._

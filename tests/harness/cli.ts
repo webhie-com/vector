@@ -51,7 +51,7 @@ export interface StartCliOptions {
 export interface CliApp extends AsyncDisposable {
   /**
    * Origin from the latest `Listening on <url>` line, or `''` before the first one. With `--port 0`,
-   * `vector dev` binds a new port on every reload, so read it again after `nextReady()`.
+   * `vector dev` keeps the port it first got across reloads (VEC-132).
    */
   readonly url: string;
   /** Everything the CLI has printed so far (stdout and stderr, in arrival order, ANSI codes stripped). */
