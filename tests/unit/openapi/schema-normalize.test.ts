@@ -9,7 +9,7 @@ import {
   normalizeConvertedSchema,
   sanitizeComponentName,
 } from '../../../src/openapi/schema-normalize';
-import { assertOpenAPISemantics, assertValidOpenAPIDocument } from '../../helpers/openapi-assert';
+import { assertOpenAPISemantics, assertValidOpenAPIDocument, collectLocalRefs } from '../../helpers/openapi-assert';
 
 function normalize(
   schema: Record<string, unknown>,
@@ -1379,5 +1379,195 @@ describe('normalizeConvertedSchema: discriminator.mapping rewriting (VEC-124)', 
       discriminator: { propertyName: 'kind', mapping: { cat: '#/$defs/Cat' } },
     });
     await validateNormalizedDoc('openapi-3.0', result, registry.getSchemas());
+  });
+
+  it('visits Draft-07 dependencies.discriminator/default subschemas and preserves x-* vendor extensions untouched', async () => {
+    const input = {
+      type: 'object',
+      dependencies: {
+        discriminator: {
+          oneOf: [{ $ref: '#/definitions/Cat' }],
+          discriminator: { propertyName: 'kind', mapping: { cat: '#/definitions/Cat' } },
+        },
+        default: { $ref: '#/definitions/Cat' },
+        propList: ['kind'],
+      },
+      'x-example': {
+        discriminator: { propertyName: 'kind', mapping: { cat: '#/$defs/Missing' } },
+      },
+      definitions: {
+        Cat: { title: 'Cat', type: 'object', properties: { kind: { type: 'string' } } },
+      },
+    };
+    const snapshot = structuredClone(input);
+
+    const { result, registry, warnings } = normalize(input, { target: 'draft-07', routePath: '/draft07' });
+
+    expect(input).toEqual(snapshot);
+    expect(warnings).toEqual([]);
+    const deps = result.dependencies as any;
+    expect(deps.discriminator.oneOf).toEqual([{ $ref: '#/components/schemas/Cat' }]);
+    expect(deps.discriminator.discriminator.mapping).toEqual({ cat: '#/components/schemas/Cat' });
+    expect(deps.default).toEqual({ $ref: '#/components/schemas/Cat' });
+    expect(deps.propList).toEqual(['kind']);
+    expect(result['x-example']).toEqual({
+      discriminator: { propertyName: 'kind', mapping: { cat: '#/$defs/Missing' } },
+    });
+    await validateNormalizedDoc('draft-07', result, registry.getSchemas());
+
+    // Vendor extensions carrying a literal `$ref` are also untouched with zero warnings.
+    const withVendorRef = normalize(
+      {
+        type: 'object',
+        'x-meta': { $ref: '#/$defs/Missing' },
+      },
+      { target: 'openapi-3.0', routePath: '/vendor-ref' }
+    );
+    expect(withVendorRef.warnings).toEqual([]);
+    expect(withVendorRef.result['x-meta']).toEqual({ $ref: '#/$defs/Missing' });
+  });
+
+  it('assertValidOpenAPIDocument / collectLocalRefs catches dangling refs under responses.default, components.schemas.discriminator, and mediaType.examples', async () => {
+    const baseDoc = (override: Record<string, unknown>) => ({
+      openapi: '3.0.3',
+      info: { title: 'Test', version: '1.0.0' },
+      paths: {
+        '/x': {
+          get: {
+            responses: {
+              '200': { description: 'OK' },
+            },
+          },
+        },
+      },
+      ...override,
+    });
+
+    const danglingDefaultResponseMapping = baseDoc({
+      paths: {
+        '/x': {
+          get: {
+            responses: {
+              default: {
+                description: 'Error',
+                content: {
+                  'application/json': {
+                    schema: {
+                      type: 'object',
+                      discriminator: {
+                        propertyName: 'kind',
+                        mapping: { err: '#/$defs/Missing' },
+                      },
+                    },
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
+    });
+    expect(collectLocalRefs(danglingDefaultResponseMapping)).toContainEqual({
+      ref: '#/$defs/Missing',
+      at: '#/paths//x/get/responses/default/content/application/json/schema/discriminator/mapping/err',
+    });
+    await expect(assertValidOpenAPIDocument(danglingDefaultResponseMapping)).rejects.toThrow(/Dangling \$ref/);
+
+    const danglingDefaultResponseRef = baseDoc({
+      paths: {
+        '/x': {
+          get: {
+            responses: {
+              default: {
+                description: 'Error',
+                content: {
+                  'application/json': {
+                    schema: { $ref: '#/components/schemas/Missing' },
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
+    });
+    expect(collectLocalRefs(danglingDefaultResponseRef)).toContainEqual({
+      ref: '#/components/schemas/Missing',
+      at: '#/paths//x/get/responses/default/content/application/json/schema',
+    });
+    await expect(assertValidOpenAPIDocument(danglingDefaultResponseRef)).rejects.toThrow(/Missing/);
+
+    const danglingDiscriminatorSchema = baseDoc({
+      components: {
+        schemas: {
+          discriminator: {
+            type: 'object',
+            discriminator: {
+              propertyName: 'kind',
+              mapping: { cat: '#/$defs/Missing' },
+            },
+          },
+        },
+      },
+    });
+    expect(collectLocalRefs(danglingDiscriminatorSchema)).toContainEqual({
+      ref: '#/$defs/Missing',
+      at: '#/components/schemas/discriminator/discriminator/mapping/cat',
+    });
+    await expect(assertValidOpenAPIDocument(danglingDiscriminatorSchema)).rejects.toThrow(/Dangling \$ref/);
+
+    const danglingMediaExamples = baseDoc({
+      paths: {
+        '/x': {
+          get: {
+            responses: {
+              '200': {
+                description: 'OK',
+                content: {
+                  'application/json': {
+                    schema: { type: 'string' },
+                    examples: {
+                      sample: { $ref: '#/components/examples/Missing' },
+                    },
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
+    });
+    expect(collectLocalRefs(danglingMediaExamples)).toContainEqual({
+      ref: '#/components/examples/Missing',
+      at: '#/paths//x/get/responses/200/content/application/json/examples/sample',
+    });
+    await expect(assertValidOpenAPIDocument(danglingMediaExamples)).rejects.toThrow(/Missing/);
+
+    // JSON Schema `examples: [...]` array (literal values) is still skipped.
+    const validLiteralExamples = {
+      openapi: '3.1.0',
+      info: { title: 'Test', version: '1.0.0' },
+      paths: {
+        '/x': {
+          get: {
+            responses: {
+              '200': {
+                description: 'OK',
+                content: {
+                  'application/json': {
+                    schema: {
+                      type: 'object',
+                      examples: [{ discriminator: { propertyName: 'kind', mapping: { cat: '#/$defs/NotARef' } } }],
+                    },
+                  },
+                },
+              },
+            },
+          },
+        },
+      },
+    };
+    expect(collectLocalRefs(validLiteralExamples)).toEqual([]);
+    await assertValidOpenAPIDocument(validLiteralExamples);
   });
 });

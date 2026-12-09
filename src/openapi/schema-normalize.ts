@@ -21,7 +21,14 @@ const UNSAFE_NAME_CHARS = /[^A-Za-z0-9._-]+/g;
 const ROOT_SELF_REF = '#';
 const DEFS_PREFIXES = ['#/$defs/', '#/definitions/'];
 const COMPONENT_REF_PREFIX = '#/components/schemas/';
-const SCHEMA_MAP_KEYWORDS = new Set(['properties', 'patternProperties', 'dependentSchemas', '$defs', 'definitions']);
+const SCHEMA_MAP_KEYWORDS = new Set([
+  'properties',
+  'patternProperties',
+  'dependentSchemas',
+  'dependencies',
+  '$defs',
+  'definitions',
+]);
 const SCHEMA_LITERAL_KEYWORDS = new Set(['default', 'example', 'examples', 'enum', 'const']);
 // Fields of the OpenAPI 3.0.3 Schema Object (plus `$ref`). openapi-3.0 output keeps only these and
 // `x-` extensions, so keywords from newer JSON Schema drafts (or future ones) cannot leak into it.
@@ -154,7 +161,14 @@ function forEachChildSchema(schema: JsonSchema, visit: (child: JsonSchema) => vo
   };
 
   for (const [key, entry] of Object.entries(schema)) {
-    if (key === '$ref' || NON_SCHEMA_OBJECT_KEYWORDS.has(key) || SCHEMA_LITERAL_KEYWORDS.has(key)) continue;
+    if (
+      key === '$ref' ||
+      key.startsWith('x-') ||
+      NON_SCHEMA_OBJECT_KEYWORDS.has(key) ||
+      SCHEMA_LITERAL_KEYWORDS.has(key)
+    ) {
+      continue;
+    }
     if (SCHEMA_MAP_KEYWORDS.has(key)) {
       if (isPlainObject(entry)) {
         for (const child of Object.values(entry)) {
