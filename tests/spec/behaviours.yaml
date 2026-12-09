@@ -3534,6 +3534,14 @@ behaviours:
       - "README.md: - [examples/routes/health.ts](examples/routes/health.ts)"
     layers: [integration]
     status: active
+  - id: DISC-011
+    area: route-discovery
+    statement: "A deprecated legacy tuple without a non-empty `path` (4th element) is skipped with a warning naming its method and regex on every entry point, leaving valid sibling routes unaffected."
+    source:
+      - "CHANGELOG.md: Path-less legacy tuple routes log a warning"
+      - "type vector-framework#LegacyRouteEntry"
+    layers: [unit, integration, e2e]
+    status: active
 
   # --- static-build ---
   - id: GEN-001

@@ -220,6 +220,10 @@ _GraphQL compiled error formatting and Explorer Prettify block strings (VEC-136)
 - Compiled execution now formats values embedded in runtime errors (`isTypeOf` rejections, non-string `resolveType` returns, and nullable scalar coercion errors) the same way graphql-js `inspect()` does on both graphql 16 and 17 (e.g. `{ kind: "other", id: 6 }` instead of `[object Object]`), while still guarding unreadable Proxies and throwing getters safely.
 - The GraphQL Explorer's Prettify (`formatGraphQL`) no longer collapses consecutive blank lines inside block strings (`"""..."""`), preserving block-string contents byte-for-byte.
 
+_Path-less legacy tuple routes log a warning instead of being dropped silently (VEC-152)._
+
+- A deprecated legacy tuple without a non-empty `path` (4th element) — such as `['GET', /^\/foo$/, [handler]]` or `['GET', /^\/foo$/, [handler], '']` — now logs a warning naming its method and regex (`[vector] Skipping legacy tuple route (GET /^\/foo$/): missing path (4th tuple element); add a path or migrate to route(options, handler).`) instead of being dropped silently. This applies consistently on every entry point: route discovery (`startVector()`, `vector start`, `vector dev`), `startVector({ routes })` from both `vector-framework` and `vector-framework/static`, and the servers `vector build` and `vector compile` produce, without affecting valid sibling routes or the once-per-app legacy deprecation warning.
+
 ### Security
 
 _BREAKING (security)._

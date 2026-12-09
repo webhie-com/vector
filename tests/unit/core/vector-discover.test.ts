@@ -207,6 +207,53 @@ export const b = ['POST', /^\\/legacy-b$/, [() => new Response('b')], '/legacy-b
       expect.stringMatching(/\(first: GET \/legacy-(a|default)\)/),
     ]);
   });
+
+  // @behaviour DISC-011
+  it('warns naming method and regex when discovered files export path-less legacy tuples (VEC-152)', async () => {
+    await using tmp = await tempDir('vec-discover-legacy-nopath-');
+    await writeFile(
+      join(tmp.path, 'named.ts'),
+      `export const skipped = ['POST', /^\\/missing-named$/, [() => new Response('nope')]];
+export const emptyPath = ['DELETE', /^\\/empty-named$/, [() => new Response('nope')], ''];
+export const valid = ['GET', /^\\/valid-sibling$/, [() => new Response('ok')], '/valid-sibling'];
+`
+    );
+    await writeFile(
+      join(tmp.path, 'default.ts'),
+      `export default ['GET', /^\\/missing-default$/, [() => new Response('nope')]];\n`
+    );
+
+    const warnings: string[] = [];
+    const previousLevel = process.env.VECTOR_LOG_LEVEL;
+    process.env.VECTOR_LOG_LEVEL = 'warn';
+    setLogSink({ debug() {}, info() {}, warn: (message) => void warnings.push(message), error() {} });
+    const vector = new Vector();
+    try {
+      await discover(vector, { routesDir: tmp.path, development: false });
+    } finally {
+      setLogSink(null);
+      if (previousLevel === undefined) {
+        delete process.env.VECTOR_LOG_LEVEL;
+      } else {
+        process.env.VECTOR_LOG_LEVEL = previousLevel;
+      }
+    }
+
+    const router = vector.getRouter();
+    expect(await (await router.handle(new Request('http://localhost/valid-sibling'))).text()).toBe('ok');
+    expect((await router.handle(new Request('http://localhost/missing-named', { method: 'POST' }))).status).toBe(404);
+    expect((await router.handle(new Request('http://localhost/missing-default'))).status).toBe(404);
+
+    const skippedWarnings = warnings.filter((message) => /Skipping legacy tuple route/i.test(message)).sort();
+    expect(skippedWarnings).toEqual([
+      expect.stringContaining('(DELETE /^\\/empty-named$/)'),
+      expect.stringContaining('(GET /^\\/missing-default$/)'),
+      expect.stringContaining('(POST /^\\/missing-named$/)'),
+    ]);
+    expect(warnings.filter((message) => /Deprecated: legacy tuple routes/i.test(message))).toEqual([
+      expect.stringContaining('(first: GET /valid-sibling)'),
+    ]);
+  });
 });
 
 describe('Vector.shutdown idempotence', () => {
