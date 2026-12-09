@@ -614,6 +614,8 @@ describe('vector compile CLI dispatch', () => {
         'dist/my-server',
         '--aot-record-order',
         '--explain=summary',
+        '--define',
+        'process.env.NODE_ENV=process.env.NODE_ENV',
         '--external',
         'sharp',
         join(root, '.vector', 'entry.generated.ts'),
@@ -637,6 +639,8 @@ describe('vector compile CLI dispatch', () => {
         '--compile',
         '--outfile',
         'dist/non-aot',
+        '--define',
+        'process.env.NODE_ENV=process.env.NODE_ENV',
         join(root, '.vector', 'entry.generated.ts'),
       ]);
     } finally {
@@ -689,6 +693,8 @@ describe('vector compile CLI dispatch', () => {
         './app.order',
         '--outfile',
         'dist/app',
+        '--define',
+        'process.env.NODE_ENV=process.env.NODE_ENV',
         '--minify',
         join(root, '.vector', 'entry.generated.ts'),
       ]);

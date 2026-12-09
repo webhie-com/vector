@@ -3684,8 +3684,21 @@ behaviours:
     status: active
   - id: COMPILE-012
     area: static-build
-    statement: "`NODE_ENV` is not constant-folded into compiled output: a compiled server decides development mode from the runtime environment."
-    source: "docs/graphql.md:764"
+    statement: "Unless a forwarded `--define process.env.NODE_ENV=<value>`, or an `--env` that inlines `NODE_ENV`, fixes it, `NODE_ENV` is not constant-folded into `vector build` or `vector compile` output, also with a forwarded `--production`: the server decides development mode, and the project's code and the packages bundled with it read `process.env.NODE_ENV` (dot or bracket form), from the environment the output runs in."
+    source:
+      - "docs/graphql.md:764"
+      - "docs/cli-and-discovery.md:27"
+      - "cli: vector build --help"
+      - "cli: vector compile --help"
+    layers: [e2e]
+    status: active
+  - id: COMPILE-013
+    area: static-build
+    statement: "A `--define process.env.NODE_ENV=<value>` forwarded to `vector build` or `vector compile` fixes `process.env.NODE_ENV` in the project's code to `<value>` at build time."
+    source:
+      - "docs/cli-and-discovery.md:27"
+      - "cli: vector build --help"
+      - "cli: vector compile --help"
     layers: [e2e]
     status: active
 

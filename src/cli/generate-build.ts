@@ -64,7 +64,8 @@ Options:
 Option values follow the flag or an =, or attach to a short flag (-e <glob>, -e=<glob>, -e<glob>); a value starting with - needs the = form.
 
 Extra flags (e.g. --external sharp, --asset ./public, --aot-allow-code-from-disk)
-are forwarded directly to \`bun build\`.
+are forwarded directly to \`bun build\`. Code in the output reads process.env.NODE_ENV when it runs,
+unless you forward --define process.env.NODE_ENV=<value> (or an --env that inlines it).
 `;
 
 const COMPILE_USAGE = `
@@ -93,7 +94,8 @@ Options:
 Option values follow the flag or an =, or attach to a short flag (-e <glob>, -e=<glob>, -e<glob>); a value starting with - needs the = form.
 
 Extra flags (e.g. --external sharp, --asset ./public, --minify, --target bun-linux-x64)
-are forwarded directly to Bun's compiler.
+are forwarded directly to Bun's compiler. Code in the output reads process.env.NODE_ENV when it runs,
+unless you forward --define process.env.NODE_ENV=<value> (or an --env that inlines it).
 `;
 
 /**
@@ -144,6 +146,15 @@ const BUN_BUILD_VALUE_FLAGS = new Set([
   '--windows-description',
   '--windows-copyright',
 ]);
+
+/**
+ * Bun's bundler replaces `process.env.NODE_ENV` in the code it bundles with the NODE_ENV of the build
+ * (or "development" when unset), so project code would not read the NODE_ENV the output runs with
+ * (VEC-126). Defining it as itself leaves the read to run time, as Vector's own checks do. Bun applies
+ * the last `--define` of a name, so a `--define process.env.NODE_ENV=...` forwarded after it still wins,
+ * and so does a forwarded `--env` that inlines NODE_ENV.
+ */
+const RUNTIME_NODE_ENV = ['--define', 'process.env.NODE_ENV=process.env.NODE_ENV'];
 
 function defaultLog(message: string, level: 'info' | 'error' = 'info'): void {
   if (level === 'error') {
@@ -656,7 +667,7 @@ export async function runBuildCli(argv: string[], deps: GenerateBuildCliDeps = {
       cmd.push('--outfile', parsed.outfile);
     }
 
-    cmd.push(...parsed.forwardedFlags);
+    cmd.push(...RUNTIME_NODE_ENV, ...parsed.forwardedFlags);
     cmd.push(buildEntry);
 
     const buildResult = await spawn(cmd, { cwd });
@@ -832,6 +843,7 @@ export async function runCompileCli(argv: string[], deps: GenerateBuildCliDeps =
 
   try {
     const capabilities = deps.capabilities ?? detectBunAotSupport(bunExecPath);
+    const forwardedFlags = [...RUNTIME_NODE_ENV, ...parsed.forwardedFlags];
 
     // Fail fast on unsupported AOT-only flags before generating files or spawning Bun.
     buildCompileArgs(
@@ -843,7 +855,7 @@ export async function runCompileCli(argv: string[], deps: GenerateBuildCliDeps =
         recordOrder: parsed.recordOrder,
         orderFile: parsed.orderFile,
         explain: parsed.explain,
-        forwardedFlags: parsed.forwardedFlags,
+        forwardedFlags,
       },
       capabilities
     );
@@ -893,7 +905,7 @@ export async function runCompileCli(argv: string[], deps: GenerateBuildCliDeps =
         recordOrder: parsed.recordOrder,
         orderFile: parsed.orderFile,
         explain: parsed.explain,
-        forwardedFlags: parsed.forwardedFlags,
+        forwardedFlags,
       },
       capabilities
     );
