@@ -18,6 +18,9 @@ export interface ParsedCliArgs {
   // Option names explicitly present on the command line (via tokens), so
   // `-p8080`, `--port=8080` and `-p 8080` all count as an explicit `port`.
   explicit: Set<string>;
+  // A `-h` directly followed by a positional other than the first, such as `start -h 0.0.0.0`:
+  // the old `--host <value>` spelling after the command.
+  hValueAfterCommand: boolean;
 }
 
 export interface CliParseError {
@@ -79,6 +82,12 @@ export function parseCliArgs(argv: string[]): ParseCliArgsResult {
     const explicit = new Set(
       tokens.filter((token) => token.kind === 'option').map((token) => (token as { name: string }).name)
     );
+    const firstPositional = tokens.find((token) => token.kind === 'positional');
+    const hValueAfterCommand = tokens.some((token, index) => {
+      const next = tokens[index + 1];
+      const nextIsValue = next?.kind === 'positional' && next !== firstPositional;
+      return token.kind === 'option' && token.rawName === '-h' && nextIsValue;
+    });
 
     return {
       ok: true,
@@ -95,6 +104,7 @@ export function parseCliArgs(argv: string[]): ParseCliArgsResult {
         },
         positionals,
         explicit,
+        hValueAfterCommand,
       },
     };
   } catch (error) {

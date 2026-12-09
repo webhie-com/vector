@@ -83,6 +83,25 @@ describe('vector --help', () => {
     },
     TEST_TIMEOUT_MS
   );
+
+  // VEC-125: a `-h` with no value after it is help, wherever the command is: before a flag, before
+  // `--`, or before the command itself. (`-h <value>` is a usage error; see CLI-004 below.)
+  // @behaviour CLI-004 CLI-030
+  test.each([
+    ['start', '-h', '--port', '3000'],
+    ['dev', '-h', '--', '0.0.0.0'],
+    ['-h', 'start'],
+  ])(
+    'vector %s %s ... prints the global usage and exits 0',
+    async (...row) => {
+      const global = await vector('--help');
+      const result = await vector(...argv(row));
+
+      expect(result.code).toBe(0);
+      expect(result.stdout.trim()).toBe(global.stdout.trim());
+    },
+    TEST_TIMEOUT_MS
+  );
 });
 
 describe('vector --version', () => {
@@ -101,13 +120,16 @@ describe('vector --version', () => {
 });
 
 describe('usage errors exit 2 with the error and usage on stderr', () => {
-  /** `-h <value>`, the pre-1.x spelling of `--host <value>`, must fail with the hint (exit 2). */
+  /**
+   * `-h <value>`, the old spelling of `--host <value>`, must fail with the hint (exit 2), printing
+   * nothing on stdout: no usage, and no `Listening on`.
+   */
   async function expectHostHint(args: string[]): Promise<void> {
     const result = await vector(...args);
 
     expect(result.code).toBe(2);
     expect(result.stderr).toContain('-h is now --help; use -H/--host');
-    expect(result.stdout).not.toContain('Listening on');
+    expect(result.stdout).toBe('');
     expect(result.stderr).not.toMatch(STACK_FRAME);
   }
 
@@ -123,16 +145,14 @@ describe('usage errors exit 2 with the error and usage on stderr', () => {
     TEST_TIMEOUT_MS
   );
 
-  // Known bug VEC-125: after a command, `-h <value>` is read as `--help`,
-  // so `vector start -h 0.0.0.0` (the old way to set the host, e.g. in a Dockerfile) prints the
-  // usage and exits 0 instead of failing with the hint. The control is the passing case above with
-  // the command after the option instead of before it.
+  // VEC-125: after the command too, so `vector start -h 0.0.0.0` (the old way to set the host,
+  // e.g. in a Dockerfile) fails with the hint instead of printing the usage and exiting 0.
   // @behaviour CLI-004
-  test.failing.each([
+  test.each([
     ['start', '-h', '127.0.0.1'],
     ['dev', '-h', '0.0.0.0'],
   ])(
-    'vector %s -h %s exits 2 with the -h hint and serves nothing',
+    'vector %s %s %s exits 2 with the -h hint and serves nothing',
     (...row) => expectHostHint(argv(row)),
     TEST_TIMEOUT_MS
   );
@@ -224,6 +244,23 @@ describe('generate, build and compile --help', () => {
       TEST_TIMEOUT_MS
     );
   }
+
+  // VEC-125: these commands take no --host, and build and compile read a positional entry, so for
+  // them `-h <value>` after the command is help, not the -h hint that dev and start give.
+  // @behaviour CLI-004
+  test.each(Object.keys(COMMAND_OPTIONS))(
+    'vector %s -h 0.0.0.0 prints its own usage and exits 0 without writing anything',
+    async (command) => {
+      const result = await vector(command, '-h', '0.0.0.0');
+
+      expect(result.code).toBe(0);
+      expect(result.stdout).toContain(`Usage: vector ${command}`);
+      expect(result.stderr).not.toContain('-h is now --help');
+      expect(existsSync(join(project.dir, '.vector'))).toBe(false);
+      expect(existsSync(join(project.dir, 'dist'))).toBe(false);
+    },
+    TEST_TIMEOUT_MS
+  );
 });
 
 describe('vector checkpoint --help', () => {
@@ -246,6 +283,7 @@ describe('vector checkpoint --help', () => {
     ['publish', '--version', '1.0.0', '-h'],
     ['list', '-h'],
     ['activate', '1.0.0', '--help'],
+    ['activate', '-h', '1.0.0'],
     ['rollback', '--help'],
     ['remove', '1.0.0', '-h'],
   ])(

@@ -45,7 +45,7 @@ Every option accepted by `parseCliArgs` (`src/cli/option-resolution.ts`):
 | `--help`        | `-h`  | boolean | `false`               | all        | Print usage and exit `0`                                     |
 | `--version`     | `-v`  | boolean | `false`               | all        | Print the installed version and exit                         |
 
-Note: `-h` means `--help` (breaking change from older releases where `-h` meant `--host`). Use `-H` for the host; passing `-h <value>` exits with `2` and a hint.
+Note: `-h` means `--help` (breaking change from older releases where `-h` meant `--host`). Use `-H` for the host; passing `-h <value>` to `dev` or `start`, before or after the command (`vector -h 0.0.0.0`, `vector start -h 0.0.0.0`), exits with `2` and a hint. `generate`, `build`, `compile` and `checkpoint` have no host option, so after the command they read `-h` as `--help` even with a value after it.
 
 ### Option Precedence
 

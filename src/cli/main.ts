@@ -163,11 +163,12 @@ export async function main(argv: string[], deps: CliDeps = {}): Promise<number> 
     return 2;
   }
 
-  const { values, positionals, explicit } = parsed.args;
+  const { values, positionals, explicit, hValueAfterCommand } = parsed.args;
   const command = positionals[0] || 'dev';
 
   if (values.help) {
-    if (positionals.length > 0 && !KNOWN_COMMANDS.has(command)) {
+    // `-h <value>` is the old `--host <value>`; before the command, the value reads as an unknown command.
+    if ((positionals.length > 0 && !KNOWN_COMMANDS.has(command)) || hValueAfterCommand) {
       log('-h is now --help; use -H/--host', 'error');
       return 2;
     }

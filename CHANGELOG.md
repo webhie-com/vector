@@ -117,6 +117,10 @@ _Per-route `bodyLimit` when the handler reads the body (VEC-129)._
 
 - `docs/routing.md` said the handler never runs for a chunked body over a route's `bodyLimit`. That holds only when Vector reads the body before the handler, to parse it or to validate it against `schema.input` on a `rawRequest: true` route. On a `rawRequest: true` route without `schema.input` (or with `validate: false`), and for a media type Vector leaves unread such as `application/octet-stream`, the handler runs first so the body can stream without being buffered, and its read of the body rejects with the `413` response once the count crosses the limit. Side effects before the read still happen, and a handler that never reads the body answers as usual. The docs now say so; behaviour is unchanged. A `Content-Length` over the limit is still `413` before the handler on every route that takes a body.
 
+_CLI: `-h <value>` after the command (VEC-125)._
+
+- `vector start -h 0.0.0.0` and `vector dev -h 0.0.0.0` now exit `2` with the hint `-h is now --help; use -H/--host`, as `vector -h 0.0.0.0 start` already did. Since `-h` became `--help` (_Breaking (CLI)_ under Changed) they printed the usage and exited `0`, so a script or Dockerfile still passing the host as `-h <host>` after the command started no server and reported success. A `-h` with no value after it (last, or followed by another flag or `--`) still prints the usage, and `generate`, `build`, `compile` and `checkpoint`, which take no host option, still read `-h <value>` after the command as `--help`.
+
 ### Security
 
 _BREAKING (security)._
