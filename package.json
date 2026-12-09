@@ -10,6 +10,7 @@
   "module": "./dist/index.mjs",
   "dependencies": {},
   "devDependencies": {
+    "@apollo/subgraph": "^2.17.0",
     "@arethetypeswrong/cli": "^0.18.5",
     "@biomejs/biome": "2.4.6",
     "@seriousme/openapi-schema-validator": "^2.12.0",
