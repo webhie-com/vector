@@ -261,14 +261,18 @@ const MAX_COPIED_THROWN_BODY_BYTES = 64 * 1024;
 
 /**
  * What the cache factory rethrows for a `Response` the handler threw: every coalesced waiter shares
- * the rejection, so it gets an envelope to rebuild its own copy from (VEC-137). A body over 64 KiB,
- * such as a stream that never ends, is not buffered whole: the request that ran the handler gets the
- * response as thrown, and each waiter runs the handler again, as for other uncacheable responses.
+ * the rejection, so it gets an envelope to rebuild its own copy from (VEC-137). A response that sets
+ * a cookie is never copied to another request, and a body over 64 KiB, such as a stream that never
+ * ends, is not buffered whole: the request that ran the handler gets the response as thrown, and
+ * each waiter runs the handler again, as for other uncacheable responses (CACHE-016).
  */
 async function shareThrownResponse(
   thrown: Response,
   owner: symbol
 ): Promise<CachedResponseEnvelope | UncacheableResult> {
+  if (thrown.headers.has('set-cookie')) {
+    return new UncacheableResult(thrown, owner);
+  }
   // Measure a copy (a tee for streams), so the original keeps its whole body. Bun lets a stream
   // body yield strings as well as bytes.
   const reader = thrown.clone().body?.getReader();

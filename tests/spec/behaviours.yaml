@@ -1837,8 +1837,11 @@ behaviours:
   - id: CACHE-013
     area: cache
     statement: "When the handler throws, nothing is stored and every concurrent waiter for that key receives the error response."
-    source: "docs/routing.md:236"
-    layers: [integration]
+    source:
+      - "docs/routing.md:236"
+      - "docs/routing.md:238"
+      - "CHANGELOG.md:172"
+    layers: [unit, integration]
     status: active
   - id: CACHE-014
     area: cache
@@ -2042,6 +2045,14 @@ behaviours:
     source:
       - "docs/routing.md:234"
       - "CHANGELOG.md:239"
+    layers: [unit, integration]
+    status: active
+  - id: CACHE-042
+    area: cache
+    statement: "When a cached route's handler throws a `Response` that sets a cookie, or one whose body is longer than 64 KiB (such as a stream that never ends; its body is not buffered whole), the response is not copied to coalesced waiters: the request that ran the handler gets it as thrown, streaming, and each waiter runs the handler again for its own request, getting its own cookie."
+    source:
+      - "docs/routing.md:238"
+      - "CHANGELOG.md:173"
     layers: [unit, integration]
     status: active
   - id: MEMCACHE-001

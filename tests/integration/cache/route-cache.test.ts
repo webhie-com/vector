@@ -651,34 +651,34 @@ async function firstBytes(response: Response, length: number): Promise<Uint8Arra
 }
 
 /**
- * Sends requests (one per entry of `methods`) that coalesce on one key of a cached route whose
- * handler throws `thrown()` once all of them have arrived, then one more request on its own.
- * Returns what each client saw, and the handler runs each round took.
+ * Sends `requests` (request headers are not part of the key) that coalesce on one key of a cached
+ * route whose handler throws `thrown(request)` once all of them have arrived, then one more request
+ * on its own. Returns what each client saw, and the handler runs each round took.
  */
 async function throwWhileCoalesced(
   backend: CacheBackend,
   variant: RouterVariant,
-  thrown: () => unknown,
-  methods: string[] = Array.from({ length: CONCURRENT }, () => variant.method)
+  thrown: (request: Request) => unknown,
+  requests: RequestInit[] = Array.from({ length: CONCURRENT }, () => ({ method: variant.method }))
 ) {
   await using cache = backend.start();
-  const gate = arrivalGate(methods.length);
+  const gate = arrivalGate(requests.length);
   let runs = 0;
   await using app = await startApp({
     routes: [
-      route({ method: 'GET', path: variant.route, expose: true, cache: 60 }, async () => {
+      route({ method: 'GET', path: variant.route, expose: true, cache: 60 }, async (ctx) => {
         runs += 1;
         await gate.released();
-        throw thrown();
+        throw thrown(ctx.request);
       }),
     ],
     config: { before: [gate.before], cache: cache.cache },
   });
 
-  const send = async (method: string) => seen(await app.fetch(variant.path('1'), { method }));
-  const coalesced = await Promise.all(methods.map(send));
+  const send = async (init: RequestInit) => seen(await app.fetch(variant.path('1'), init));
+  const coalesced = await Promise.all(requests.map(send));
   const coalescedRuns = runs;
-  const alone = await send(variant.method);
+  const alone = await send({ method: variant.method });
   return { coalesced, alone, runs: [coalescedRuns, runs - coalescedRuns] };
 }
 
@@ -722,11 +722,9 @@ describe.each(cacheBackends)('a cached handler that throws while requests are co
     });
 
     // @behaviour CACHE-013 ERR-002
-    test(`${variant.name}: every waiter gets each Set-Cookie and repeated header of a thrown Response`, async () => {
+    test(`${variant.name}: every waiter gets each repeated header of a thrown Response`, async () => {
       const { coalesced, alone, runs } = await throwWhileCoalesced(backend, variant, () => {
         const headers = new Headers({ 'content-type': 'text/plain;charset=utf-8' });
-        headers.append('set-cookie', 'session=; Max-Age=0');
-        headers.append('set-cookie', 'retry=1');
         headers.append('x-reason', 'locked');
         headers.append('x-reason', 'again');
         return new Response('try again later', { status: 423, headers });
@@ -739,14 +737,41 @@ describe.each(cacheBackends)('a cached handler that throws while requests are co
           headers: expect.arrayContaining([
             ['content-type', 'text/plain;charset=utf-8'],
             ['content-length', '15'],
-            ['set-cookie', 'session=; Max-Age=0'],
-            ['set-cookie', 'retry=1'],
             ['x-reason', 'locked, again'],
           ]),
           body: isHead ? '' : 'try again later',
         });
       }
       for (const response of coalesced) expect(response).toEqual(coalesced[0]!);
+    });
+
+    // @behaviour CACHE-016 CACHE-042
+    test(`${variant.name}: a thrown Response that sets a cookie is never copied: each waiter runs the handler for its own`, async () => {
+      const whos = ['ann', 'ben', 'cat', 'dan', 'eve'];
+      const { coalesced, runs } = await throwWhileCoalesced(
+        backend,
+        variant,
+        (request) => {
+          const who = request.headers.get('x-who') ?? 'nobody';
+          const headers = new Headers({ 'x-who': who });
+          headers.append('set-cookie', `session=${who}`);
+          headers.append('set-cookie', `csrf=${who}-token`);
+          return new Response(`sign in, ${who}`, { status: 401, headers });
+        },
+        whos.map((who) => ({ method: variant.method, headers: { 'x-who': who } }))
+      );
+
+      expect(runs).toEqual([CONCURRENT, 1]);
+      for (const [i, response] of coalesced.entries()) {
+        const who = whos[i]!;
+        expect(response.status).toBe(401);
+        expect(response.headers).toContainEqual(['x-who', who]);
+        expect(response.headers.filter(([name]) => name === 'set-cookie')).toEqual([
+          ['set-cookie', `session=${who}`],
+          ['set-cookie', `csrf=${who}-token`],
+        ]);
+        expect(response.body).toBe(isHead ? '' : `sign in, ${who}`);
+      }
     });
 
     // @behaviour CACHE-013 CACHE-042
@@ -836,7 +861,7 @@ describe.each(cacheBackends)('a cached handler that throws while requests are co
         backend,
         variant,
         () => APIError.conflict('version clash'),
-        methods
+        methods.map((method) => ({ method }))
       );
 
       expect(runs).toEqual([1, 1]); // HEAD is cached under its GET route's key, so all five shared one run

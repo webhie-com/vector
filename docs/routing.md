@@ -235,7 +235,7 @@ A response is stored **only** when all of these hold:
 
 Thrown errors (`APIError`, `Error`) reject the factory, so nothing is stored and concurrent waiters all see the rejection. Handlers that return `500`s re-run on every request.
 
-A thrown `Response` (such as an `APIError`) is read into an envelope too, so each waiter gets its own copy with the same status, headers (every `Set-Cookie` included) and body. Vector reads at most 64 KiB of its body: a longer one, such as a stream that never ends, is not copied. The request that ran the handler then gets the response as thrown, streaming, and each waiter runs the handler again for its own request.
+A thrown `Response` (such as an `APIError`) is read into an envelope too, so each waiter gets its own copy with the same status, headers and body. Two kinds are never copied: one that sets a cookie, so one client's cookie never reaches another, and one whose body is over 64 KiB (Vector reads at most that much of it), such as a stream that never ends. For those, the request that ran the handler gets the response as thrown, streaming, and each waiter runs the handler again for its own request, as for a returned response that sets a cookie.
 
 Note: cached routes are **fully buffered** (the body is read into the envelope). SSE and streaming responses (`text/event-stream`, chunked live output) must NOT use `cache` — use routes without `cache` for streaming.
 

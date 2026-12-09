@@ -391,6 +391,7 @@ describe('Router — caching integration', () => {
       return {
         runs,
         statuses: responses.map((r) => r.status),
+        cookies: responses.map((r) => r.headers.getSetCookie()),
         bodies: await Promise.all(responses.map((r) => r.text())),
       };
     }
@@ -422,6 +423,19 @@ describe('Router — caching integration', () => {
       expect(runs).toBe(2);
       expect(statuses).toEqual([502, 502]);
       expect(bodies).toEqual([body, body]);
+    });
+
+    // @behaviour CACHE-042
+    it('does not copy a thrown Response that sets a cookie: the waiting request runs the handler for its own', async () => {
+      let issued = 0;
+      const { runs, statuses, cookies } = await throwWhileCoalesced(() => {
+        issued += 1;
+        return new Response(null, { status: 403, headers: { 'set-cookie': `csrf=${issued}` } });
+      });
+
+      expect(runs).toBe(2);
+      expect(statuses).toEqual([403, 403]);
+      expect(cookies).toEqual([['csrf=1'], ['csrf=2']]);
     });
   });
 
