@@ -154,7 +154,8 @@ export function resetBunAotSupportCache(): void {
  * - On stable Bun builds without AOT (or when `aot: false` is set), emits
  *   `bun build --compile --outfile <path>`, maps `--order <file>` to
  *   `--bytecode --format esm --bytecode-order <file>` (preserving ESM for
- *   top-level `await`), and fails fast with actionable errors if AOT-only flags
+ *   top-level `await`, as it does for a forwarded `--bytecode` without
+ *   `--format`), and fails fast with actionable errors if AOT-only flags
  *   (`--record-order`, `--explain`, or explicit `--aot`) are set.
  */
 export function buildCompileArgs(options: BuildCompileArgsOptions, capabilities: BunCompilerCapabilities): string[] {
@@ -222,6 +223,12 @@ export function buildCompileArgs(options: BuildCompileArgsOptions, capabilities:
   }
 
   const cmd = [bunExecPath, 'build', '--compile'];
+  const endOfFlags = forwarded.indexOf('--');
+  const forwardedOptions = endOfFlags === -1 ? forwarded : forwarded.slice(0, endOfFlags);
+  const hasBytecodeFlag = forwardedOptions.some((flag) => flag === '--bytecode' || flag === '--bytecode=true');
+  // `--bytecode` flips Bun's default module format from `esm` to `cjs`, which breaks
+  // top-level `await` in generated static entrypoints unless `--format esm` is preserved.
+  const hasFormatFlag = forwardedOptions.some((flag) => flag === '--format' || flag.startsWith('--format='));
 
   if (options.orderFile) {
     if (!capabilities.hasBytecodeOrder) {
@@ -229,23 +236,23 @@ export function buildCompileArgs(options: BuildCompileArgsOptions, capabilities:
         "Option '--order' requires Bun `--bytecode-order` or AOT support, which is not available in the installed Bun binary."
       );
     }
-    const hasDisabledBytecode = forwarded.some((flag) => flag === '--no-bytecode' || flag === '--bytecode=false');
+    const hasDisabledBytecode = forwardedOptions.some(
+      (flag) => flag === '--no-bytecode' || flag === '--bytecode=false'
+    );
     if (hasDisabledBytecode) {
       throw new Error(
         "Cannot combine '--order' with '--no-bytecode' or '--bytecode=false': `--bytecode-order` requires `--bytecode`."
       );
     }
-    const hasBytecodeFlag = forwarded.some((flag) => flag === '--bytecode' || flag === '--bytecode=true');
     if (!hasBytecodeFlag) {
       cmd.push('--bytecode');
     }
-    // `--bytecode` flips Bun's default module format from `esm` to `cjs`, which breaks
-    // top-level `await` in generated static entrypoints unless `--format esm` is preserved.
-    const hasFormatFlag = forwarded.some((flag) => flag === '--format' || flag.startsWith('--format='));
     if (!hasFormatFlag) {
       cmd.push('--format', 'esm');
     }
     cmd.push('--bytecode-order', options.orderFile);
+  } else if (hasBytecodeFlag && !hasFormatFlag) {
+    cmd.push('--format', 'esm');
   }
 
   cmd.push('--outfile', options.outfile);

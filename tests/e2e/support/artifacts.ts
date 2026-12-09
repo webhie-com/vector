@@ -6,8 +6,11 @@ import { rename } from 'node:fs/promises';
 import { join } from 'node:path';
 import { tempDir, type VectorProject } from '../../harness';
 
+const BUILD_HELP = Bun.spawnSync([process.execPath, 'build', '--help']).stdout.toString();
 /** Whether this Bun has the AOT compiler (`bun build --compile --aot`). */
-export const AOT = Bun.spawnSync([process.execPath, 'build', '--help']).stdout.toString().includes('--aot');
+export const AOT = BUILD_HELP.includes('--aot');
+/** Whether this Bun supports `--bytecode-order` and `BUN_BYTECODE_ORDER_OUT` (added after 1.4.0). */
+export const BYTECODE_ORDER = BUILD_HELP.includes('--bytecode-order');
 /** The suffix of the executables `vector build` and `vector compile` write. */
 export const EXE = process.platform === 'win32' ? '.exe' : '';
 

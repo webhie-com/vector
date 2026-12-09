@@ -199,6 +199,10 @@ _Checkpoints read `NODE_ENV` when they run (VEC-142)._
 
 - Route code in a checkpoint (experimental), and the packages bundled with it, now read `process.env.NODE_ENV` (dot or bracket form) when the checkpoint child runs, as the output of `vector build` and `vector compile` does since VEC-126. `vector checkpoint publish` replaced it with the `NODE_ENV` of the process that published, or `"development"` when that had none, both in `checkpoint.js` and with `--aot`. So route code that branches on `NODE_ENV` took its development path in a checkpoint published from a shell without `NODE_ENV`, even when the server ran with `NODE_ENV=production`. A child gets `NODE_ENV` from the server that spawns it, so set it there. Checkpoints published before this fix keep the value they were built with.
 
+_`vector compile --bytecode` (VEC-141)._
+
+- `vector compile --bytecode` now builds a working binary on stable Bun. Before, it failed with `"await" can only be used inside an "async" function` unless you also forwarded `--format esm`: under `--bytecode` Bun builds CommonJS by default, and the generated entrypoint uses top-level `await`. A forwarded `--bytecode` now gets `--format esm`, as `--order` already did; a forwarded `--format` is passed on as given.
+
 ### Security
 
 _BREAKING (security)._

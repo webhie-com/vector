@@ -10,7 +10,18 @@ import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { type CliApp, startBinary, type VectorProject, vectorProject } from '../harness';
-import { AOT, CODEGEN_PROBE, detach, EXE, json, MY_VECTOR, route, status, vector } from './support/artifacts';
+import {
+  AOT,
+  BYTECODE_ORDER,
+  CODEGEN_PROBE,
+  detach,
+  EXE,
+  json,
+  MY_VECTOR,
+  route,
+  status,
+  vector,
+} from './support/artifacts';
 
 const TEST_TIMEOUT_MS = 120_000;
 const COMMANDS = ['build', 'compile'] as const;
@@ -410,6 +421,48 @@ describe('vector compile and the AOT compiler', () => {
 
       await using app = await startBinary(join(project.dir, 'out', 'ordered'));
       expect(await json(app.url, '/hello')).toEqual({ path: '/hello' });
+    },
+    TEST_TIMEOUT_MS
+  );
+});
+
+// VEC-141: under `--bytecode` Bun builds CommonJS unless told otherwise, and the generated entrypoint's
+// top-level `await` does not compile as CommonJS.
+describe('vector compile --bytecode', () => {
+  // @behaviour COMPILE-014
+  test.skipIf(AOT)(
+    'with no --format builds a bytecode binary that serves the routes',
+    async () => {
+      await using project = await vectorProject({ files: SIMPLE });
+      await vector(project, ['compile', '--bytecode', '-o', 'out/app']);
+
+      // A run of a bytecode build lists the functions it ran in BUN_BYTECODE_ORDER_OUT (Bun > 1.4.0);
+      // a run of any other build writes only the header line.
+      const profile = join(project.dir, 'order.txt');
+      {
+        await using app = await startBinary(join(project.dir, 'out', 'app'), {
+          env: BYTECODE_ORDER ? { BUN_BYTECODE_ORDER_OUT: profile } : undefined,
+        });
+        expect(await json(app.url, '/hello')).toEqual({ path: '/hello' });
+      }
+      if (BYTECODE_ORDER) {
+        expect(readFileSync(profile, 'utf8').trim().split('\n').length).toBeGreaterThan(1);
+      }
+    },
+    TEST_TIMEOUT_MS
+  );
+
+  // `--format cjs` reaching Bun shows as the build failing on that top-level `await`.
+  // @behaviour COMPILE-014
+  test.skipIf(AOT).each([[['--format', 'cjs']], [['--format=cjs']]])(
+    'a forwarded %j still reaches Bun',
+    async (format) => {
+      await using project = await vectorProject({ files: SIMPLE });
+      const result = await project.vector(['compile', '--bytecode', ...format, '-o', 'out/app']);
+
+      expect(result.code).not.toBe(0);
+      expect(result.output).toContain('"await" can only be used inside an "async" function');
+      expect(existsSync(join(project.dir, 'out', 'app'))).toBe(false);
     },
     TEST_TIMEOUT_MS
   );

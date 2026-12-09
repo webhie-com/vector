@@ -101,6 +101,7 @@ Option values follow the flag or an =, or attach to a short flag (-e <glob>, -e=
 Extra flags (e.g. --external sharp, --asset ./public, --minify, --target bun-linux-x64)
 are forwarded directly to Bun's compiler. Code in the output reads process.env.NODE_ENV when it runs,
 unless you forward --define process.env.NODE_ENV=<value> (or an --env that inlines it).
+On stable Bun, a forwarded --bytecode builds ESM (--format esm) unless you also forward --format.
 `;
 
 /**
