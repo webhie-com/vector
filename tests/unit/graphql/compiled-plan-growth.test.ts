@@ -145,9 +145,10 @@ describe('the document cache bounds the plans it keeps', () => {
   // @behaviour GQL-HANDLER-004
   test('unique documents with near-budget plans do not pile up in a full cache', async () => {
     // Each document, `ALIASED_QUERY` behind its own comment, compiles to a plan of about 19 000 steps
-    // (four selection sets over 2400 possible types), about 5 MB. A cache keeps 1000 tokens and steps
-    // per document it holds, so this 20-document cache keeps one such plan, not all 20 (about
-    // 110 MB). The default 1000-document cache works the same way, at 1 000 000.
+    // (four selection sets over 2400 possible types), about 5 MB. A cache keeps a weight of 1000 per
+    // document it holds (tokens, compile steps and text), so this 20-document cache keeps one such
+    // plan, not all 20 (about 110 MB). The default 1000-document cache works the same way, at
+    // 1 000 000.
     const schema = recursiveSchema(chain(2400));
     const handler = createGraphQLHandler({ schema, documentCache: 20 });
     const document = (n: number) => `# ${n}\n${ALIASED_QUERY}`;

@@ -69,13 +69,17 @@ const RESPONSE_200_GQL_VARY: ResponseInit = Object.freeze({
 const DEFAULT_DOCUMENT_CACHE_SIZE = 1000;
 /**
  * Weight a document cache keeps per document it holds (VEC-121, VEC-140). A cached document weighs
- * its parse tokens plus the compile steps of its plans (`MAX_PLAN_COMPILE_STEPS` in executor.ts);
- * past the total, the cache drops its least recently used documents. A token or step keeps at most
- * 450 to 500 bytes of syntax tree or plan (graphql 17 or 16, for a document of 1000 one-token
- * fields; other shapes keep 100 to 350), so the default 1000-document cache keeps at most about
- * 0.5 GB, string literals included. Ordinary documents weigh tens to hundreds.
+ * its parse tokens, plus the compile steps of its plans (`MAX_PLAN_COMPILE_STEPS` in executor.ts),
+ * plus one per `QUERY_CHARACTERS_PER_WEIGHT` characters of its text; past the total, the cache
+ * drops its least recently used documents. A token or step keeps up to 450 to 500 bytes of syntax
+ * tree or plan. `tokenCount` leaves out comments, which stay linked in the token list every node's
+ * location keeps, and a string token built from escapes is a rope: both keep 30 to 40 bytes per
+ * character, hence the text term. The default 1000-document cache measured at most 0.33 GB with
+ * graphql 17 and 0.37 GB with graphql 16, whatever its documents (one-token fields, comment or
+ * escape padding to the 32 KB cache limit). Ordinary documents weigh tens to hundreds.
  */
 const CACHED_WEIGHT_PER_DOCUMENT = 1000;
+const QUERY_CHARACTERS_PER_WEIGHT = 8;
 const DEFAULT_ERROR_CACHE_SIZE = 128;
 const DEFAULT_MAX_CACHE_QUERY_BYTES = 32_768;
 const DEFAULT_MAX_VALIDATION_ERRORS = 100;
@@ -1207,9 +1211,12 @@ export function createGraphQLHandler<TExtra = Record<string, never>, TTypes exte
       cachedDoc = buildCachedDocument(document);
       if (cacheable) {
         pipeline.validCache.set(query, cachedDoc);
-        // A cached document keeps its syntax tree, which grows with its tokens (VEC-140). graphql
-        // 16.9 has no `tokenCount`; the length bounds it from above.
-        pipeline.validCache.addWeight(query, document.tokenCount ?? query.length);
+        // A cached document keeps its syntax tree, which grows with its tokens, and its text
+        // (VEC-140). graphql 16.9 has no `tokenCount`; the length bounds it from above.
+        pipeline.validCache.addWeight(
+          query,
+          (document.tokenCount ?? query.length) + Math.ceil(query.length / QUERY_CHARACTERS_PER_WEIGHT)
+        );
       }
     }
 
