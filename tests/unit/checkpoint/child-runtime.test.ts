@@ -14,6 +14,7 @@ import {
   CHECKPOINT_CONTEXT_FRAME_HEADER,
   CHECKPOINT_CONTEXT_HEADER,
 } from '../../../src/checkpoint/forwarder';
+import { ConfigurationError } from '../../../src/errors';
 import { route, routeGroup } from '../../../src/http';
 import { ROUTE_GROUP_KIND } from '../../../src/types';
 import { setLogSink } from '../../../src/utils/logger';
@@ -629,5 +630,51 @@ describe('checkpoint child JS fallback routing parity (VEC-82)', () => {
       r.json()
     )) as any;
     expect(fragWithQuestion.query).toEqual({});
+  });
+});
+
+describe('checkpoint child route bodyLimit (VEC-123)', () => {
+  const uploadModule = (bodyLimit: unknown) => ({
+    upload: route({ method: 'POST', path: '/upload', bodyLimit: bodyLimit as number }, (ctx) => ({
+      bytes: String(ctx.content ?? '').length,
+    })),
+  });
+
+  // The child registered routes without the live router's check, so an invalid limit meant no limit
+  // at all there (an 8-byte body got 200). It now fails to boot with the same ConfigurationError.
+  // @behaviour LIMIT-008
+  it.each([
+    -1,
+    Number.NaN,
+    Number.POSITIVE_INFINITY,
+    Number.NEGATIVE_INFINITY,
+    '8',
+  ])('registerCheckpointModule rejects bodyLimit %p with a ConfigurationError naming the route', (bodyLimit) => {
+    const register = () => registerCheckpointModule({}, uploadModule(bodyLimit));
+    expect(register).toThrow(ConfigurationError);
+    expect(register).toThrow(`Invalid bodyLimit for route POST /upload: ${String(bodyLimit)}`);
+  });
+
+  // @behaviour LIMIT-008
+  it('rejects an invalid bodyLimit on a route group member too', () => {
+    const group = routeGroup([route({ method: 'put', path: '/g', bodyLimit: -1 }, () => ({ ok: true }))]);
+    expect(() => registerCheckpointModule({}, { group })).toThrow(ConfigurationError);
+    expect(() => registerCheckpointModule({}, { group })).toThrow('Invalid bodyLimit for route PUT /g: -1');
+  });
+
+  // @behaviour LIMIT-007 LIMIT-008
+  it('control: bodyLimit 0 registers and accepts only an empty body', async () => {
+    const table: Record<string, Record<string, any>> = {};
+    registerCheckpointModule(table, uploadModule(0));
+    const { fetch } = createCheckpointRouter(table, null);
+    const post = (body: string) =>
+      fetch(
+        new Request('http://localhost/upload', { method: 'POST', headers: { 'content-type': 'text/plain' }, body })
+      );
+
+    const empty = await post('');
+    expect(empty.status).toBe(200);
+    expect(await empty.json()).toEqual({ bytes: 0 });
+    expect((await post('8 bytes!')).status).toBe(413);
   });
 });

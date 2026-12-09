@@ -1,7 +1,6 @@
 import type { AuthManager } from '../auth/protected';
 import type { CacheManager } from '../cache/manager';
 import { STATIC_RESPONSES } from '../constants';
-import { ConfigurationError } from '../errors';
 import { APIError } from '../http';
 import type { MiddlewareManager } from '../middleware/manager';
 import {
@@ -22,6 +21,7 @@ import {
 import { resolveDevelopmentMode } from '../utils/environment';
 import { logger } from '../utils/logger';
 import { findReservedWildcardParam } from '../utils/path';
+import { assertValidBodyLimit } from '../utils/request-input';
 import { parseUrl } from '../utils/url-parse';
 import type { RequestIPSource, VectorContextCacheRuntime } from './context';
 import { applyCors, type CorsRuntimeState } from './cors-runtime';
@@ -200,13 +200,7 @@ export class VectorRouter<TTypes extends VectorTypes = DefaultVectorTypes> {
           'the names wildcard, wildcard2, ... are reserved for "*" captures, so rename the param'
       );
     }
-    // A negative, NaN or infinite limit used to mean no limit at all (VEC-123).
-    const { bodyLimit } = resolvedOptions;
-    if (bodyLimit !== undefined && !(Number.isFinite(bodyLimit) && bodyLimit >= 0)) {
-      throw new ConfigurationError(
-        `Invalid bodyLimit for route ${method} ${path}: ${String(bodyLimit)}. It must be a finite number of bytes, at least 0 (0 accepts only an empty body).`
-      );
-    }
+    assertValidBodyLimit(method, path, resolvedOptions.bodyLimit);
     warnIfCacheIgnored(method, path, resolvedOptions.cache);
     const wrappedHandler = createRequestHandler(resolvedOptions, handler, this.requestHandlerDeps);
     this.routeHandlers.set(resolvedOptions, handler);

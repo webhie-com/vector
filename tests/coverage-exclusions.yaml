@@ -42,13 +42,13 @@ exclusions:
       (ctx.params = undefined) could reach this, and that is not a supported input.
     layers: [unit]
   - file: src/utils/request-input.ts
-    lines: [114, 132, 275]
+    lines: [128, 146, 289]
     reason: >-
       Catches around reader.releaseLock() after cancel() or a finished read. Bun's releaseLock() rejects
       pending reads instead of throwing, and none is pending at these points, so the catch never runs.
     layers: [unit]
   - file: src/utils/request-input.ts
-    lines: [263]
+    lines: [277]
     reason: >-
       readBodyBytes() skips a read that yields no chunk. A request body only yields Uint8Array chunks
       (an empty one is still a Uint8Array and is counted as 0 bytes); only a hand-built stream that
@@ -198,3 +198,12 @@ exclusions:
       document, which was parsed from JSON. JSON-parsed values have no cycles, BigInts or
       throwing toJSON methods, so JSON.stringify cannot throw.
     layers: [unit]
+  # --- Checkpoint child (VEC-123) ---
+  - file: src/checkpoint/child-runtime.ts
+    function: registerCheckpointRouteDefinition
+    reason: >-
+      Registers a route in the checkpoint child's route table. It runs only inside the checkpoint
+      child process, which integration tests spawn, and the test runner's coverage does not include
+      child processes, so it shows as never run there. Its bodyLimit check (VEC-123) and its
+      registration are unit tested in tests/unit/checkpoint/child-runtime.test.ts.
+    layers: [integration]
