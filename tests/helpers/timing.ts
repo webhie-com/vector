@@ -16,6 +16,16 @@ export const timingChecksEnabled = !process.env.VECTOR_MUTATION_RUN;
 /** A `test` whose point is a timing comparison: skipped under `VECTOR_MUTATION_RUN`. */
 export const timingTest = test.skipIf(!timingChecksEnabled);
 
+/**
+ * `expect(elapsedMs).toBeGreaterThanOrEqual(floorMs)`: something documented to take at least this
+ * long (a TTL, a timeout) did not happen early. Load only makes a floor easier to meet, so unlike a
+ * ceiling it also runs under `VECTOR_MUTATION_RUN`, where it catches a unit slip such as a TTL in
+ * seconds read as milliseconds.
+ */
+export function expectElapsedAtLeast(elapsedMs: number, floorMs: number): void {
+  expect(elapsedMs).toBeGreaterThanOrEqual(floorMs);
+}
+
 /** `expect(elapsedMs).toBeLessThan(ceilingMs)`, skipped under `VECTOR_MUTATION_RUN`. */
 export function expectElapsedBelow(elapsedMs: number, ceilingMs: number): void {
   if (ceilingMs < 1) {

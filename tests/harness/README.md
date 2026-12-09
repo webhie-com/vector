@@ -4,13 +4,20 @@ Shared helpers for integration and e2e tests that exercise Vector over real HTTP
 test authoring rules in VEC-110: public API only, a real `Bun.serve` for every HTTP behaviour, no
 fixed sleeps, and no shared ports or directories.
 
+Integration tests (and the harness's own tests) import Vector only through its public entry points:
+the sources of the package's `exports` (`src/index.ts` for `vector-framework`, `src/static.ts`,
+`src/types/index.ts`, `src/errors/index.ts`, `src/cache/redis.ts`, `src/graphql/index.ts`,
+`src/checkpoint/index.ts`), and never mock or spy on Vector's modules. `bun run
+check:integration-imports` (`scripts/check-integration-imports.ts`) enforces it in CI, following
+imports through `tests/` helpers too.
+
 ```ts
 import { authenticate, routerMatrix, startApp, users } from '../harness'; // adjust the relative path
 ```
 
 | Helper | Use it for |
 | --- | --- |
-| `startApp({ routes, config })` | A Vector app on a real server, in-process |
+| `startApp({ routes, config, entry })` | A Vector app on a real server, in-process |
 | `routerMatrix(base)` | Running one test across Bun's native router and Vector's JS router |
 | `users`, `user(id)`, `authenticate` | Distinct authenticated identities |
 | `acceptNeverReply()`, `refuseConnections()`, `closeMidResponse()` | Misbehaving Redis servers or upstreams |
@@ -47,9 +54,11 @@ test('GET /hello', async () => {
   which builds a new runtime on every call. The root entry's `startVector()` reuses one runtime for
   the whole process, so its memory cache and once-per-route warnings would carry over from one
   test's app to the next: a `cache: 60` route registered by a second app is answered with the first
-  app's cached body. Both entries serve HTTP through the same runtime class. Behaviour that only
-  the root entry has (route discovery from disk, config files, the checkpoint gateway) is exercised
-  through `startCli`.
+  app's cached body (VEC-128). Both entries serve HTTP through the same runtime class. Behaviour
+  that only the root entry has is exercised with `entry: 'root'` (route discovery from
+  `config.routesDir`; `config` is passed, so no `vector.config.ts` is read) or through `startCli`.
+  Start root apps one at a time, use route paths no other root app used, and don't rely on caching
+  or once-per-route warnings across them.
 - **Parallel-safe.** Apps never share a port or a directory, in one process (several apps at
   once is fine) or across processes (`bun test --parallel`).
 - **`stop()` always finishes.** It force-closes open connections first, so an unread streaming
@@ -322,6 +331,7 @@ too, so that drift fails visibly instead of counting as the expected failure. Th
 fixes the bug changes `test.failing` to `test`. Bun then reports a `test.failing` that starts
 passing as a failure, so a fix can't land without that change.
 
-No repros are open right now. The VEC-88 repros (`tests/integration/audit/vec-88-cache-keys.test.ts`:
-CORE-1, CACHE-1, GAP-2) and the VEC-91 repro (`tests/integration/audit/vec-91-falsy-auth.test.ts`:
-CORE-2) are fixed, and their tests are plain `test`s now.
+`grep -rn 'test.failing' tests/integration` lists the open repros, each next to a comment naming its
+ticket. The VEC-88 repros (`tests/integration/audit/vec-88-cache-keys.test.ts`: CORE-1, CACHE-1,
+GAP-2) and the VEC-91 repro (`tests/integration/audit/vec-91-falsy-auth.test.ts`: CORE-2) are fixed,
+and their tests are plain `test`s now.

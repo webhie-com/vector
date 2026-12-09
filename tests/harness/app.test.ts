@@ -1,7 +1,9 @@
 import { describe, expect, spyOn, test } from 'bun:test';
 import { existsSync, readdirSync } from 'node:fs';
+import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { route } from '../../src/index';
+import { tempDir } from '../helpers/tmp';
 import { startApp } from './app';
 import { authenticate, user, users } from './users';
 
@@ -77,6 +79,23 @@ describe('startApp', () => {
     await using app = await startApp();
 
     expect((await app.fetch('/health')).status).toBe(404);
+  });
+
+  test("entry: 'root' starts the root entry's startVector(), which discovers config.routesDir; the default static entry cannot", async () => {
+    await using routes = await tempDir('vec-harness-root-');
+    const vectorImport = JSON.stringify(join(REPO_ROOT, 'src', 'index.ts'));
+    await writeFile(
+      join(routes.path, 'hello.ts'),
+      `import { route } from ${vectorImport};\nexport const hello = route({ method: 'GET', path: '/hello' }, () => 'hi');\n`
+    );
+    const config = { routesDir: routes.path, autoDiscover: true };
+
+    await using root = await startApp({ entry: 'root', config });
+    expect(root.url).toMatch(/^http:\/\/127\.0\.0\.1:\d+$/);
+    expect((await root.fetch('/hello')).status).toBe(200);
+    await root.stop();
+
+    await expect(startApp({ config })).rejects.toThrow(/not available in 'vector-framework\/static'/);
   });
 
   test('captures console output while running into logs, and restores the console on stop', async () => {
