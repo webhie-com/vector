@@ -81,6 +81,31 @@ describe('Vector.discoverRoutes (temp routes dir)', () => {
     ).toEqual(['/ok']);
   });
 
+  // @behaviour LIMIT-008
+  it('a discovered route that fails to register (invalid bodyLimit) fails its file like an import error', async () => {
+    await using tmp = await tempDir('vec-discover-register-');
+    const dir = tmp.path;
+    const httpImport = JSON.stringify(join(import.meta.dir, '../../../src/http.ts'));
+    await writeFile(
+      join(dir, 'bad-limit.ts'),
+      `import { route } from ${httpImport};\nexport const bad = route({ method: 'POST', path: '/bad-limit', bodyLimit: -1 }, () => ({}));\n`
+    );
+    await writeFile(join(dir, 'ok.ts'), 'export default async () => new Response("ok");\n');
+
+    await expect(discover(new Vector(), { routesDir: dir, development: false })).rejects.toThrow(
+      /Failed to load 1 route file\(s\) at startup[\s\S]*bad-limit\.ts: Invalid bodyLimit for route POST \/bad-limit/
+    );
+
+    const lenient = new Vector();
+    await discover(lenient, { routesDir: dir, development: false, strictRouteLoading: false });
+    expect(
+      lenient
+        .getRouter()
+        .getRouteDefinitions()
+        .map((d) => d.path)
+    ).toEqual(['/ok']);
+  });
+
   it('registers each routeGroup member exactly once (never N× per GeneratedRoute) and supports default routeGroup exports', async () => {
     await using tmp = await tempDir('vec-discover-group-');
     const dir = tmp.path;

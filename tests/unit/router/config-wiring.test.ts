@@ -2,7 +2,7 @@ import { describe, expect, it, spyOn } from 'bun:test';
 import { VectorServer } from '../../../src/core/server';
 import { Vector } from '../../../src/core/vector';
 import { RouteScanner } from '../../../src/dev/route-scanner';
-import { type RouteBooleanDefaults } from '../../../src/types';
+import type { CacheHandler, RouteBooleanDefaults } from '../../../src/types';
 
 describe('Vector Config Defaults Wiring', () => {
   it('passes defaults.route values into router defaults during startServer', async () => {
@@ -60,6 +60,43 @@ describe('Vector Config Defaults Wiring', () => {
       (router as any).setDevelopmentMode = originalSetDevelopmentMode;
       vector.stop();
     }
+  });
+
+  // What `startVector({ protectedHandler: null, cacheHandler: null })` relies on to drop config handlers.
+  it('setProtectedHandler() and setCacheHandler() install the handlers routes use, and null clears them', async () => {
+    const vector = new Vector();
+    const auth = () => ({ id: 'wired-user' });
+    const cacheKeys: string[] = [];
+    const cache: CacheHandler = async (key, factory) => {
+      cacheKeys.push(key);
+      return factory(); // never stores, so every request runs the handler
+    };
+    let runs = 0;
+    vector.addRoute({ method: 'GET', path: '/me', auth: true }, (ctx) => ({ id: ctx.authUser?.id }));
+    vector.addRoute({ method: 'GET', path: '/runs', cache: 60 }, () => ({ runs: ++runs }));
+    const get = async (path: string) => {
+      const res = await vector.getRouter().handle(new Request(`http://localhost${path}`));
+      return { status: res.status, body: await res.json() };
+    };
+
+    vector.setProtectedHandler(auth);
+    vector.setCacheHandler(cache);
+    expect(vector.getProtectedHandler()).toBe(auth);
+    expect(vector.getCacheHandler()).toBe(cache);
+    expect(await get('/me')).toEqual({ status: 200, body: { id: 'wired-user' } });
+    expect((await get('/runs')).body).toEqual({ runs: 1 });
+    expect((await get('/runs')).body).toEqual({ runs: 2 });
+    expect(cacheKeys).toHaveLength(2);
+
+    vector.setProtectedHandler(null);
+    vector.setCacheHandler(null);
+    expect(vector.getProtectedHandler()).toBeNull();
+    expect(vector.getCacheHandler()).toBeNull();
+    expect((await get('/me')).status).toBe(401);
+    // The built-in memory cache serves the route again.
+    expect((await get('/runs')).body).toEqual({ runs: 3 });
+    expect((await get('/runs')).body).toEqual({ runs: 3 });
+    expect(cacheKeys).toHaveLength(2);
   });
 });
 
