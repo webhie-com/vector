@@ -162,6 +162,7 @@ _Legacy tuple exports in discovered route files (VEC-139)._
 _ArkType validation failures keep their issues (VEC-138)._
 
 - A failed ArkType `schema.input` now answers `422` with ArkType's own issues, normalized to `{ message, path, code }` as for Zod and Valibot, e.g. `{ message: 'body.name must be non-empty', path: ['body', 'name'], code: 'minLength' }`. Before, every ArkType failure carried one generic issue, `{ message: 'Invalid validation result', path: [] }`: ArkType returns a failure as `ArkErrors`, an `Array` subclass with Standard Schema `issues`, and Vector rejected array results before reading `issues`. A result with an `issues` array is now a failure whatever its prototype, as GraphQL `withArgs()` already treated it.
+- Outside development, a `422` issue whose `path` is empty (the whole input) or starts with `headers` or `cookies` now has the message `"Invalid value"`, for every validator; its `path` and `code` are kept, and development still returns the validator's message. Validators may print the failing value: ArkType's root-level `.narrow()` prints the whole input, so with its issues now passed through, a `422` would have echoed every request header and cookie, `Authorization` and HttpOnly session cookies included.
 
 ### Security
 

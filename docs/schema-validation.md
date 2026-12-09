@@ -79,6 +79,8 @@ Input validation failures use this structure:
 }
 ```
 
+Outside development, an issue whose `path` is empty (the whole input) or starts with `headers` or `cookies` has the message `"Invalid value"`, with its `path` and `code` kept. A validator may print the failing value in its message (ArkType's root-level `.narrow()` prints the whole input), and headers and cookies carry credentials such as `Authorization` and HttpOnly session cookies. In development the validator's message is returned.
+
 ## Example (Zod)
 
 ```ts

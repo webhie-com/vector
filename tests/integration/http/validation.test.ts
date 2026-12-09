@@ -579,6 +579,69 @@ describe('raw validator output in development', () => {
   });
 });
 
+// VEC-138: a validator may print the failing value in an issue message. ArkType's root-level `.narrow()` prints
+// the whole input, headers and cookies included, and an ArkType header or cookie check prints the value it got.
+// Outside development such issues (empty path, or a path under `headers` or `cookies`) say "Invalid value".
+describe('422 issue messages that could echo headers or cookies (VEC-138)', () => {
+  const TOKEN = 'Bearer tok-7f3a91-secret';
+  const SESSION = 'sess-c0ffee-secret';
+  const credentials = { authorization: TOKEN, cookie: `session=${SESSION}` };
+
+  const rootSchema = arktype({ body: 'object' }).narrow(() => false);
+  const credentialSchema = arktype({ headers: { authorization: "'Bearer ok'" }, cookies: { session: "'ok'" } });
+  const bodySchema = arktype({ body: { name: 'string > 0' } });
+  const routes = Object.entries({ root: rootSchema, credentials: credentialSchema, body: bodySchema }).map(
+    ([name, schema]) =>
+      route({ method: 'POST', path: `/${name}`, expose: true, schema: { input: schema } }, () => 'never')
+  );
+
+  let prod: TestApp;
+  let dev: TestApp;
+  beforeAll(async () => {
+    prod = await startApp({ routes, config: { development: false } });
+    dev = await startApp({ routes, config: { development: true } });
+  });
+  afterAll(async () => {
+    await Promise.all([prod.stop(), dev.stop()]);
+  });
+
+  /** The issues of a 422 whose body holds neither credential. */
+  const credentialFreeIssues = async (res: Response) => {
+    expect(res.status).toBe(422);
+    const text = await res.text();
+    expect(text).not.toContain(TOKEN);
+    expect(text).not.toContain(SESSION);
+    return (JSON.parse(text) as { issues: Issue[] }).issues;
+  };
+
+  // @behaviour VALID-018
+  test('outside development, a failure of the whole input keeps its path and code, not its message', async () => {
+    const issues = await credentialFreeIssues(await prod.fetch('/root', jsonPost({}, credentials)));
+    expect(issues).toEqual([{ message: 'Invalid value', path: [], code: 'predicate' }]);
+  });
+
+  // @behaviour VALID-018
+  test('outside development, header and cookie issues keep their paths and codes, not their messages', async () => {
+    const issues = await credentialFreeIssues(await prod.fetch('/credentials', jsonPost({}, credentials)));
+    const own = arktypeIssues(credentialSchema, { headers: { authorization: TOKEN }, cookies: { session: SESSION } });
+    expect(own).toHaveLength(2);
+    expect(issues).toEqual(own.map((issue) => ({ ...issue, message: 'Invalid value' })));
+  });
+
+  // @behaviour VALID-018
+  test('outside development, a body issue keeps its message', async () => {
+    const res = await prod.fetch('/body', jsonPost({ name: '' }, credentials));
+    expect(await issuesOf(res)).toEqual(arktypeIssues(bodySchema, { body: { name: '' } }));
+  });
+
+  // @behaviour VALID-018
+  test('in development, a failure of the whole input keeps its message', async () => {
+    const [issue] = await issuesOf(await dev.fetch('/root', jsonPost({}, credentials)));
+    expect(issue).toMatchObject({ path: [], code: 'predicate' });
+    expect(issue?.message).toContain('anonymous predicate');
+  });
+});
+
 describe('validation on both routers', () => {
   for (const variant of routerMatrix('/items')) {
     // @behaviour VALID-003

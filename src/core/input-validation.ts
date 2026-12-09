@@ -47,6 +47,23 @@ export function getIssueRootPath(issue: unknown): string | null {
   return typeof segment === 'string' || typeof segment === 'number' ? String(segment) : null;
 }
 
+/**
+ * The `422` for `schema.input` issues. Outside development, an issue about the whole input or its `headers`
+ * or `cookies` gets a generic message: a validator may echo the failing value in its message (ArkType's
+ * root-level `.narrow()` prints the whole input), and those values include `Authorization` and HttpOnly cookies.
+ */
+function validationFailure(issues: readonly unknown[], isDevelopmentMode: boolean, contentType?: string): Response {
+  const normalized = normalizeValidationIssues(issues, isDevelopmentMode);
+  if (!isDevelopmentMode) {
+    for (const issue of normalized) {
+      if (issue.path.length === 0 || issue.path[0] === 'headers' || issue.path[0] === 'cookies') {
+        issue.message = 'Invalid value';
+      }
+    }
+  }
+  return createResponse(422, createValidationErrorPayload('input', normalized), contentType);
+}
+
 export function shouldDeferBodyValidation<TTypes extends VectorTypes = DefaultVectorTypes>(
   issues: readonly unknown[],
   context: VectorRequestContext<TTypes>,
@@ -142,7 +159,6 @@ export async function validateInputSchema<TTypes extends VectorTypes = DefaultVe
     };
   }
 
-  const includeRawIssues = isDevelopmentMode;
   const payload = await buildInputValidationPayload(context, options, requestInputs, {
     includeBody: validationOptions?.includeBody,
   });
@@ -154,9 +170,8 @@ export async function validateInputSchema<TTypes extends VectorTypes = DefaultVe
         return { response: null, requiresBody: true };
       }
 
-      const issues = normalizeValidationIssues(validation.issues, includeRawIssues);
       return {
-        response: createResponse(422, createValidationErrorPayload('input', issues), options.responseContentType),
+        response: validationFailure(validation.issues, isDevelopmentMode, options.responseContentType),
         requiresBody: false,
       };
     }
@@ -172,9 +187,8 @@ export async function validateInputSchema<TTypes extends VectorTypes = DefaultVe
         return { response: null, requiresBody: true };
       }
 
-      const issues = normalizeValidationIssues(thrownIssues, includeRawIssues);
       return {
-        response: createResponse(422, createValidationErrorPayload('input', issues), options.responseContentType),
+        response: validationFailure(thrownIssues, isDevelopmentMode, options.responseContentType),
         requiresBody: false,
       };
     }
