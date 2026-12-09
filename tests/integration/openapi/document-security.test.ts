@@ -289,7 +289,9 @@ describe('openapi.auth customisation', () => {
       return authenticate(ctx, routeInfo);
     };
     const routes = [
-      route({ method: 'GET', path: '/me', expose: true, auth: true }, (ctx) => ({ id: ctx.authUser?.id })),
+      route({ method: 'GET', path: '/me', expose: true, auth: true }, (ctx) => ({
+        id: typeof ctx.authUser === 'object' ? ctx.authUser.id : undefined,
+      })),
       route({ method: 'GET', path: '/open', expose: true, auth: false }, ok),
     ];
     const customised = {
