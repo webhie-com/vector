@@ -185,6 +185,11 @@ Cookie objects are validated so user-controlled data cannot inject attributes in
 - With CORS enabled, a request is treated as a preflight (answered `204` with CORS headers,
   bypassing routes) only when it is `OPTIONS` and carries **both** `Origin` and
   `Access-Control-Request-Method`; other `OPTIONS` requests follow the router rules above.
+- `HEAD` to a path with a `GET` route you define is answered by that route, with the `GET` status
+  and headers and no body. `Content-Length` is the length of the `GET` body, except that a streamed
+  body is not read to measure it, so its `HEAD` response has none. `after` middleware gets the
+  `GET` response, body included. Not covered yet: the built-in OpenAPI, docs and GraphQL endpoints
+  and routes served from a checkpoint, whose `HEAD` responses can still say `content-length: 0`.
 
 ## Request Body Parsing
 

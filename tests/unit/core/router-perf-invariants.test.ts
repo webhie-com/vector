@@ -301,12 +301,11 @@ describe('VEC-65 per-route pipeline specialization', () => {
       expect(syncRes.headers.get('access-control-allow-origin')).toBe('*');
       expect(await syncRes.json()).toEqual({ ok: true, q: 'hello' });
 
-      // HEAD on a fast-path GET route strips body while preserving headers and CORS.
+      // HEAD on a fast-path GET route keeps the GET status, headers and CORS.
       const headResult = getHandler(new Request('http://localhost/fast', { method: 'HEAD' }));
       expect(headResult).toBeInstanceOf(Response);
       const headRes = headResult as Response;
       expect(headRes.status).toBe(200);
-      expect(headRes.body).toBeNull();
       expect(headRes.headers.get('content-type')).toBe('application/json');
       expect(headRes.headers.get('access-control-allow-origin')).toBe('*');
 

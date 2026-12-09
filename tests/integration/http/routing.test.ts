@@ -377,9 +377,9 @@ describe.each(
     await get.arrayBuffer();
   });
 
-  // VEC-130: HEAD reports `content-length: 0` instead of the GET body's length.
+  // VEC-130: HEAD reported `content-length: 0` instead of the GET body's length.
   // @behaviour METHOD-005
-  test.failing('HEAD carries the content-length a GET gets (VEC-130)', async () => {
+  test('HEAD carries the content-length a GET gets (VEC-130)', async () => {
     const get = await app.fetch(variant.path('1'));
     const head = await app.fetch(variant.path('1'), { method: 'HEAD' });
     expect(Number(get.headers.get('content-length'))).toBeGreaterThan(0);
