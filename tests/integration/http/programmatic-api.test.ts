@@ -1,0 +1,528 @@
+// The programmatic API: `startVector()` options and the app it resolves to. Written from README.md
+// (Programmatic Start), docs/cli-and-discovery.md (Programmatic Startup) and the published types
+// (`StartVectorOptions`, `StartedVectorApp`, `StaticRouteInput`, `StartVectorConfigInput`).
+// Behaviour both entries share runs on the root entry (`vector-framework`) and on
+// `vector-framework/static`; config files and route discovery are the root entry's alone. These tests
+// read what `startVector()` resolves to, so they start apps themselves (one at a time: the root entry
+// shares one runtime per process, VEC-128) and shut them down with `await using`.
+import { describe, expect, test } from 'bun:test';
+import { watch } from 'node:fs';
+import { writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import {
+  type CacheHandler,
+  createResponse,
+  type LegacyRouteEntry,
+  route,
+  routeGroup,
+  type StartVectorOptions,
+  startVector,
+} from '../../../src/index';
+import { startVector as startStaticVector } from '../../../src/static';
+import { tempDir } from '../../harness';
+import { track } from '../../harness/live';
+
+const REPO_ROOT = join(import.meta.dir, '..', '..', '..');
+const VECTOR_IMPORT = JSON.stringify(join(REPO_ROOT, 'src', 'index.ts'));
+const LOCAL = { port: 0, hostname: '127.0.0.1' } as const;
+const ENTRIES = ['root', 'static'] as const;
+type Entry = (typeof ENTRIES)[number];
+
+/** `startVector()` of the given entry; `await using` (or the harness safety net) shuts it down. */
+async function start(entry: Entry, options: StartVectorOptions) {
+  const app = await (entry === 'root' ? startVector(options) : startStaticVector(options));
+  let stopping: Promise<void> | undefined;
+  const shutdown = () => {
+    stopping ??= app.shutdown();
+    return stopping;
+  };
+  track(shutdown);
+  return Object.assign(app, { url: `http://127.0.0.1:${app.server.port}`, [Symbol.asyncDispose]: shutdown });
+}
+
+/** A port nothing listens on right now. */
+function freePort(): number {
+  const listener = Bun.listen({ hostname: '127.0.0.1', port: 0, socket: { data() {} } });
+  const { port } = listener;
+  listener.stop(true);
+  return port;
+}
+
+const get = async (url: string, init?: RequestInit) => {
+  const res = await fetch(url, init);
+  return { status: res.status, body: await res.text() };
+};
+
+/** A routes directory with one file serving `GET <path>` as `{ version }`. */
+async function routesWith(path: string, version: string) {
+  const dir = await tempDir('vec-prog-routes-');
+  await writeFile(join(dir.path, 'route.ts'), versionedRoute(path, version));
+  return dir;
+}
+
+function versionedRoute(path: string, version: string): string {
+  return `import { route } from ${VECTOR_IMPORT};\nexport const r = route({ method: 'GET', path: '${path}' }, () => ({ version: '${version}' }));\n`;
+}
+
+describe('the started app', () => {
+  // @behaviour PROG-001
+  test.each(ENTRIES)('%s: resolves to { server, config, stop, shutdown } for the running server', async (entry) => {
+    const hello = route({ method: 'GET', path: '/prog-hello' }, () => ({ hello: 'world' }));
+    await using app = await start(entry, { routes: [hello], config: LOCAL });
+
+    expect(app.server.hostname).toBe('127.0.0.1');
+    expect(app.server.port).toBeGreaterThan(0);
+    // The resolved config carries the port the server got and the defaults that apply.
+    expect(app.config).toMatchObject({
+      port: app.server.port,
+      hostname: '127.0.0.1',
+      reusePort: false,
+      idleTimeout: 60,
+      shutdownTimeoutMs: 10_000,
+    });
+    expect(await get(`${app.url}/prog-hello`)).toEqual({ status: 200, body: '{"hello":"world"}' });
+    expect(app.stop).toBeInstanceOf(Function);
+
+    await app.shutdown();
+    await expect(fetch(`${app.url}/prog-hello`)).rejects.toThrow();
+  });
+
+  /** Starts two apps of `entry` side by side and checks that each one serves only its own route. */
+  async function twoAppsAtOnce(entry: Entry) {
+    const one = route({ method: 'GET', path: `/${entry}-side-one` }, () => ({ app: 'one' }));
+    const two = route({ method: 'GET', path: `/${entry}-side-two` }, () => ({ app: 'two' }));
+    await using first = await start(entry, { routes: [one], config: LOCAL });
+    await using second = await start(entry, { routes: [two], config: LOCAL });
+
+    expect(await get(`${first.url}/${entry}-side-one`)).toEqual({ status: 200, body: '{"app":"one"}' });
+    expect(await get(`${second.url}/${entry}-side-two`)).toEqual({ status: 200, body: '{"app":"two"}' });
+    expect((await get(`${first.url}/${entry}-side-two`)).status).toBe(404);
+    expect((await get(`${second.url}/${entry}-side-one`)).status).toBe(404);
+  }
+
+  // VEC-128: the root entry reuses one runtime per process, so starting a second app takes the
+  // first one over (here, the first app's server stops).
+  // @behaviour PROG-001
+  test.failing('root: two apps running at once each keep their own server and routes (VEC-128)', async () => {
+    await twoAppsAtOnce('root');
+  });
+
+  // @behaviour PROG-001
+  test('control: two vector-framework/static apps running at once each keep their own server and routes', async () => {
+    await twoAppsAtOnce('static');
+  });
+
+  // @behaviour PROG-002
+  test('root: does not watch files; an edited or added route file changes nothing', async () => {
+    await using dir = await routesWith('/prog-watch', 'v1');
+    await using app = await start('root', { config: { ...LOCAL, routesDir: dir.path } });
+    expect(await get(`${app.url}/prog-watch`)).toEqual({ status: 200, body: '{"version":"v1"}' });
+
+    // Wait until a file watcher on the directory has seen both changes, so a server that watched
+    // its routes would have been told about them too.
+    const seen = new Set<string>();
+    const watcher = watch(dir.path, (_event, file) => file && seen.add(String(file)));
+    const changed = new Promise<void>((resolve) => {
+      watcher.on('change', () => seen.has('route.ts') && seen.has('added.ts') && resolve());
+    });
+    try {
+      await writeFile(join(dir.path, 'route.ts'), versionedRoute('/prog-watch', 'v2'));
+      await writeFile(join(dir.path, 'added.ts'), versionedRoute('/prog-added', 'v1'));
+      await changed;
+    } finally {
+      watcher.close();
+    }
+
+    expect(await get(`${app.url}/prog-watch`)).toEqual({ status: 200, body: '{"version":"v1"}' });
+    expect((await get(`${app.url}/prog-added`)).status).toBe(404);
+  });
+});
+
+describe('config files', () => {
+  // The repo's own vector.config.ts sets reusePort: true and routesDir: './examples/routes'.
+  // @behaviour PROG-003
+  test('root: config without configPath reads no vector.config.ts from the working directory', async () => {
+    await using app = await start('root', { config: LOCAL });
+
+    expect(app.config.reusePort).toBe(false);
+    expect(app.config.routesDir).toBeUndefined();
+    expect((await get(`${app.url}/health`)).status).toBe(404);
+  });
+
+  // @behaviour PROG-003
+  test('root: loadConfigFile: true reads vector.config.ts even when config is passed', async () => {
+    const { default: repoConfig } = await import(join(REPO_ROOT, 'vector.config.ts'));
+    await using app = await start('root', { loadConfigFile: true, config: LOCAL });
+
+    expect(app.config.routesDir).toBe(repoConfig.routesDir);
+    expect((await get(`${app.url}/health`)).status).toBe(200);
+  });
+
+  // @behaviour PROG-003 PROG-009
+  test('root: in a working directory without vector.config.ts, the defaults apply and configSource is "default"', async () => {
+    await using empty = await tempDir('vec-prog-cwd-');
+    const sources: string[] = [];
+    const cwd = process.cwd();
+    process.chdir(empty.path);
+    try {
+      await using app = await start('root', {
+        mutateConfig: (config, { configSource }) => {
+          sources.push(configSource);
+          return { ...config, ...LOCAL };
+        },
+      });
+      expect(sources).toEqual(['default']);
+      expect(app.config.routesDir).toBe('./routes'); // the documented default
+      expect((await get(`${app.url}/health`)).status).toBe(404);
+    } finally {
+      process.chdir(cwd);
+    }
+  });
+
+  // @behaviour PROG-003 PROG-009
+  test('root: without config or configPath, vector.config.ts in the working directory is loaded', async () => {
+    const { default: repoConfig } = await import(join(REPO_ROOT, 'vector.config.ts'));
+    const sources: string[] = [];
+    await using app = await start('root', {
+      mutateConfig: (config, { configSource }) => {
+        sources.push(configSource);
+        return { ...config, ...LOCAL };
+      },
+    });
+
+    expect(sources).toEqual(['user']);
+    expect(app.config.routesDir).toBe(repoConfig.routesDir);
+    expect(app.config.reusePort).toBe(repoConfig.reusePort);
+    // Its routesDir (the bundled examples) was discovered.
+    expect((await get(`${app.url}/health`)).status).toBe(200);
+  });
+
+  // @behaviour PROG-003 PROG-009
+  test('root: with configPath the file is loaded, and config given alongside it is applied on top', async () => {
+    await using dir = await tempDir('vec-prog-config-');
+    const configPath = join(dir.path, 'app.config.ts');
+    await writeFile(
+      configPath,
+      `export default {
+  port: ${freePort()},
+  cors: { origin: 'https://file.example' },
+  after: [(res) => { res.headers.set('x-config', 'file'); return res; }],
+};
+`
+    );
+    const sources: string[] = [];
+    const routes = [route({ method: 'GET', path: '/prog-file' }, () => ({ ok: true }))];
+    await using app = await start('root', {
+      configPath,
+      routes,
+      config: LOCAL,
+      mutateConfig: (config, { configSource }) => {
+        sources.push(configSource);
+        return config;
+      },
+    });
+
+    expect(sources).toEqual(['user']);
+    expect(app.config.port).toBe(app.server.port); // the port 0 given in config won over the file's
+    const res = await fetch(`${app.url}/prog-file`, { headers: { origin: 'https://file.example' } });
+    expect(res.headers.get('x-config')).toBe('file');
+    expect(res.headers.get('access-control-allow-origin')).toBe('https://file.example');
+  });
+});
+
+describe('config shapes', () => {
+  // @behaviour PROG-004
+  test.each(
+    ENTRIES
+  )('%s: accepts the VectorConfigSchema shape (after, cors: true, auth, cache, string port)', async (entry) => {
+    const port = freePort();
+    const cacheKeys: string[] = [];
+    const store = new Map<string, unknown>();
+    let runs = 0;
+    await using app = await start(entry, {
+      routes: [
+        route({ method: 'GET', path: '/shape-me', auth: true }, (ctx) => ctx.authUser),
+        route({ method: 'GET', path: '/shape-cached', cache: 60 }, () => ({ runs: ++runs })),
+      ],
+      config: {
+        port: String(port),
+        hostname: '127.0.0.1',
+        cors: true,
+        after: [
+          (res) => {
+            res.headers.set('x-after', 'schema');
+            return res;
+          },
+        ],
+        auth: (ctx) => {
+          if (ctx.request.headers.get('authorization') !== 'Bearer shape') throw new Error('no');
+          return { id: 'shape-user' };
+        },
+        cache: async (key, factory) => {
+          cacheKeys.push(key);
+          if (!store.has(key)) store.set(key, await factory());
+          return store.get(key);
+        },
+      },
+    });
+
+    expect(app.server.port).toBe(port);
+    const denied = await fetch(`${app.url}/shape-me`, { headers: { origin: 'https://any.example' } });
+    expect(denied.status).toBe(401);
+    expect(denied.headers.get('x-after')).toBe('schema');
+    expect(denied.headers.get('access-control-allow-origin')).toBe('*');
+    expect(await get(`${app.url}/shape-me`, { headers: { authorization: 'Bearer shape' } })).toEqual({
+      status: 200,
+      body: '{"id":"shape-user"}',
+    });
+    expect(await get(`${app.url}/shape-cached`)).toEqual({ status: 200, body: '{"runs":1}' });
+    expect(await get(`${app.url}/shape-cached`)).toEqual({ status: 200, body: '{"runs":1}' });
+    expect(cacheKeys).toHaveLength(2);
+  });
+
+  // @behaviour PROG-004
+  test.each(ENTRIES)('%s: accepts the normalized VectorConfig shape (finally, cors object or false)', async (entry) => {
+    const routes = [route({ method: 'GET', path: '/shape-normalized' }, () => ({ ok: true }))];
+    const finallyMark = (res: Response) => {
+      res.headers.set('x-finally', 'normalized');
+      return res;
+    };
+    const headers = { origin: 'https://allowed.example' };
+
+    {
+      const config = { ...LOCAL, finally: [finallyMark], cors: { origin: ['https://allowed.example'] } };
+      await using app = await start(entry, { routes, config });
+      const res = await fetch(`${app.url}/shape-normalized`, { headers });
+      expect(res.headers.get('x-finally')).toBe('normalized');
+      expect(res.headers.get('access-control-allow-origin')).toBe('https://allowed.example');
+    }
+    {
+      await using app = await start(entry, { routes, config: { ...LOCAL, cors: false } });
+      const res = await fetch(`${app.url}/shape-normalized`, { headers });
+      expect(res.status).toBe(200);
+      expect(res.headers.get('access-control-allow-origin')).toBeNull();
+    }
+  });
+});
+
+describe('routes', () => {
+  // @behaviour PROG-005
+  test('root: routes disable discovery from routesDir unless autoDiscover: true is set', async () => {
+    await using dir = await routesWith('/prog-discovered', 'disk');
+    const routes = [route({ method: 'GET', path: '/prog-static' }, () => ({ version: 'static' }))];
+    const config = { ...LOCAL, routesDir: dir.path };
+
+    {
+      await using app = await start('root', { routes, config });
+      expect((await get(`${app.url}/prog-static`)).status).toBe(200);
+      expect((await get(`${app.url}/prog-discovered`)).status).toBe(404);
+    }
+    {
+      await using app = await start('root', { routes, config, autoDiscover: true });
+      expect((await get(`${app.url}/prog-static`)).status).toBe(200);
+      expect(await get(`${app.url}/prog-discovered`)).toEqual({ status: 200, body: '{"version":"disk"}' });
+    }
+  });
+
+  // @behaviour PROG-005 PROG-009
+  test('root: autoDiscover: true set in the config file, or by mutateConfig, also keeps discovery next to routes', async () => {
+    await using dir = await routesWith('/prog-kept-discovered', 'disk');
+    await using configDir = await tempDir('vec-prog-autodiscover-');
+    const fileWithAutoDiscover = join(configDir.path, 'vector.config.ts');
+    const fileWithout = join(configDir.path, 'plain.config.ts');
+    await writeFile(
+      fileWithAutoDiscover,
+      `export default { routesDir: ${JSON.stringify(dir.path)}, autoDiscover: true };\n`
+    );
+    await writeFile(fileWithout, `export default { routesDir: ${JSON.stringify(dir.path)} };\n`);
+    const routes = [route({ method: 'GET', path: '/prog-kept-static' }, () => ({ version: 'static' }))];
+    const discovers = async (options: StartVectorOptions) => {
+      await using app = await start('root', { routes, ...options });
+      expect((await get(`${app.url}/prog-kept-static`)).status).toBe(200);
+      return (await get(`${app.url}/prog-kept-discovered`)).status === 200;
+    };
+    const enable = (config: Parameters<NonNullable<StartVectorOptions['mutateConfig']>>[0]) => ({
+      ...config,
+      autoDiscover: true,
+    });
+
+    expect(await discovers({ configPath: fileWithAutoDiscover, config: LOCAL })).toBe(true);
+    expect(await discovers({ configPath: fileWithout, config: LOCAL })).toBe(false);
+    expect(await discovers({ configPath: fileWithout, config: LOCAL, mutateConfig: enable })).toBe(true);
+    expect(await discovers({ config: { ...LOCAL, routesDir: dir.path }, mutateConfig: enable })).toBe(true);
+  });
+
+  // @behaviour PROG-006
+  test.each(
+    ENTRIES
+  )('%s: registers route() definitions, routeGroup()s, { defaultPath, module } descriptors and module namespaces', async (entry) => {
+    await using dir = await tempDir('vec-prog-module-');
+    const modulePath = join(dir.path, 'module.ts');
+    await writeFile(
+      modulePath,
+      `import { route } from ${VECTOR_IMPORT};
+export const first = route({ method: 'GET', path: '/static-ns/first' }, () => ({ from: 'namespace first' }));
+export const second = route({ method: 'POST', path: '/static-ns/second' }, () => ({ from: 'namespace second' }));
+`
+    );
+    const namespace = await import(modulePath);
+    const routes = [
+      route({ method: 'GET', path: '/static-def' }, () => ({ from: 'definition' })),
+      routeGroup([
+        route({ method: 'GET', path: '/static-group' }, () => ({ from: 'group get' })),
+        route({ method: 'PUT', path: '/static-group' }, () => ({ from: 'group put' })),
+      ]),
+      {
+        defaultPath: '/static-default',
+        module: {
+          default: () => ({ from: 'descriptor default' }),
+          named: route({ method: 'GET', path: '/static-descriptor-named' }, () => ({ from: 'descriptor named' })),
+        },
+      },
+      namespace,
+    ];
+    await using app = await start(entry, { routes, config: LOCAL });
+
+    for (const [method, path, from] of [
+      ['GET', '/static-def', 'definition'],
+      ['GET', '/static-group', 'group get'],
+      ['PUT', '/static-group', 'group put'],
+      ['GET', '/static-default', 'descriptor default'],
+      ['GET', '/static-descriptor-named', 'descriptor named'],
+      ['GET', '/static-ns/first', 'namespace first'],
+      ['POST', '/static-ns/second', 'namespace second'],
+    ] as const) {
+      expect({ method, path, ...(await get(`${app.url}${path}`, { method })) }).toEqual({
+        method,
+        path,
+        status: 200,
+        body: JSON.stringify({ from }),
+      });
+    }
+  });
+
+  // @behaviour PROG-010
+  test('root: config routes are registered, and autoDiscover: false stops discovery from routesDir', async () => {
+    await using dir = await routesWith('/config-discovered', 'disk');
+    const staticRoute = route({ method: 'GET', path: '/config-static' }, () => ({ version: 'static' }));
+
+    {
+      await using app = await start('root', { config: { ...LOCAL, routesDir: dir.path, routes: [staticRoute] } });
+      expect(await get(`${app.url}/config-static`)).toEqual({ status: 200, body: '{"version":"static"}' });
+      expect((await get(`${app.url}/config-discovered`)).status).toBe(404);
+    }
+    {
+      await using app = await start('root', { config: { ...LOCAL, routesDir: dir.path, autoDiscover: false } });
+      expect((await get(`${app.url}/config-discovered`)).status).toBe(404);
+    }
+    {
+      // Neither routes nor autoDiscover: the routes directory is discovered.
+      await using app = await start('root', { config: { ...LOCAL, routesDir: dir.path } });
+      expect(await get(`${app.url}/config-discovered`)).toEqual({ status: 200, body: '{"version":"disk"}' });
+    }
+  });
+
+  // @behaviour PROG-011
+  test.each(
+    ENTRIES
+  )('%s: a legacy tuple handler returning a falsy value for its exact path runs once and ends in 404', async (entry) => {
+    for (const falsy of [undefined, null]) {
+      let calls = 0;
+      const handler = () => {
+        calls += 1;
+        return falsy as unknown as Response;
+      };
+      const served = () => new Response('legacy served');
+      const tuples: LegacyRouteEntry[] = [
+        ['GET', /^\/legacy-falsy$/, [handler], '/legacy-falsy'],
+        ['GET', /^\/legacy-served$/, [served], '/legacy-served'],
+      ];
+      await using app = await start(entry, { routes: tuples, config: LOCAL });
+
+      expect((await get(`${app.url}/legacy-falsy`)).status).toBe(404);
+      expect(calls).toBe(1);
+      expect(await get(`${app.url}/legacy-served`)).toEqual({ status: 200, body: 'legacy served' });
+    }
+  });
+});
+
+describe('handlers and config mutation', () => {
+  const whoami = route({ method: 'GET', path: '/prog-whoami', auth: true }, (ctx) => ctx.authUser);
+
+  // Precedence over a config `auth` (and the meaning of `null`) is not documented (PROG-007 question).
+  // @behaviour PROG-007
+  test.each(ENTRIES)('%s: protectedHandler is the auth handler of auth routes', async (entry) => {
+    const protectedHandler = (ctx: { request: Request }) => {
+      if (ctx.request.headers.get('authorization') !== 'Bearer prog') throw new Error('denied');
+      return { id: 'prog-user' };
+    };
+    await using app = await start(entry, { routes: [whoami], config: LOCAL, protectedHandler });
+
+    expect((await get(`${app.url}/prog-whoami`)).status).toBe(401);
+    expect(await get(`${app.url}/prog-whoami`, { headers: { authorization: 'Bearer prog' } })).toEqual({
+      status: 200,
+      body: '{"id":"prog-user"}',
+    });
+  });
+
+  // Precedence over a config `cache` (and the meaning of `null`) is not documented (PROG-008 question).
+  // @behaviour PROG-008
+  test.each(ENTRIES)('%s: cacheHandler is the cache of cached routes', async (entry) => {
+    const calls: { key: string; ttl: number }[] = [];
+    const store = new Map<string, unknown>();
+    const cacheHandler: CacheHandler = async (key, factory, ttl) => {
+      calls.push({ key, ttl });
+      if (!store.has(key)) store.set(key, await factory());
+      return store.get(key);
+    };
+    let runs = 0;
+    const cached = route({ method: 'GET', path: '/prog-cached', cache: 45 }, () => ({ runs: ++runs }));
+    await using app = await start(entry, { routes: [cached], config: LOCAL, cacheHandler });
+
+    expect(await get(`${app.url}/prog-cached`)).toEqual({ status: 200, body: '{"runs":1}' });
+    expect(await get(`${app.url}/prog-cached`)).toEqual({ status: 200, body: '{"runs":1}' });
+    expect(calls).toHaveLength(2);
+    expect(calls.every((call) => call.ttl === 45 && call.key === calls[0]?.key)).toBe(true);
+  });
+
+  // @behaviour PROG-009
+  test.each(
+    ENTRIES
+  )('%s: mutateConfig sees configSource "user" for a supplied config and its result is the config used', async (entry) => {
+    const sources: string[] = [];
+    const routes = [route({ method: 'GET', path: '/prog-mutated' }, () => createResponse(200, { ok: true }))];
+    await using app = await start(entry, {
+      routes,
+      config: { ...LOCAL, cors: { origin: ['https://before.example'] } },
+      mutateConfig: (config, { configSource }) => {
+        sources.push(configSource);
+        return { ...config, cors: { origin: ['https://after.example'] } };
+      },
+    });
+
+    expect(sources).toEqual(['user']);
+    const res = await fetch(`${app.url}/prog-mutated`, { headers: { origin: 'https://after.example' } });
+    expect(res.headers.get('access-control-allow-origin')).toBe('https://after.example');
+    const before = await fetch(`${app.url}/prog-mutated`, { headers: { origin: 'https://before.example' } });
+    expect(before.headers.get('access-control-allow-origin')).toBeNull();
+  });
+
+  // @behaviour PROG-009
+  test.each(
+    ENTRIES
+  )('%s: without a config (and no config file read) mutateConfig sees configSource "default"', async (entry) => {
+    const sources: string[] = [];
+    await using app = await start(entry, {
+      // The root entry would otherwise read the working directory's vector.config.ts.
+      ...(entry === 'root' ? { loadConfigFile: false } : {}),
+      routes: [route({ method: 'GET', path: '/prog-default-source' }, () => ({ ok: true }))],
+      mutateConfig: (config, { configSource }) => {
+        sources.push(configSource);
+        return { ...config, ...LOCAL };
+      },
+    });
+
+    expect(sources).toEqual(['default']);
+    expect((await get(`${app.url}/prog-default-source`)).status).toBe(200);
+  });
+});
