@@ -90,20 +90,20 @@ exclusions:
       setUrlParser(), the test seam in src/utils/url-parse.ts, with a parser that throws.
     layers: [unit]
   - file: src/graphql/handler.ts
-    lines: [439]
+    lines: [447]
     reason: >-
       releaseLock() runs in a finally block after every read() has settled, so no read is
       pending and it does not throw (Bun and the Streams spec only reject pending reads). The
       empty catch is defensive.
     layers: [unit]
   - file: src/graphql/handler.ts
-    lines: [652, 844, 860]
+    lines: [660, 855, 871]
     reason: >-
       `if (!err) continue` guards that exist for noUncheckedIndexedAccess: they index a dense
       readonly GraphQLError[] inside `for (i < errors.length)`, so the element is never undefined.
     layers: [unit]
   - file: src/graphql/handler.ts
-    lines: ["1188-1194"]
+    lines: ["1216-1222"]
     reason: >-
       The pipeline always includes graphql-js specifiedRules. A parsed document with zero
       operations either has a non-executable definition (ExecutableDefinitionsRule) or only
@@ -111,7 +111,7 @@ exclusions:
       rejected in validation before operation selection checks operationCount === 0.
     layers: [unit]
   - file: src/graphql/handler.ts
-    lines: ["1220-1226"]
+    lines: ["1248-1254"]
     reason: >-
       After operation selection, `operation` is set: one operation gives defaultOperation
       (that operation), zero or several operations return an error earlier, and an unknown
@@ -140,7 +140,7 @@ exclusions:
       a tagged callable schema is covered by tests/unit/graphql/scalar-tagging.test.ts.
     layers: [unit]
   - file: src/graphql/executor.ts
-    lines: [782, 785, 818]
+    lines: [831, 834, 864]
     reason: >-
       The `serialize` fallbacks for scalars and enums (`: 'serialize'`, `scalar.serialize(value)`,
       `enumType.serialize(value)`) run only on graphql-js 16, whose types have no

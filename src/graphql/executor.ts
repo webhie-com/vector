@@ -35,12 +35,14 @@ const ABORT_SENTINEL = Symbol('vector-framework.graphql.aborted');
 
 /**
  * Most steps one operation's plan may take to compile (VEC-121): one per selection visited while
- * collecting fields and one per possible type of an abstract field, so compile time and plan
- * memory grow with the steps. Sub-plans are shared per (type, selection sets), so a document takes
- * about selections × possible types steps however many paths lead through it: 20 000 steps is
- * roughly 5 ms and 6 MB. A document that needs more (a separate selection for each of hundreds of
- * implementations at every level, say) gets no plan and runs on graphql-js `execute()`, which only
- * follows the paths its data takes.
+ * collecting fields, one per possible type of an abstract field and one per value node in a
+ * field's argument literals, so compile time and plan memory grow with the steps. Sub-plans are
+ * shared per (type, selection sets), so a document takes about selections × possible types steps
+ * however many paths lead through it: 20 000 steps is roughly 5 ms and 6 to 9 MB. A document that
+ * needs more (a separate selection for each of hundreds of implementations at every level, say)
+ * gets no plan and runs on graphql-js `execute()`, which only follows the paths its data takes.
+ * A handler keeps the plans of the documents it caches, so it also caps the steps all of them hold
+ * together: see `CACHED_PLAN_STEPS_PER_DOCUMENT` in handler.ts.
  */
 const MAX_PLAN_COMPILE_STEPS = 20_000;
 
@@ -88,7 +90,7 @@ interface CompiledEnumPlan {
   readonly kind: TypePlanKind.Enum;
   readonly nonNull: boolean;
   readonly enumType: GraphQLEnumType;
-  readonly valueToName: Map<unknown, string>;
+  readonly valueToName: ReadonlyMap<unknown, string>;
   readonly serialize: (value: unknown) => unknown;
 }
 
@@ -202,6 +204,8 @@ export interface CompiledOperationPlan {
   readonly variableDefinitions: readonly VariableDefinitionNode[];
   readonly emptyArgVarInput: unknown;
   readonly rootFields: readonly CompiledField[];
+  /** Steps the plan took to compile, at most `MAX_PLAN_COMPILE_STEPS`: what it costs to keep. */
+  readonly compileSteps: number;
 }
 
 export interface ExecuteCompiledPlanArgs {
@@ -305,6 +309,38 @@ function valueNodeContainsVariable(node: ValueNode): boolean {
     default:
       return false;
   }
+}
+
+// One value-to-name lookup per enum type, shared by every plan (VEC-121): a lookup per enum field
+// would make a plan's memory grow with the enum's size, which compile steps do not count.
+const enumValueNamesByType = new WeakMap<GraphQLEnumType, ReadonlyMap<unknown, string>>();
+
+function enumValueNames(enumType: GraphQLEnumType): ReadonlyMap<unknown, string> {
+  let names = enumValueNamesByType.get(enumType);
+  if (names === undefined) {
+    const lookup = new Map<unknown, string>();
+    for (const enumValue of enumType.getValues()) {
+      lookup.set(enumValue.value, enumValue.name);
+    }
+    names = lookup;
+    enumValueNamesByType.set(enumType, names);
+  }
+  return names;
+}
+
+/** How many value nodes an argument literal has: coercing it takes time with this. */
+function valueNodeCount(node: ValueNode): number {
+  let count = 1;
+  if (node.kind === 'ListValue') {
+    for (const item of node.values) {
+      count += valueNodeCount(item);
+    }
+  } else if (node.kind === 'ObjectValue') {
+    for (const field of node.fields) {
+      count += valueNodeCount(field.value);
+    }
+  }
+  return count;
 }
 
 // Every object (and abstract) plan is built here, shared or not, so the runner sees one shape.
@@ -477,6 +513,7 @@ class PlanCompiler {
       variableDefinitions,
       emptyArgVarInput,
       rootFields,
+      compileSteps: this.compileSteps,
     };
   }
 
@@ -692,7 +729,11 @@ class PlanCompiler {
         kind = FieldKind.CustomResolver;
       }
 
-      const { argsMode, staticArgs } = this.compileArgs(fieldDef, firstNode);
+      const args = this.compileArgs(fieldDef, firstNode);
+      if (args === null) {
+        return null;
+      }
+      const { argsMode, staticArgs } = args;
 
       const infoTemplate: StaticInfoTemplate = {
         fieldName: fieldDef.name,
@@ -726,12 +767,20 @@ class PlanCompiler {
   private compileArgs(
     fieldDef: GraphQLField<unknown, unknown>,
     firstNode: FieldNode
-  ): { readonly argsMode: ArgsMode; readonly staticArgs: Readonly<Record<string, unknown>> | null } {
+  ): { readonly argsMode: ArgsMode; readonly staticArgs: Readonly<Record<string, unknown>> | null } | null {
     if (fieldDef.args.length === 0) {
       return { argsMode: ArgsMode.Empty, staticArgs: null };
     }
 
     const argNodes = firstNode.arguments ?? [];
+    // The literals are read below once for every possible type this field is compiled for.
+    let literalSteps = 0;
+    for (const argNode of argNodes) {
+      literalSteps += valueNodeCount(argNode.value);
+    }
+    if (!this.takeCompileSteps(literalSteps)) {
+      return null;
+    }
     for (const argNode of argNodes) {
       if (valueNodeContainsVariable(argNode.value)) {
         return { argsMode: ArgsMode.Dynamic, staticArgs: null };
@@ -808,10 +857,7 @@ class PlanCompiler {
 
     if (this.gql.isEnumType(currentType)) {
       const enumType = currentType as EnumWithCoerceOutput;
-      const valueToName = new Map<unknown, string>();
-      for (const enumValue of enumType.getValues()) {
-        valueToName.set(enumValue.value, enumValue.name);
-      }
+      const valueToName = enumValueNames(enumType);
       const serializeFn =
         typeof enumType.coerceOutputValue === 'function'
           ? (value: unknown): unknown => enumType.coerceOutputValue?.(value)

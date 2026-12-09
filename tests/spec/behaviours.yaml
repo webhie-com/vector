@@ -4771,10 +4771,18 @@ behaviours:
     status: active
   - id: GQL-HANDLER-003
     area: graphql
-    statement: "The default compiled executor's plan compile time and memory grow with selections × possible types, not with the number of paths through a document: selections nested ten levels deep through an interface or union field with 50 implementations compile and run in well under a second and a few MB, and a document whose plan would still be too large runs on `graphql-js` `execute()` with the same response instead of failing."
+    statement: "The default compiled executor's plan compile time and memory grow with selections × possible types, not with the number of paths through a document: selections nested ten levels deep through an interface or union field with 50 implementations compile and run in well under a second and a few MB, and a document whose plan would still be too large runs on `graphql-js` `execute()` with the same response as `compiledExecution: false` instead of failing."
     source:
       - "docs/graphql.md:835"
-      - "CHANGELOG.md:221"
+      - "CHANGELOG.md:225"
+    layers: [unit, integration]
+    status: active
+  - id: GQL-HANDLER-004
+    area: graphql
+    statement: "A handler's document cache caps the compiled plans it keeps at 1000 compile steps per cached document in total and drops its least recently used documents with plans past that, so unique documents with near-budget plans cannot fill memory: a 20-document cache filled with 60 of them keeps a few MB of plans, not the 20 plans of about 5 MB each, and every document is still answered."
+    source:
+      - "docs/graphql.md:194"
+      - "CHANGELOG.md:227"
     layers: [unit, integration]
     status: active
   - id: GQL-PEER-001

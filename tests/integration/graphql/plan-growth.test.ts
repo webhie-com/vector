@@ -5,12 +5,15 @@
 // request, and with 50 implementations at depth 3 it kept 3.7 GB.
 // Documented contract (docs/graphql.md, "AOT-Safe Precompiled Execution Plan"): compile time and
 // plan memory grow with selections × possible types, not with the number of paths; a document whose
-// plan would still be too large runs on graphql-js `execute()`, with the same response. The CI
+// plan would still be too large runs on graphql-js `execute()`, as with `compiledExecution: false`;
+// and the document cache caps the plans it keeps (`documentCache` row of the options table). The CI
 // graphql@16 job runs this file too.
 import { describe, expect, test } from 'bun:test';
 import { graphql } from '../../../src/graphql/index';
 import { startApp } from '../../harness';
 import {
+  ALIASED_DATA,
+  ALIASED_QUERY,
   chainData,
   checkCost,
   fanOutQuery,
@@ -54,5 +57,25 @@ describe('GraphQL endpoint with default options, nested interface selections (VE
     expect(checkCost(cost)).toEqual({ measured: expect.any(String), withinCeilings: true });
     expect(cost.result).toEqual(expected);
     expect(await ask(app, fanOutQuery(300))).toEqual(expected);
+  });
+
+  // @behaviour GQL-HANDLER-004
+  test('a small document cache filled with near-budget documents keeps a few MB of plans and answers every one', async () => {
+    // Each document, `ALIASED_QUERY` behind its own comment, compiles to a plan of about 19 000 steps
+    // over 2400 implementations, about 5 MB. A 20-document cache keeps 20 000 steps of plans: one
+    // such plan, not 20 (about 110 MB).
+    const schema = recursiveSchema({ ...SHAPE, implementations: 2400 });
+    await using app = await startApp({ routes: [graphql({ path: '/graphql', schema, documentCache: 20 })] });
+    const document = (n: number) => `# ${n}\n${ALIASED_QUERY}`;
+    const expected = { status: 200, body: { data: ALIASED_DATA } };
+
+    const fill = await measureRequest(async () => {
+      for (let n = 0; n < 60; n += 1) {
+        expect({ n, ...(await ask(app, document(n))) }).toEqual({ n, ...expected });
+      }
+    });
+    expect(fill.retainedBytes).toBeLessThan(40 * 1024 * 1024);
+    // A dropped document is compiled again, with the same answer.
+    expect(await ask(app, document(0))).toEqual(expected);
   });
 });

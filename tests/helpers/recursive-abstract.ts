@@ -2,6 +2,8 @@
 // made compiled plans grow exponentially (VEC-121), and a probe for what one request costs.
 import { heapSize } from 'bun:jsc';
 import {
+  GraphQLEnumType,
+  GraphQLInt,
   GraphQLInterfaceType,
   GraphQLList,
   GraphQLNonNull,
@@ -11,6 +13,7 @@ import {
   GraphQLString,
   GraphQLUnionType,
 } from 'graphql';
+import { timingChecksEnabled } from './timing';
 
 export interface RecursiveShape {
   readonly implementations: number;
@@ -22,30 +25,41 @@ export interface RecursiveShape {
    * fragment on `Node`, or in one named fragment per level.
    */
   readonly style: 'fields' | 'inline' | 'named';
+  /** Makes `f0` an enum with this many values (`v0`, `v1`, ...) instead of a String; the data is the same. */
+  readonly enumValues?: number;
 }
 
 /**
- * `interface Node { f0: String, kid: K }`, implemented by `Impl0` ... `Impl<n-1>`, where `K` is
- * `Node` or `union Kid = Impl0 | ...`, wrapped as the shape says; `Query.node` returns `K` too.
- * Objects carry `__typename`, and the object at level `i` is `Impl<i mod n>` with `f0: "v<i>"`.
+ * `interface Node { f0: String, kid: K, size(of: [Int]): Int }`, implemented by `Impl0` ...
+ * `Impl<n-1>`, where `K` is `Node` or `union Kid = Impl0 | ...`, wrapped as the shape says;
+ * `Query.node` returns `K` too. Objects carry `__typename`, the object at level `i` is
+ * `Impl<i mod n>` with `f0: "v<i>"`, and `size` counts the items of its argument.
  */
 export function recursiveSchema(shape: RecursiveShape): GraphQLSchema {
   const at = (level: number) => ({ __typename: `Impl${level % shape.implementations}`, level, f0: `v${level}` });
   const wrapped = (level: number) => (shape.wrap === 'list' ? [at(level)] : at(level));
   let kidType: GraphQLOutputType;
   const kid = () => ({ type: kidType, resolve: (source: { level: number }) => wrapped(source.level + 1) });
-  const Node: GraphQLInterfaceType = new GraphQLInterfaceType({
-    name: 'Node',
-    fields: () => ({ f0: { type: GraphQLString }, kid: kid() }),
+  const leaf =
+    shape.enumValues === undefined
+      ? GraphQLString
+      : new GraphQLEnumType({
+          name: 'Leaf',
+          values: Object.fromEntries(Array.from({ length: shape.enumValues }, (_, i) => [`v${i}`, {}])),
+        });
+  const fields = () => ({
+    f0: { type: leaf },
+    kid: kid(),
+    size: {
+      type: GraphQLInt,
+      args: { of: { type: new GraphQLList(GraphQLInt) } },
+      resolve: (_source: unknown, args: { of?: readonly unknown[] | null }) => args.of?.length ?? 0,
+    },
   });
+  const Node: GraphQLInterfaceType = new GraphQLInterfaceType({ name: 'Node', fields });
   const implementations = Array.from(
     { length: shape.implementations },
-    (_, i) =>
-      new GraphQLObjectType({
-        name: `Impl${i}`,
-        interfaces: [Node],
-        fields: () => ({ f0: { type: GraphQLString }, kid: kid() }),
-      })
+    (_, i) => new GraphQLObjectType({ name: `Impl${i}`, interfaces: [Node], fields })
   );
   const target = shape.abstract === 'interface' ? Node : new GraphQLUnionType({ name: 'Kid', types: implementations });
   kidType =
@@ -89,6 +103,12 @@ export function fanOutQuery(implementations: number): string {
   return `{ node { ${branches.join(' ')} } }`;
 }
 
+const ALIASES = ['a0', 'a1', 'a2', 'a3'];
+/** `{ a0: node { f0 } a1: ... a3: node { f0 } }`: four selection sets, each over every implementation. */
+export const ALIASED_QUERY = `{ ${ALIASES.map((alias) => `${alias}: node { f0 }`).join(' ')} }`;
+/** The data for `ALIASED_QUERY`. */
+export const ALIASED_DATA = Object.fromEntries(ALIASES.map((alias) => [alias, { f0: 'v0' }]));
+
 export interface RequestCost<T> {
   readonly result: T;
   readonly ms: number;
@@ -123,12 +143,15 @@ const MB = 1024 * 1024;
  */
 export const REQUEST_CEILINGS = { ms: 1000, retainedBytes: 16 * MB, rssGrowthBytes: 100 * MB };
 
-/** The cost as text, for failure messages, and whether it is within `REQUEST_CEILINGS`. */
+/**
+ * The cost as text, for failure messages, and whether it is within `REQUEST_CEILINGS`. The time
+ * ceiling is skipped when `timingChecksEnabled` is off (mutation runs); the memory ceilings are not.
+ */
 export function checkCost(cost: RequestCost<unknown>): { readonly measured: string; readonly withinCeilings: boolean } {
   return {
     measured: `${cost.ms.toFixed(1)} ms, ${(cost.retainedBytes / MB).toFixed(1)} MB retained, ${(cost.rssGrowthBytes / MB).toFixed(1)} MB RSS growth`,
     withinCeilings:
-      cost.ms < REQUEST_CEILINGS.ms &&
+      (!timingChecksEnabled || cost.ms < REQUEST_CEILINGS.ms) &&
       cost.retainedBytes < REQUEST_CEILINGS.retainedBytes &&
       cost.rssGrowthBytes < REQUEST_CEILINGS.rssGrowthBytes,
   };

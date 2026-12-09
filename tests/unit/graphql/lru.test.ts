@@ -80,4 +80,52 @@ describe('LruCache', () => {
     expect(unbounded.size).toBe(2);
     expect(unbounded.get('k1')).toBe(1);
   });
+
+  it('drops the least recently used weighted entries once the total weight passes maxWeight', () => {
+    const cache = new LruCache<string, number>(10, 10);
+    cache.set('a', 1);
+    cache.addWeight('a', 4);
+    cache.set('b', 2);
+    cache.addWeight('b', 4);
+    cache.set('plain', 0);
+    cache.set('c', 3);
+    // 'a' is now more recent than 'b'.
+    expect(cache.get('a')).toBe(1);
+
+    // 12 > 10: 'b' goes, the least recently used entry with a weight; 'plain' weighs nothing.
+    cache.addWeight('c', 4);
+    expect(cache.get('b')).toBeUndefined();
+    expect([cache.get('a'), cache.get('plain'), cache.get('c')]).toEqual([1, 0, 3]);
+
+    // An entry heavier than maxWeight on its own stays; every other weighted entry goes.
+    cache.addWeight('c', 20);
+    expect(cache.get('a')).toBeUndefined();
+    expect([cache.get('plain'), cache.get('c')]).toEqual([0, 3]);
+
+    // A new value for a key starts with no weight, and a key that is not cached gets none.
+    cache.set('c', 30);
+    cache.set('d', 4);
+    cache.addWeight('d', 10);
+    cache.addWeight('missing', 100);
+    expect([cache.get('plain'), cache.get('c'), cache.get('d'), cache.size]).toEqual([0, 30, 4, 3]);
+  });
+
+  it('forgets the weight of entries evicted for space and of a cleared cache', () => {
+    const cache = new LruCache<string, number>(2, 10);
+    cache.set('a', 1);
+    cache.addWeight('a', 8);
+    cache.set('b', 2);
+    cache.addWeight('b', 2);
+    // 'a' is evicted for space, and its 8 with it: 2 + 8 fits, so 'b' stays.
+    cache.set('c', 3);
+    cache.addWeight('c', 8);
+    expect([cache.get('a'), cache.get('b'), cache.get('c')]).toEqual([undefined, 2, 3]);
+
+    cache.clear();
+    cache.set('e', 5);
+    cache.addWeight('e', 6);
+    cache.set('f', 6);
+    cache.addWeight('f', 4);
+    expect([cache.get('e'), cache.get('f')]).toEqual([5, 6]);
+  });
 });
