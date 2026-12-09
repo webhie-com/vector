@@ -101,14 +101,12 @@ describe('OpenAPI generator', () => {
     const components = result.document.components as Record<string, any>;
 
     expect(paths['/jwt-auth'].get.security).toEqual([{ jwtAuth: [] }]);
-    expect(components.securitySchemes.jwtAuth).toEqual(
-      expect.objectContaining({
-        type: OpenApiSecuritySchemeType.Http,
-        scheme: 'bearer',
-        bearerFormat: 'AccessToken',
-        description: 'Custom bearer auth',
-      })
-    );
+    expect(components.securitySchemes.jwtAuth).toEqual({
+      type: OpenApiSecuritySchemeType.Http,
+      scheme: 'bearer',
+      bearerFormat: 'AccessToken',
+      description: 'Custom bearer auth',
+    });
   });
 
   it('uses openapi.auth.defaultKind for auth: true routes', () => {

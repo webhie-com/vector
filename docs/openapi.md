@@ -41,7 +41,7 @@ export default config;
 - `info`: OpenAPI info object fields
 - `auth.defaultKind`: default `AuthKind` for `auth: true` routes (`HttpBearer` when unset)
 - `auth.securitySchemeNames`: optional custom component key names per `AuthKind`
-- `auth.securitySchemes`: optional per-`AuthKind` OpenAPI security scheme overrides
+- `auth.securitySchemes`: optional per-`AuthKind` OpenAPI security scheme objects; a configured scheme replaces that kind's default scheme entirely (nothing of the default, such as `bearerFormat: "JWT"` or the placeholder OAuth2 flow, is kept), so give the complete scheme
 
 ## Hiding Routes: `openapi: false` vs `expose: false` vs `docs.exposePaths`
 

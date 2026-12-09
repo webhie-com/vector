@@ -412,6 +412,7 @@ const config: VectorConfigSchema = {
       },
       // Optional: define what the OpenAPI scheme actually is for each AuthKind.
       // Use this when defaults are not enough (common for OAuth2/OpenID URLs or custom bearer format).
+      // The object replaces the kind's default scheme entirely: nothing of the default is kept.
       securitySchemes: {
         HttpBearer: {
           // OpenAPI security scheme type
