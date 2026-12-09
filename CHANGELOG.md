@@ -177,6 +177,12 @@ _Behavior change: `openapi.auth.securitySchemes` replaces the default scheme (VE
 - A scheme set in `openapi.auth.securitySchemes` is now emitted exactly as configured. Before, it was merged into the kind's default scheme, so a scheme of another type kept the default's fields and the document failed OpenAPI validation: `HttpBearer: { type: 'apiKey', name: 'X-Session', in: 'cookie' }` kept `scheme: 'bearer'` and `bearerFormat: 'JWT'`. An `OAuth2` scheme without an `authorizationCode` flow also kept the placeholder one (`https://example.com/...`), with no placeholder warning.
 - A scheme of the same type no longer picks up the default's fields either: `HttpBearer: { type: 'http', scheme: 'bearer' }` now has no `bearerFormat`. Add `bearerFormat: 'JWT'` to keep it. An incomplete scheme is also emitted as given, which makes the document invalid: `OAuth2: { type: 'oauth2' }` without `flows` used to inherit the placeholder flow silently. Give the complete scheme.
 
+_Behavior change: `vector dev` and `vector start` reject an argument after the command (VEC-147)._
+
+- `vector start 0.0.0.0`, `vector dev 8080`, and any other `dev` or `start` command line with an argument besides the command and its options, after `--` included, now exit `2` with `Unexpected argument: <arg>` and the usage on stderr, and start no server. For an IP address or `localhost` the message adds `(use -H/--host to set the host)`, and for a number `(use -p/--port to set the port)`. Before, the argument was ignored: `vector start 0.0.0.0` served on `localhost`, unreachable from other machines, with no error.
+- `-h=<host>` and `-h<host>` (`vector start -h=0.0.0.0`, `vector -h0.0.0.0`) now exit `2` with the hint `-h is now --help; use -H/--host`, as `-h <host>` does, instead of a generic `Unknown option '='` (or `'0'`) error and the usage. Short flags grouped after `-h`, as in `-hw`, are still flags.
+- `--help` now prints the usage and exits `0` whatever follows it. Before, `vector --help 0.0.0.0 start` and `vector --help bogus` exited `2` with the `-h` hint, which only `-h`, once `--host`, gives now.
+
 ### Security
 
 _BREAKING (security)._

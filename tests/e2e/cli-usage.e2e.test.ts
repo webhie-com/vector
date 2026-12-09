@@ -1,11 +1,14 @@
 // VEC-119: what the `vector` CLI prints, and how it exits, for help, version and usage errors.
 // Written from `vector --help`, the per-command `--help` texts, docs/cli-and-discovery.md
 // (Flags), docs/checkpoints.md (CLI Reference, Exit Codes) and CHANGELOG.md, against the BUILT CLI
-// (`bun run build`) run as a real process. None of these commands starts a server.
+// (`bun run build`) run as a real process. None of these commands starts a server; the `dev` and
+// `start` usage errors run through `startCli`, so one that starts a server fails at once instead of
+// hanging the test.
 import { afterAll, beforeAll, describe, expect, test } from 'bun:test';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { type RunResult, type VectorProject, vectorProject } from '../harness';
+import { type RunResult, startCli, type VectorProject, vectorProject } from '../harness';
+import { startupFailure } from './support/cli';
 
 const REPO_ROOT = join(import.meta.dir, '..', '..');
 const TEST_TIMEOUT_MS = 60_000;
@@ -91,6 +94,8 @@ describe('vector --help', () => {
     ['start', '-h', '--port', '3000'],
     ['dev', '-h', '--', '0.0.0.0'],
     ['-h', 'start'],
+    // VEC-147: short flags grouped after `-h` are flags, not an attached host.
+    ['start', '-hw'],
   ])(
     'vector %s %s ... prints the global usage and exits 0',
     async (...row) => {
@@ -98,6 +103,27 @@ describe('vector --help', () => {
       const result = await vector(...argv(row));
 
       expect(result.code).toBe(0);
+      expect(result.stdout.trim()).toBe(global.stdout.trim());
+    },
+    TEST_TIMEOUT_MS
+  );
+
+  // VEC-147: `--help` never meant `--host`, so it prints the usage whatever follows it; only `-h`
+  // gives the hint.
+  // @behaviour CLI-036
+  test.each([
+    ['--help', '0.0.0.0', 'start'],
+    ['--help', 'bogus'],
+    ['bogus', '--help'],
+    ['start', '0.0.0.0', '--help'],
+  ])(
+    'vector %s %s ... prints the global usage and exits 0',
+    async (...row) => {
+      const global = await vector('--help');
+      const result = await vector(...argv(row));
+
+      expect(result.code).toBe(0);
+      expect(result.stderr).toBe('');
       expect(result.stdout.trim()).toBe(global.stdout.trim());
     },
     TEST_TIMEOUT_MS
@@ -157,6 +183,17 @@ describe('usage errors exit 2 with the error and usage on stderr', () => {
     TEST_TIMEOUT_MS
   );
 
+  // VEC-147: with the value attached too (`-h=<value>`, `-h<value>`), which exited 2 with a generic
+  // `Unknown option '='` (or `'0'`) error instead.
+  // @behaviour CLI-004
+  test.each([
+    [['start', '-h=1.2.3.4']],
+    [['dev', '-h0.0.0.0']],
+    [['start', '-hlocalhost']],
+    [['-h=0.0.0.0']],
+    [['-h0.0.0.0', 'start']],
+  ])('vector %p exits 2 with the -h hint and serves nothing', (args) => expectHostHint(args), TEST_TIMEOUT_MS);
+
   // @behaviour CLI-005
   test.each([['--bogus'], ['start', '--bogus'], ['dev', '--no-such-flag'], ['start', '-x'], ['--port=0', '--verbose']])(
     'an unknown flag (vector %s ...) exits 2 naming it, with usage on stderr and nothing on stdout',
@@ -185,6 +222,37 @@ describe('usage errors exit 2 with the error and usage on stderr', () => {
       expect(result.stderr).toContain('Usage: vector');
       expect(result.stdout).toBe('');
       expect(result.stderr).not.toMatch(STACK_FRAME);
+    },
+    TEST_TIMEOUT_MS
+  );
+});
+
+describe('dev and start take no argument after the command', () => {
+  const HOST_HINT = '(use -H/--host to set the host)';
+  const PORT_HINT = '(use -p/--port to set the port)';
+
+  // VEC-147: `vector start 0.0.0.0` ignored the host and served on localhost, with no error.
+  // `startCli` passes `--host 127.0.0.1 --port 0` before `args`, so a CLI that still ignores the
+  // argument starts on a port of its own, and `startupFailure` fails the test with it.
+  // @behaviour CLI-035
+  test.each([
+    ['start', ['0.0.0.0'], `0.0.0.0 ${HOST_HINT}`],
+    ['dev', ['localhost'], `localhost ${HOST_HINT}`],
+    ['start', ['::'], `:: ${HOST_HINT}`],
+    ['start', ['8080'], `8080 ${PORT_HINT}`],
+    ['dev', ['--no-watch', 'api'], 'api'],
+    ['start', ['--', '0.0.0.0'], `0.0.0.0 ${HOST_HINT}`],
+    ['start', ['--', '-h0.0.0.0'], '-h0.0.0.0'],
+  ] as const)(
+    'vector %s %p exits 2 naming the argument, with the usage, and serves nothing',
+    async (command, args, named) => {
+      const report = await startupFailure(startCli(command, { args: [...args] }));
+
+      expect(report).toMatch(/exited \(2\) before a new readiness line/);
+      expect(report.split('\n')).toContain(`Unexpected argument: ${named}`);
+      expect(report).toContain('Usage: vector');
+      expect(report).not.toContain('Listening on');
+      expect(report).not.toMatch(STACK_FRAME);
     },
     TEST_TIMEOUT_MS
   );
