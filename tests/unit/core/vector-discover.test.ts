@@ -4,12 +4,12 @@ import { join } from 'node:path';
 import { CheckpointGateway } from '../../../src/checkpoint/gateway';
 import type { VectorServer } from '../../../src/core/server';
 import { Vector } from '../../../src/core/vector';
+import { setLogSink } from '../../../src/utils/logger';
 import { type TempDir, tempDir } from '../../helpers/tmp';
 
 /**
  * VEC-41: `Vector.discoverRoutes` (temp routes dir), `shutdown` idempotence
- * and `enableCheckpointGateway` wiring. (`loadRoute` and the legacy tuple
- * entry format were removed by VEC-45.)
+ * and `enableCheckpointGateway` wiring. (`loadRoute` was removed by VEC-45.)
  */
 
 async function makeRoutesDir(): Promise<TempDir> {
@@ -165,6 +165,47 @@ export default routeGroup([
     } finally {
       routeSpy.mockRestore();
     }
+  });
+
+  // @behaviour DISC-006
+  it('registers named and default legacy tuple exports with one deprecation warning (VEC-139)', async () => {
+    await using tmp = await tempDir('vec-discover-legacy-');
+    await writeFile(
+      join(tmp.path, 'named.ts'),
+      `export const a = ['GET', /^\\/legacy-a$/, [() => new Response('a')], '/legacy-a'];
+export const b = ['POST', /^\\/legacy-b$/, [() => new Response('b')], '/legacy-b'];
+`
+    );
+    await writeFile(
+      join(tmp.path, 'default.ts'),
+      `export default ['GET', /^\\/legacy-default$/, [() => new Response('default')], '/legacy-default'];\n`
+    );
+
+    const warnings: string[] = [];
+    const previousLevel = process.env.VECTOR_LOG_LEVEL;
+    process.env.VECTOR_LOG_LEVEL = 'warn';
+    setLogSink({ debug() {}, info() {}, warn: (message) => void warnings.push(message), error() {} });
+    const vector = new Vector();
+    try {
+      await discover(vector, { routesDir: tmp.path, development: false });
+    } finally {
+      setLogSink(null);
+      if (previousLevel === undefined) {
+        delete process.env.VECTOR_LOG_LEVEL;
+      } else {
+        process.env.VECTOR_LOG_LEVEL = previousLevel;
+      }
+    }
+
+    const router = vector.getRouter();
+    const text = async (path: string, method = 'GET') =>
+      (await router.handle(new Request(`http://localhost${path}`, { method }))).text();
+    expect(await text('/legacy-a')).toBe('a');
+    expect(await text('/legacy-b', 'POST')).toBe('b');
+    expect(await text('/legacy-default')).toBe('default');
+    expect(warnings.filter((message) => /legacy tuple/i.test(message))).toEqual([
+      expect.stringMatching(/\(first: GET \/legacy-(a|default)\)/),
+    ]);
   });
 });
 

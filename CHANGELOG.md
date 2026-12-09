@@ -33,7 +33,7 @@ _Behavior change: middleware sees more responses._
 
 - `finally` (`after`) middleware now runs for **every** matched-route response: `before` short-circuits (`before` returning `Response`), auth failures (`401`), `expose: false` rejections (`403`), and `404` for unmatched routes (previously only handler results and thrown errors/responses). With CORS enabled, CORS headers are still applied **after** `finally` on all of these. `context.authUser` is unset on `401`/`403` short-circuits, and `404` contexts carry no route `metadata`/`params`/`query`/`cookies` — `finally` handlers must tolerate that. `finally` intentionally does NOT run for CORS preflight (`OPTIONS`) responses.
 - Legacy `addRoute` tuple handlers that return a falsy value for an exact registered path now run exactly once and end in `404` (previously the same handler ran a second time inside the matcher loop, possibly with a consumed body).
-- `addRoute`, `bulkAddRoutes`, `getRoutes`, and `LegacyRouteEntry` are deprecated (kept for backward compatibility); `discoverRoutes` logs a one-time warning when a route file exports a legacy tuple.
+- `addRoute`, `bulkAddRoutes`, `getRoutes`, and `LegacyRouteEntry` are deprecated (kept for backward compatibility); registering legacy tuples logs one deprecation warning per app on every entry point (route discovery, `startVector({ routes })`, and the servers `vector build` and `vector compile` produce), naming the first tuple registered, and `vector dev` logs it again after each reload.
 
 _Breaking: GraphQL integer mapping and Federation entity checks (VEC-97)._
 
@@ -153,6 +153,11 @@ _Behavior change: calling `startVector()` again no longer stops the previous app
 _`cacheIdentity` is not called without an `authUser` (VEC-135)._
 
 - A cached request without `ctx.authUser` (`null` or `undefined`, as on a public route) now uses the `anonymous` entry without calling `cacheIdentity`, as documented. Previously `cacheIdentity` was called with `undefined`, so a resolver that read a field such as `authUser.id` threw and the request got a `500`, and a resolver that returned an identity anyway gave such requests a `user:` entry instead of `anonymous`. To split anonymous traffic into several entries, use `cache.key`.
+
+_Legacy tuple exports in discovered route files (VEC-139)._
+
+- `startVector()` from `vector-framework`, `vector dev` and `vector start` now serve a deprecated legacy tuple (`[method, regex, handlers, path]`) exported from a route file, named or default, as `vector build`, `vector compile` and `startVector({ routes })` already did. Before, discovery skipped it silently and the route answered `404`. It takes the same priority as any other route: a more specific route wins over it, and it wins over a less specific one.
+- Registering legacy tuples now logs one deprecation warning per app, however many there are, on every entry point: discovery, `startVector({ routes })` and the servers `vector build` and `vector compile` produce. It names the first tuple registered (`(first: GET /legacy)`). Before, none of them warned. `vector dev` logs it again after each reload, because each reload starts a new app.
 
 ### Security
 

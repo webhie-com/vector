@@ -1,6 +1,7 @@
 import { existsSync, promises as fs, realpathSync } from 'node:fs';
 import { join, relative, resolve, sep } from 'node:path';
-import { type GeneratedRoute, isRouteGroup } from '../types';
+import { isLegacyRouteEntry } from '../core/static-routes';
+import { type GeneratedRoute, isRouteGroup, type LegacyRouteEntry } from '../types';
 import { DEFAULT_EXCLUDE_PATTERNS, toRegExp } from '../utils/glob-matcher';
 import { logger } from '../utils/logger';
 import { toFileUrl } from '../utils/path';
@@ -31,6 +32,16 @@ function isRouteDefinition(value: unknown): value is ScannedRouteDefinition {
   }
   const opts = options as Record<string, unknown>;
   return typeof opts.method === 'string' && typeof opts.path === 'string';
+}
+
+/** A deprecated legacy tuple export, which `Vector` registers through `router.addLegacyRoute` (VEC-139). */
+function legacyRoute(
+  name: string,
+  fullPath: string,
+  [method, , , path = '']: LegacyRouteEntry,
+  module: Record<string, unknown>
+): GeneratedRoute {
+  return { name, path: fullPath, method, options: { method, path, expose: true }, module };
 }
 
 export class RouteScanner {
@@ -198,6 +209,8 @@ export class RouteScanner {
               options: module.default.options,
               module,
             });
+          } else if (isLegacyRouteEntry(module.default)) {
+            routes.push(legacyRoute('default', fullPath, module.default, module));
           } else if (typeof module.default === 'function') {
             routes.push({
               name: 'default',
@@ -225,6 +238,8 @@ export class RouteScanner {
                 options: value.options,
                 module,
               });
+            } else if (isLegacyRouteEntry(value)) {
+              routes.push(legacyRoute(name, fullPath, value, module));
             }
           }
         } catch (error) {

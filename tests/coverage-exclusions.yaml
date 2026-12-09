@@ -320,7 +320,7 @@ exclusions:
       not exported.
     layers: [integration]
   - file: src/core/router.ts
-    lines: ["121-132", "134-140", 145]
+    lines: ["122-133", "135-141", 146]
     reason: >-
       setRouteBooleanDefaults() re-applying the defaults to routes registered before it, and
       re-wrapping those whose flags change. Only the runtime's internal addRoute() registers a route
@@ -329,7 +329,7 @@ exclusions:
       CFG-DEFAULTS-007 is covered through those routes.
     layers: [integration]
   - file: src/core/router.ts
-    lines: [330]
+    lines: [339]
     reason: >-
       Serving a static Response route. Static routes are registered only through
       VectorRouter.addStaticRoute(), which nothing in src/ calls: no public API creates one.

@@ -58,6 +58,7 @@ export class VectorRouter<TTypes extends VectorTypes = DefaultVectorTypes> {
   private cacheIdentityWarningRoutes = new Set<string>();
   private cacheKeyWarningRoutes = new Set<string>();
   private routesChangedListener: (() => void) | null = null;
+  private legacyRouteWarned = false;
   private routeCacheDeps: RouteCacheDeps<TTypes> = {
     getCheckpointGateway: () => this.checkpointGateway,
     getCacheIdentityResolver: () => this.cacheIdentityResolver,
@@ -255,7 +256,9 @@ export class VectorRouter<TTypes extends VectorTypes = DefaultVectorTypes> {
   /**
    * Registers a deprecated legacy tuple route `[method, regex, handlers, path]`.
    * Legacy tuples run their raw `BunRouteHandler` directly (bypassing middleware/auth/validation)
-   * while still receiving configured CORS headers on returned responses.
+   * while still receiving configured CORS headers on returned responses. The first one registered
+   * logs a deprecation warning naming it, once per router (that is, per app), whichever way it was
+   * registered.
    */
   addLegacyRoute(entry: LegacyRouteEntry): void {
     const [method, , handlers, path] = entry;
@@ -263,6 +266,12 @@ export class VectorRouter<TTypes extends VectorTypes = DefaultVectorTypes> {
       return;
     }
     const normalizedMethod = method.toUpperCase();
+    if (!this.legacyRouteWarned) {
+      this.legacyRouteWarned = true;
+      logger.warn(
+        `[vector] Deprecated: legacy tuple routes ([method, regex, handlers, path]) bypass middleware, auth, validation and finally; migrate to route(options, handler) (first: ${normalizedMethod} ${path}).`
+      );
+    }
     const rawHandler = handlers[0];
     const methodMap = this.routeTable.getOrCreateMethodMap(path);
     methodMap[normalizedMethod] = async (request: Request) => {

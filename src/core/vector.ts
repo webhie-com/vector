@@ -10,7 +10,7 @@ import {
 import { resolveDevelopmentMode } from '../utils/environment';
 import { logger } from '../utils/logger';
 import { toFileUrl } from '../utils/path';
-import { isRouteDefinition } from './static-routes';
+import { isLegacyRouteEntry, isRouteDefinition } from './static-routes';
 import { VectorRuntime } from './vector-runtime';
 
 // Internal-only class - not exposed to users. Each root-entry `startVector()` call creates its own.
@@ -59,6 +59,8 @@ export class Vector<TTypes extends VectorTypes = DefaultVectorTypes> extends Vec
               } else if (isRouteDefinition<TTypes>(exported)) {
                 // Use router.route() to ensure middleware is applied
                 this.router.route(exported.options, exported.handler);
+              } else if (isLegacyRouteEntry(exported)) {
+                this.router.addLegacyRoute(exported);
               } else if (typeof exported === 'function') {
                 this.router.route(
                   route.options as unknown as RouteOptions<TTypes>,
