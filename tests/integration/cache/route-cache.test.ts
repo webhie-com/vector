@@ -4,6 +4,7 @@
 // when the cache really answered (or really did not).
 import { describe, expect, test } from 'bun:test';
 import { z } from 'zod';
+import { createRedisCache } from '../../../src/cache/redis'; // vector-framework/cache/redis
 import {
   APIError,
   type CachedResponseEnvelope,
@@ -13,7 +14,7 @@ import {
   route,
   UncacheableResult,
 } from '../../../src/index';
-import { routerMatrix, servedBy, startApp } from '../../harness';
+import { fakeRedis, type RouterVariant, routerMatrix, servedBy, startApp } from '../../harness';
 import { expectElapsedAtLeast } from '../../helpers/timing';
 import { waitFor } from '../../helpers/wait';
 
@@ -465,9 +466,10 @@ describe('validation and body parsing run before the cache lookup', () => {
   });
 });
 
-describe('concurrent requests for one key', () => {
-  const CONCURRENT = 5;
+/** Requests sent at once to coalesce on one cache key. */
+const CONCURRENT = 5;
 
+describe('concurrent requests for one key', () => {
   // @behaviour CACHE-015
   test('concurrent cold requests run the handler once and all receive its result', async () => {
     const gate = arrivalGate(CONCURRENT);
@@ -488,46 +490,7 @@ describe('concurrent requests for one key', () => {
     expect(runs).toBe(1);
   });
 
-  /**
-   * `CONCURRENT` coalesced requests to a cached route whose one handler run throws `thrown()`:
-   * returns each response's status and body, then checks that nothing was stored.
-   */
-  async function throwWhileCoalesced(thrown: () => unknown) {
-    const gate = arrivalGate(CONCURRENT);
-    let runs = 0;
-    await using app = await startApp({
-      routes: [
-        route({ method: 'GET', path: '/fails', expose: true, cache: 60 }, async () => {
-          runs += 1;
-          await gate.released();
-          throw thrown();
-        }),
-      ],
-      config: { before: [gate.before] },
-    });
-
-    const responses = await Promise.all(Array.from({ length: CONCURRENT }, () => app.fetch('/fails')));
-    const results = await Promise.all(
-      responses.map(async (response) => ({ status: response.status, body: await response.text() }))
-    );
-    expect(runs).toBe(1); // the waiters shared the one failed run
-    const next = await app.fetch('/fails');
-    expect(runs).toBe(2); // and nothing was stored
-    return { results, next: next.status };
-  }
-
-  // @behaviour CACHE-013
-  test('when the handler throws an Error, every waiter gets the 500 error body and nothing is stored', async () => {
-    const { results, next } = await throwWhileCoalesced(() => new Error('database down'));
-
-    for (const { status, body } of results) {
-      expect(status).toBe(500);
-      expect(JSON.parse(body)).toMatchObject({ error: true, statusCode: 500 });
-    }
-    expect(next).toBe(500);
-  });
-
-  // Control for the repro below: one request, no waiters, gets the thrown response itself.
+  // Control for the coalesced throws below: one request, no waiters, gets the thrown response itself.
   // @behaviour CACHE-013 ERR-002
   test('a cached route whose handler throws an APIError answers with it and stores nothing', async () => {
     let runs = 0;
@@ -545,20 +508,6 @@ describe('concurrent requests for one key', () => {
       expect(response.status).toBe(409);
       expect(await response.json()).toMatchObject({ error: true, statusCode: 409, message: 'version clash' });
       expect(runs).toBe(run);
-    }
-  });
-
-  // VEC-137: the waiters are handed the one thrown Response object.
-  // Only the first can send its body; the others get a plain-text 500 ("Response body already used").
-  // @behaviour CACHE-013
-  test.failing('when the handler throws an APIError, every waiter gets the 409 (VEC-137)', async () => {
-    const { results, next } = await throwWhileCoalesced(() => APIError.conflict('version clash'));
-
-    expect(next).toBe(409);
-    expect(results[0]!.status).toBe(409); // the request that ran the handler is fine
-    for (const { status, body } of results) {
-      expect(status).toBe(409);
-      expect(JSON.parse(body)).toMatchObject({ error: true, statusCode: 409, message: 'version clash' });
     }
   });
 
@@ -587,6 +536,317 @@ describe('concurrent requests for one key', () => {
     }
     expect(runs).toBe(3);
   });
+});
+
+/**
+ * A custom `cache` handler written as docs/routing.md asks: it stores each envelope as JSON, lets
+ * factory errors propagate, and coalesces concurrent misses for a key into one `factory()` call.
+ */
+function coalescingJsonCache(): CacheHandler {
+  const stored = new Map<string, string>();
+  const inflight = new Map<string, Promise<unknown>>();
+  return async (key, factory) => {
+    const hit = stored.get(key);
+    if (hit !== undefined) return JSON.parse(hit);
+    let pending = inflight.get(key);
+    if (!pending) {
+      pending = factory()
+        .then((envelope) => {
+          stored.set(key, JSON.stringify(envelope));
+          return envelope;
+        })
+        .finally(() => inflight.delete(key));
+      inflight.set(key, pending);
+    }
+    return pending;
+  };
+}
+
+interface CacheBackend {
+  name: string;
+  /** The app's `cache` config (none for the built-in memory cache), closed by `await using`. */
+  start(): { cache?: CacheHandler } & AsyncDisposable;
+}
+
+/** Every way an app can cache a route. Each coalesces concurrent misses for one key. */
+const cacheBackends: CacheBackend[] = [
+  { name: 'memory cache', start: () => ({ [Symbol.asyncDispose]: async () => {} }) },
+  {
+    name: 'Redis adapter on a fake Redis',
+    start() {
+      const redis = fakeRedis();
+      const cache = createRedisCache({ url: `redis://${redis.address}` });
+      return {
+        cache,
+        [Symbol.asyncDispose]: async () => {
+          await cache.close();
+          await redis.stop();
+        },
+      };
+    },
+  },
+  // CI's live-Redis job sets REDIS_URL.
+  ...(process.env.REDIS_URL
+    ? [
+        {
+          name: 'Redis adapter on a live Redis',
+          start() {
+            // A fresh namespace, so tests sharing the live Redis never see each other's entries.
+            const keyPrefix = `vec137:${crypto.randomUUID()}:`;
+            const cache = createRedisCache({ url: process.env.REDIS_URL, keyPrefix });
+            return { cache, [Symbol.asyncDispose]: () => cache.close() };
+          },
+        },
+      ]
+    : []),
+  { name: 'custom handler', start: () => ({ cache: coalescingJsonCache(), [Symbol.asyncDispose]: async () => {} }) },
+];
+
+/** docs/routing.md: Vector reads at most 64 KiB of a thrown body to copy it for every waiter. */
+const COPIED_BODY_LIMIT = 64 * 1024;
+const CHUNK = 16 * 1024;
+
+/** `length` bytes of `a`..`z` repeating, as if cut from offset `from` of one endless run of them. */
+function letters(from: number, length: number): Uint8Array {
+  const bytes = new Uint8Array(length);
+  for (let i = 0; i < length; i += 1) bytes[i] = 97 + ((from + i) % 26);
+  return bytes;
+}
+
+/** `letters(0, size)` streamed in 16 KiB chunks. */
+function streamedLetters(size: number): ReadableStream<Uint8Array> {
+  let sent = 0;
+  return new ReadableStream({
+    pull(controller) {
+      if (sent === size) return controller.close();
+      const length = Math.min(CHUNK, size - sent);
+      controller.enqueue(letters(sent, length));
+      sent += length;
+    },
+  });
+}
+
+/** What a client saw of a response: status, headers (`date` left out) and body. */
+async function seen(response: Response) {
+  return {
+    status: response.status,
+    headers: [...response.headers].filter(([name]) => name !== 'date'),
+    body: await response.text(),
+  };
+}
+
+/** The first `length` bytes of a response body; the rest is cancelled. */
+async function firstBytes(response: Response, length: number): Promise<Uint8Array> {
+  const reader = response.body!.getReader();
+  const received = new Uint8Array(length);
+  let filled = 0;
+  while (filled < length) {
+    const { done, value } = await reader.read();
+    if (done) break;
+    received.set(value.subarray(0, length - filled), filled);
+    filled += Math.min(value.byteLength, length - filled);
+  }
+  await reader.cancel();
+  return received.subarray(0, filled);
+}
+
+/**
+ * Sends requests (one per entry of `methods`) that coalesce on one key of a cached route whose
+ * handler throws `thrown()` once all of them have arrived, then one more request on its own.
+ * Returns what each client saw, and the handler runs each round took.
+ */
+async function throwWhileCoalesced(
+  backend: CacheBackend,
+  variant: RouterVariant,
+  thrown: () => unknown,
+  methods: string[] = Array.from({ length: CONCURRENT }, () => variant.method)
+) {
+  await using cache = backend.start();
+  const gate = arrivalGate(methods.length);
+  let runs = 0;
+  await using app = await startApp({
+    routes: [
+      route({ method: 'GET', path: variant.route, expose: true, cache: 60 }, async () => {
+        runs += 1;
+        await gate.released();
+        throw thrown();
+      }),
+    ],
+    config: { before: [gate.before], cache: cache.cache },
+  });
+
+  const send = async (method: string) => seen(await app.fetch(variant.path('1'), { method }));
+  const coalesced = await Promise.all(methods.map(send));
+  const coalescedRuns = runs;
+  const alone = await send(variant.method);
+  return { coalesced, alone, runs: [coalescedRuns, runs - coalescedRuns] };
+}
+
+describe.each(cacheBackends)('a cached handler that throws while requests are coalesced, $name', (backend) => {
+  for (const variant of routerMatrix('/fails')) {
+    const isHead = variant.method === 'HEAD';
+
+    // @behaviour CACHE-013
+    test(`${variant.name}: a thrown Error gives every waiter the 500 error body, and nothing is stored`, async () => {
+      const { coalesced, alone, runs } = await throwWhileCoalesced(backend, variant, () => new Error('database down'));
+
+      expect(runs).toEqual([1, 1]); // the waiters shared the one failed run, and nothing was stored
+      for (const response of [...coalesced, alone]) {
+        expect(response.status).toBe(500);
+        if (!isHead) {
+          expect(JSON.parse(response.body)).toMatchObject({
+            error: true,
+            statusCode: 500,
+            message: 'Internal Server Error',
+          });
+        }
+      }
+    });
+
+    // VEC-137: the waiters were handed the one thrown Response; all but one answered with a plain-text 500.
+    // @behaviour CACHE-013 ERR-002
+    test(`${variant.name}: a thrown APIError gives every waiter the same 409, and nothing is stored (VEC-137)`, async () => {
+      const { coalesced, alone, runs } = await throwWhileCoalesced(backend, variant, () =>
+        APIError.conflict('version clash')
+      );
+
+      expect(runs).toEqual([1, 1]);
+      for (const response of [...coalesced, alone]) {
+        expect(response.status).toBe(409);
+        if (!isHead) {
+          expect(JSON.parse(response.body)).toMatchObject({ error: true, statusCode: 409, message: 'version clash' });
+        }
+      }
+      // From one run: the same headers and body, down to the timestamp.
+      for (const response of coalesced) expect(response).toEqual(coalesced[0]!);
+    });
+
+    // @behaviour CACHE-013 ERR-002
+    test(`${variant.name}: every waiter gets each Set-Cookie and repeated header of a thrown Response`, async () => {
+      const { coalesced, alone, runs } = await throwWhileCoalesced(backend, variant, () => {
+        const headers = new Headers({ 'content-type': 'text/plain;charset=utf-8' });
+        headers.append('set-cookie', 'session=; Max-Age=0');
+        headers.append('set-cookie', 'retry=1');
+        headers.append('x-reason', 'locked');
+        headers.append('x-reason', 'again');
+        return new Response('try again later', { status: 423, headers });
+      });
+
+      expect(runs).toEqual([1, 1]);
+      for (const response of [...coalesced, alone]) {
+        expect(response).toEqual({
+          status: 423,
+          headers: expect.arrayContaining([
+            ['content-type', 'text/plain;charset=utf-8'],
+            ['content-length', '15'],
+            ['set-cookie', 'session=; Max-Age=0'],
+            ['set-cookie', 'retry=1'],
+            ['x-reason', 'locked, again'],
+          ]),
+          body: isHead ? '' : 'try again later',
+        });
+      }
+      for (const response of coalesced) expect(response).toEqual(coalesced[0]!);
+    });
+
+    // @behaviour CACHE-013 CACHE-042
+    test(`${variant.name}: a streamed thrown body of 64 KiB is copied whole for every waiter`, async () => {
+      const { coalesced, alone, runs } = await throwWhileCoalesced(
+        backend,
+        variant,
+        () => new Response(streamedLetters(COPIED_BODY_LIMIT), { status: 502, headers: { 'x-upstream': 'down' } })
+      );
+
+      expect(runs).toEqual([1, 1]);
+      const body = new TextDecoder().decode(letters(0, COPIED_BODY_LIMIT));
+      for (const response of coalesced) {
+        expect(response.status).toBe(502);
+        expect(response.headers).toContainEqual(['x-upstream', 'down']);
+        expect(response.headers).toContainEqual(['content-length', String(COPIED_BODY_LIMIT)]);
+        expect(response.body).toBe(isHead ? '' : body);
+      }
+      expect(alone.body).toBe(isHead ? '' : body);
+    });
+
+    // @behaviour CACHE-042
+    test(`${variant.name}: a thrown body over 64 KiB is not copied: each waiter runs the handler for its own`, async () => {
+      const size = COPIED_BODY_LIMIT + 1;
+      const { coalesced, alone, runs } = await throwWhileCoalesced(
+        backend,
+        variant,
+        () => new Response(streamedLetters(size), { status: 502, headers: { 'x-upstream': 'down' } })
+      );
+
+      expect(runs).toEqual([CONCURRENT, 1]);
+      const body = new TextDecoder().decode(letters(0, size));
+      for (const response of [...coalesced, alone]) {
+        expect(response.status).toBe(502);
+        expect(response.headers).toContainEqual(['x-upstream', 'down']);
+        expect(response.body).toBe(isHead ? '' : body);
+      }
+    });
+
+    // @behaviour CACHE-042
+    test(`${variant.name}: a thrown stream that never ends is never buffered: each request streams its own`, async () => {
+      await using cache = backend.start();
+      const gate = arrivalGate(CONCURRENT);
+      const streams = { started: 0, cancelled: 0 };
+      await using app = await startApp({
+        routes: [
+          route({ method: 'GET', path: variant.route, expose: true, cache: 60 }, async () => {
+            await gate.released();
+            let sent = 0;
+            const endless = new ReadableStream<Uint8Array>({
+              start: () => void (streams.started += 1),
+              pull(controller) {
+                controller.enqueue(letters(sent, CHUNK));
+                sent += CHUNK;
+              },
+              cancel: () => void (streams.cancelled += 1),
+            });
+            throw new Response(endless, { status: 503 });
+          }),
+        ],
+        config: { before: [gate.before], cache: cache.cache },
+      });
+
+      const responses = await Promise.all(
+        Array.from({ length: CONCURRENT }, () => app.fetch(variant.path('1'), { method: variant.method }))
+      );
+      expect(streams.started).toBe(CONCURRENT); // the waiters ran the handler, each for a stream of its own
+      for (const response of responses) {
+        expect(response.status).toBe(503);
+        if (isHead) {
+          expect(await response.text()).toBe('');
+        } else {
+          // Four times what Vector reads of a thrown body, from its first byte on.
+          const length = 4 * COPIED_BODY_LIMIT;
+          expect(await firstBytes(response, length)).toEqual(letters(0, length));
+        }
+      }
+      await waitFor(() => streams.cancelled === CONCURRENT); // and each stream stops once its client is gone
+    });
+  }
+
+  for (const variant of routerMatrix('/fails').filter(({ method }) => method === 'GET')) {
+    // @behaviour CACHE-013 METHOD-005
+    test(`${variant.name}: GET and HEAD waiters on one key all get the thrown response, HEAD without its body`, async () => {
+      const methods = ['GET', 'HEAD', 'GET', 'HEAD', 'GET'];
+      const { coalesced, runs } = await throwWhileCoalesced(
+        backend,
+        variant,
+        () => APIError.conflict('version clash'),
+        methods
+      );
+
+      expect(runs).toEqual([1, 1]); // HEAD is cached under its GET route's key, so all five shared one run
+      const get = coalesced[0]!;
+      expect(get.headers).toContainEqual(['content-length', String(Buffer.byteLength(get.body))]);
+      for (const [i, response] of coalesced.entries()) {
+        expect(response).toEqual({ ...get, body: methods[i] === 'HEAD' ? '' : get.body });
+      }
+    });
+  }
 });
 
 describe('custom cache handlers', () => {

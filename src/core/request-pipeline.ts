@@ -4,6 +4,7 @@ import {
   envelopeToResponse,
   isCacheableResponse,
   isCachedResponseEnvelope,
+  isInternalResponseEnvelope,
   responseToEnvelope,
   UncacheableResult,
 } from '../cache/envelope';
@@ -255,6 +256,38 @@ async function invokeRouteHandler<TTypes extends VectorTypes = DefaultVectorType
   return await handler(context);
 }
 
+/** Most bytes of a thrown `Response` body that are buffered to copy it for coalesced waiters. */
+const MAX_COPIED_THROWN_BODY_BYTES = 64 * 1024;
+
+/**
+ * What the cache factory rethrows for a `Response` the handler threw: every coalesced waiter shares
+ * the rejection, so it gets an envelope to rebuild its own copy from (VEC-137). A body over 64 KiB,
+ * such as a stream that never ends, is not buffered whole: the request that ran the handler gets the
+ * response as thrown, and each waiter runs the handler again, as for other uncacheable responses.
+ */
+async function shareThrownResponse(
+  thrown: Response,
+  owner: symbol
+): Promise<CachedResponseEnvelope | UncacheableResult> {
+  // Measure a copy (a tee for streams), so the original keeps its whole body. Bun lets a stream
+  // body yield strings as well as bytes.
+  const reader = thrown.clone().body?.getReader();
+  let size = 0;
+  while (reader) {
+    const { done, value } = await reader.read();
+    if (done) {
+      break;
+    }
+    size += typeof value === 'string' ? value.length : value.byteLength;
+    if (size > MAX_COPIED_THROWN_BODY_BYTES) {
+      // Not awaited: cancelling one branch of a tee settles only once the other branch ends.
+      reader.cancel().catch(() => {});
+      return new UncacheableResult(thrown, owner);
+    }
+  }
+  return await responseToEnvelope(thrown);
+}
+
 async function executeCachedRoute<TTypes extends VectorTypes = DefaultVectorTypes>(
   deps: RequestHandlerDeps<TTypes>,
   options: RouteOptions<TTypes>,
@@ -277,6 +310,7 @@ async function executeCachedRoute<TTypes extends VectorTypes = DefaultVectorType
   // The factory stores a serializable envelope (never a Response or raw value);
   // hits rebuild a NEW Response, and non-cacheable results signal via UncacheableResult
   // with a per-invocation token so coalesced waiters never receive another caller's response.
+  // A thrown Response is rethrown as an envelope, so each waiter rebuilds its own copy (VEC-137).
   const invocationToken = Symbol('uncacheable');
   let cachedEnvelope: CachedResponseEnvelope | undefined;
   let uncacheableResponse: Response | undefined;
@@ -284,11 +318,13 @@ async function executeCachedRoute<TTypes extends VectorTypes = DefaultVectorType
     const cached = await deps.cacheManager.get<CachedResponseEnvelope>(
       cacheKey,
       async () => {
-        const routeResponse = convertRouteResult(
-          await invokeRouteHandler(deps, handler, context, requestForRoute),
-          options,
-          isSimpleJsonResponse
-        );
+        let result: unknown;
+        try {
+          result = await invokeRouteHandler(deps, handler, context, requestForRoute);
+        } catch (error) {
+          throw isResponse(error) ? await shareThrownResponse(error, invocationToken) : error;
+        }
+        const routeResponse = convertRouteResult(result, options, isSimpleJsonResponse);
         if (!isCacheableResponse(routeResponse)) {
           throw new UncacheableResult(routeResponse, invocationToken);
         }
@@ -300,6 +336,9 @@ async function executeCachedRoute<TTypes extends VectorTypes = DefaultVectorType
       cachedEnvelope = cached;
     }
   } catch (error) {
+    if (isInternalResponseEnvelope(error)) {
+      return envelopeToResponse(error);
+    }
     if (!(error instanceof UncacheableResult)) {
       throw error;
     }

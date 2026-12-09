@@ -167,6 +167,11 @@ _Behavior change: production `422` messages hide header and cookie issues, and h
 
 - Outside development, a `422` issue now has the message `"Invalid value"` when its `path` is empty (the whole input) or starts with `headers` or `cookies`, or when its message contains a request header or cookie value of 8 or more characters, as sent or JSON-escaped. This applies to every validator: Zod and Valibot header and cookie issues lose their messages too. `path` and `code` are kept, and development still returns the validator's message. Validators may print the failing value: ArkType's root-level `.narrow()` prints the whole input whatever path it reports (its documented cross-field pattern), so with its issues now passed through, a `422` would have echoed every request header and cookie, `Authorization` and HttpOnly session cookies included.
 
+_Coalesced requests to a cached route that throws a `Response` (VEC-137)._
+
+- When concurrent requests to a cached route waited on one handler run and the handler threw a `Response` (such as `APIError.conflict()`), only one of them got it. The others got a plain-text `500 Internal Server Error`, and the server logged `ERR_BODY_ALREADY_USED`, because every waiter was handed the same `Response` and its body can be read once. This happened with the memory cache, the Redis adapter and custom `cache` handlers. Now each waiter gets its own copy, with the same status, headers (every `Set-Cookie` included) and body, and nothing is stored, as before. A thrown `Error` still gives every waiter the error response.
+- To copy it, Vector reads the thrown body, at most 64 KiB of it, before any of these requests is answered. A longer body, such as a stream that never ends, is not copied: the request that ran the handler gets the response as thrown, streaming, and each waiter runs the handler again for its own request.
+
 ### Security
 
 _BREAKING (security)._
