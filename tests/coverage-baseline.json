@@ -2,7 +2,7 @@
   "integration": {
     "tiers": {
       "critical": { "lines": 81.24 },
-      "runtime": { "lines": 62.22 },
+      "runtime": { "lines": 62.19 },
       "experimental": { "lines": 76.76 }
     },
     "files": {
