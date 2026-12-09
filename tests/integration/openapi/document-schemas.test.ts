@@ -9,37 +9,12 @@ import { z } from 'zod';
 import * as zm from 'zod/mini';
 import { z as z3 } from 'zod/v3';
 import { route, type StandardJSONSchemaV1, type StandardSchemaV1 } from '../../../src/index';
-import { startApp, type TestApp } from '../../harness';
-import { assertOpenAPISemantics, assertValidOpenAPIDocument } from '../../helpers/openapi-assert';
+import { startApp } from '../../harness';
+import { fetchValidDocument, jsonSchemaValidator, openapiWarnings } from '../../helpers/openapi-assert';
 
 type Json = Record<string, any>;
 
 const TARGETS = ['openapi-3.0', 'draft-2020-12'] as const;
-
-async function fetchValidDocument(app: TestApp): Promise<Json> {
-  const res = await app.fetch('/openapi.json');
-  expect(res.status).toBe(200);
-  const doc = (await res.json()) as Json;
-  await assertValidOpenAPIDocument(doc);
-  assertOpenAPISemantics(doc);
-  return doc;
-}
-
-const openapiWarnings = (app: TestApp) =>
-  app.logs.filter((entry) => entry.level === 'warn' && entry.text.includes('[OpenAPI]')).map((entry) => entry.text);
-
-/** A validator that accepts any value and whose JSON Schema (input and output) is `jsonSchema`. */
-function jsonSchemaValidator(jsonSchema: Json): StandardSchemaV1 & StandardJSONSchemaV1 {
-  const convert = () => structuredClone(jsonSchema);
-  return {
-    '~standard': {
-      version: 1,
-      vendor: 'w6',
-      validate: (value: unknown) => ({ value }),
-      jsonSchema: { input: convert, output: convert },
-    },
-  };
-}
 
 const bodyOf = (operation: Json) => operation.requestBody?.content?.['application/json']?.schema;
 const paramsOf = (operation: Json) =>
@@ -176,11 +151,11 @@ describe('non-object input roots', () => {
     ]);
   });
 
-  // Ticket to be filed: an allOf root is merged one top-level key at a time, so when two branches both
+  // VEC-145: an allOf root is merged one top-level key at a time, so when two branches both
   // have `query` (or `params`, `headers`, `cookies`, `body`), the last branch's section replaces the
   // others and their parameters are missing from the document (here `a` from the first branch).
   // @behaviour OAS-028
-  test.failing('an allOf root whose branches share a section documents the parameters of both (ticket to be filed)', async () => {
+  test.failing('an allOf root whose branches share a section documents the parameters of both (VEC-145)', async () => {
     await using app = await startApp({
       routes: [
         route({ method: 'POST', path: '/all', expose: true, schema: { input: z.intersection(A, B) } }, () => ({})),
@@ -689,10 +664,10 @@ describe('validators without ~standard.jsonSchema', () => {
     expect(valid.status).toBe(200);
   });
 
-  // Ticket to be filed: zod 3's `ZodNullable` is introspected as the `null` type (its type name contains
+  // VEC-146: zod 3's `ZodNullable` is introspected as the `null` type (its type name contains
   // "ZodNull"), so `z.string().nullable()` is documented as "always null" instead of "string or null".
   // @behaviour OAS-034
-  test.failing('a zod 3 nullable field keeps its inner type (ticket to be filed)', async () => {
+  test.failing('a zod 3 nullable field keeps its inner type (VEC-146)', async () => {
     await using app = await startApp({
       routes: [
         route(

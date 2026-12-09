@@ -1,4 +1,7 @@
+import { expect } from 'bun:test';
 import { Validator } from '@seriousme/openapi-schema-validator';
+import type { StandardJSONSchemaV1, StandardSchemaV1 } from '../../src/index';
+import type { TestApp } from '../harness';
 
 type Json = Record<string, unknown>;
 
@@ -147,4 +150,36 @@ export function assertOpenAPISemantics(document: Json): void {
       }
     }
   }
+}
+
+type AnyJson = Record<string, any>;
+
+/** `GET /openapi.json` from `app`: a 200 whose body is a valid OpenAPI document, with its refs resolving. */
+export async function fetchValidDocument(app: TestApp): Promise<AnyJson> {
+  const res = await app.fetch('/openapi.json');
+  expect(res.status).toBe(200);
+  const doc = (await res.json()) as AnyJson;
+  await assertValidOpenAPIDocument(doc);
+  assertOpenAPISemantics(doc);
+  return doc;
+}
+
+/** The `[OpenAPI]` warnings `app` logged. */
+export function openapiWarnings(app: TestApp): string[] {
+  return app.logs
+    .filter((entry) => entry.level === 'warn' && entry.text.includes('[OpenAPI]'))
+    .map((entry) => entry.text);
+}
+
+/** A Standard Schema validator that accepts any value and whose JSON Schema (input and output) is `jsonSchema`. */
+export function jsonSchemaValidator(jsonSchema: Record<string, unknown>): StandardSchemaV1 & StandardJSONSchemaV1 {
+  const convert = () => structuredClone(jsonSchema);
+  return {
+    '~standard': {
+      version: 1,
+      vendor: 'openapi-assert',
+      validate: (value: unknown) => ({ value }),
+      jsonSchema: { input: convert, output: convert },
+    },
+  };
 }

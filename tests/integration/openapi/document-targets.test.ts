@@ -5,8 +5,8 @@ import { describe, expect, test } from 'bun:test';
 import { type } from 'arktype';
 import { z } from 'zod';
 import { route } from '../../../src/index';
-import { type StartAppOptions, startApp, type TestApp } from '../../harness';
-import { assertOpenAPISemantics, assertValidOpenAPIDocument } from '../../helpers/openapi-assert';
+import { startApp, startupError } from '../../harness';
+import { fetchValidDocument } from '../../helpers/openapi-assert';
 
 type Json = Record<string, any>;
 
@@ -15,25 +15,6 @@ const TARGETS = [
   { target: 'draft-2020-12', openapi: '3.1.0', dialect: undefined },
   { target: 'draft-07', openapi: '3.1.0', dialect: 'http://json-schema.org/draft-07/schema#' },
 ] as const;
-
-async function fetchValidDocument(app: TestApp): Promise<Json> {
-  const res = await app.fetch('/openapi.json');
-  expect(res.status).toBe(200);
-  const doc = (await res.json()) as Json;
-  await assertValidOpenAPIDocument(doc);
-  assertOpenAPISemantics(doc);
-  return doc;
-}
-
-async function startupError(options: StartAppOptions): Promise<string> {
-  try {
-    const app = await startApp(options);
-    await app.stop();
-  } catch (error) {
-    return error instanceof Error ? error.message : String(error);
-  }
-  throw new Error('expected startup to fail');
-}
 
 // A recursive schema with an id becomes a component that refers to itself.
 const Category: z.ZodType<{ name: string; children: unknown[] }> = z

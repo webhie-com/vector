@@ -6,7 +6,6 @@ import { describe, expect, test } from 'bun:test';
 import { join } from 'node:path';
 import { GraphQLObjectType, GraphQLSchema, GraphQLString } from 'graphql';
 import { z } from 'zod';
-import { ConfigurationError } from '../../../src/errors/index';
 import { createSchema, graphql, mutation, query } from '../../../src/graphql/index';
 import { startVector } from '../../../src/static';
 import { startApp, type TestApp } from '../../harness';
@@ -656,35 +655,9 @@ describe('graceful shutdown', () => {
   });
 });
 
-describe('graphql() option errors', () => {
-  // Options the Options Reference rules out fail when the route is defined, before any server starts.
+describe('graphql() path', () => {
   const rawSchema = new GraphQLSchema({
     query: new GraphQLObjectType({ name: 'Query', fields: { ok: { type: GraphQLString, resolve: () => 'ok' } } }),
-  });
-  test.each([
-    ['no options', undefined, 'requires an options object'],
-    ['a route-level cache', { schema: rawSchema, cache: { ttl: 60 } }, 'does not support route-level "cache"'],
-    ['neither schema nor handler', { path: '/x' }, 'requires either "schema" or "handler"'],
-    ['both schema and handler', { schema: rawSchema, handler: () => new Response() }, 'not both'],
-    ['a handler that is not a function', { handler: 'yoga' }, '"handler" must be a function'],
-    ['a schema that is not a GraphQLSchema', { schema: { query: 'Query' } }, 'must be a valid GraphQLSchema'],
-    ['an invalid GraphQLSchema', { schema: new GraphQLSchema({}) }, 'Invalid GraphQL schema'],
-    ['an empty path', { schema: rawSchema, path: '' }, 'must be a non-empty string'],
-    ['a path without a leading /', { schema: rawSchema, path: 'graphql' }, 'must start with "/"'],
-    ['a path with ?', { schema: rawSchema, path: '/graphql?x=1' }, 'must not contain "?" or "#"'],
-    ['a path with #', { schema: rawSchema, path: '/graphql#x' }, 'must not contain "?" or "#"'],
-    ['a path with a backslash', { schema: rawSchema, path: '/graph\\ql' }, 'backslashes, whitespace, or control'],
-    ['a path with whitespace', { schema: rawSchema, path: '/graph ql' }, 'backslashes, whitespace, or control'],
-    ['a path with a control character', { schema: rawSchema, path: '/graph\u0001ql' }, 'control characters'],
-    [
-      'explorer.auth unlike the auth of an endpoint at /',
-      { schema: rawSchema, path: '/', auth: true, explorer: { auth: false } },
-      'explorer: { path: "/explorer"',
-    ],
-  ])('%s throws a ConfigurationError', (_label, options, message) => {
-    const define = () => graphql(options as Parameters<typeof graphql>[0]);
-    expect(define).toThrow(ConfigurationError);
-    expect(define).toThrow(message);
   });
 
   // The path is normalized: repeated and trailing slashes collapse.

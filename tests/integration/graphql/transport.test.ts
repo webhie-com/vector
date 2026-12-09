@@ -20,7 +20,7 @@ import {
 import { z } from 'zod';
 import { createGraphQLHandler, createSchema, graphql, query } from '../../../src/graphql/index';
 import { APIError, route } from '../../../src/index';
-import { startApp, type TestApp } from '../../harness';
+import { servedBy, startApp, type TestApp } from '../../harness';
 
 const GQL = 'application/graphql-response+json';
 const JSON_TYPE = 'application/json';
@@ -77,6 +77,19 @@ const schema = new GraphQLSchema({
           ticks += 1;
           yield { ticks };
         },
+      },
+    },
+  }),
+});
+
+/** A schema whose `servedBy` field names the router that matched the request. */
+const routerSchema = new GraphQLSchema({
+  query: new GraphQLObjectType({
+    name: 'Query',
+    fields: {
+      servedBy: {
+        type: new GraphQLNonNull(GraphQLString),
+        resolve: (_root, _args, context: { request: Request }) => servedBy(context.request),
       },
     },
   }),
@@ -213,6 +226,24 @@ describe.each(ENGINES)('GraphQL over HTTP ($engine)', ({ compiledExecution }) =>
     });
     expect(badHead.status).toBe(400);
     expect(await badHead.text()).toBe('');
+  });
+
+  // @behaviour GQL-HTTP-001 GQL-HTTP-002 MATCH-008
+  test('POST and GET /graphql/ are served by the JS router, /graphql by the native one', async () => {
+    await using app = await startApp({ routes: [graphql({ schema: routerSchema, compiledExecution })] });
+    const document = { query: '{ servedBy }' };
+
+    for (const [res, router] of [
+      [await post(app, document, {}, '/graphql/'), 'js'],
+      [await get(app, document, {}, '/graphql/'), 'js'],
+      [await post(app, document), 'native'],
+      [await get(app, document), 'native'],
+    ] as const) {
+      expect({ status: res.status, body: await bodyOf(res) }).toEqual({
+        status: 200,
+        body: { data: { servedBy: router } },
+      });
+    }
   });
 
   // @behaviour GQL-HTTP-003

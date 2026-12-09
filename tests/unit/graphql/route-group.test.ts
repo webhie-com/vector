@@ -426,11 +426,13 @@ describe('graphql() startup ConfigurationError validation (including C4 safety)'
   });
 
   it('enforces C4 explorer path and auth safety rules while accepting distinct explorer paths', () => {
-    // Invalid explorer option type and invalid explorer.enabled values
-    expectConfigError(
-      () => graphql({ schema, explorer: null as unknown as GraphQLExplorerOptions }),
-      /option "explorer"/i
-    );
+    // Invalid explorer option type (only a boolean, "development" or an object) and invalid explorer.enabled values
+    for (const badExplorer of [null, 'always', []]) {
+      expectConfigError(
+        () => graphql({ schema, explorer: badExplorer as unknown as GraphQLExplorerOptions }),
+        /option "explorer"/i
+      );
+    }
     for (const badEnabled of ['bogus', 1, null]) {
       expectConfigError(
         () => graphql({ schema, explorer: { enabled: badEnabled as unknown as boolean } }),
@@ -484,6 +486,11 @@ describe('graphql() startup ConfigurationError validation (including C4 safety)'
     expectConfigError(
       () => graphql({ schema, auth: AuthKind.HttpBearer, explorer: { auth: true } }),
       /distinct "explorer\.path"/i
+    );
+    // For an endpoint at `/`, the suggested distinct path is `/explorer`.
+    expectConfigError(
+      () => graphql({ schema, path: '/', auth: true, explorer: { auth: false } }),
+      /explorer: \{ path: "\/explorer"/
     );
 
     // Same auth without explorer.path is accepted.

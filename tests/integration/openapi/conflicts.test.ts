@@ -4,21 +4,10 @@
 // built-in endpoint. Written from docs/openapi.md ("Notes") and docs/migration.md.
 import { describe, expect, test } from 'bun:test';
 import { route, type VectorConfigSchema } from '../../../src/index';
-import { type StartAppOptions, startApp } from '../../harness';
+import { startApp, startupError } from '../../harness';
 
 const ok = () => ({ ok: true });
 const health = route({ method: 'GET', path: '/health', expose: true }, ok);
-
-/** `startApp` rejects; returns the error message. */
-async function startupError(options: StartAppOptions): Promise<string> {
-  try {
-    const app = await startApp(options);
-    await app.stop();
-  } catch (error) {
-    return error instanceof Error ? error.message : String(error);
-  }
-  throw new Error('expected startup to fail');
-}
 
 const docsOn: VectorConfigSchema = { development: true, openapi: { docs: { enabled: true, path: '/docs' } } };
 const docsOff: VectorConfigSchema = { development: true, openapi: { docs: { enabled: false, path: '/docs' } } };

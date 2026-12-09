@@ -136,6 +136,27 @@ describe.each(ENGINES)('document cache ($engine)', ({ compiledExecution }) => {
   });
 
   // @behaviour GQL-ROUTE-019
+  test('with documentCache: 2, a hit keeps a document: the least recently used one is evicted', async () => {
+    const counted = await countedApp({ compiledExecution, documentCache: 2 });
+    await using _app = counted.app;
+    const [a, b, c] = ['a', 'b', 'c'].map((name) => `{ hello(name: "${name}") }`) as [string, string, string];
+    // Cache a then b, hit a, then c evicts the least recently used: b, although a was cached first.
+    for (const [document, name] of [
+      [a, 'a'],
+      [b, 'b'],
+      [a, 'a'],
+      [c, 'c'],
+    ] as const) {
+      expect(await post(counted.app, document)).toEqual(hello(name));
+    }
+    expect(counted.preValidated()).toBe(3);
+    expect(await post(counted.app, a)).toEqual(hello('a'));
+    expect(counted.preValidated()).toBe(3);
+    expect(await post(counted.app, b)).toEqual(hello('b'));
+    expect(counted.preValidated()).toBe(4);
+  });
+
+  // @behaviour GQL-ROUTE-019
   test('documentCache: 0 caches nothing, and every request is answered the same', async () => {
     const counted = await countedApp({ compiledExecution, documentCache: 0 });
     await using _app = counted.app;

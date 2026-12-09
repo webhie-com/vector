@@ -27,7 +27,7 @@ import {
 } from '../../../src/errors/index';
 import { graphql } from '../../../src/graphql/index';
 import { APIError } from '../../../src/index';
-import { startApp, type TestApp } from '../../harness';
+import { startApp, type TestApp, withNodeEnv } from '../../harness';
 
 const GQL = 'application/graphql-response+json';
 const MASKED = 'Unexpected error.';
@@ -51,19 +51,6 @@ interface GraphQLErrorBody {
 interface GraphQLBody {
   data?: Record<string, unknown> | null;
   errors?: GraphQLErrorBody[];
-}
-
-/** Run `fn` with `NODE_ENV` set to `value` (deleted for `undefined`), restoring it afterwards. */
-async function withNodeEnv(value: string | undefined, fn: () => Promise<void>): Promise<void> {
-  const previous = process.env.NODE_ENV;
-  if (value === undefined) delete process.env.NODE_ENV;
-  else process.env.NODE_ENV = value;
-  try {
-    await fn();
-  } finally {
-    if (previous === undefined) delete process.env.NODE_ENV;
-    else process.env.NODE_ENV = previous;
-  }
 }
 
 /** What `fail(kind:)` throws, by kind (set per test). */
@@ -119,12 +106,14 @@ const INTROSPECTION = '{ __schema { queryType { name } } __type(name: "Query") {
 
 describe('introspection', () => {
   // @behaviour GQL-SEC-001
-  test.each([
-    { development: true, introspection: undefined, allowed: true },
-    { development: false, introspection: undefined, allowed: false },
-    { development: false, introspection: true, allowed: true },
-    { development: true, introspection: false, allowed: false },
-  ])('development: $development, introspection: $introspection -> allowed: $allowed', async ({
+  test.each(
+    [
+      { development: true, introspection: undefined, allowed: true },
+      { development: false, introspection: undefined, allowed: false },
+      { development: false, introspection: true, allowed: true },
+      { development: true, introspection: false, allowed: false },
+    ].map((c) => ({ ...c, introspectionName: c.introspection ?? 'unset' }))
+  )('development: $development, introspection: $introspectionName -> allowed: $allowed', async ({
     development,
     introspection,
     allowed,
@@ -234,10 +223,10 @@ describe('NODE_ENV and the development option', () => {
 
   // @behaviour GQL-SEC-005
   test.each([
-    'production',
-    'test',
-    undefined,
-  ])('development: true turns the development options on with NODE_ENV=%p', async (nodeEnv) => {
+    ['production', 'production'],
+    ['test', 'test'],
+    ['unset', undefined],
+  ])('development: true turns the development options on with NODE_ENV %s', async (_name, nodeEnv) => {
     thrown = { generic: () => new Error('db password is hunter2') };
     await withNodeEnv(nodeEnv, async () => {
       await using app = await startApp({ routes: [graphql({ schema })], config: { development: true } });

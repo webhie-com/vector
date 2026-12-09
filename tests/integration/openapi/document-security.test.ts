@@ -3,22 +3,10 @@
 // docs/configuration.md (`openapi.auth`) and docs/routing.md ("Authentication").
 import { describe, expect, test } from 'bun:test';
 import { AuthKind, HttpAuthScheme, OpenApiSecuritySchemeType, type ProtectedHandler, route } from '../../../src/index';
-import { authenticate, startApp, type TestApp, users } from '../../harness';
-import { assertOpenAPISemantics, assertValidOpenAPIDocument } from '../../helpers/openapi-assert';
+import { authenticate, startApp, users } from '../../harness';
+import { fetchValidDocument, openapiWarnings } from '../../helpers/openapi-assert';
 
 type Json = Record<string, any>;
-
-async function fetchValidDocument(app: TestApp): Promise<Json> {
-  const res = await app.fetch('/openapi.json');
-  expect(res.status).toBe(200);
-  const doc = (await res.json()) as Json;
-  await assertValidOpenAPIDocument(doc);
-  assertOpenAPISemantics(doc);
-  return doc;
-}
-
-const openapiWarnings = (app: TestApp) =>
-  app.logs.filter((entry) => entry.level === 'warn' && entry.text.includes('[OpenAPI]')).map((entry) => entry.text);
 
 const ok = () => ({ ok: true });
 
@@ -263,13 +251,13 @@ describe('openapi.auth customisation', () => {
     expect(doc.components.securitySchemes).toEqual({ bearerAuth: bearer, openIdConnectAuth: oidc });
   });
 
-  // Ticket to be filed: the override is shallow-merged into the default scheme instead of replacing it
+  // VEC-144: the override is shallow-merged into the default scheme instead of replacing it
   // (docs/configuration.md: `securitySchemes` defines "what the OpenAPI scheme actually is" for a kind).
   // An apiKey scheme for HttpBearer keeps `scheme: "bearer"` and `bearerFormat: "JWT"`, which makes the
   // document invalid, and an OAuth2 scheme with only a clientCredentials flow still publishes the
   // placeholder authorizationCode flow (https://example.com/...), now without the placeholder warning.
   // @behaviour OAS-048 OAS-049
-  test.failing('a scheme of another type replaces the default one (ticket to be filed)', async () => {
+  test.failing('a scheme of another type replaces the default one (VEC-144)', async () => {
     const apiKey = { type: OpenApiSecuritySchemeType.ApiKey, name: 'X-Session', in: 'cookie' as const };
     const oauth = {
       type: OpenApiSecuritySchemeType.OAuth2,

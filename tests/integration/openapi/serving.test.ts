@@ -4,7 +4,7 @@
 // ("OpenAPI"); development mode is `development ?? (NODE_ENV === "development")`.
 import { describe, expect, test } from 'bun:test';
 import { AuthKind, OpenApiSecuritySchemeType, route, type VectorConfigSchema } from '../../../src/index';
-import { type StartAppOptions, startApp, type TestApp } from '../../harness';
+import { startApp, startupError, type TestApp, withNodeEnv } from '../../harness';
 import { assertValidOpenAPIDocument } from '../../helpers/openapi-assert';
 
 type Json = Record<string, any>;
@@ -12,30 +12,6 @@ type Json = Record<string, any>;
 const IDENTITY = { 'accept-encoding': 'identity' } as const;
 const REVALIDATE = 'public, max-age=0, must-revalidate';
 const health = route({ method: 'GET', path: '/health', expose: true }, () => ({ ok: true }));
-
-/** Run `fn` with `NODE_ENV` set to `value` (deleted for `undefined`), restoring it afterwards. */
-async function withNodeEnv(value: string | undefined, fn: () => Promise<void>): Promise<void> {
-  const previous = process.env.NODE_ENV;
-  if (value === undefined) delete process.env.NODE_ENV;
-  else process.env.NODE_ENV = value;
-  try {
-    await fn();
-  } finally {
-    if (previous === undefined) delete process.env.NODE_ENV;
-    else process.env.NODE_ENV = previous;
-  }
-}
-
-/** `startApp` rejects; returns the error message. */
-async function startupError(options: StartAppOptions): Promise<string> {
-  try {
-    const app = await startApp(options);
-    await app.stop();
-  } catch (error) {
-    return error instanceof Error ? error.message : String(error);
-  }
-  throw new Error('expected startup to fail');
-}
 
 const publicWarnings = (app: TestApp) =>
   app.logs
@@ -79,10 +55,10 @@ describe('when /openapi.json is published', () => {
     { development: undefined, nodeEnv: undefined, served: false },
     { development: undefined, nodeEnv: 'test', served: false },
     { development: undefined, nodeEnv: 'production', served: false },
-  ] as const;
+  ].map((c) => ({ ...c, developmentName: c.development ?? 'unset', nodeEnvName: c.nodeEnv ?? 'unset' }));
 
   // @behaviour OAS-001
-  test.each(cases)('openapi unset, development $development, NODE_ENV $nodeEnv: served $served', async ({
+  test.each(cases)('openapi unset, development $developmentName, NODE_ENV $nodeEnvName: served $served', async ({
     development,
     nodeEnv,
     served,
@@ -345,8 +321,8 @@ describe('caching and content negotiation for /openapi.json', () => {
     }
   });
 
-  // VEC-106 (OAS-10): the document has no `nosniff`, unlike the docs page and its document.
-  test.failing('/openapi.json carries x-content-type-options: nosniff (VEC-106, OAS-10)', async () => {
+  // VEC-106 OAS-10: the document has no `nosniff`, unlike the docs page and its document.
+  test.failing('/openapi.json carries x-content-type-options: nosniff (VEC-106 OAS-10)', async () => {
     await using app = await startDocumentApp();
     const res = await app.fetch('/openapi.json', { headers: IDENTITY });
     expect(res.status).toBe(200);

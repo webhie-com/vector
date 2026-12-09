@@ -4,24 +4,12 @@
 import { describe, expect, test } from 'bun:test';
 import { z } from 'zod';
 import { depRoute, route } from '../../../src/index';
-import { startApp, type TestApp } from '../../harness';
-import { assertOpenAPISemantics, assertValidOpenAPIDocument } from '../../helpers/openapi-assert';
+import { startApp } from '../../harness';
+import { fetchValidDocument, openapiWarnings } from '../../helpers/openapi-assert';
 
 type Json = Record<string, any>;
 
 const TARGETS = ['openapi-3.0', 'draft-2020-12'] as const;
-
-async function fetchValidDocument(app: TestApp): Promise<Json> {
-  const res = await app.fetch('/openapi.json');
-  expect(res.status).toBe(200);
-  const doc = (await res.json()) as Json;
-  await assertValidOpenAPIDocument(doc);
-  assertOpenAPISemantics(doc);
-  return doc;
-}
-
-const openapiWarnings = (app: TestApp) =>
-  app.logs.filter((entry) => entry.level === 'warn' && entry.text.includes('[OpenAPI]')).map((entry) => entry.text);
 
 const ok = () => ({ ok: true });
 

@@ -3,35 +3,13 @@
 // ("Notes": the openapi-3.0 conversions and local `$ref`s).
 import { describe, expect, test } from 'bun:test';
 import { z } from 'zod';
-import { route, type StandardJSONSchemaV1, type StandardSchemaV1 } from '../../../src/index';
-import { startApp, type TestApp } from '../../harness';
-import { assertOpenAPISemantics, assertValidOpenAPIDocument } from '../../helpers/openapi-assert';
+import { route } from '../../../src/index';
+import { startApp } from '../../harness';
+import { fetchValidDocument, jsonSchemaValidator } from '../../helpers/openapi-assert';
 
 type Json = Record<string, any>;
 
 const TARGETS = ['openapi-3.0', 'draft-2020-12'] as const;
-
-async function fetchValidDocument(app: TestApp): Promise<Json> {
-  const res = await app.fetch('/openapi.json');
-  expect(res.status).toBe(200);
-  const doc = (await res.json()) as Json;
-  await assertValidOpenAPIDocument(doc);
-  assertOpenAPISemantics(doc);
-  return doc;
-}
-
-/** A validator that accepts any value and whose JSON Schema (input and output) is `jsonSchema`. */
-function jsonSchemaValidator(jsonSchema: Json): StandardSchemaV1 & StandardJSONSchemaV1 {
-  const convert = () => structuredClone(jsonSchema);
-  return {
-    '~standard': {
-      version: 1,
-      vendor: 'w6',
-      validate: (value: unknown) => ({ value }),
-      jsonSchema: { input: convert, output: convert },
-    },
-  };
-}
 
 const responseSchema = (doc: Json, path: string, method = 'get', status = '200') =>
   doc.paths[path][method].responses[status].content['application/json'].schema;

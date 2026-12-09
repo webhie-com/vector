@@ -164,3 +164,14 @@ export async function startApp({ routes, config, entry = 'static' }: StartAppOpt
     [Symbol.asyncDispose]: stop,
   };
 }
+
+/** The message `startApp(options)` rejects with; throws if the app starts (after stopping it). */
+export async function startupError(options: StartAppOptions): Promise<string> {
+  try {
+    const app = await startApp(options);
+    await app.stop();
+  } catch (error) {
+    return error instanceof Error ? error.message : String(error);
+  }
+  throw new Error('expected startup to fail');
+}

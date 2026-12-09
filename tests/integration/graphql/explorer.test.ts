@@ -361,20 +361,6 @@ describe('Explorer configuration', () => {
     expect(() => graphql({ schema, auth: true, explorer: { path: '/x', auth: false } })).not.toThrow();
   });
 
-  // Other `explorer` values the Options Reference does not allow fail when the route is defined, too.
-  test.each([
-    ['an explorer.path equal to the endpoint path', { path: '/api/gql', explorer: { path: '/api//gql/' } }],
-    ['a string other than "development"', { explorer: 'always' }],
-    ['an array', { explorer: [] }],
-    ['an invalid explorer.enabled', { explorer: { enabled: 'yes' } }],
-    ['a numeric explorer.enabled', { explorer: { enabled: 1 } }],
-    ['an explorer.path without a leading /', { explorer: { path: 'explorer' } }],
-    ['explorer.headers that is not an object', { explorer: { headers: 'x-a: b' } }],
-    ['an explorer.headers value that is not a string', { explorer: { headers: { 'x-a': 1 } } }],
-  ])('%s throws a ConfigurationError', (_label, options) => {
-    expect(() => graphql({ schema, ...(options as object) })).toThrow(ConfigurationError);
-  });
-
   // @behaviour GQL-EXPL-013
   test('explorer: false registers no Explorer routes, even in development', async () => {
     await using app = await startApp({

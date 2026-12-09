@@ -4,26 +4,13 @@
 // Routes", "Docs Path Filtering (`docs.exposePaths`)", "Notes").
 import { describe, expect, test } from 'bun:test';
 import { z } from 'zod';
-import { AuthKind, route, type StandardJSONSchemaV1, type StandardSchemaV1 } from '../../../src/index';
+import { AuthKind, route } from '../../../src/index';
 import { startApp, type TestApp } from '../../harness';
-import { assertOpenAPISemantics, assertValidOpenAPIDocument } from '../../helpers/openapi-assert';
+import { assertOpenAPISemantics, assertValidOpenAPIDocument, jsonSchemaValidator } from '../../helpers/openapi-assert';
 
 type Json = Record<string, any>;
 
 const ok = () => ({ ok: true });
-
-/** A validator that accepts any value and whose JSON Schema (input and output) is `jsonSchema`. */
-function jsonSchemaValidator(jsonSchema: Json): StandardSchemaV1 & StandardJSONSchemaV1 {
-  const convert = () => structuredClone(jsonSchema);
-  return {
-    '~standard': {
-      version: 1,
-      vendor: 'exposure-test',
-      validate: (value: unknown) => ({ value }),
-      jsonSchema: { input: convert, output: convert },
-    },
-  };
-}
 
 const get = (path: string, options: Record<string, unknown> = {}) =>
   route({ method: 'GET', path, expose: true, ...options }, ok);
@@ -74,6 +61,8 @@ describe('docs.exposePaths', () => {
   // @behaviour OAS-054 OAS-055
   test.each([
     { exposePaths: ['/health'], shown: ['/health'] },
+    // A pattern without `*` is exact, not a prefix: `/users/{id}` and `/users/search` stay hidden.
+    { exposePaths: ['/users'], shown: ['/users'] },
     { exposePaths: ['/users*'], shown: ['/users', '/users/{id}', '/users/search'] },
     { exposePaths: ['*/health'], shown: ['/health', '/v1/health'] },
     { exposePaths: [' /health ', '/users/{id}'], shown: ['/health', '/users/{id}'] },
