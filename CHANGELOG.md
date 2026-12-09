@@ -209,6 +209,11 @@ _GraphQL resolvers that throw a value that throws when read (VEC-148)._
 - The same values thrown from the `graphql()` `context` factory now get that mapped error with status `500`, instead of `{"errors":[{"message":"Internal server error"}]}`.
 - graphql-js reads a thrown value before Vector maps it, so `graphql()` and `createGraphQLHandler()` now wrap each field resolver, `resolveType`, `isTypeOf`, and custom scalar hook (`serialize`, `parseValue`, `parseLiteral`) of the schema in place, once per schema, and give `execute()` wrapped default field and type resolvers. The wrapper rethrows what graphql-js can read unchanged and wraps the rest in an `Error` that carries the value. The compiled plan still calls the original functions directly.
 
+_OpenAPI: zod 3 `.nullable()` fields keep their inner type (VEC-146)._
+
+- A zod 3 `.nullable()` schema (e.g. `z.string().nullable()`) is now documented as its inner schema plus `null` — `{ anyOf: [{ type: 'string' }, { type: 'null' }] }` on `draft-2020-12` and `draft-07`, and `{ type: 'string', nullable: true }` on `openapi-3.0`, matching zod 4 output — while `z.null()` still documents as `null`. Before, fallback introspection matched `ZodNullable` against the `"zodnull"` substring and emitted `{ type: 'null' }` (or `{ nullable: true }` on 3.0), dropping the inner type.
+- Exact schema-kind matching also prevents wrapper collisions such as `nonoptional` / `non_optional` and `non_nullable` during fallback introspection, and optionality checks now look through transparent wrappers (`nullable`, `readonly`, `branded`, `effects`) so fields like `z.string().optional().nullable()` are omitted from `required`.
+
 ### Security
 
 _BREAKING (security)._

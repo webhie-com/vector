@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'bun:test';
+import * as v from 'valibot';
 import { z } from 'zod';
+import { z as z3 } from 'zod/v3';
 import type { RegisteredRouteDefinition } from '../../../src/core/router';
 import { generateOpenAPIDocument } from '../../../src/openapi/generator';
 import { assertOpenAPISemantics, assertValidOpenAPIDocument } from '../../helpers/openapi-assert';
@@ -437,5 +439,246 @@ describe('OpenAPI generator', () => {
     });
     expect(result.warnings.some((w) => w.includes('using draft-07 conversion output'))).toBe(true);
     expect(result.warnings.some((w) => w.includes('using draft-2020-12 conversion output'))).toBe(true);
+  });
+
+  // @behaviour OAS-034
+  it.each([
+    'openapi-3.0',
+    'draft-2020-12',
+    'draft-07',
+  ] as const)('%s: introspects zod 3 .nullable() as inner type plus null and preserves requiredness (VEC-146)', async (target) => {
+    const is30 = target === 'openapi-3.0';
+    const z3Body = z3.object({
+      str: z3.string().nullable(),
+      num: z3.number().int().nullable(),
+      bool: z3.boolean().nullable(),
+      lit: z3.literal('active').nullable(),
+      enm: z3.enum(['a', 'b']).nullable(),
+      arr: z3.array(z3.string()).nullable(),
+      obj: z3.object({ x: z3.string() }).nullable(),
+      uni: z3.union([z3.string(), z3.number()]).nullable(),
+      disc: z3
+        .discriminatedUnion('t', [z3.object({ t: z3.literal('x') }), z3.object({ t: z3.literal('y') })])
+        .nullable(),
+      inter: z3.intersection(z3.object({ a: z3.string() }), z3.object({ b: z3.number() })).nullable(),
+      nullOpt: z3.string().nullable().optional(),
+      optNull: z3.string().optional().nullable(),
+      dfltNull: z3.string().nullable().default(null),
+      dfltInner: z3.string().default('x').nullable(),
+      catchInner: z3.string().catch('x').nullable(),
+      dblNull: z3.string().nullable().nullable(),
+      nullOfNull: z3.null().nullable(),
+      bareNull: z3.null(),
+      anyNull: z3.any().nullable(),
+      unknownNull: z3.unknown().nullable(),
+      readonlyOpt: z3.string().optional().readonly(),
+      brandedOpt: z3.string().optional().brand<'Id'>(),
+      effectsOpt: z3
+        .string()
+        .optional()
+        .transform((val) => val),
+      arrOfOpt: z3.array(z3.string().optional()),
+    });
+
+    const z4ParityBody = z.object({
+      str: z.string().nullable(),
+      bool: z.boolean().nullable(),
+      lit: z.literal('active').nullable(),
+      enm: z.enum(['a', 'b']).nullable(),
+      arr: z.array(z.string()).nullable(),
+      uni: z.union([z.string(), z.number()]).nullable(),
+      nullOpt: z.string().nullable().optional(),
+      optNull: z.string().optional().nullable(),
+      dblNull: z.string().nullable().nullable(),
+      anyNull: z.any().nullable(),
+      unknownNull: z.unknown().nullable(),
+    });
+
+    const routes: RegisteredRouteDefinition[] = [
+      {
+        method: 'POST',
+        path: '/z3',
+        options: {
+          method: 'POST',
+          path: '/z3',
+          expose: true,
+          schema: {
+            input: z3.object({
+              query: z3.object({ q: z3.string().nullable(), opt: z3.string().optional().nullable() }),
+              body: z3Body,
+            }),
+            output: {
+              200: z3.string().nullable(),
+              201: z3.null(),
+            },
+          },
+        },
+      },
+      {
+        method: 'POST',
+        path: '/z4',
+        options: {
+          method: 'POST',
+          path: '/z4',
+          expose: true,
+          schema: {
+            input: z.object({ body: z4ParityBody }),
+            output: { 200: z.string().nullable() },
+          },
+        },
+      },
+    ];
+
+    const result = generateOpenAPIDocument(routes, { target });
+    await assertValidOpenAPIDocument(result.document);
+    assertOpenAPISemantics(result.document);
+    expect(result.warnings).toEqual([]);
+
+    const paths = result.document.paths as Record<string, any>;
+    const z3Schema = paths['/z3'].post.requestBody.content['application/json'].schema;
+    const z4Schema = paths['/z4'].post.requestBody.content['application/json'].schema;
+
+    for (const key of [
+      'str',
+      'bool',
+      'lit',
+      'enm',
+      'arr',
+      'uni',
+      'nullOpt',
+      'optNull',
+      'dblNull',
+      'anyNull',
+      'unknownNull',
+    ]) {
+      expect(z3Schema.properties[key]).toEqual(z4Schema.properties[key]);
+    }
+    expect(paths['/z3'].post.responses['200'].content['application/json'].schema).toEqual(
+      paths['/z4'].post.responses['200'].content['application/json'].schema
+    );
+    expect(paths['/z3'].post.responses['201'].content['application/json'].schema).toEqual(
+      is30 ? { nullable: true } : { type: 'null' }
+    );
+    expect(z3Schema.properties.bareNull).toEqual(is30 ? { nullable: true } : { type: 'null' });
+    expect(z3Schema.properties.nullOfNull).toEqual(
+      is30 ? { nullable: true } : { anyOf: [{ type: 'null' }, { type: 'null' }] }
+    );
+    expect(z3Schema.properties.num).toEqual(
+      is30 ? { type: 'number', nullable: true } : { anyOf: [{ type: 'number' }, { type: 'null' }] }
+    );
+    expect(z3Schema.properties.obj).toEqual(
+      is30
+        ? {
+            type: 'object',
+            properties: { x: { type: 'string' } },
+            additionalProperties: true,
+            required: ['x'],
+            nullable: true,
+          }
+        : {
+            anyOf: [
+              { type: 'object', properties: { x: { type: 'string' } }, additionalProperties: true, required: ['x'] },
+              { type: 'null' },
+            ],
+          }
+    );
+    expect(z3Schema.properties.disc).toMatchObject(
+      is30 ? { nullable: true, anyOf: expect.any(Array) } : { anyOf: [{ anyOf: expect.any(Array) }, { type: 'null' }] }
+    );
+    expect(z3Schema.properties.inter).toMatchObject(
+      is30 ? { nullable: true, allOf: expect.any(Array) } : { anyOf: [{ allOf: expect.any(Array) }, { type: 'null' }] }
+    );
+
+    expect(z3Schema.required).toEqual(
+      expect.arrayContaining([
+        'str',
+        'num',
+        'bool',
+        'lit',
+        'enm',
+        'arr',
+        'obj',
+        'uni',
+        'disc',
+        'inter',
+        'dblNull',
+        'nullOfNull',
+        'bareNull',
+        'anyNull',
+        'unknownNull',
+        'arrOfOpt',
+      ])
+    );
+    for (const optKey of [
+      'nullOpt',
+      'optNull',
+      'dfltNull',
+      'dfltInner',
+      'catchInner',
+      'readonlyOpt',
+      'brandedOpt',
+      'effectsOpt',
+    ]) {
+      expect(z3Schema.required).not.toContain(optKey);
+    }
+
+    expect(paths['/z3'].post.parameters).toEqual([
+      {
+        name: 'q',
+        in: 'query',
+        required: true,
+        schema: is30 ? { type: 'string', nullable: true } : { anyOf: [{ type: 'string' }, { type: 'null' }] },
+      },
+      {
+        name: 'opt',
+        in: 'query',
+        required: false,
+        schema: is30 ? { type: 'string', nullable: true } : { anyOf: [{ type: 'string' }, { type: 'null' }] },
+      },
+    ]);
+  });
+
+  // @behaviour OAS-034
+  it('does not confuse nonoptional or non_nullable wrapper kinds with optional or nullable during fallback', async () => {
+    const z4Fallback = z.object({
+      when: z.date(),
+      req: z.string().optional().nonoptional(),
+    });
+    const valibotSchema = v.object({
+      nonOpt: v.nonOptional(v.optional(v.string())),
+      nonNull: v.nonNullable(v.string()),
+    });
+
+    const routes: RegisteredRouteDefinition[] = [
+      {
+        method: 'GET',
+        path: '/z4-nonopt',
+        options: { method: 'GET', path: '/z4-nonopt', expose: true, schema: { output: { 200: z4Fallback as any } } },
+      },
+      {
+        method: 'GET',
+        path: '/valibot-non',
+        options: {
+          method: 'GET',
+          path: '/valibot-non',
+          expose: true,
+          schema: { output: { 200: valibotSchema as any } },
+        },
+      },
+    ];
+
+    const result = generateOpenAPIDocument(routes, { target: 'draft-2020-12' });
+    await assertValidOpenAPIDocument(result.document);
+    assertOpenAPISemantics(result.document);
+
+    const paths = result.document.paths as Record<string, any>;
+    const z4Out = paths['/z4-nonopt'].get.responses['200'].content['application/json'].schema;
+    expect(z4Out.required).toEqual(expect.arrayContaining(['when', 'req']));
+    expect(z4Out.properties.req).toEqual({ type: 'string' });
+
+    const vOut = paths['/valibot-non'].get.responses['200'].content['application/json'].schema;
+    expect(vOut.required).toEqual(expect.arrayContaining(['nonOpt', 'nonNull']));
+    expect(vOut.properties.nonOpt).toEqual({ type: 'string' });
+    expect(vOut.properties.nonNull).toEqual({ type: 'string' });
   });
 });
