@@ -15,8 +15,8 @@
 #             examples/), `package.json#<field>`, `type <export>#<Name>`, or `cli: <command>`.
 #             A quote is a few words copied from one line, unique in the file if possible; no line
 #             numbers, here or in a statement or question. `bun run check:behaviours` fails when
-#             the file no longer contains the quote (whitespace collapsed). Draft a source as
-#             `<file>:<line>` and `bun run scripts/quote-spec-sources.ts` turns it into a quote.
+#             the file no longer contains the quote (whitespace collapsed). Draft a source as the
+#             double-quoted "<file>:<line>" and `bun run scripts/quote-spec-sources.ts` quotes it.
 #   layers    where it must be tested: unit | integration | e2e
 #             (HTTP behaviour -> integration, CLI/process/package -> e2e, exported pure helpers -> unit)
 #   status    active | experimental | known-bug: VEC-<n>  (only `active` is enforced)

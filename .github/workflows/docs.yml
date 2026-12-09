@@ -58,6 +58,12 @@ jobs:
       - name: Check doc snippets compile
         run: bun run docs:check
 
+      - name: Behaviour spec sources
+        # VEC-134: tests/spec/behaviours.yaml quotes these docs. ci.yml ignores doc-only
+        # changes, so this is where rewording a quoted phrase fails; the check also
+        # reports tag errors and coverage gaps (gaps are report-only).
+        run: bun run check:behaviours
+
   links:
     name: Check Doc Links
     runs-on: ubuntu-latest

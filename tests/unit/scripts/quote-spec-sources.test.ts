@@ -27,7 +27,7 @@ afterEach(() => {
   for (const root of tempRoots.splice(0)) rmSync(root, { recursive: true, force: true });
 });
 
-const entryYaml = (id: string, statement: string, sources: string[]) =>
+const entryYaml = (id: string, statement: string, sources: string[], extra: string[] = []) =>
   [
     `  - id: ${id}`,
     '    area: area',
@@ -36,6 +36,7 @@ const entryYaml = (id: string, statement: string, sources: string[]) =>
     ...(sources.length === 1 ? [] : sources.map((source) => `      - ${JSON.stringify(source)}`)),
     '    layers: [unit]',
     '    status: experimental',
+    ...extra,
   ].join('\n');
 
 const specYaml = (...entries: string[]) => ['# comment kept as is', 'behaviours:', ...entries, ''].join('\n');
@@ -52,7 +53,14 @@ function checkOutput(root: string): { code: number; out: string } {
   return { code, out: lines.join('\n') };
 }
 
-const sourcesOf = (spec: string) => new Map(parseSpec(spec).behaviours.map((b) => [b.id, b.source]));
+/** Each entry's sources as parsed, whether or not the checker accepts the entry. */
+const sourcesOf = (spec: string) =>
+  new Map(
+    (Bun.YAML.parse(spec) as { behaviours: { id: string; source: string | string[] }[] }).behaviours.map((b) => [
+      b.id,
+      typeof b.source === 'string' ? [b.source] : b.source,
+    ])
+  );
 const quoteText = (source: string | undefined) => normalizeWhitespace(source?.replace(/^[^:]+: /, '') ?? '');
 const occurrences = (text: string, part: string) => normalizeWhitespace(text).split(part).length - 1;
 
@@ -116,6 +124,81 @@ describe('quote-spec-sources', () => {
     expect('A hit returns `304` when the client sends `If-None-Match`.').toContain(
       quoteText(sources.get('A-002')?.[0])
     );
+  });
+
+  it('goes by the statement of an entry the checker rejects, such as one whose question cites a line', () => {
+    const question = '    question: "Does docs/cache.md:3 cover HEAD?"';
+    const root = makeRepo({
+      [SPEC_PATH]: specYaml(
+        entryYaml('A-001', 'A hit returns 304 for a matching If-None-Match.', ['docs/cache.md:3'], [question])
+      ),
+      'docs/cache.md': DOC,
+    });
+    expect(parseSpec(readFileSync(join(root, SPEC_PATH), 'utf8')).errors).toHaveLength(1);
+    expect('A hit returns `304` when the client sends `If-None-Match`.').toContain(
+      quoteText(sourcesOf(convert(root).spec).get('A-001')?.[0])
+    );
+  });
+
+  it('widens a quote past the shortest run until it is unique, without taking the whole line', () => {
+    const line = 'alpha beta gamma delta epsilon zeta eta theta iota kappa';
+    const ten = line.split(' ');
+    // Every 4-word run of the line also appears on a line of its own; no 5-word run does.
+    const doc = [line, ...ten.slice(0, 7).map((_, i) => ten.slice(i, i + 4).join(' '))].join('\n');
+    const root = makeRepo({
+      [SPEC_PATH]: specYaml(entryYaml('A-001', 'Statement.', ['docs/greek.md:1'])),
+      'docs/greek.md': doc,
+    });
+    const text = quoteText(sourcesOf(convert(root).spec).get('A-001')?.[0]);
+    expect(line).toContain(text);
+    expect(occurrences(doc, text)).toBe(1);
+    expect(text.split(' ').length).toBeGreaterThan(4);
+    expect(text.split(' ').length).toBeLessThan(ten.length);
+  });
+
+  it('writes a quote holding double quotes and backslashes as a valid YAML string', () => {
+    const line = String.raw`pattern: "\d+\"x\\"`;
+    const root = makeRepo({
+      [SPEC_PATH]: specYaml(entryYaml('A-001', 's', ['docs/re.md:1'])),
+      'docs/re.md': line,
+    });
+    const { code, spec } = convert(root);
+    expect(code).toBe(0);
+    expect(sourcesOf(spec).get('A-001')).toEqual([`docs/re.md: ${line}`]);
+    expect(validateSources(parseSpec(spec).behaviours, root)).toEqual([]);
+  });
+
+  it('exits 1 and lists the line sources written in a form it does not rewrite', () => {
+    const entry = (id: string, source: string[]) => [
+      `  - id: ${id}`,
+      '    area: a',
+      '    statement: s',
+      ...source,
+      '    layers: [unit]',
+      '    status: experimental',
+    ];
+    const before = [
+      'behaviours:',
+      ...entry('A-001', [
+        '    source:',
+        '      - docs/cache.md:4',
+        "      - 'docs/cache.md:4'",
+        '      - "docs/cache.md:4" # a comment',
+      ]),
+      ...entry('A-002', ['    source: [docs/cache.md:4, "docs/cache.md:3"]']),
+      ...entry('A-003', ['    source: "docs/cache.md:4"']),
+      '',
+    ].join('\n');
+    const root = makeRepo({ [SPEC_PATH]: before, 'docs/cache.md': DOC });
+    const { code, out, spec } = convert(root);
+    expect(code).toBe(1);
+    expect(out).toContain('5 line source(s) left');
+    for (const left of ['A-001: docs/cache.md:4', 'A-002: docs/cache.md:4', 'A-002: docs/cache.md:3']) {
+      expect(out).toContain(`  ${left}`);
+    }
+    const sources = sourcesOf(spec);
+    expect(sources.get('A-001')).toEqual(['docs/cache.md:4', 'docs/cache.md:4', 'docs/cache.md:4']);
+    expect(sources.get('A-003')?.[0]).toStartWith('docs/cache.md: ');
   });
 
   it('quotes a line repeated verbatim elsewhere in the file in full', () => {

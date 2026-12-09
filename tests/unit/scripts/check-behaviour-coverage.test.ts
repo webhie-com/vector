@@ -208,15 +208,25 @@ describe('validateSources', () => {
     expect(validateSources(sources, root)).toHaveLength(0);
   });
 
+  const STALE = '; update the quote, and the statement if the promise changed';
+
   it('flags a quote its file does not contain, a missing file, and a file:line source', () => {
     const root = makeRepo({ 'docs/x.md': doc });
     expect(
       validateSources(cites('docs/x.md: returns `200` when', 'docs/gone.md: anything', 'docs/x.md:3'), root)
     ).toEqual([
-      'A-001: docs/x.md no longer contains "returns `200` when"',
+      `A-001: docs/x.md no longer contains "returns \`200\` when"${STALE}`,
       'A-001: docs/gone.md does not exist',
       'A-001: docs/x.md:3 cites a line number; run `bun run scripts/quote-spec-sources.ts` to quote it',
     ]);
+  });
+
+  it('flags every other source that starts with a file name and a colon', () => {
+    const root = makeRepo({ 'docs/x.md': doc });
+    const malformed = ['docs/x.md:3-4', 'docs/x.md:L3', 'docs/x.md:Entries expire', 'docs/x.md: ', 'docs/x.md:  \t'];
+    expect(validateSources(cites(...malformed), root)).toEqual(
+      malformed.map((source) => `A-001: "${source}" is not \`<file>: <quote>\``)
+    );
   });
 
   it('keeps every citation valid when lines are inserted around the quoted text or it is rewrapped', () => {
@@ -240,9 +250,16 @@ describe('validateSources', () => {
   it('catches a drifted citation: the cited text changed while every line stays non-blank', () => {
     const sources = cites('docs/x.md: returns `304` when the');
     expect(validateSources(sources, makeRepo({ 'docs/x.md': doc }))).toHaveLength(0);
-    // Same line count, same line non-blank: only the promise changed.
-    const drifted = makeRepo({ 'docs/x.md': doc.replace('returns `304` when the', 'returns `200` unless the') });
-    expect(validateSources(sources, drifted)).toEqual(['A-001: docs/x.md no longer contains "returns `304` when the"']);
+    // Same line count, same line non-blank: only the promise changed, at the start or at the end of the quote.
+    for (const [from, to] of [
+      ['returns `304` when', 'returns `200` when'],
+      ['`304` when the', '`304` when a'],
+    ] as const) {
+      const drifted = makeRepo({ 'docs/x.md': doc.replace(from, to) });
+      expect(validateSources(sources, drifted)).toEqual([
+        `A-001: docs/x.md no longer contains "returns \`304\` when the"${STALE}`,
+      ]);
+    }
   });
 });
 
@@ -437,6 +454,6 @@ describe('committed spec', () => {
     const { behaviours, errors } = parseSpec(await Bun.file(join(REPO_ROOT, SPEC_PATH)).text());
     expect(errors).toEqual([]);
     expect(behaviours.length).toBeGreaterThan(0);
-    expect(validateSources(behaviours, REPO_ROOT)).toHaveLength(0);
+    expect(validateSources(behaviours, REPO_ROOT)).toEqual([]);
   });
 });

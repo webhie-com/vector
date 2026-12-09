@@ -9,13 +9,14 @@ import { join, relative, resolve, sep } from 'node:path';
 // Block comments are not recognised, and every token after `@behaviour` must be an ID.
 // A tag's layer comes from its directory (see LAYER_DIRS).
 //
-// A source citing a file quotes it, `docs/routing.md: returns 304 when` (VEC-134), so inserting lines into a doc
+// A source citing a file quotes it, `docs/routing.md: store and read` (VEC-134), so inserting lines into a doc
 // never moves a citation. The quote must occur in the file, compared with whitespace collapsed; it need not be
-// unique. A `file:line` source is stale: `bun run scripts/quote-spec-sources.ts` rewrites it as a quote.
+// unique. Any other source starting `<file>:` is stale; `bun run scripts/quote-spec-sources.ts` rewrites a
+// `file:line` one as a quote.
 //
 // Always exit 1: a structurally invalid spec (including a `file:line` reference in a statement or question),
 // tags naming IDs the spec does not define, malformed tags, and stale sources: a quote its file no longer
-// contains, a missing file, or a `file:line` source.
+// contains, a missing file, or a `<file>:` source that is not `<file>: <quote>`.
 // Exit 1 only with `--strict`: active behaviours with no tagged test at a required layer.
 // Warning only: tags at a layer the entry does not list.
 // YAML is parsed with Bun's built-in `Bun.YAML`.
@@ -43,8 +44,8 @@ const USAGE = 'Usage: bun run scripts/check-behaviour-coverage.ts [--strict] [--
 const ID_PATTERN = /^[A-Z][A-Z0-9]*(?:-[A-Z0-9]+)*-\d{3}$/;
 const STATUS_PATTERN = /^(?:active|experimental|known-bug: VEC-\d+)$/;
 const TAG_PATTERN = /\/\/\s*@behaviour\b(.*)$/;
-const QUOTE_SOURCE = /^([\w./-]+\.\w+): (.+)$/;
-const LINE_SOURCE = /^[\w./-]+\.\w+:\d+$/;
+/** Any source naming a file before a colon; only `<file>: <quote>` is valid. */
+const FILE_SOURCE = /^([\w./-]+\.\w+):(.*)$/s;
 /** A `file:line` reference inside prose, e.g. `docs/routing.md:239`. */
 const LINE_REFERENCE = /[\w./-]+\.(?:md|[cm]?[jt]sx?|json|ya?ml):\d+/;
 const QUOTE_COMMAND = 'bun run scripts/quote-spec-sources.ts';
@@ -174,28 +175,36 @@ export function parseSpec(text: string): { behaviours: Behaviour[]; errors: stri
 
 /**
  * Reports `file: quote` sources whose file is missing or no longer contains the quote (whitespace collapsed), and
- * `file:line` sources. Other source kinds (`package.json#field`, `type ...`, `cli: ...`) are not checked.
+ * any other source starting `<file>:` (`file:line`, `file:quote`, a blank quote). Other source kinds
+ * (`package.json#field`, `type ...`, `cli: ...`) are not checked.
  */
 export function validateSources(behaviours: Behaviour[], root: string): string[] {
   const problems: string[] = [];
   const files = new Map<string, string | null>();
   for (const behaviour of behaviours) {
     for (const source of behaviour.source) {
-      if (LINE_SOURCE.test(source)) {
-        problems.push(`${behaviour.id}: ${source} cites a line number; run \`${QUOTE_COMMAND}\` to quote it`);
+      const match = FILE_SOURCE.exec(source);
+      if (!match) continue;
+      const [, file = '', rest = ''] = match;
+      const quote = rest.startsWith(' ') ? normalizeWhitespace(rest) : '';
+      if (quote === '') {
+        problems.push(
+          /^\d+$/.test(rest)
+            ? `${behaviour.id}: ${source} cites a line number; run \`${QUOTE_COMMAND}\` to quote it`
+            : `${behaviour.id}: "${source}" is not \`<file>: <quote>\``
+        );
         continue;
       }
-      const match = QUOTE_SOURCE.exec(source);
-      if (!match) continue;
-      const [, file = '', quote = ''] = match;
       if (!files.has(file)) {
         const path = join(root, file);
         files.set(file, existsSync(path) ? normalizeWhitespace(readFileSync(path, 'utf8')) : null);
       }
       const text = files.get(file) ?? null;
       if (text === null) problems.push(`${behaviour.id}: ${file} does not exist`);
-      else if (!text.includes(normalizeWhitespace(quote))) {
-        problems.push(`${behaviour.id}: ${file} no longer contains "${quote}"`);
+      else if (!text.includes(quote)) {
+        problems.push(
+          `${behaviour.id}: ${file} no longer contains "${quote}"; update the quote, and the statement if the promise changed`
+        );
       }
     }
   }

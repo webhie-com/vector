@@ -60,7 +60,7 @@ jobs:
         # but not src/, so this guards code-side drift.
         run: bun run docs:check
 
-      - name: Behaviour coverage (report-only)
+      - name: Behaviour spec and coverage
         # VEC-111: summarizes active behaviours in tests/spec/behaviours.yaml without a
         # `// @behaviour <ID>` tagged test at each required layer; gaps are report-only
         # until tests are tagged. An invalid spec, unknown IDs, malformed tags and stale
