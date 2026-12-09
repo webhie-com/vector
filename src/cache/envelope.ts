@@ -138,14 +138,18 @@ export function isCachedResponseEnvelope(value: unknown): value is CachedRespons
 }
 
 /**
- * Only 2xx responses without `Set-Cookie`, without `cache-control: no-store`/`private`, and whose
- * `Vary` names nothing but `Accept-Encoding` may be stored. Cache keys never include request headers,
- * so a response that varies on one (`Vary: *`, `Accept-Language`, `Cookie`, ...) is not stored.
+ * Only 2xx responses whose headers allow sharing ({@link hasShareableHeaders}) may be stored.
  */
 export function isCacheableResponse(response: Response): boolean {
-  if (response.status < 200 || response.status > 299) {
-    return false;
-  }
+  return response.status >= 200 && response.status <= 299 && hasShareableHeaders(response);
+}
+
+/**
+ * True for a response without `Set-Cookie`, without `cache-control: no-store`/`private`, and whose
+ * `Vary` names nothing but `Accept-Encoding`. Cache keys never include request headers, so a
+ * response that varies on one (`Vary: *`, `Accept-Language`, `Cookie`, ...) is not shared.
+ */
+export function hasShareableHeaders(response: Response): boolean {
   if (response.headers.has('set-cookie')) {
     return false;
   }

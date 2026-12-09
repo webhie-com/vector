@@ -371,6 +371,92 @@ describe('Router — caching integration', () => {
     expect(callCount).toBe(2);
   });
 
+  describe('a handler that throws while two requests wait on one cache entry (VEC-137)', () => {
+    /** Two concurrent requests to a cached route whose handler throws `thrown()` once both have joined its entry. */
+    async function throwWhileCoalesced(thrown: () => unknown) {
+      const { router } = makeRouter();
+      let runs = 0;
+      let release!: () => void;
+      const released = new Promise<void>((resolve) => (release = resolve));
+      router.route({ method: 'GET', path: '/fails', expose: true, cache: 60 }, async () => {
+        runs += 1;
+        await released;
+        throw thrown();
+      });
+
+      const pending = [1, 2].map(() => router.handle(new Request('http://localhost/fails')));
+      await new Promise((resolve) => setImmediate(resolve)); // no I/O on the way, so both have joined by now
+      release();
+      const responses = await Promise.all(pending);
+      return {
+        runs,
+        statuses: responses.map((r) => r.status),
+        cookies: responses.map((r) => r.headers.getSetCookie()),
+        bodies: await Promise.all(responses.map((r) => r.text())),
+      };
+    }
+
+    // @behaviour CACHE-013
+    it('gives both requests the 500 error body for a thrown Error', async () => {
+      const { runs, statuses, bodies } = await throwWhileCoalesced(() => new Error('database down'));
+
+      expect(runs).toBe(1);
+      expect(statuses).toEqual([500, 500]);
+      for (const body of bodies) expect(JSON.parse(body)).toMatchObject({ error: true, statusCode: 500 });
+    });
+
+    // @behaviour CACHE-013
+    it('gives both requests a copy of a thrown Response', async () => {
+      const { runs, statuses, bodies } = await throwWhileCoalesced(() => APIError.conflict('version clash'));
+
+      expect(runs).toBe(1);
+      expect(statuses).toEqual([409, 409]);
+      expect(bodies[1]).toBe(bodies[0]!);
+      expect(JSON.parse(bodies[0]!)).toMatchObject({ statusCode: 409, message: 'version clash' });
+    });
+
+    // @behaviour CACHE-042
+    it('does not copy a thrown body over 64 KiB: the waiting request runs the handler for its own', async () => {
+      const body = 'x'.repeat(64 * 1024 + 1);
+      const { runs, statuses, bodies } = await throwWhileCoalesced(() => new Response(body, { status: 502 }));
+
+      expect(runs).toBe(2);
+      expect(statuses).toEqual([502, 502]);
+      expect(bodies).toEqual([body, body]);
+    });
+
+    // @behaviour CACHE-042
+    it('counts the 64 KiB in bytes, also for a stream of strings', async () => {
+      const chunk = 'é'.repeat(16 * 1024); // 16 Ki UTF-16 code units, 32 KiB of UTF-8
+      const { runs, bodies } = await throwWhileCoalesced(() => {
+        const strings = new ReadableStream<string>({
+          start(controller) {
+            for (let i = 0; i < 3; i += 1) controller.enqueue(chunk);
+            controller.close();
+          },
+        });
+        return new Response(strings as unknown as ReadableStream<Uint8Array>, { status: 502 });
+      });
+
+      // 48 Ki code units, but 96 KiB: over the limit, so the waiting request runs the handler itself.
+      expect(runs).toBe(2);
+      expect(bodies).toEqual([chunk.repeat(3), chunk.repeat(3)]);
+    });
+
+    // @behaviour CACHE-042
+    it('does not copy a thrown Response that sets a cookie: the waiting request runs the handler for its own', async () => {
+      let issued = 0;
+      const { runs, statuses, cookies } = await throwWhileCoalesced(() => {
+        issued += 1;
+        return new Response(null, { status: 403, headers: { 'set-cookie': `csrf=${issued}` } });
+      });
+
+      expect(runs).toBe(2);
+      expect(statuses).toEqual([403, 403]);
+      expect(cookies).toEqual([['csrf=1'], ['csrf=2']]);
+    });
+  });
+
   it('does not cache responses with cache-control no-store or private', async () => {
     expect.hasAssertions();
     const { router } = makeRouter();

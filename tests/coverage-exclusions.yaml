@@ -32,7 +32,7 @@ exclusions:
       (size > maxEntries >= 1, or size > 0), so keys().next() always yields a key.
     layers: [unit, integration]
   - file: src/core/request-pipeline.ts
-    lines: [440]
+    lines: [485]
     reason: >-
       The 'Authentication failed' message for a failed authentication that threw something other than
       an Error. AuthManager.authenticate() rethrows only a Response or a VectorError and wraps anything
