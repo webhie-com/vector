@@ -1,6 +1,5 @@
 import { afterEach, describe, expect, it, spyOn } from 'bun:test';
 import * as fs from 'node:fs';
-import { Vector } from '../../../src/core/vector';
 import { graphql, renderGraphQLExplorer, requireGraphqlPeer } from '../../../src/graphql';
 import {
   GRAPHQL_EXPLORER_CSP,
@@ -42,7 +41,6 @@ function extractAssetUrls(html: string): { jsUrl: string; cssUrl: string; hash: 
 }
 
 afterEach(() => {
-  Vector.resetInstance();
   resetExplorerAssetCache();
 });
 
@@ -303,7 +301,6 @@ describe('GraphQL Explorer dev vs prod matrix, HEAD, security headers, and lazy 
           readSpy.mockRestore();
           existsSpy.mockRestore();
           await app.shutdown();
-          Vector.resetInstance();
         }
       }
     } finally {
@@ -433,7 +430,6 @@ describe('Multi-endpoint coexistence & distinct explorer.path with independent a
       expect(await authedPost.json()).toEqual({ data: { __typename: 'Query', ping: 'pong:authed' } });
     } finally {
       await devApp.shutdown();
-      Vector.resetInstance();
     }
 
     // 2. Production mode: /graphql/explorer and asset route BOTH return 404 with ZERO disk I/O

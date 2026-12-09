@@ -1,5 +1,5 @@
 import { z } from 'zod';
-import { getVectorInstance } from '../src/core/vector';
+import { Vector } from '../src/core/vector';
 import { APIError } from '../src/http';
 import type { VectorConfig } from '../src/types';
 
@@ -98,7 +98,7 @@ const listOrdersSchema = z.object({
 async function serve(config: VectorConfig): Promise<{ stop: () => void }> {
   seedOrders();
 
-  const vector = getVectorInstance();
+  const vector = new Vector();
 
   vector.addRoute({ method: 'GET', path: '/health', expose: true }, async () => ({ status: 'ok' }));
 

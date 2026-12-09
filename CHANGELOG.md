@@ -140,6 +140,10 @@ _HEAD responses carry the `GET` Content-Length (VEC-130)._
 - On `HEAD`, a streamed body, such as a large proxied `return fetch(upstream)`, now gets no `Content-Length`, even when the handler or the upstream set one: Bun sends the response chunked, as it does a `GET` whose body is still streaming. The body is not read, and the stream is cancelled. Clients that size downloads with `HEAD` see no length on such routes.
 - `after` middleware now gets the `GET` route's response with its body on a `HEAD` request, instead of a copy without the body. The server still sends no body.
 
+_Several root-entry apps in one process (VEC-128)._
+
+- `startVector()` from `vector-framework` now starts an app of its own on every call, as `vector-framework/static` already did. It used to reuse one runtime per process, so apps leaked into each other: after `shutdown()`, a new app's `cache: 60` route served the previous app's cached body; starting a second app while the first was running stopped the first app's server, and the first app's `shutdown()` then stopped the second app and ran the second app's `shutdown` hook; and once-per-route warnings already logged by one app were never logged by later ones. Code that restarts by calling `startVector()` again must now shut the previous app down first: it keeps running, and holds its port. [Several Apps in One Process](docs/configuration.md#several-apps-in-one-process) lists the state that stays process-wide on purpose.
+
 ### Security
 
 _BREAKING (security)._

@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'bun:test';
 import { join } from 'node:path';
 import { getIntrospectionQuery, parse } from 'graphql';
-import { Vector } from '../../../src/core/vector';
 import { startVector } from '../../../src/start-vector';
 import type { StartedVectorApp, StartVectorOptions } from '../../../src/types';
 import { getLoaderBatchLog, api as graphqlApi, resetGraphQLFixtureState } from '../../fixtures/graphql-routes/graphql';
@@ -86,7 +85,6 @@ async function withGraphQLServer<T>(
   options: { development: boolean },
   fn: (ctx: { app: StartedVectorApp; baseUrl: string; beforeHits: string[] }) => Promise<T>
 ): Promise<T> {
-  Vector.resetInstance();
   resetGraphQLFixtureState();
   const beforeHits: string[] = [];
 
@@ -150,7 +148,6 @@ async function withGraphQLServer<T>(
     return await fn({ app, baseUrl, beforeHits });
   } finally {
     await app.shutdown().catch(() => {});
-    Vector.resetInstance();
   }
 }
 

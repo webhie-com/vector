@@ -13,22 +13,9 @@ import { toFileUrl } from '../utils/path';
 import { isRouteDefinition } from './static-routes';
 import { VectorRuntime } from './vector-runtime';
 
-// Internal-only class - not exposed to users
+// Internal-only class - not exposed to users. Each root-entry `startVector()` call creates its own.
 export class Vector<TTypes extends VectorTypes = DefaultVectorTypes> extends VectorRuntime<TTypes> {
-  private static instance: Vector<VectorTypes> | null;
   private routeScanner: RouteScanner | null = null;
-
-  private constructor() {
-    super();
-  }
-
-  // Internal use only - not exposed to users
-  static getInstance<T extends VectorTypes = DefaultVectorTypes>(): Vector<T> {
-    if (!Vector.instance) {
-      Vector.instance = new Vector<T>() as unknown as Vector<VectorTypes>;
-    }
-    return Vector.instance as unknown as Vector<T>;
-  }
 
   protected override async discoverRoutes(): Promise<void> {
     const routesDir = this.config.routesDir || './routes';
@@ -128,12 +115,4 @@ export class Vector<TTypes extends VectorTypes = DefaultVectorTypes> extends Vec
     const { createCheckpointGateway } = await import('../checkpoint');
     await this.attachCheckpointGateway(createCheckpointGateway(checkpointConfig));
   }
-
-  // Reset instance for testing purposes only
-  static resetInstance(): void {
-    Vector.instance = null;
-  }
 }
-
-// Export for internal use only
-export const getVectorInstance = Vector.getInstance;

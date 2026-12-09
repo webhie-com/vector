@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, it, spyOn } from 'bun:test';
+import { describe, expect, it, spyOn } from 'bun:test';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { z } from 'zod';
@@ -17,7 +17,7 @@ import {
   normalizeDefaultRoutePath,
   registerStaticRoutes,
 } from '../../../src/core/static-routes';
-import { getVectorInstance, Vector } from '../../../src/core/vector';
+import { Vector } from '../../../src/core/vector';
 import { VectorRuntime } from '../../../src/core/vector-runtime';
 import { createResponse, depRoute, route, routeGroup } from '../../../src/http';
 import { startVector } from '../../../src/start-vector';
@@ -25,10 +25,6 @@ import { startVector as startStaticVector } from '../../../src/static';
 import { AuthKind, type LegacyRouteEntry, ROUTE_GROUP_KIND, type VectorConfigSchema } from '../../../src/types';
 import { setLogSink } from '../../../src/utils/logger';
 import { tempDir } from '../../helpers/tmp';
-
-afterEach(() => {
-  Vector.resetInstance();
-});
 
 describe('config-normalizer', () => {
   it('normalizes VectorConfigSchema fields, string ports, boolean cors, and after -> finally', () => {
@@ -387,7 +383,7 @@ describe('startVector static config + static routes', () => {
       expect(authRes.headers.get('x-after')).toBe('applied');
       expect(await authRes.json()).toEqual({ user: 'static-user', trace: 'from-before' });
 
-      // Restarting with static routes clears prior routes instead of duplicating them.
+      // A second app serves only its own static routes.
       const restarted = await startVector({
         config: {
           port: 0,
@@ -396,8 +392,9 @@ describe('startVector static config + static routes', () => {
         },
         routes: [route({ method: 'GET', path: '/v2' }, () => ({ v: 2 }))],
       });
-      expect(getVectorInstance().getRouter().getRouteDefinitions()).toHaveLength(1);
-      expect(getVectorInstance().getRouter().getRouteDefinitions()[0]?.path).toBe('/v2');
+      const restartedBase = `http://127.0.0.1:${restarted.config.port}`;
+      expect((await fetch(`${restartedBase}/v2`)).status).toBe(200);
+      expect((await fetch(`${restartedBase}/secret`)).status).toBe(404);
 
       await restarted.shutdown();
       await app.shutdown();
@@ -455,29 +452,45 @@ describe('startVector static config + static routes', () => {
   });
 
   it('allows protectedHandler: null and cacheHandler: null to explicitly clear config.auth and config.cache', async () => {
-    const app = await startVector({
-      config: {
-        port: 0,
-        hostname: '127.0.0.1',
-        openapi: false,
-        auth: async () => ({ id: 'should-be-cleared' }),
-        cache: async (_k, factory) => factory(),
+    let configCacheCalls = 0;
+    const config = {
+      port: 0,
+      hostname: '127.0.0.1',
+      openapi: false,
+      auth: async () => ({ id: 'should-be-cleared' }),
+      cache: async (_k: string, factory: () => Promise<unknown>) => {
+        configCacheCalls += 1;
+        return factory();
       },
+    };
+
+    // No auth handler is left, so an auth route fails startup.
+    await expect(
+      startVector({
+        config,
+        protectedHandler: null,
+        routes: [route({ method: 'GET', path: '/private', auth: true }, () => ({ ok: true }))],
+      })
+    ).rejects.toThrow('Route GET /private has auth enabled but no auth handler is configured');
+
+    const app = await startVector({
+      config,
       protectedHandler: null,
       cacheHandler: null,
-      routes: [route({ method: 'GET', path: '/open' }, () => ({ ok: true }))],
+      routes: [route({ method: 'GET', path: '/open', cache: 30 }, () => ({ ok: true }))],
     });
 
     try {
-      expect(getVectorInstance().getProtectedHandler()).toBeNull();
-      expect(getVectorInstance().getCacheHandler()).toBeNull();
+      const res = await fetch(`http://127.0.0.1:${app.config.port}/open`);
+      expect(res.status).toBe(200);
+      expect(configCacheCalls).toBe(0); // the built-in memory cache served the route
     } finally {
       await app.shutdown();
     }
   });
 
   it('re-registers static routes cleanly without duplication on parameterless vector.startServer() restart', async () => {
-    const vector = getVectorInstance();
+    const vector = new Vector();
     const s1 = await vector.startServer({
       port: 0,
       hostname: '127.0.0.1',

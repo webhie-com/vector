@@ -1,4 +1,4 @@
-import { getVectorInstance } from '../../../src/core/vector';
+import { Vector } from '../../../src/core/vector';
 import { isRouteGroup } from '../../../src/http';
 import type { VectorConfig } from '../../../src/types';
 import testAuth from './test-auth';
@@ -20,11 +20,7 @@ const ROUTE_MODULES: RouteModule[] = [
 // Simple test server setup for benchmarks and e2e tests
 const testServer = {
   async serve(config: VectorConfig) {
-    const vector = getVectorInstance();
-
-    // Keep test harness deterministic across repeated server starts in the same process.
-    vector.stop();
-    vector.getRouter().clearRoutes();
+    const vector = new Vector();
 
     // Set authentication handler
     vector.setProtectedHandler(testAuth);

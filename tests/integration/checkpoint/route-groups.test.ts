@@ -2,7 +2,6 @@ import { afterAll, beforeAll, describe, expect, it } from 'bun:test';
 import { promises as fs } from 'node:fs';
 import { join } from 'node:path';
 import { CheckpointManager } from '../../../src/checkpoint/manager';
-import { Vector } from '../../../src/core/vector';
 import { startVector } from '../../../src/start-vector';
 import type { StartedVectorApp } from '../../../src/types';
 import { makeTempDir } from '../../helpers/tmp';
@@ -18,7 +17,6 @@ describe('Checkpoint child route groups integration (Unix socket + parent middle
   let app: StartedVectorApp;
 
   beforeAll(async () => {
-    Vector.resetInstance();
     storageDir = await makeTempDir('vec-ckpt-rg-storage-');
     ckptRoutesDir = await makeTempDir('vec-ckpt-rg-routes-');
     liveRoutesDir = await makeTempDir('vec-ckpt-rg-live-');
@@ -156,7 +154,6 @@ export const plain = route({ method: 'GET', path: '/plain-ckpt', auth: false }, 
     if (app) {
       await app.shutdown();
     }
-    Vector.resetInstance();
     await fs.rm(storageDir, { recursive: true, force: true });
     await fs.rm(ckptRoutesDir, { recursive: true, force: true });
     await fs.rm(liveRoutesDir, { recursive: true, force: true });

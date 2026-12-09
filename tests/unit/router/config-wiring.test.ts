@@ -1,14 +1,13 @@
 import { describe, expect, it, spyOn } from 'bun:test';
 import { VectorServer } from '../../../src/core/server';
-import { getVectorInstance, Vector } from '../../../src/core/vector';
+import { Vector } from '../../../src/core/vector';
 import { RouteScanner } from '../../../src/dev/route-scanner';
 import { type RouteBooleanDefaults } from '../../../src/types';
 
 describe('Vector Config Defaults Wiring', () => {
   it('passes defaults.route values into router defaults during startServer', async () => {
     expect.hasAssertions();
-    Vector.resetInstance();
-    const vector = getVectorInstance();
+    const vector = new Vector();
     const router = vector.getRouter();
     const originalSetDefaults = router.setRouteBooleanDefaults.bind(router);
     const originalSetDevelopmentMode = router.setDevelopmentMode.bind(router);
@@ -60,7 +59,6 @@ describe('Vector Config Defaults Wiring', () => {
       (router as any).setRouteBooleanDefaults = originalSetDefaults;
       (router as any).setDevelopmentMode = originalSetDevelopmentMode;
       vector.stop();
-      Vector.resetInstance();
     }
   });
 });

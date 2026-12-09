@@ -51,15 +51,11 @@ test('GET /hello', async () => {
 
 - **Real server.** It listens on `127.0.0.1` and an ephemeral port (`port: 0`). `port` and
   `hostname` in `config` are always overridden, and no `vector.config.ts` is read from disk.
-- **Fresh runtime per app.** It uses `startVector` from `vector-framework/static` (`src/static.ts`),
-  which builds a new runtime on every call. The root entry's `startVector()` reuses one runtime for
-  the whole process, so its memory cache and once-per-route warnings would carry over from one
-  test's app to the next: a `cache: 60` route registered by a second app is answered with the first
-  app's cached body (VEC-128). Both entries serve HTTP through the same runtime class. Behaviour
+- **Fresh runtime per app.** It uses `startVector` from `vector-framework/static` (`src/static.ts`)
+  by default. Both entries build a new runtime on every call and serve HTTP through the same runtime
+  class, so apps never share routes, handlers, cache entries or once-per-route warnings. Behaviour
   that only the root entry has is exercised with `entry: 'root'` (route discovery from
   `config.routesDir`; `config` is passed, so no `vector.config.ts` is read) or through `startCli`.
-  Start root apps one at a time, use route paths no other root app used, and don't rely on caching
-  or once-per-route warnings across them.
 - **Parallel-safe.** Apps never share a port or a directory, in one process (several apps at
   once is fine) or across processes (`bun test --parallel`).
 - **`stop()` always finishes.** It force-closes open connections first, so an unread streaming

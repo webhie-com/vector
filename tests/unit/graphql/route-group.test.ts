@@ -11,7 +11,6 @@ import {
 } from '../../../src/checkpoint/child-runtime';
 import { buildCheckpointChildEnv, CheckpointProcessManager } from '../../../src/checkpoint/process-manager';
 import { registerStaticRoutes } from '../../../src/core/static-routes';
-import { Vector } from '../../../src/core/vector';
 import { ConfigurationError, isVectorError } from '../../../src/errors';
 import {
   defineLoaders,
@@ -113,7 +112,6 @@ function captureThrownError(fn: () => unknown): unknown {
 }
 
 afterEach(() => {
-  Vector.resetInstance();
   resetCheckpointDevelopmentModeCache();
 });
 
@@ -825,7 +823,6 @@ describe('VEC-64-safe development propagation across startVector and checkpoints
           };
         } finally {
           await app.shutdown();
-          Vector.resetInstance();
         }
       };
 
@@ -1168,7 +1165,6 @@ export default graphql({
       expect(spec.paths['/graphql']?.post).toBeDefined();
     } finally {
       await autoApp.shutdown();
-      Vector.resetInstance();
       await cleanupDir(tempRoot);
     }
 

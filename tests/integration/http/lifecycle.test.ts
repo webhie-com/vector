@@ -2,7 +2,6 @@
 // (Runtime Note: the lifecycle order and the `startup`/`shutdown` hooks) and README.md (Programmatic
 // Start: `app.stop()`, `app.shutdown()`). How `shutdownTimeoutMs` bounds `app.shutdown()` is in
 // tests/integration/server/shutdown-timeout.test.ts, signals in tests/e2e/graceful-shutdown.e2e.test.ts.
-// Root-entry apps (config files, discovery) share one runtime per process (VEC-128): one at a time.
 import { describe, expect, test } from 'bun:test';
 import { writeFile } from 'node:fs/promises';
 import { join } from 'node:path';

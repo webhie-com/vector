@@ -3,8 +3,8 @@
 // (`StartVectorOptions`, `StartedVectorApp`, `StaticRouteInput`, `StartVectorConfigInput`).
 // Behaviour both entries share runs on the root entry (`vector-framework`) and on
 // `vector-framework/static`; config files and route discovery are the root entry's alone. These tests
-// read what `startVector()` resolves to, so they start apps themselves (one at a time: the root entry
-// shares one runtime per process, VEC-128) and shut them down with `await using`.
+// read what `startVector()` resolves to, so they start apps themselves and shut them down with
+// `await using`.
 import { describe, expect, test } from 'bun:test';
 import { realpathSync, watch } from 'node:fs';
 import { writeFile } from 'node:fs/promises';
@@ -19,7 +19,7 @@ import {
   startVector,
 } from '../../../src/index';
 import { startVector as startStaticVector } from '../../../src/static';
-import { onFreePort, tempDir } from '../../harness';
+import { type LogEntry, onFreePort, startApp, type TestApp, tempDir } from '../../harness';
 import { track } from '../../harness/live';
 
 const REPO_ROOT = join(import.meta.dir, '..', '..', '..');
@@ -81,8 +81,7 @@ describe('the started app', () => {
     await expect(fetch(`${app.url}/prog-hello`)).rejects.toThrow();
   });
 
-  // The root entry reuses one runtime (VEC-128), so each start must reset what the previous app set.
-  // @behaviour CORS-002 LIFE-006
+  // @behaviour CORS-002 LIFE-006 PROG-012
   test("root: an app started after another one shut down gets none of the first one's CORS, middleware or shutdown hook", async () => {
     const counts = { before: 0, finally: 0, shutdown: 0 };
     const origin = 'https://first.example';
@@ -150,10 +149,9 @@ describe('the started app', () => {
     expect((await get(`${second.url}/${entry}-side-one`)).status).toBe(404);
   }
 
-  // VEC-128: the root entry reuses one runtime per process, so starting a second app takes the
-  // first one over (here, the first app's server stops).
-  // @behaviour PROG-001
-  test.failing('root: two apps running at once each keep their own server and routes (VEC-128)', async () => {
+  // VEC-128: the root entry used to reuse one runtime per process, so a second app took the first one over.
+  // @behaviour PROG-001 PROG-012
+  test('root: two apps running at once each keep their own server and routes (VEC-128)', async () => {
     await twoAppsAtOnce('root');
   });
 
@@ -204,6 +202,155 @@ describe('the started app', () => {
     expect(await get(`${app.url}/prog-watch`)).toEqual({ status: 200, body: '{"version":"v1"}' });
     expect((await get(`${app.url}/prog-added`)).status).toBe(404);
   }, 15_000);
+});
+
+// VEC-128: the root entry's `startVector()` used to reuse one runtime per process, so apps shared
+// routes, handlers, cache entries and once-per-route warnings.
+describe('root: several apps in one process', () => {
+  // @behaviour PROG-012 CACHE-001
+  test("an app started after another one shut down gets a fresh cache, none of the first app's entries", async () => {
+    const path = '/prog-cache-after';
+    const runs = { first: 0, second: 0 };
+    const cached = (name: keyof typeof runs) =>
+      route({ method: 'GET', path, cache: 60 }, () => ({ app: name, runs: ++runs[name] }));
+    {
+      await using first = await start('root', { routes: [cached('first')], config: LOCAL });
+      expect(await get(`${first.url}${path}`)).toEqual({ status: 200, body: '{"app":"first","runs":1}' });
+      expect(await get(`${first.url}${path}`)).toEqual({ status: 200, body: '{"app":"first","runs":1}' });
+    }
+
+    await using second = await start('root', { routes: [cached('second')], config: LOCAL });
+    expect(await get(`${second.url}${path}`)).toEqual({ status: 200, body: '{"app":"second","runs":1}' });
+    expect(await get(`${second.url}${path}`)).toEqual({ status: 200, body: '{"app":"second","runs":1}' });
+  });
+
+  /** An app serving `GET /prog-same` (cached) and `GET /prog-same-me` (auth, `Bearer <name>` only) as `name`. */
+  function startNamed(name: string, config: StartVectorOptions['config'] = {}) {
+    let runs = 0;
+    return start('root', {
+      routes: [
+        route({ method: 'GET', path: '/prog-same', cache: 60 }, () => ({ app: name, runs: ++runs })),
+        route({ method: 'GET', path: '/prog-same-me', auth: true }, (ctx) => ({ app: name, user: ctx.authUser?.id })),
+      ],
+      config: {
+        ...LOCAL,
+        auth: (ctx) => {
+          if (ctx.request.headers.get('authorization') !== `Bearer ${name}`) throw new Error('unknown token');
+          return { id: `${name}-user` };
+        },
+        ...config,
+      },
+    });
+  }
+
+  // @behaviour PROG-012 CACHE-001
+  test('two apps running at once with the same route paths each use their own handlers, cache and auth', async () => {
+    const keysCachedByOne: string[] = [];
+    const store = new Map<string, unknown>();
+    await using one = await startNamed('one', {
+      cache: async (key, factory) => {
+        keysCachedByOne.push(key);
+        if (!store.has(key)) store.set(key, await factory());
+        return store.get(key);
+      },
+    });
+    await using two = await startNamed('two'); // the built-in memory cache
+
+    for (let i = 0; i < 2; i += 1) {
+      expect(await get(`${one.url}/prog-same`)).toEqual({ status: 200, body: '{"app":"one","runs":1}' });
+      expect(await get(`${two.url}/prog-same`)).toEqual({ status: 200, body: '{"app":"two","runs":1}' });
+    }
+    expect(keysCachedByOne).toHaveLength(2); // app one's two requests, none of app two's
+
+    const me = (app: { url: string }, token: string) =>
+      get(`${app.url}/prog-same-me`, { headers: { authorization: `Bearer ${token}` } });
+    expect(await me(one, 'one')).toEqual({ status: 200, body: '{"app":"one","user":"one-user"}' });
+    expect(await me(two, 'two')).toEqual({ status: 200, body: '{"app":"two","user":"two-user"}' });
+    expect((await me(one, 'two')).status).toBe(401);
+    expect((await me(two, 'one')).status).toBe(401);
+  });
+
+  // @behaviour PROG-012 LIFE-006
+  test("shutting one app down leaves the other serving its routes and cache, and runs only the first app's hook", async () => {
+    const shutdowns: string[] = [];
+    const startWithHook = (name: string) =>
+      startNamed(name, {
+        shutdown: () => {
+          shutdowns.push(name);
+        },
+      });
+    await using first = await startWithHook('first');
+    await using second = await startWithHook('second');
+    expect(await get(`${second.url}/prog-same`)).toEqual({ status: 200, body: '{"app":"second","runs":1}' });
+
+    await first.shutdown();
+
+    expect(shutdowns).toEqual(['first']);
+    await expect(fetch(`${first.url}/prog-same`)).rejects.toThrow();
+    expect(await get(`${second.url}/prog-same`)).toEqual({ status: 200, body: '{"app":"second","runs":1}' });
+    const me = await get(`${second.url}/prog-same-me`, { headers: { authorization: 'Bearer second' } });
+    expect(me).toEqual({ status: 200, body: '{"app":"second","user":"second-user"}' });
+  });
+
+  // Each route logs a `cache bypassed` warning once per route: a `cache.key` function that returns
+  // nothing (no `?q=`), and an auth route whose user has no cache identity.
+  const warningRoutes = [
+    route(
+      { method: 'GET', path: '/prog-warn-key', cache: { ttl: 60, key: (ctx) => ctx.query.q as string } },
+      () => 'ok'
+    ),
+    route({ method: 'GET', path: '/prog-warn-identity', auth: true, cache: 60 }, () => 'ok'),
+  ];
+  const startWarningApp = () =>
+    startApp({
+      entry: 'root',
+      routes: warningRoutes,
+      config: { auth: () => ({ id: 'user' }), cacheIdentity: () => null },
+    });
+
+  /** Requests both warning routes twice. */
+  async function requestWarningRoutes(app: TestApp) {
+    for (let i = 0; i < 2; i += 1) {
+      for (const path of ['/prog-warn-key', '/prog-warn-identity']) {
+        expect({ path, status: (await app.fetch(path)).status }).toEqual({ path, status: 200 });
+      }
+    }
+  }
+
+  /** The routes named by the `cache bypassed` warnings in `logs`, sorted. */
+  const bypassWarnings = (logs: LogEntry[]) =>
+    logs
+      .filter((entry) => entry.level === 'warn')
+      .flatMap((entry) => /^\[vector\] cache bypassed for (\S+ \S+):/.exec(entry.text)?.[1] ?? [])
+      .sort();
+
+  // @behaviour PROG-012 CACHE-034 CACHE-037
+  test('an app started after another one shut down logs its own once-per-route warnings', async () => {
+    for (const name of ['first', 'second']) {
+      await using app = await startWarningApp();
+      await requestWarningRoutes(app);
+      expect({ name, warnings: bypassWarnings(app.logs) }).toEqual({
+        name,
+        warnings: ['GET /prog-warn-identity', 'GET /prog-warn-key'],
+      });
+    }
+  });
+
+  // @behaviour PROG-012 CACHE-034 CACHE-037
+  test('two apps running at once each log their own once-per-route warnings', async () => {
+    await using first = await startWarningApp();
+    await using second = await startWarningApp();
+    await requestWarningRoutes(first);
+    await requestWarningRoutes(second);
+
+    // Console capture is process-wide: each app's logs hold both apps' lines, so each warning shows up twice.
+    expect(bypassWarnings(second.logs)).toEqual([
+      'GET /prog-warn-identity',
+      'GET /prog-warn-identity',
+      'GET /prog-warn-key',
+      'GET /prog-warn-key',
+    ]);
+  });
 });
 
 describe('config files', () => {

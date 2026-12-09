@@ -1,9 +1,8 @@
-import { afterAll, afterEach, beforeAll, describe, expect, it } from 'bun:test';
+import { afterAll, beforeAll, describe, expect, it } from 'bun:test';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createCheckpointGateway } from '../../../src/checkpoint';
 import { CheckpointManager } from '../../../src/checkpoint/manager';
-import { Vector } from '../../../src/core/vector';
 import { route } from '../../../src/http';
 import { startVector } from '../../../src/start-vector';
 import { startVector as startStaticVector } from '../../../src/static';
@@ -60,10 +59,6 @@ export const echo = route({ method: 'POST', path: '/api/echo' }, (ctx) => ({
     manager = new CheckpointManager({ storageDir: STORAGE_DIR });
     await manager.publish({ version: VERSION, routesDir: ROUTES_DIR });
   }, 30_000);
-
-  afterEach(() => {
-    Vector.resetInstance();
-  });
 
   afterAll(async () => {
     await cleanupDir(STORAGE_DIR);
