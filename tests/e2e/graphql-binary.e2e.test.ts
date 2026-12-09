@@ -36,6 +36,8 @@ const schema = new GraphQLSchema({
 });
 
 export const api = graphql({ schema });
+// A second endpoint whose Explorer has its own path.
+export const admin = graphql({ schema, path: '/admin/graphql', explorer: { path: '/admin/explorer' } });
 `,
   ...CODEGEN_PROBE,
 };
@@ -236,9 +238,36 @@ describe('the Explorer and production binaries', () => {
       }
 
       await using app = await startBinary(artifact.path, { env: { NODE_ENV: 'production' } });
-      const res = await fetch(`${app.url}/graphql`, { headers: { accept: 'text/html' } });
-      expect(res.headers.get('content-type') ?? '').not.toContain('text/html');
-      await res.body?.cancel();
+      // An HTML GET on the endpoint is not acceptable (406) instead of serving the Explorer page.
+      const page = await fetch(`${app.url}/graphql`, { headers: { accept: 'text/html' } });
+      expect(page.status).toBe(406);
+      expect(page.headers.get('content-type') ?? '').not.toContain('text/html');
+      await page.body?.cancel();
+      // A distinct explorer.path, and the asset URLs the package's Explorer page links to, answer 404.
+      const { renderGraphQLExplorer } = (await import(join(pkg, 'index.mjs'))) as {
+        renderGraphQLExplorer: (options: { endpoint: string }) => string;
+      };
+      const assets = [
+        ...renderGraphQLExplorer({ endpoint: '/graphql' }).matchAll(
+          /\/graphql\/_explorer\/[0-9a-f]{16}\/explorer\.(?:js|css)/g
+        ),
+      ].map(([url]) => url);
+      expect(assets).toHaveLength(2);
+      for (const path of ['/admin/explorer', ...assets]) {
+        const res = await fetch(`${app.url}${path}`, { headers: { accept: 'text/html' } });
+        expect(res.status, path).toBe(404);
+        await res.body?.cancel();
+      }
+      // Introspection is off outside development.
+      const introspection = await fetch(`${app.url}/graphql`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', accept: 'application/graphql-response+json' },
+        body: JSON.stringify({ query: '{ __schema { queryType { name } } }' }),
+      });
+      expect(introspection.status).toBe(400);
+      expect(await introspection.json()).toMatchObject({
+        errors: [{ extensions: { code: 'INTROSPECTION_DISABLED' } }],
+      });
       expect(await query(app.url, '{ hello }')).toEqual({ data: { hello: 'Hello, world!' } });
     },
     TEST_TIMEOUT_MS
