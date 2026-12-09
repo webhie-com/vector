@@ -19,6 +19,7 @@ import {
   GraphQLSchema,
   GraphQLString,
   GraphQLUnionType,
+  version as graphqlVersion,
 } from 'graphql';
 import { z } from 'zod';
 import { ServerError, ValidationError } from '../../../src/errors/index';
@@ -26,6 +27,8 @@ import { createSchema, gqlId, graphql, object, query, withArgs } from '../../../
 import { APIError, route } from '../../../src/index';
 import { startApp, type TestApp } from '../../harness';
 import { UNPRINTABLE } from '../../helpers/unprintable';
+
+const GRAPHQL_MAJOR = Number(graphqlVersion.split('.')[0]);
 
 interface GraphQLBody {
   data?: unknown;
@@ -832,11 +835,21 @@ describe('VEC-148: hostile VectorError, GraphQLError, Response, and custom inspe
       withArgsSync: null,
       withArgsAsync: null,
     });
-    const expectedPaths = [
+    // graphql@16's `execute()` does not complete async iterables on list fields (it fails the field
+    // with "Expected Iterable" instead of iterating); the compiled plan and graphql@17+ iterate them.
+    const executeRejectsAsyncIterables = !compiledExecution && GRAPHQL_MAJOR < 17;
+    const asyncIterableFields = new Set([
+      'asyncDoneThrows',
+      'asyncGen',
+      'asyncReturnThrows',
+      'asyncValueThrows',
+      'badAsyncIter',
+    ]);
+    const expectedPaths: (string | number)[][] = [
       ['asyncDoneThrows'],
       ['asyncGen'],
       ['asyncProxyIter'],
-      ['asyncReturnThrows', 0],
+      executeRejectsAsyncIterables ? ['asyncReturnThrows'] : ['asyncReturnThrows', 0],
       ['asyncValueThrows'],
       ['badAsyncIter'],
       ['badSyncIter'],
@@ -852,9 +865,18 @@ describe('VEC-148: hostile VectorError, GraphQLError, Response, and custom inspe
       ['withArgsSync'],
     ];
     expect(sortedPaths(body)).toEqual(expectedPaths);
-    expect(body.errors?.map((e) => ({ message: e.message, extensions: e.extensions }))).toEqual(
-      expectedPaths.map(() => ({ message: 'Unexpected error.', extensions: { code: 'INTERNAL_SERVER_ERROR' } }))
-    );
+    for (const err of body.errors ?? []) {
+      const field = String(err.path?.[0] ?? '');
+      if (executeRejectsAsyncIterables && asyncIterableFields.has(field)) {
+        expect(err.message).toBe(`Expected Iterable, but did not find one for field "Query.${field}".`);
+        expect(err.extensions).toBeUndefined();
+      } else {
+        expect({ message: err.message, extensions: err.extensions }).toEqual({
+          message: 'Unexpected error.',
+          extensions: { code: 'INTERNAL_SERVER_ERROR' },
+        });
+      }
+    }
   });
 
   // @behaviour GQL-ERR-012
