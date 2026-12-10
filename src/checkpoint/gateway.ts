@@ -17,10 +17,12 @@
  * header-tagged traffic immediately and for the pre-warmed child on the next
  * server start.
  *
- * Live-route gating: the gateway is only consulted from inside a matched live
- * route, so routes that exist only in an old checkpoint (not in the current
- * live route table) return 404 from the live router and never reach the
- * checkpoint child, even when the header names that version.
+ * Live-route gating (VEC-93): the gateway is only consulted from inside a
+ * matched live route and forwards that matched route's `METHOD routePath`
+ * pattern in `x-vector-checkpoint-route`. The child dispatches only to its
+ * route with that exact method + pattern (returning 404 when absent, with no
+ * fallback to raw-path matching), so routes that exist only in an old
+ * checkpoint are unreachable even when a broader live pattern matches the URL.
  */
 import type { ManagedCheckpointGateway } from '../types';
 import { CheckpointConnectionError, type CheckpointContextPayload, type CheckpointForwarder } from './forwarder';
@@ -80,7 +82,11 @@ export class CheckpointGateway implements ManagedCheckpointGateway {
     return this.resolver.getCacheKeyOverrideValue(request);
   }
 
-  async handle(request: Request, contextPayload?: CheckpointContextPayload): Promise<Response | null> {
+  async handle(
+    request: Request,
+    contextPayload?: CheckpointContextPayload,
+    matchedRoute?: string
+  ): Promise<Response | null> {
     const requestedVersion = this.getRequestedVersion(request);
     let target: CheckpointResolvedTarget | null;
     try {
@@ -125,7 +131,11 @@ export class CheckpointGateway implements ManagedCheckpointGateway {
       try {
         const contextProtocol =
           target.contextProtocol ?? (version ? this.resolver.getContextProtocol?.(version) : undefined);
-        const response = await this.forwarder.forward(request, socketPath, contextPayload, { contextProtocol, secret });
+        const response = await this.forwarder.forward(request, socketPath, contextPayload, {
+          contextProtocol,
+          secret,
+          matchedRoute,
+        });
         return this.trackResponseBody(response, release);
       } catch (err) {
         if (err instanceof CheckpointConnectionError && version) {
@@ -141,6 +151,7 @@ export class CheckpointGateway implements ManagedCheckpointGateway {
                 const retryResponse = await this.forwarder.forward(request, retryTarget.socketPath, contextPayload, {
                   contextProtocol: retryTarget.contextProtocol ?? this.resolver.getContextProtocol?.(retryVersion),
                   secret: retryTarget.secret,
+                  matchedRoute,
                 });
                 return this.trackResponseBody(retryResponse, retryRelease);
               } catch {

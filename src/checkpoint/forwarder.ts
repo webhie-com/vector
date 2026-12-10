@@ -4,6 +4,7 @@ import type { BunFetchInit } from './types';
 export const CHECKPOINT_CONTEXT_HEADER = 'x-vector-checkpoint-context';
 export const CHECKPOINT_CONTEXT_FRAME_HEADER = 'x-vector-checkpoint-context-frame';
 export const CHECKPOINT_AUTH_HEADER = 'x-vector-checkpoint-auth';
+export const CHECKPOINT_ROUTE_HEADER = 'x-vector-checkpoint-route';
 
 /** Bundles published with `readyProtocol >= 3` receive context as a body frame, never as a header. */
 export const CHECKPOINT_FRAME_CONTEXT_PROTOCOL = 3;
@@ -50,6 +51,8 @@ export interface CheckpointForwardOptions {
   contextProtocol?: number;
   /** Per-spawn secret sent as `x-vector-checkpoint-auth` (`readyProtocol >= 4` children enforce it). */
   secret?: string;
+  /** Matched live route (`METHOD routePath`, e.g. `GET /users/:id`) sent in `x-vector-checkpoint-route` (VEC-93). */
+  matchedRoute?: string;
 }
 
 export class CheckpointForwarder {
@@ -94,7 +97,12 @@ export class CheckpointForwarder {
       return jsonError(413, 'Checkpoint context too large');
     }
 
-    const headers = buildForwardHeaders(request.headers, encodedContext, forwardOptions.secret);
+    const headers = buildForwardHeaders(
+      request.headers,
+      encodedContext,
+      forwardOptions.secret,
+      forwardOptions.matchedRoute
+    );
     let body: ReadableStream<Uint8Array> | null | undefined = request.body;
     let duplex: 'half' | undefined = request.body ? 'half' : undefined;
 
@@ -198,15 +206,21 @@ function extractErrorCode(error: unknown): string | null {
   return null;
 }
 
-function buildForwardHeaders(source: Headers, encodedContext: string | null, secret?: string): Headers {
+function buildForwardHeaders(
+  source: Headers,
+  encodedContext: string | null,
+  secret?: string,
+  matchedRoute?: string
+): Headers {
   const headers = new Headers(source);
   stripHopByHopHeaders(headers);
 
-  // Client-supplied control headers never survive into the child (CKPT-10): delete first,
+  // Client-supplied control headers never survive into the child (CKPT-10, VEC-93): delete first,
   // then set only what the parent actually produced.
   headers.delete(CHECKPOINT_CONTEXT_HEADER);
   headers.delete(CHECKPOINT_CONTEXT_FRAME_HEADER);
   headers.delete(CHECKPOINT_AUTH_HEADER);
+  headers.delete(CHECKPOINT_ROUTE_HEADER);
 
   if (secret) {
     headers.set(CHECKPOINT_AUTH_HEADER, secret);
@@ -214,6 +228,10 @@ function buildForwardHeaders(source: Headers, encodedContext: string | null, sec
 
   if (encodedContext) {
     headers.set(CHECKPOINT_CONTEXT_HEADER, encodedContext);
+  }
+
+  if (matchedRoute) {
+    headers.set(CHECKPOINT_ROUTE_HEADER, matchedRoute);
   }
 
   return headers;

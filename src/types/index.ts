@@ -393,7 +393,7 @@ export type StartVectorConfigInput<TTypes extends VectorTypes = DefaultVectorTyp
 export interface CheckpointGatewayLike {
   getRequestedVersion(request: Request): string | null;
   getCacheKeyOverrideValue?(request: Request): string | null;
-  handle(request: Request, contextPayload?: Record<string, unknown>): Promise<Response | null>;
+  handle(request: Request, contextPayload?: Record<string, unknown>, matchedRoute?: string): Promise<Response | null>;
   /** Optional hook receiving the host app's explicit `development` flag before `start()`. */
   setDevelopmentMode?(development?: boolean): void;
   /** Optional startup hook (e.g. pre-spawning and pinning the active checkpoint). */

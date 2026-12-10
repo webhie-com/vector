@@ -295,11 +295,16 @@ async function invokeRouteHandler<TTypes extends VectorTypes = DefaultVectorType
   deps: RequestHandlerDeps<TTypes>,
   handler: RouteHandler<TTypes>,
   context: VectorRequestContext<TTypes>,
-  requestForRoute: Request
+  requestForRoute: Request,
+  matchedRoute: string
 ): Promise<unknown> {
   const checkpointGateway = deps.getCheckpointGateway();
   if (checkpointGateway) {
-    const checkpointResponse = await checkpointGateway.handle(requestForRoute, buildCheckpointContextPayload(context));
+    const checkpointResponse = await checkpointGateway.handle(
+      requestForRoute,
+      buildCheckpointContextPayload(context),
+      matchedRoute
+    );
     if (checkpointResponse) {
       return checkpointResponse;
     }
@@ -353,12 +358,13 @@ async function executeCachedRoute<TTypes extends VectorTypes = DefaultVectorType
   requestForRoute: Request,
   routing: RequestRoutingInfo | undefined,
   cacheTtl: number,
-  isSimpleJsonResponse: boolean
+  isSimpleJsonResponse: boolean,
+  matchedRoute: string
 ): Promise<Response> {
   const cacheKey = buildRouteCacheKey(options, context, requestForRoute, deps.routeCacheDeps, routing);
   if (cacheKey === null) {
     return convertRouteResult(
-      await invokeRouteHandler(deps, handler, context, requestForRoute),
+      await invokeRouteHandler(deps, handler, context, requestForRoute, matchedRoute),
       options,
       isSimpleJsonResponse
     );
@@ -380,7 +386,7 @@ async function executeCachedRoute<TTypes extends VectorTypes = DefaultVectorType
         try {
           const checkpointGateway = deps.getCheckpointGateway();
           const checkpointResponse = checkpointGateway
-            ? await checkpointGateway.handle(requestForRoute, buildCheckpointContextPayload(context))
+            ? await checkpointGateway.handle(requestForRoute, buildCheckpointContextPayload(context), matchedRoute)
             : null;
           fromCheckpoint = checkpointResponse !== null;
           result = fromCheckpoint ? checkpointResponse : await handler(context);
@@ -420,14 +426,14 @@ async function executeCachedRoute<TTypes extends VectorTypes = DefaultVectorType
       return envelopeToResponse(cachedEnvelope);
     } catch {
       return convertRouteResult(
-        await invokeRouteHandler(deps, handler, context, requestForRoute),
+        await invokeRouteHandler(deps, handler, context, requestForRoute, matchedRoute),
         options,
         isSimpleJsonResponse
       );
     }
   }
   return convertRouteResult(
-    await invokeRouteHandler(deps, handler, context, requestForRoute),
+    await invokeRouteHandler(deps, handler, context, requestForRoute, matchedRoute),
     options,
     isSimpleJsonResponse
   );
@@ -450,6 +456,7 @@ export function createRequestHandler<TTypes extends VectorTypes = DefaultVectorT
 ): (request: Request, routing?: RequestRoutingInfo, server?: RequestIPSource) => Response | Promise<Response> {
   const routePath = options.path;
   const routeMethod = options.method.toUpperCase();
+  const matchedRoute = `${routeMethod} ${routePath}`;
   const isExposed = options.expose !== false;
   const needsAuth = Boolean(options.auth);
   // What the auth handler is told about this route (VEC-104), built once per registration.
@@ -652,10 +659,11 @@ export function createRequestHandler<TTypes extends VectorTypes = DefaultVectorT
               requestForRoute,
               routing,
               validCacheTtl,
-              isSimpleJsonResponse
+              isSimpleJsonResponse,
+              matchedRoute
             )
           : convertRouteResult(
-              await invokeRouteHandler(deps, handler, context, requestForRoute),
+              await invokeRouteHandler(deps, handler, context, requestForRoute, matchedRoute),
               options,
               isSimpleJsonResponse
             );

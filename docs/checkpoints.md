@@ -277,6 +277,10 @@ Concurrent cold requests for the same version share a single in-flight spawn (si
 
 The checkpoint gateway is only consulted after a request matches a route in the **current live route table**. If a route existed in checkpoint `1.0.0` but has since been deleted from your live routes, the live router returns `404` before consulting the gateway—even when the client sends `x-vector-checkpoint-version: 1.0.0`.
 
+When a request does match a live route, the parent forwards the matched route's exact method and pattern (e.g. `GET /users/:id`) in `x-vector-checkpoint-route`, stripping any client-supplied copy first. The checkpoint child dispatches **only** to its route with that exact method and pattern, extracting parameters from the forwarded URL using that route's matcher, and returns JSON `404` with no fallback to raw-path matching when the checkpoint has no matching route. Consequently, a removed old-only literal route (such as `GET /users/admin`) cannot be reached through a broader live pattern (`GET /users/:id` or `GET /*`): a request to `/users/admin` runs the checkpoint's `GET /users/:id` handler (or returns `404` if the checkpoint has no `GET /users/:id`). The same exact-pattern rule applies to `HEAD` requests matched by a live `GET` route.
+
+> **Rebuild requirement:** Checkpoint bundles published before exact-pattern gating was introduced ignore `x-vector-checkpoint-route` and continue dispatching by raw pathname. Re-publish existing versions with `vector checkpoint publish --version <ver> --force` (after stopping the server) to enforce exact-pattern live-route gating on them.
+
 ### Active Version Semantics
 
 "Active" (set via `vector checkpoint activate <version>` or its deprecated alias `rollback <version>`) means **pre-started and kept warm**:
@@ -368,8 +372,8 @@ Notes on context serialization:
 
 Each child spawn receives a random 256-bit hex secret in `VECTOR_CHECKPOINT_SECRET`. The child entrypoint reads it once at startup — after static ESM route module imports finish evaluating and before the server binds or handles requests — and deletes it from `process.env`. Request handlers cannot read `VECTOR_CHECKPOINT_SECRET` from `process.env`, but module-scope code in route files (or their imports) runs before deletion and can observe it at import time.
 
-- The parent strips any client-supplied `x-vector-checkpoint-auth`, `x-vector-checkpoint-context`, and `x-vector-checkpoint-context-frame` headers before forwarding, then attaches the real per-spawn secret in `x-vector-checkpoint-auth`.
-- Current bundles (`readyProtocol: 4`) verify `x-vector-checkpoint-auth` on **every** request (including `/_vector/health`) using SHA-256 + `crypto.timingSafeEqual`, returning `403 Forbidden` on mismatch, and strip all three control headers before handlers inspect `ctx.request.headers`.
+- The parent strips any client-supplied `x-vector-checkpoint-auth`, `x-vector-checkpoint-context`, `x-vector-checkpoint-context-frame`, and `x-vector-checkpoint-route` headers before forwarding, then attaches the real per-spawn secret in `x-vector-checkpoint-auth` and the matched live route in `x-vector-checkpoint-route`.
+- Current bundles (`readyProtocol: 4`) verify `x-vector-checkpoint-auth` on **every** request (including `/_vector/health`) using SHA-256 + `crypto.timingSafeEqual`, returning `403 Forbidden` on mismatch, and strip all four control headers before handlers inspect `ctx.request.headers`.
 - Legacy bundles published before `readyProtocol: 4` cannot verify the secret; the parent logs a one-time warning when spawning one. Re-publish them with `vector checkpoint publish --version <ver> --force` (after stopping the server) to upgrade.
 
 ### Redirects, Compression, SSE, and Streaming
@@ -391,7 +395,7 @@ Each child spawn receives a random 256-bit hex secret in `VECTOR_CHECKPOINT_SECR
 | Symptom | Cause | Fix |
 | --- | --- | --- |
 | `Checkpoints are experimental and disabled by default; opt in with experimental: { checkpoints: true } ...` at startup or from `vector checkpoint` | Checkpoints are used without the experimental opt-in. | Add `experimental: { checkpoints: true }` to the config (or pass `--experimental` to `vector checkpoint`), or remove the `checkpoint` block / `checkpointGateway` option. |
-| `404` on a route that exists in an old checkpoint | Live-route gating: the route is no longer in the live route table. | Keep a live route entry for paths that must still forward to older checkpoints. |
+| `404` on a route that exists in an old checkpoint | Live-route gating: the route is no longer in the live route table. If a broader live pattern matched instead, that exact pattern does not exist in the checkpoint. | Keep a live route entry with the matching method and pattern for paths that must still forward to older checkpoints. |
 | `400 Invalid checkpoint version` | Header value failed version-format validation (`..`, leading punctuation, `> 64` chars, reserved name). | Send a valid `[A-Za-z0-9][A-Za-z0-9._-]{0,63}` version identifier. |
 | `413 Checkpoint context too large` | `metadata` + `authUser` + `validatedInput` exceeded 12 KiB on a `GET`/`HEAD` request (or legacy bundle). | Keep `authUser` and route `metadata` compact; re-publish legacy bundles. |
 | `500 Failed to serialize checkpoint context` | `BigInt` or circular reference in `metadata`, `authUser`, or `validatedInput`. | Return plain JSON-serializable objects from `auth` and route `metadata`. |

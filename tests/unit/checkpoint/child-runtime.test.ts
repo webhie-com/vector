@@ -14,6 +14,7 @@ import {
   CHECKPOINT_AUTH_HEADER,
   CHECKPOINT_CONTEXT_FRAME_HEADER,
   CHECKPOINT_CONTEXT_HEADER,
+  CHECKPOINT_ROUTE_HEADER,
 } from '../../../src/checkpoint/forwarder';
 import { ConfigurationError } from '../../../src/errors';
 import { route, routeGroup } from '../../../src/http';
@@ -395,7 +396,7 @@ describe('checkpoint child runtime context auth (CKPT-10)', () => {
     expect(json.authHeader).toBeNull();
   });
 
-  it('strips all checkpoint control headers (auth, context, frame) on GET and POST', async () => {
+  it('strips all checkpoint control headers (auth, context, frame, route) on GET and POST', async () => {
     const encoded = Buffer.from(JSON.stringify({ metadata: { from: 'parent' } })).toString('base64url');
     const getHandler = createCheckpointRouteHandler({ method: 'GET', path: '/g' }, async (ctx: any) =>
       Response.json({
@@ -403,6 +404,7 @@ describe('checkpoint child runtime context auth (CKPT-10)', () => {
         auth: ctx.request.headers.get(CHECKPOINT_AUTH_HEADER),
         context: ctx.request.headers.get(CHECKPOINT_CONTEXT_HEADER),
         frame: ctx.request.headers.get(CHECKPOINT_CONTEXT_FRAME_HEADER),
+        route: ctx.request.headers.get(CHECKPOINT_ROUTE_HEADER),
       })
     );
 
@@ -413,10 +415,11 @@ describe('checkpoint child runtime context auth (CKPT-10)', () => {
         headers: {
           [CHECKPOINT_AUTH_HEADER]: 'secret-val',
           [CHECKPOINT_CONTEXT_HEADER]: encoded,
+          [CHECKPOINT_ROUTE_HEADER]: 'GET /g',
         },
       })
     ).then((r) => r.json())) as any;
-    expect(getRes).toEqual({ metadata: { from: 'parent' }, auth: null, context: null, frame: null });
+    expect(getRes).toEqual({ metadata: { from: 'parent' }, auth: null, context: null, frame: null, route: null });
 
     // splitContextFrame with !request.body (GET with frame header present)
     const noBodyFrameRes = (await getHandler(
@@ -426,12 +429,13 @@ describe('checkpoint child runtime context auth (CKPT-10)', () => {
           [CHECKPOINT_AUTH_HEADER]: 'secret-val',
           [CHECKPOINT_CONTEXT_HEADER]: encoded,
           [CHECKPOINT_CONTEXT_FRAME_HEADER]: '0',
+          [CHECKPOINT_ROUTE_HEADER]: 'GET /g',
         },
       })
     ).then((r) => r.json())) as any;
-    expect(noBodyFrameRes).toEqual({ metadata: {}, auth: null, context: null, frame: null });
+    expect(noBodyFrameRes).toEqual({ metadata: {}, auth: null, context: null, frame: null, route: null });
 
-    // Frame transport POST with all three control headers present
+    // Frame transport POST with all four control headers present
     const frame = new TextEncoder().encode(JSON.stringify({ metadata: { framed: true } }));
     const postHandler = createCheckpointRouteHandler({ method: 'POST', path: '/p' }, async (ctx: any) =>
       Response.json({
@@ -440,6 +444,7 @@ describe('checkpoint child runtime context auth (CKPT-10)', () => {
         auth: ctx.request.headers.get(CHECKPOINT_AUTH_HEADER),
         context: ctx.request.headers.get(CHECKPOINT_CONTEXT_HEADER),
         frame: ctx.request.headers.get(CHECKPOINT_CONTEXT_FRAME_HEADER),
+        route: ctx.request.headers.get(CHECKPOINT_ROUTE_HEADER),
       })
     );
     const postRes = (await postHandler(
@@ -451,6 +456,7 @@ describe('checkpoint child runtime context auth (CKPT-10)', () => {
           [CHECKPOINT_AUTH_HEADER]: 'secret-val',
           [CHECKPOINT_CONTEXT_HEADER]: encoded,
           [CHECKPOINT_CONTEXT_FRAME_HEADER]: String(frame.byteLength),
+          [CHECKPOINT_ROUTE_HEADER]: 'POST /p',
         },
         body: frameStream(frame, new TextEncoder().encode('{"x":1}'), 3) as any,
         duplex: 'half',
@@ -462,6 +468,7 @@ describe('checkpoint child runtime context auth (CKPT-10)', () => {
       auth: null,
       context: null,
       frame: null,
+      route: null,
     });
   });
 
@@ -631,6 +638,182 @@ describe('checkpoint child JS fallback routing parity (VEC-82)', () => {
       r.json()
     )) as any;
     expect(fragWithQuestion.query).toEqual({});
+  });
+});
+
+describe('checkpoint child exact-pattern live-route gating (VEC-93)', () => {
+  it('dispatches strictly to x-vector-checkpoint-route (including via native route delegation, HEAD, trailing slash, greedy/wildcard, and stale native params)', async () => {
+    const table: Record<string, Record<string, any>> = {};
+    registerCheckpointModule(table, {
+      adminLiteral: route({ method: 'GET', path: '/users/admin' }, () => ({ handler: 'admin-literal' })),
+      userParam: route({ method: 'GET', path: '/users/:id' }, (ctx) => ({
+        handler: 'user-param',
+        id: ctx.params.id,
+        routeHeader: ctx.request.headers.get(CHECKPOINT_ROUTE_HEADER),
+      })),
+      userPosts: route({ method: 'GET', path: '/users/:userId/posts' }, (ctx) => ({
+        handler: 'user-posts',
+        userId: ctx.params.userId,
+      })),
+      userWild: route({ method: 'GET', path: '/users/:id/*' }, (ctx) => ({
+        handler: 'user-wild',
+        params: ctx.params,
+      })),
+      filesSecret: route({ method: 'GET', path: '/files/secret/key' }, () => ({ handler: 'files-secret' })),
+      filesGreedy: route({ method: 'GET', path: '/files/:rest+' }, (ctx) => ({
+        handler: 'files-greedy',
+        rest: ctx.params.rest,
+      })),
+      bareWild: route({ method: 'GET', path: '*' }, (ctx) => ({
+        handler: 'bare-wild',
+        wildcard: ctx.params.wildcard,
+      })),
+    });
+
+    const { nativeRoutes, fetch } = createCheckpointRouter(table, 'top-secret');
+    const authHeaders = { [CHECKPOINT_AUTH_HEADER]: 'top-secret' };
+
+    // 1. Native entry `/users/admin` delegates to `fetch` when header names `GET /users/:id`.
+    const delegated = await nativeRoutes['/users/admin']!.GET!(
+      new Request('http://localhost/users/admin', {
+        headers: { ...authHeaders, [CHECKPOINT_ROUTE_HEADER]: 'GET /users/:id' },
+      })
+    );
+    expect(delegated.status).toBe(200);
+    expect(await delegated.json()).toEqual({ handler: 'user-param', id: 'admin', routeHeader: null });
+
+    // 2. Native entry runs directly when header matches its own routeKey.
+    const directNative = await nativeRoutes['/users/admin']!.GET!(
+      new Request('http://localhost/users/admin', {
+        headers: { ...authHeaders, [CHECKPOINT_ROUTE_HEADER]: 'GET /users/admin' },
+      })
+    );
+    expect(directNative.status).toBe(200);
+    expect(await directNative.json()).toEqual({ handler: 'admin-literal' });
+
+    // 3. Stale `request.params` attached by Bun on a delegated native route never leaks to target handler.
+    const nativeWithStaleParams = Object.assign(
+      new Request('http://localhost/users/42/posts', {
+        headers: { ...authHeaders, [CHECKPOINT_ROUTE_HEADER]: 'GET /users/:id/*' },
+      }),
+      { params: { userId: '42' } }
+    );
+    const wildDelegated = await nativeRoutes['/users/:userId/posts']!.GET!(nativeWithStaleParams);
+    expect(wildDelegated.status).toBe(200);
+    expect(await wildDelegated.json()).toEqual({
+      handler: 'user-wild',
+      params: { id: '42', wildcard: 'posts' },
+    });
+
+    // 4. Trailing slash & percent-encoded params on exact literal & param targets.
+    const trailingLiteral = await fetch(
+      new Request('http://localhost/users/admin/', {
+        headers: { ...authHeaders, [CHECKPOINT_ROUTE_HEADER]: 'GET /users/admin' },
+      })
+    );
+    expect(trailingLiteral.status).toBe(200);
+    expect(await trailingLiteral.json()).toEqual({ handler: 'admin-literal' });
+
+    const exactLiteralViaFetch = await fetch(
+      new Request('http://localhost/users/admin', {
+        headers: { ...authHeaders, [CHECKPOINT_ROUTE_HEADER]: 'GET /users/admin' },
+      })
+    );
+    expect(exactLiteralViaFetch.status).toBe(200);
+    expect(await exactLiteralViaFetch.json()).toEqual({ handler: 'admin-literal' });
+
+    const encodedParam = await fetch(
+      new Request('http://localhost/users/foo%20bar/', {
+        headers: { ...authHeaders, [CHECKPOINT_ROUTE_HEADER]: 'GET /users/:id' },
+      })
+    );
+    expect(encodedParam.status).toBe(200);
+    expect(await encodedParam.json()).toEqual({ handler: 'user-param', id: 'foo bar', routeHeader: null });
+
+    // 5. HEAD with `GET /users/:id` and explicit `HEAD /users/:id` both reach child `GET /users/:id`.
+    const headViaGetRoute = await fetch(
+      new Request('http://localhost/users/admin', {
+        method: 'HEAD',
+        headers: { ...authHeaders, [CHECKPOINT_ROUTE_HEADER]: 'GET /users/:id' },
+      })
+    );
+    expect(headViaGetRoute.status).toBe(200);
+    expect(await headViaGetRoute.json()).toEqual({ handler: 'user-param', id: 'admin', routeHeader: null });
+
+    const headViaHeadRoute = await fetch(
+      new Request('http://localhost/users/admin', {
+        method: 'HEAD',
+        headers: { ...authHeaders, [CHECKPOINT_ROUTE_HEADER]: 'HEAD /users/:id' },
+      })
+    );
+    expect(headViaHeadRoute.status).toBe(200);
+    expect(await headViaHeadRoute.json()).toEqual({ handler: 'user-param', id: 'admin', routeHeader: null });
+
+    // 6. Greedy `:rest+` and bare `*` catch-all patterns work cleanly.
+    const greedyRes = await fetch(
+      new Request('http://localhost/files/secret/key', {
+        headers: { ...authHeaders, [CHECKPOINT_ROUTE_HEADER]: 'GET /files/:rest+' },
+      })
+    );
+    expect(greedyRes.status).toBe(200);
+    expect(await greedyRes.json()).toEqual({ handler: 'files-greedy', rest: 'secret/key' });
+
+    const bareWildRes = await fetch(
+      new Request('http://localhost/anything/else', {
+        headers: { ...authHeaders, [CHECKPOINT_ROUTE_HEADER]: 'GET *' },
+      })
+    );
+    expect(bareWildRes.status).toBe(200);
+    expect(await bareWildRes.json()).toEqual({ handler: 'bare-wild', wildcard: 'anything/else' });
+  });
+
+  it('returns 404 with no raw-path fallback for absent, wrong-method, mismatched-URL, prototype-key, or malformed x-vector-checkpoint-route', async () => {
+    const table: Record<string, Record<string, any>> = {};
+    registerCheckpointModule(table, {
+      adminLiteral: route({ method: 'GET', path: '/users/admin' }, () => ({ handler: 'admin-literal' })),
+      userParam: route({ method: 'GET', path: '/users/:id' }, (ctx) => ({ handler: 'user-param', id: ctx.params.id })),
+    });
+
+    const { fetch } = createCheckpointRouter(table, 'top-secret');
+    const authHeaders = { [CHECKPOINT_AUTH_HEADER]: 'top-secret' };
+
+    const cases: Array<{ url: string; method?: string; routeHeader: string }> = [
+      // Absent pattern in checkpoint (even though `/users/admin` exists literally)
+      { url: 'http://localhost/users/admin', routeHeader: 'GET /users/:userId' },
+      { url: 'http://localhost/users/admin', routeHeader: 'GET /*' },
+      // Wrong method on an existing pattern
+      { url: 'http://localhost/users/admin', method: 'POST', routeHeader: 'POST /users/:id' },
+      // URL pathname does not match the target pattern's regex
+      { url: 'http://localhost/other/path', routeHeader: 'GET /users/:id' },
+      // Prototype keys and malformed values
+      { url: 'http://localhost/users/admin', routeHeader: 'GET __proto__' },
+      { url: 'http://localhost/users/admin', routeHeader: 'GET toString' },
+      { url: 'http://localhost/users/admin', routeHeader: 'constructor /users/admin' },
+      { url: 'http://localhost/users/admin', routeHeader: '' },
+      { url: 'http://localhost/users/admin', routeHeader: 'GET' },
+      { url: 'http://localhost/users/admin', routeHeader: 'GET ' },
+      { url: 'http://localhost/users/admin', routeHeader: ' /users/admin' },
+      { url: 'http://localhost/users/admin', routeHeader: 'GET\t /users/admin' },
+    ];
+
+    for (const c of cases) {
+      const res = await fetch(
+        new Request(c.url, {
+          method: c.method ?? 'GET',
+          headers: { ...authHeaders, [CHECKPOINT_ROUTE_HEADER]: c.routeHeader },
+        })
+      );
+      expect(res.status).toBe(404);
+      expect(await res.json()).toEqual({ error: true, message: 'Not Found', statusCode: 404 });
+    }
+
+    // Auth is still checked before route dispatch when x-vector-checkpoint-route is set.
+    const unauth = await fetch(
+      new Request('http://localhost/users/admin', {
+        headers: { [CHECKPOINT_ROUTE_HEADER]: 'GET /users/:id' },
+      })
+    );
+    expect(unauth.status).toBe(403);
   });
 });
 
