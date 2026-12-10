@@ -1,0 +1,111 @@
+name: Mutation Gate (PR)
+
+# VEC-127: When a PR modifies lines in any critical module listed in
+# tests/critical-modules.yaml, mutate only the changed line ranges using the
+# incremental cache from main, recheck any Timeout mutants, and fail on any
+# new unsuppressed survivor in the changed lines.
+
+on:
+  pull_request:
+    branches: ['**']
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  mutation-pr:
+    name: Mutation Gate (Changed Critical Lines)
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version-file: .bun-version
+
+      - name: Detect changed lines in critical modules
+        id: changed
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          bun -e '
+            import { loadCriticalModules, parseChangedLineRanges, formatMutateSpecs } from "./scripts/check-mutation-gate.ts";
+            const base = process.env.BASE_SHA;
+            if (!base) throw new Error("BASE_SHA is not set");
+            const diff = Bun.spawnSync(["git", "diff", "-U0", "--no-color", "--no-renames", "--diff-filter=AM", `${base}...HEAD`], {
+              stdout: "pipe",
+              stderr: "pipe",
+            });
+            if (diff.exitCode !== 0) {
+              throw new Error(diff.stderr.toString().trim() || `git diff exited with ${diff.exitCode}`);
+            }
+            const critical = new Set(loadCriticalModules());
+            const ranges = parseChangedLineRanges(diff.stdout.toString(), critical);
+            const specs = formatMutateSpecs(ranges);
+            console.log(`Changed critical line ranges: ${specs.length}`);
+            for (const s of specs) console.log(`  - ${s}`);
+            const outFile = process.env.GITHUB_OUTPUT;
+            if (outFile) {
+              const { appendFileSync } = await import("node:fs");
+              appendFileSync(outFile, `has_changes=${specs.length > 0 ? "true" : "false"}\n`);
+            }
+          '
+
+      - name: Setup Node.js (for Stryker)
+        if: steps.changed.outputs.has_changes == 'true'
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version-file: .nvmrc
+
+      - name: Cache Bun dependencies
+        if: steps.changed.outputs.has_changes == 'true'
+        uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: ~/.bun/install/cache
+          key: ${{ runner.os }}-bun-${{ hashFiles('bun.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-bun-
+
+      - name: Install dependencies
+        if: steps.changed.outputs.has_changes == 'true'
+        run: bun install --frozen-lockfile
+
+      - name: Restore Stryker incremental cache from main
+        if: steps.changed.outputs.has_changes == 'true'
+        uses: actions/cache/restore@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: reports/mutation/stryker-incremental.json
+          key: stryker-incremental-main-${{ github.event.pull_request.base.sha }}
+          restore-keys: |
+            stryker-incremental-main-${{ github.event.pull_request.base.sha }}-
+            stryker-incremental-main-
+
+      - name: Run changed-lines mutation gate
+        if: steps.changed.outputs.has_changes == 'true'
+        env:
+          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          VECTOR_MUTATION_RUN: '1'
+        run: bun run test:mutation -- --changed-lines "$BASE_SHA"
+
+      - name: Upload PR mutation report
+        if: steps.changed.outputs.has_changes == 'true' && !cancelled()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: mutation-report-pr
+          path: |
+            reports/mutation/mutation.json
+            reports/mutation/mutation.html
+          if-no-files-found: ignore
+          retention-days: 7

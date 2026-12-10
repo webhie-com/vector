@@ -5,7 +5,7 @@ import { dirname, join, relative, resolve } from 'node:path';
 import { runCheckpointCli } from '../../../src/checkpoint/cli';
 
 const REPO_ROOT = resolve(import.meta.dir, '../../..');
-const EXCLUDED_DIRS = new Set(['node_modules', 'dist', 'vendor', '.git', 'coverage']);
+const EXCLUDED_DIRS = new Set(['node_modules', 'dist', 'vendor', '.git', 'coverage', '.stryker-tmp', 'reports']);
 
 interface BrokenLink {
   source: string;

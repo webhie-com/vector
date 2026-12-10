@@ -90,6 +90,8 @@
     "dist/**",
     "node_modules/**",
     "coverage/**",
+    ".stryker-tmp/**",
+    "reports/**",
     "*.min.js",
     "*.d.ts",
     "test-results/**",

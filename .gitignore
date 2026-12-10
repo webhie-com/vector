@@ -39,6 +39,9 @@ coverage/
 *.test.d.ts
 test-results/
 junit.xml
+.stryker-tmp/
+reports/
+stryker.log
 
 # Temporary files
 tmp/
