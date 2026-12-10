@@ -1,8 +1,9 @@
 import { parseArgs } from 'node:util';
 import { CHECKPOINTS_OPT_IN_REQUIRED } from '../constants';
 import { ConfigLoader } from '../core/config-loader';
+import type { VectorConfig } from '../types';
 import { CheckpointManager } from './manager';
-import type { CheckpointConfig } from './types';
+import type { CheckpointCompileMode, CheckpointConfig } from './types';
 import { formatBytes } from './utils';
 import { isValidCheckpointVersion } from './version';
 
@@ -30,12 +31,72 @@ function defaultCreateManager(config?: CheckpointConfig): CheckpointCliManager {
   return new CheckpointManager(config);
 }
 
-const CHECKPOINT_COMMANDS = new Set(['publish', 'list', 'activate', 'rollback', 'remove']);
+const SHORT_VALUE_FLAGS: Record<string, string> = {
+  '-c': '--config',
+  '-s': '--storage',
+  '-r': '--routes',
+  '-v': '--version',
+};
 
-/** Checkpoints are experimental (VEC-108): commands need `--experimental` or the config flag. */
-async function configOptsIntoCheckpoints(): Promise<boolean> {
-  const config = await new ConfigLoader().load();
-  return config.experimental?.checkpoints === true;
+/**
+ * Rewrites `-x=<value>` to `--long=<value>` for short value flags because Node's `parseArgs`
+ * otherwise includes the leading `=` in the parsed value.
+ */
+function normalizeShortEquals(args: string[]): string[] {
+  const normalized: string[] = [];
+  for (let i = 0; i < args.length; i += 1) {
+    const arg = args[i] ?? '';
+    if (arg === '--') {
+      normalized.push(...args.slice(i));
+      break;
+    }
+    const longFlag = arg.indexOf('=') === 2 ? SHORT_VALUE_FLAGS[arg.slice(0, 2)] : undefined;
+    normalized.push(longFlag ? `${longFlag}${arg.slice(2)}` : arg);
+  }
+  return normalized;
+}
+
+function assertNonEmptyOption(value: string | undefined, name: string): void {
+  if (value !== undefined && value.length === 0) {
+    throw new Error(`Option '${name}' requires a non-empty value`);
+  }
+}
+
+/**
+ * Loads `vector.config.ts` (or `-c`/`--config <path>`) failing closed (VEC-90) and enforces the
+ * experimental checkpoints opt-in (VEC-108).
+ */
+async function loadCheckpointCliConfig(
+  configPath: string | undefined,
+  optedInByFlag: boolean,
+  log: NonNullable<CheckpointCliDeps['log']>
+): Promise<VectorConfig | null> {
+  let config: VectorConfig;
+  try {
+    config = await new ConfigLoader(configPath).load();
+  } catch (error) {
+    // A config that fails to load, does not default-export an object, or an explicit --config
+    // that does not exist is reported as such, never as a missing opt-in (VEC-90).
+    log(`Error: ${error instanceof Error ? error.message : String(error)}`, 'error');
+    return null;
+  }
+
+  if (!optedInByFlag && config.experimental?.checkpoints !== true) {
+    log(`Error: ${CHECKPOINTS_OPT_IN_REQUIRED}, or pass --experimental.`, 'error');
+    return null;
+  }
+
+  return config;
+}
+
+function resolveManagerConfig(config: VectorConfig, cliStorageDir: string | undefined): CheckpointConfig | undefined {
+  if (!config.checkpoint && cliStorageDir === undefined) {
+    return undefined;
+  }
+  return {
+    ...config.checkpoint,
+    ...(cliStorageDir !== undefined ? { storageDir: cliStorageDir } : {}),
+  };
 }
 
 /** Runs `vector checkpoint ...`; resolves with the process exit code (VEC-41). */
@@ -43,24 +104,44 @@ export async function runCheckpointCli(argv: string[], deps: CheckpointCliDeps =
   const log = deps.log ?? defaultLog;
   const createManager = deps.createManager ?? defaultCreateManager;
   const optedInByFlag = argv.includes('--experimental');
-  const args = argv.filter((arg) => arg !== '--experimental');
-  const subcommand = args[0];
-  const wantsHelp = args.includes('-h') || args.includes('--help');
+  const args = normalizeShortEquals(argv.filter((arg) => arg !== '--experimental'));
 
-  if (subcommand !== undefined && CHECKPOINT_COMMANDS.has(subcommand) && !wantsHelp && !optedInByFlag) {
-    let optedIn: boolean;
-    try {
-      optedIn = await configOptsIntoCheckpoints();
-    } catch (error) {
-      // A config that fails to load is reported as such, not as a missing opt-in (VEC-90).
-      log(`Error: ${error instanceof Error ? error.message : String(error)}`, 'error');
-      return 1;
+  // Accept `-c` / `--config` before the subcommand as well as after it.
+  const leadingConfigArgs: string[] = [];
+  let idx = 0;
+  while (idx < args.length) {
+    const token = args[idx] ?? '';
+    if (token === '-c' || token === '--config') {
+      const next = args[idx + 1];
+      if (next === undefined || next.startsWith('-')) {
+        log(`Error: Option '${token}' requires a non-empty value`, 'error');
+        printCheckpointHelp(log);
+        return 2;
+      }
+      leadingConfigArgs.push('--config', next);
+      idx += 2;
+      continue;
     }
-    if (!optedIn) {
-      log(`Error: ${CHECKPOINTS_OPT_IN_REQUIRED}, or pass --experimental.`, 'error');
-      return 1;
+    if (token.startsWith('--config=')) {
+      if (token.length === '--config='.length) {
+        log("Error: Option '--config' requires a non-empty value", 'error');
+        printCheckpointHelp(log);
+        return 2;
+      }
+      leadingConfigArgs.push(token);
+      idx += 1;
+      continue;
     }
+    if (token.startsWith('-c') && token.length > 2) {
+      leadingConfigArgs.push(`--config=${token.slice(2)}`);
+      idx += 1;
+      continue;
+    }
+    break;
   }
+
+  const subcommand = args[idx];
+  const subcommandArgs = [...leadingConfigArgs, ...args.slice(idx + 1)];
 
   switch (subcommand) {
     case '-h':
@@ -68,15 +149,15 @@ export async function runCheckpointCli(argv: string[], deps: CheckpointCliDeps =
       printCheckpointHelp(log);
       return 0;
     case 'publish':
-      return await cliPublish(args.slice(1), log, createManager);
+      return await cliPublish(subcommandArgs, optedInByFlag, log, createManager);
     case 'list':
-      return await cliList(args.slice(1), log, createManager);
+      return await cliList(subcommandArgs, optedInByFlag, log, createManager);
     case 'activate':
-      return await cliActivate(args.slice(1), false, log, createManager);
+      return await cliActivate(subcommandArgs, false, optedInByFlag, log, createManager);
     case 'rollback':
-      return await cliActivate(args.slice(1), true, log, createManager);
+      return await cliActivate(subcommandArgs, true, optedInByFlag, log, createManager);
     case 'remove':
-      return await cliRemove(args.slice(1), log, createManager);
+      return await cliRemove(subcommandArgs, optedInByFlag, log, createManager);
     default:
       printCheckpointHelp(log);
       if (subcommand) {
@@ -103,15 +184,17 @@ function formatCreatedAt(raw: string): string {
 
 async function cliPublish(
   args: string[],
+  optedInByFlag: boolean,
   log: NonNullable<CheckpointCliDeps['log']>,
   createManager: NonNullable<CheckpointCliDeps['createManager']>
 ): Promise<number> {
   const usage =
-    'Usage: vector checkpoint publish --version <ver> [--routes <dir>] [--storage <dir>] [--embed <path>] [--sidecar <path>] [--aot] [--force]';
+    'Usage: vector checkpoint publish --version <ver> [--routes <dir>] [--storage <dir>] [--config <path>] [--embed <path>] [--sidecar <path>] [--aot | --no-aot] [--force]';
   let values: {
     version?: string;
     routes?: string;
     storage?: string;
+    config?: string;
     aot?: boolean;
     force?: boolean;
     embed?: string[];
@@ -123,16 +206,21 @@ async function cliPublish(
       args,
       options: {
         version: { type: 'string', short: 'v' },
-        routes: { type: 'string', short: 'r', default: './routes' },
+        routes: { type: 'string', short: 'r' },
         storage: { type: 'string', short: 's' },
-        aot: { type: 'boolean', default: false },
+        config: { type: 'string', short: 'c' },
+        aot: { type: 'boolean' },
         force: { type: 'boolean', default: false },
         embed: { type: 'string', multiple: true, default: [] },
         sidecar: { type: 'string', multiple: true, default: [] },
         help: { type: 'boolean', short: 'h', default: false },
       },
+      allowNegative: true,
       strict: true,
     }));
+    assertNonEmptyOption(values.config, '--config');
+    assertNonEmptyOption(values.storage, '--storage');
+    assertNonEmptyOption(values.routes, '--routes');
   } catch (err) {
     return logParseArgsError(err, usage, log);
   }
@@ -140,6 +228,11 @@ async function cliPublish(
   if (values.help) {
     printCheckpointHelp(log);
     return 0;
+  }
+
+  const config = await loadCheckpointCliConfig(values.config, optedInByFlag, log);
+  if (!config) {
+    return 1;
   }
 
   if (!values.version) {
@@ -155,18 +248,22 @@ async function cliPublish(
     return 1;
   }
 
-  const manager = createManager(values.storage ? { storageDir: values.storage } : undefined);
+  const manager = createManager(resolveManagerConfig(config, values.storage));
+  const routesDir = values.routes ?? config.routesDir ?? './routes';
+  const compileMode: CheckpointCompileMode | undefined =
+    values.aot === true ? 'aot' : values.aot === false ? 'js' : config.checkpoint?.compileMode;
 
   try {
     log(`Publishing checkpoint ${values.version}...`);
 
     const manifest = await manager.publish({
       version: values.version,
-      routesDir: values.routes ?? './routes',
+      routesDir,
       force: values.force,
-      compileMode: values.aot ? 'aot' : undefined,
+      compileMode,
       embeddedAssetPaths: values.embed as string[],
       sidecarAssetPaths: values.sidecar as string[],
+      ...(config.routeExcludePatterns !== undefined ? { routeExcludePatterns: config.routeExcludePatterns } : {}),
     });
 
     log(`Checkpoint ${manifest.version} published successfully.`);
@@ -184,20 +281,24 @@ async function cliPublish(
 
 async function cliList(
   args: string[],
+  optedInByFlag: boolean,
   log: NonNullable<CheckpointCliDeps['log']>,
   createManager: NonNullable<CheckpointCliDeps['createManager']>
 ): Promise<number> {
-  const usage = 'Usage: vector checkpoint list [--storage <dir>]';
-  let values: { storage?: string; help?: boolean };
+  const usage = 'Usage: vector checkpoint list [--storage <dir>] [--config <path>]';
+  let values: { storage?: string; config?: string; help?: boolean };
   try {
     ({ values } = parseArgs({
       args,
       options: {
         storage: { type: 'string', short: 's' },
+        config: { type: 'string', short: 'c' },
         help: { type: 'boolean', short: 'h', default: false },
       },
       strict: true,
     }));
+    assertNonEmptyOption(values.config, '--config');
+    assertNonEmptyOption(values.storage, '--storage');
   } catch (err) {
     return logParseArgsError(err, usage, log);
   }
@@ -207,7 +308,12 @@ async function cliList(
     return 0;
   }
 
-  const manager = createManager(values.storage ? { storageDir: values.storage } : undefined);
+  const config = await loadCheckpointCliConfig(values.config, optedInByFlag, log);
+  if (!config) {
+    return 1;
+  }
+
+  const manager = createManager(resolveManagerConfig(config, values.storage));
 
   const manifests = await manager.listVersions();
   const active = await manager.getActive();
@@ -238,22 +344,26 @@ async function cliList(
 async function cliActivate(
   args: string[],
   deprecated: boolean,
+  optedInByFlag: boolean,
   log: NonNullable<CheckpointCliDeps['log']>,
   createManager: NonNullable<CheckpointCliDeps['createManager']>
 ): Promise<number> {
-  const usage = `Usage: vector checkpoint ${deprecated ? 'rollback' : 'activate'} <version>`;
+  const usage = `Usage: vector checkpoint ${deprecated ? 'rollback' : 'activate'} <version> [--storage <dir>] [--config <path>]`;
   let positionals: string[];
-  let values: { storage?: string; help?: boolean };
+  let values: { storage?: string; config?: string; help?: boolean };
   try {
     ({ positionals, values } = parseArgs({
       args,
       options: {
         storage: { type: 'string', short: 's' },
+        config: { type: 'string', short: 'c' },
         help: { type: 'boolean', short: 'h', default: false },
       },
       strict: true,
       allowPositionals: true,
     }));
+    assertNonEmptyOption(values.config, '--config');
+    assertNonEmptyOption(values.storage, '--storage');
   } catch (err) {
     return logParseArgsError(err, usage, log);
   }
@@ -261,6 +371,11 @@ async function cliActivate(
   if (values.help) {
     printCheckpointHelp(log);
     return 0;
+  }
+
+  const config = await loadCheckpointCliConfig(values.config, optedInByFlag, log);
+  if (!config) {
+    return 1;
   }
 
   const version = positionals[0];
@@ -281,7 +396,7 @@ async function cliActivate(
     log('"rollback" is deprecated; use "activate"');
   }
 
-  const manager = createManager(values.storage ? { storageDir: values.storage } : undefined);
+  const manager = createManager(resolveManagerConfig(config, values.storage));
 
   try {
     await manager.setActive(version);
@@ -298,22 +413,26 @@ async function cliActivate(
 
 async function cliRemove(
   args: string[],
+  optedInByFlag: boolean,
   log: NonNullable<CheckpointCliDeps['log']>,
   createManager: NonNullable<CheckpointCliDeps['createManager']>
 ): Promise<number> {
-  const usage = 'Usage: vector checkpoint remove <version>';
+  const usage = 'Usage: vector checkpoint remove <version> [--storage <dir>] [--config <path>]';
   let positionals: string[];
-  let values: { storage?: string; help?: boolean };
+  let values: { storage?: string; config?: string; help?: boolean };
   try {
     ({ positionals, values } = parseArgs({
       args,
       options: {
         storage: { type: 'string', short: 's' },
+        config: { type: 'string', short: 'c' },
         help: { type: 'boolean', short: 'h', default: false },
       },
       strict: true,
       allowPositionals: true,
     }));
+    assertNonEmptyOption(values.config, '--config');
+    assertNonEmptyOption(values.storage, '--storage');
   } catch (err) {
     return logParseArgsError(err, usage, log);
   }
@@ -321,6 +440,11 @@ async function cliRemove(
   if (values.help) {
     printCheckpointHelp(log);
     return 0;
+  }
+
+  const config = await loadCheckpointCliConfig(values.config, optedInByFlag, log);
+  if (!config) {
+    return 1;
   }
 
   const version = positionals[0];
@@ -337,7 +461,7 @@ async function cliRemove(
     return 1;
   }
 
-  const manager = createManager(values.storage ? { storageDir: values.storage } : undefined);
+  const manager = createManager(resolveManagerConfig(config, values.storage));
 
   try {
     await manager.remove(version);
@@ -357,7 +481,7 @@ Checkpoints are experimental: pass --experimental or set \`experimental: { check
 in vector.config.ts. They may change or break in any release and are not covered by SECURITY.md.
 
 Commands:
-  publish   --version <ver> [--routes <dir>] [--embed <path>] [--sidecar <path>] [--aot] [--force]
+  publish   --version <ver> [--routes <dir>] [--storage <dir>] [--config <path>] [--embed <path>] [--sidecar <path>] [--aot] [--force]
                                               Build and store a checkpoint
   list                                          List all stored checkpoints
   activate  <version>                           Set the active checkpoint (pre-started and kept warm on next server start)
@@ -366,9 +490,10 @@ Commands:
 
 Options:
   -v, --version   Semver version string (e.g. 1.2.0)
-  -r, --routes    Routes directory (default: ./routes)
-  -s, --storage   Checkpoint storage dir (default: .vector/checkpoints)
-      --aot       Compile checkpoint as a native standalone binary (compileMode: "aot")
+  -c, --config    Path to config file (default: vector.config.ts)
+  -r, --routes    Routes directory (default: config routesDir, or ./routes)
+  -s, --storage   Checkpoint storage dir (default: config checkpoint.storageDir, or .vector/checkpoints)
+      --aot       Compile checkpoint as a native standalone binary (compileMode: "aot"; use --no-aot for "js")
       --force     Replace an existing version (dir + archive) instead of failing
       --embed     Embed an asset file (repeatable)
       --sidecar   Publish an asset as a sidecar blob (repeatable)

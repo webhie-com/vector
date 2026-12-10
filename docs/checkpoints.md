@@ -80,7 +80,7 @@ The `checkpoint` block lives in `vector.config.ts` (see [Configuration](./config
 | `idleTimeoutMs` | `number` | `600000` (10 min) | Milliseconds of inactivity before an unpinned child is stopped (`SIGTERM`, then `SIGKILL` after 5 s). Deferred while requests or streams are in flight; set `<= 0` to disable idle shutdown. |
 | `forwardTimeoutMs` | `number` | `30000` (30 s) | Milliseconds to wait for response **headers** from the child before returning JSON `504` (`Checkpoint timed out`). Cleared once headers arrive so SSE and streaming responses flow indefinitely. Set `0` to disable. |
 | `cacheKeyOverride` | `boolean` | `true` | Adds the checkpoint version to explicit string route cache keys (`cache: { ttl, key: "..." }`) on version-tagged requests, so versions and requests without the header never share an entry. `false` shares the entry (details below). |
-| `compileMode` | `"js" \| "aot"` | `"js"` | Default compilation mode for `CheckpointManager.publish()`. `"js"` emits minified ESM `checkpoint.js`; `"aot"` compiles a native standalone executable (`checkpoint`) pinned to the build host's `platform` and `arch`. |
+| `compileMode` | `"js" \| "aot"` | `"js"` | Default compilation mode for `vector checkpoint publish` (and `CheckpointManager.publish()`). `"js"` emits minified ESM `checkpoint.js`; `"aot"` compiles a native standalone executable (`checkpoint`) pinned to the build host's `platform` and `arch`. |
 
 ### Full checkpoint config example
 
@@ -118,7 +118,21 @@ Route cache isolation interacts with checkpoints differently depending on how `c
 
 ## CLI Reference
 
-Every subcommand requires `--experimental` (anywhere after `checkpoint`) or `experimental: { checkpoints: true }` in `vector.config.ts` in the current directory; otherwise it exits `1` without touching storage. Without `--experimental`, a `vector.config.ts` that fails to load also exits `1`, printing its load error (`Failed to load config from <path>: <cause>`) rather than the opt-in error. `-h` / `--help` (top level or on any subcommand) works without either.
+Every subcommand loads `vector.config.ts` from the current working directory (or the path given via `-c` / `--config <path>`) the same way `vector start` does, and requires `--experimental` (anywhere after `checkpoint`) or `experimental: { checkpoints: true }` in the loaded config; otherwise it exits `1` without touching storage. Config loading fails closed: a config that fails to load (`Failed to load config from <path>: <cause>`), does not default-export an object, or an explicit `--config` path that does not exist (`Config file not found: <path>`) exits `1` (even with `--experimental`) instead of falling back to defaults or printing the opt-in error. `-h` / `--help` (top level or on any subcommand) works without loading config or opting in.
+
+### Config Loading and Option Precedence
+
+Settings resolve in **CLI flag > config (`vector.config.ts` / `--config <path>`) > built-in default** order, so CLI commands target the same storage directory, routes, and compile mode as `vector start`:
+
+| Setting | CLI flag | Config key | Built-in default | Applies to |
+| --- | --- | --- | --- | --- |
+| Storage directory | `-s, --storage <dir>` | `checkpoint.storageDir` | `.vector/checkpoints` | `publish`, `list`, `activate`, `rollback`, `remove` |
+| Routes directory | `-r, --routes <dir>` | `routesDir` | `./routes` | `publish` |
+| Compile mode | `--aot` (`"aot"`) / `--no-aot` (`"js"`) | `checkpoint.compileMode` | `"js"` | `publish` |
+| Max checkpoints | _(config only)_ | `checkpoint.maxCheckpoints` | `10` | `publish` |
+| Route exclude patterns | _(config only)_ | `routeExcludePatterns` | built-in excludes only | `publish` |
+
+Relative `storageDir` and `routesDir` paths are resolved relative to `process.cwd()`, matching `vector start`. `-c` / `--config <path>` is accepted in any form (`-c <path>`, `-c=<path>`, `--config <path>`, `--config=<path>`) either before or after the subcommand.
 
 Running `bun vector checkpoint --help` (or `bun vector checkpoint`) prints:
 
@@ -129,7 +143,7 @@ Checkpoints are experimental: pass --experimental or set `experimental: { checkp
 in vector.config.ts. They may change or break in any release and are not covered by SECURITY.md.
 
 Commands:
-  publish   --version <ver> [--routes <dir>] [--embed <path>] [--sidecar <path>] [--aot] [--force]
+  publish   --version <ver> [--routes <dir>] [--storage <dir>] [--config <path>] [--embed <path>] [--sidecar <path>] [--aot] [--force]
                                               Build and store a checkpoint
   list                                          List all stored checkpoints
   activate  <version>                           Set the active checkpoint (pre-started and kept warm on next server start)
@@ -138,9 +152,10 @@ Commands:
 
 Options:
   -v, --version   Semver version string (e.g. 1.2.0)
-  -r, --routes    Routes directory (default: ./routes)
-  -s, --storage   Checkpoint storage dir (default: .vector/checkpoints)
-      --aot       Compile checkpoint as a native standalone binary (compileMode: "aot")
+  -c, --config    Path to config file (default: vector.config.ts)
+  -r, --routes    Routes directory (default: config routesDir, or ./routes)
+  -s, --storage   Checkpoint storage dir (default: config checkpoint.storageDir, or .vector/checkpoints)
+      --aot       Compile checkpoint as a native standalone binary (compileMode: "aot"; use --no-aot for "js")
       --force     Replace an existing version (dir + archive) instead of failing
       --embed     Embed an asset file (repeatable)
       --sidecar   Publish an asset as a sidecar blob (repeatable)
@@ -153,17 +168,18 @@ Options:
 #### `publish`
 
 ```bash
-bun vector checkpoint publish --version <ver> [--routes <dir>] [--storage <dir>] [--embed <path>] [--sidecar <path>] [--aot] [--force]
+bun vector checkpoint publish --version <ver> [--routes <dir>] [--storage <dir>] [--config <path>] [--embed <path>] [--sidecar <path>] [--aot | --no-aot] [--force]
 ```
 
-Discovers `route()` exports under `--routes` (default `./routes`), generates an entrypoint, bundles it with `Bun.build` into `checkpoint.js` (or compiles a native standalone executable `checkpoint` when `--aot` is passed), collects declared assets, stages `_archives/<version>.tar.gz`, writes `manifest.json` (`readyProtocol: 4`), atomically swaps the version directory into place, and prunes versions beyond `maxCheckpoints` (default `10`).
+Discovers `route()` exports under `--routes` (or `routesDir` from config, default `./routes`, applying `routeExcludePatterns` from config), generates an entrypoint, bundles it with `Bun.build` into `checkpoint.js` (or compiles a native standalone executable `checkpoint` when `--aot` or `checkpoint.compileMode: "aot"` is active), collects declared assets, stages `_archives/<version>.tar.gz`, writes `manifest.json` (`readyProtocol: 4`), atomically swaps the version directory into place, and prunes versions beyond `maxCheckpoints` (from `checkpoint.maxCheckpoints`, default `10`).
 
 In both modes, your route code and the packages bundled with it read `process.env.NODE_ENV` when the checkpoint child runs, as in `vector build` output: they see the `NODE_ENV` the child inherits from your server, not the one `publish` ran with. Bun's bundler would otherwise replace it with the publishing process's `NODE_ENV`, or `"development"` when that is unset.
 
 - `-v, --version <ver>` (required): Version identifier matching the [version-format rules](#version-format-rules).
-- `-r, --routes <dir>` (default: `./routes`): Route discovery directory. Default-export function routes are skipped; only `route()` definitions are registered in checkpoint bundles.
-- `-s, --storage <dir>` (default: `.vector/checkpoints`): Checkpoint storage directory.
-- `--aot` (default: `false`): Sets `compileMode: "aot"`, compiling the checkpoint into a native standalone binary (`checkpoint`, chmod `0755`, using Bun AOT when supported or `bun build --compile --minify` on stable Bun) and recording `platform` and `arch` in `manifest.json`. At spawn time, `CheckpointProcessManager` verifies `platform`/`arch` match the host and verifies the binary's SHA-256 identically to `checkpoint.js`.
+- `-c, --config <path>` (default: `vector.config.ts`): Path to the Vector config file.
+- `-r, --routes <dir>` (default: config `routesDir`, or `./routes`): Route discovery directory. Default-export function routes are skipped; only `route()` definitions are registered in checkpoint bundles.
+- `-s, --storage <dir>` (default: config `checkpoint.storageDir`, or `.vector/checkpoints`): Checkpoint storage directory.
+- `--aot` / `--no-aot` (default: config `checkpoint.compileMode`, or `"js"`): `--aot` sets `compileMode: "aot"`, compiling the checkpoint into a native standalone binary (`checkpoint`, chmod `0755`, using Bun AOT when supported or `bun build --compile --minify` on stable Bun) and recording `platform` and `arch` in `manifest.json`. `--no-aot` forces `compileMode: "js"`, overriding `checkpoint.compileMode: "aot"` from config. At spawn time, `CheckpointProcessManager` verifies `platform`/`arch` match the host and verifies the binary's SHA-256 identically to `checkpoint.js`.
 - `--force` (default: `false`): Atomically replaces an existing version directory and archive instead of failing. Still refuses if a live child process is currently running for that version.
 - `--embed <path>` (repeatable): Publishes a small asset file with budget checks (**64 KB** per file, **512 KB** total across all embedded assets in the checkpoint).
 - `--sidecar <path>` (repeatable): Publishes an asset file as a sidecar blob (not subject to the 64 KB / 512 KB embedded budgets).
@@ -172,45 +188,49 @@ In both modes, your route code and the packages bundled with it read `process.en
 #### `list`
 
 ```bash
-bun vector checkpoint list [--storage <dir>]
+bun vector checkpoint list [--storage <dir>] [--config <path>]
 ```
 
 Lists all stored checkpoints sorted by `createdAt` descending (newest first), showing version, UTC creation timestamp (`YYYY-MM-DD HH:MM:SS`, or `unknown` if invalid), first 12 characters of `bundleHash`, bundle size, and `● active` for the version referenced by `active.json`. Prints `No checkpoints found.` when empty.
 
-- `-s, --storage <dir>` (default: `.vector/checkpoints`)
+- `-s, --storage <dir>` (default: config `checkpoint.storageDir`, or `.vector/checkpoints`)
+- `-c, --config <path>` (default: `vector.config.ts`)
 - `-h, --help`
 
 #### `activate <version>`
 
 ```bash
-bun vector checkpoint activate <version> [--storage <dir>]
+bun vector checkpoint activate <version> [--storage <dir>] [--config <path>]
 ```
 
 Verifies that `<version>` and its `manifest.json` exist and atomically writes `<storageDir>/active.json`. On the **next server start**, Vector pre-starts `<version>` and pins it so `idleTimeoutMs` does not stop it. Requests are still routed to checkpoints **by header only** (see [Active Version Semantics](#active-version-semantics)).
 
-- `-s, --storage <dir>` (default: `.vector/checkpoints`)
+- `-s, --storage <dir>` (default: config `checkpoint.storageDir`, or `.vector/checkpoints`)
+- `-c, --config <path>` (default: `vector.config.ts`)
 - `-h, --help`
 
 #### `rollback <version>` (deprecated)
 
 ```bash
-bun vector checkpoint rollback <version> [--storage <dir>]
+bun vector checkpoint rollback <version> [--storage <dir>] [--config <path>]
 ```
 
 Deprecated alias for `activate <version>`. Prints `"rollback" is deprecated; use "activate"` and performs the exact same `active.json` update (it does **not** switch header-less default traffic).
 
-- `-s, --storage <dir>` (default: `.vector/checkpoints`)
+- `-s, --storage <dir>` (default: config `checkpoint.storageDir`, or `.vector/checkpoints`)
+- `-c, --config <path>` (default: `vector.config.ts`)
 - `-h, --help`
 
 #### `remove <version>`
 
 ```bash
-bun vector checkpoint remove <version> [--storage <dir>]
+bun vector checkpoint remove <version> [--storage <dir>] [--config <path>]
 ```
 
 Deletes `<storageDir>/<version>/` and `<storageDir>/_archives/<version>.tar[.gz]`, then runs mark-and-sweep asset garbage collection. Refuses to remove the currently active version (activate another version first) or any version with a live running child PID.
 
-- `-s, --storage <dir>` (default: `.vector/checkpoints`)
+- `-s, --storage <dir>` (default: config `checkpoint.storageDir`, or `.vector/checkpoints`)
+- `-c, --config <path>` (default: `vector.config.ts`)
 - `-h, --help`
 
 ### Version-Format Rules
@@ -242,6 +262,10 @@ bun vector checkpoint publish --version 1.2.0 --force
 # List checkpoints in a custom storage directory
 bun vector checkpoint list --storage ./var/checkpoints
 
+# Publish and list using a custom config file
+bun vector checkpoint publish --config ./config/prod.config.ts --version 1.2.0
+bun vector checkpoint list --config ./config/prod.config.ts
+
 # Pre-warm 1.2.0 on the next server start
 bun vector checkpoint activate 1.2.0
 
@@ -254,8 +278,8 @@ bun vector checkpoint remove 1.1.0
 | Exit code | Meaning |
 | --- | --- |
 | `0` | Command completed successfully, or `-h` / `--help` was passed (at top level or on any subcommand). |
-| `1` | Checkpoints not opted in (no `--experimental` and no `experimental.checkpoints` in `vector.config.ts`), a `vector.config.ts` that fails to load (without `--experimental`), missing subcommand (`vector checkpoint` with no args), unknown subcommand, missing required `--version` / `<version>`, invalid version format, or runtime/storage failure (duplicate version without `--force`, nonexistent version, active or running version cannot be removed, bundle failure, asset budget exceeded). |
-| `2` | CLI option parsing error (unknown flag such as `--bogus`, or a value flag like `--version` given without a value). Prints `Error: ...` and usage to stderr without a stack trace. |
+| `1` | Checkpoints not opted in (no `--experimental` and no `experimental.checkpoints` in the loaded config), a config file that fails to load / does not default-export an object / missing explicit `--config`, missing subcommand (`vector checkpoint` with no args), unknown subcommand, missing required `--version` / `<version>`, invalid version format, or runtime/storage failure (duplicate version without `--force`, nonexistent version, active or running version cannot be removed, bundle failure, asset budget exceeded). |
+| `2` | CLI option parsing error (unknown flag such as `--bogus`, or a value flag like `--version` or `--config` given without a value or with an empty value). Prints `Error: ...` and usage to stderr without a stack trace. |
 
 ## Request Routing
 
