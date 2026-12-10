@@ -54,6 +54,7 @@ export const inspectGet = route(
       auth: ctx.request.headers.get('x-vector-checkpoint-auth'),
       context: ctx.request.headers.get('x-vector-checkpoint-context'),
       frame: ctx.request.headers.get('x-vector-checkpoint-context-frame'),
+      route: ctx.request.headers.get('x-vector-checkpoint-route'),
     },
     hopHeader: ctx.request.headers.get('x-custom-hop'),
     envSecret: process.env.VECTOR_CHECKPOINT_SECRET ?? null,
@@ -72,6 +73,7 @@ export const inspectPost = route({ method: 'POST', path: '/ctx/inspect' }, (ctx)
     auth: ctx.request.headers.get('x-vector-checkpoint-auth'),
     context: ctx.request.headers.get('x-vector-checkpoint-context'),
     frame: ctx.request.headers.get('x-vector-checkpoint-context-frame'),
+    route: ctx.request.headers.get('x-vector-checkpoint-route'),
   },
 }));
 
@@ -257,6 +259,7 @@ describe.each(CHECKPOINT_MODES)('checkpoint context, auth & parity (%s)', (mode)
         'x-vector-checkpoint-auth': 'forged-secret',
         'x-vector-checkpoint-context': forgedContext,
         'x-vector-checkpoint-context-frame': '999',
+        'x-vector-checkpoint-route': 'GET /forged/route',
         connection: 'x-custom-hop',
         'x-custom-hop': 'should-be-stripped',
       },
@@ -269,7 +272,7 @@ describe.each(CHECKPOINT_MODES)('checkpoint context, auth & parity (%s)', (mode)
       state: {},
       hasCache: false,
       customTopLevel: null,
-      controlHeaders: { auth: null, context: null, frame: null },
+      controlHeaders: { auth: null, context: null, frame: null, route: null },
       hopHeader: null,
       envSecret: null,
     });
@@ -291,6 +294,7 @@ describe.each(CHECKPOINT_MODES)('checkpoint context, auth & parity (%s)', (mode)
         'x-vector-checkpoint-auth': 'forged',
         'x-vector-checkpoint-context': forgedContext,
         'x-vector-checkpoint-context-frame': '12',
+        'x-vector-checkpoint-route': 'POST /forged/route',
       },
       body: JSON.stringify({ title: 'hello' }),
     });
@@ -303,7 +307,7 @@ describe.each(CHECKPOINT_MODES)('checkpoint context, auth & parity (%s)', (mode)
       state: {},
       hasCache: false,
       customTopLevel: null,
-      controlHeaders: { auth: null, context: null, frame: null },
+      controlHeaders: { auth: null, context: null, frame: null, route: null },
     });
 
     // DELETE with null body exercises `prependFrame(frame, null)` path in forwarder.ts.

@@ -14,6 +14,7 @@ interface ForwardCall {
   contextPayload?: CheckpointContextPayload;
   contextProtocol?: number;
   secret?: string;
+  matchedRoute?: string;
 }
 
 interface ResolvedTarget {
@@ -54,20 +55,21 @@ function stubGateway(options: {
       return new Response('ok');
     },
   };
-  // The gateway calls forward(request, socketPath, contextPayload, { contextProtocol, secret });
+  // The gateway calls forward(request, socketPath, contextPayload, { contextProtocol, secret, matchedRoute });
   // capture the 4th argument too.
   const forwarderWithProtocol = {
     forward: async (
       request: Request,
       socketPath: string,
       contextPayload?: CheckpointContextPayload,
-      opts?: { contextProtocol?: number; secret?: string }
+      opts?: { contextProtocol?: number; secret?: string; matchedRoute?: string }
     ) => {
       const call: ForwardCall = {
         socketPath,
         contextPayload,
         contextProtocol: opts?.contextProtocol,
         secret: opts?.secret,
+        matchedRoute: opts?.matchedRoute,
       };
       calls.push(call);
       if (options.forward) {
@@ -135,14 +137,16 @@ describe('CheckpointGateway context protocol wiring', () => {
       },
     });
 
-    const response = await gateway.handle(tagged('1.0.0'));
+    const response = await gateway.handle(tagged('1.0.0'), undefined, 'GET /users/:id');
     expect(await response!.text()).toBe('recovered');
     expect(invalidated).toEqual([{ version: '1.0.0', pid: 101 }]);
     expect(calls).toHaveLength(2);
     expect(calls[0]!.secret).toBe('stale-secret');
+    expect(calls[0]!.matchedRoute).toBe('GET /users/:id');
     expect(calls[1]!.socketPath).toBe('/fresh.sock');
     expect(calls[1]!.contextProtocol).toBe(3);
     expect(calls[1]!.secret).toBe('fresh-secret');
+    expect(calls[1]!.matchedRoute).toBe('GET /users/:id');
   });
 
   it('returns 503 with retry-after when the retry also fails', async () => {

@@ -3,6 +3,7 @@ import {
   CHECKPOINT_AUTH_HEADER,
   CHECKPOINT_CONTEXT_FRAME_HEADER,
   CHECKPOINT_CONTEXT_HEADER,
+  CHECKPOINT_ROUTE_HEADER,
   CheckpointConnectionError,
   CheckpointForwarder,
   LEGACY_CONTEXT_HEADER_LIMIT_BYTES,
@@ -175,6 +176,7 @@ describe('CheckpointForwarder context transport, framing, headers, and errors', 
             [CHECKPOINT_CONTEXT_HEADER]: 'forged-context',
             [CHECKPOINT_CONTEXT_FRAME_HEADER]: '999',
             [CHECKPOINT_AUTH_HEADER]: 'forged-secret',
+            'X-Vector-Checkpoint-Route': 'GET /users/admin',
           },
           body: payload,
         });
@@ -189,7 +191,7 @@ describe('CheckpointForwarder context transport, framing, headers, and errors', 
             state: { fn: () => {} },
             ignoredFn: () => {},
           },
-          { contextProtocol: 4, secret: 'real-secret' }
+          { contextProtocol: 4, secret: 'real-secret', matchedRoute: 'POST /items' }
         );
         expect(res.status).toBe(201);
         expect(await res.text()).toBe('created');
@@ -204,6 +206,7 @@ describe('CheckpointForwarder context transport, framing, headers, and errors', 
     expect(captured!.init.decompress).toBe(false);
     expect(captured!.init.duplex).toBe('half');
     expect(captured!.headers.get(CHECKPOINT_AUTH_HEADER)).toBe('real-secret');
+    expect(captured!.headers.get(CHECKPOINT_ROUTE_HEADER)).toBe('POST /items');
     expect(captured!.headers.get(CHECKPOINT_CONTEXT_HEADER)).toBeNull();
     expect(captured!.headers.get('x-strip-me')).toBeNull();
 
@@ -499,5 +502,39 @@ describe('CheckpointForwarder context transport, framing, headers, and errors', 
         expect(res.status).toBe(503);
       }
     );
+  });
+
+  it('strips client-supplied x-vector-checkpoint-route when matchedRoute is omitted and overwrites it when provided', async () => {
+    const forwarder = new CheckpointForwarder({ forwardTimeoutMs: 0 });
+    const seenRoutes: Array<string | null> = [];
+
+    await withMockFetch(
+      (_input, init) => {
+        seenRoutes.push(new Headers(init?.headers).get(CHECKPOINT_ROUTE_HEADER));
+        return new Response('ok');
+      },
+      async () => {
+        await forwarder.forward(
+          new Request('http://localhost/users/admin', {
+            method: 'GET',
+            headers: { 'X-Vector-Checkpoint-Route': 'GET /users/admin' },
+          }),
+          '/tmp/ckpt.sock',
+          undefined,
+          { contextProtocol: 4 }
+        );
+        await forwarder.forward(
+          new Request('http://localhost/users/admin', {
+            method: 'HEAD',
+            headers: { 'x-vector-checkpoint-route': 'GET /users/admin' },
+          }),
+          '/tmp/ckpt.sock',
+          undefined,
+          { contextProtocol: 4, matchedRoute: 'GET /users/:id' }
+        );
+      }
+    );
+
+    expect(seenRoutes).toEqual([null, 'GET /users/:id']);
   });
 });

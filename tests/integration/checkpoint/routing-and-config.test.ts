@@ -1,5 +1,5 @@
 // Checkpoint routing, version validation, config headers, parent pipeline gating,
-// live-route gating (including VEC-93 broader-pattern repro), frozen route options,
+// live-route gating (including VEC-93 exact-pattern enforcement), frozen route options,
 // body limits, and route groups — in both js and aot modes through the public API.
 import { beforeAll, describe, expect, test } from 'bun:test';
 import { mkdir, readFile, writeFile } from 'node:fs/promises';
@@ -51,15 +51,52 @@ export const removedOnly = route({ method: 'GET', path: '/api/old-only' }, () =>
   oldOnly: true,
 }));
 
-export const legacyLiteral = route({ method: 'GET', path: '/items/legacy' }, () => ({
+export const legacyLiteral = route({ method: 'GET', path: '/items/legacy' }, () =>
+  Response.json({ version: 'v1', handler: 'legacy-literal' }, { headers: { 'x-handler': 'legacy-literal' } })
+);
+
+export const itemParam = route({ method: 'GET', path: '/items/:id' }, (ctx) =>
+  Response.json(
+    {
+      version: 'v1',
+      handler: 'item-param',
+      id: ctx.params.id,
+      seenRouteHeader: ctx.request.headers.get('x-vector-checkpoint-route'),
+    },
+    { headers: { 'x-handler': 'item-param' } }
+  )
+);
+
+export const usersAdmin = route({ method: 'GET', path: '/users/admin' }, () =>
+  Response.json({ version: 'v1', handler: 'users-admin' }, { headers: { 'x-handler': 'users-admin' } })
+);
+
+export const usersParam = route({ method: 'GET', path: '/users/:id' }, (ctx) =>
+  Response.json(
+    {
+      version: 'v1',
+      handler: 'users-param',
+      id: ctx.params.id,
+      seenRouteHeader: ctx.request.headers.get('x-vector-checkpoint-route'),
+    },
+    { headers: { 'x-handler': 'users-param' } }
+  )
+);
+
+export const absentPatternSecret = route({ method: 'GET', path: '/absent-pattern/secret' }, () => ({
   version: 'v1',
-  handler: 'legacy-literal',
+  handler: 'absent-pattern-secret',
 }));
 
-export const itemParam = route({ method: 'GET', path: '/items/:id' }, (ctx) => ({
+export const filesSecret = route({ method: 'GET', path: '/files/secret/key' }, () => ({
   version: 'v1',
-  handler: 'item-param',
-  id: ctx.params.id,
+  handler: 'files-secret',
+}));
+
+export const filesGreedy = route({ method: 'GET', path: '/files/:rest+' }, (ctx) => ({
+  version: 'v1',
+  handler: 'files-greedy',
+  rest: ctx.params.rest,
 }));
 
 export const gated = route({ method: 'POST', path: '/api/gated' }, (ctx) => {
@@ -360,19 +397,150 @@ describe.each(CHECKPOINT_MODES)('checkpoint routing & parent pipeline (%s)', (mo
     }
   }, 30_000);
 
-  // VEC-93: old-only literal route `/items/legacy` was removed from the live table, leaving only the
-  // broader live pattern `/items/:id`. A version-tagged request to `/items/legacy` currently matches
-  // `/items/:id` in the parent and then hits the removed `/items/legacy` handler inside the child.
-  test.failing('removed old-only route is not reachable via a broader live pattern (VEC-93)', async () => {
+  // VEC-93: live app has only broader patterns (`GET /users/:id`, `GET /items/:id`, `GET /files/:rest+`)
+  // while checkpoint v1 also has removed literal routes (`GET /users/admin`, `GET /items/legacy`,
+  // `GET /files/secret/key`). Requests must reach v1's matched pattern handler — never the removed literal —
+  // on GET, HEAD, trailing slash, percent-encoded params, greedy params, and cached live routes.
+  // @behaviour CKPT-ROUTE-018
+  test('removed old-only route is not reachable via a broader live pattern on GET and HEAD (VEC-93)', async () => {
     await using app = await startApp({
-      routes: [route({ method: 'GET', path: '/items/:id' }, (ctx) => ({ version: 'live', id: ctx.params.id }))],
+      routes: [
+        route({ method: 'GET', path: '/users/:id' }, (ctx) => ({ version: 'live', id: ctx.params.id })),
+        route({ method: 'GET', path: '/items/:id', cache: 60 }, (ctx) => ({ version: 'live', id: ctx.params.id })),
+        route({ method: 'GET', path: '/files/:rest+' }, (ctx) => ({ version: 'live', rest: ctx.params.rest })),
+      ],
       config: { experimental: { checkpoints: true } },
       checkpointGateway: createCheckpointGateway({ storageDir }),
     });
 
-    const res = await app.fetch('/items/legacy', { headers: { 'x-vector-checkpoint-version': v1[mode] } });
-    const body = (await res.json()) as { handler?: string };
-    expect(body.handler).not.toBe('legacy-literal');
+    const verHeader = { 'x-vector-checkpoint-version': v1[mode] };
+
+    // GET /users/admin -> v1's GET /users/:id (NOT GET /users/admin).
+    const userGet = await app.fetch('/users/admin', { headers: verHeader });
+    expect(userGet.status).toBe(200);
+    expect(userGet.headers.get('x-handler')).toBe('users-param');
+    expect(await userGet.json()).toEqual({
+      version: 'v1',
+      handler: 'users-param',
+      id: 'admin',
+      seenRouteHeader: null,
+    });
+
+    // HEAD /users/admin on live GET /users/:id -> v1's GET /users/:id (NOT GET /users/admin, NOT 404).
+    const userHead = await app.fetch('/users/admin', { method: 'HEAD', headers: verHeader });
+    expect(userHead.status).toBe(200);
+    expect(userHead.headers.get('x-handler')).toBe('users-param');
+    expect(await userHead.text()).toBe('');
+
+    // Trailing slash & percent-encoded params still dispatch to v1's GET /users/:id.
+    const trailingRes = await app.fetch('/users/admin/', { headers: verHeader });
+    expect(trailingRes.status).toBe(200);
+    expect(await trailingRes.json()).toEqual({
+      version: 'v1',
+      handler: 'users-param',
+      id: 'admin',
+      seenRouteHeader: null,
+    });
+
+    const encodedRes = await app.fetch('/users/foo%20bar', { headers: verHeader });
+    expect(encodedRes.status).toBe(200);
+    expect(await encodedRes.json()).toEqual({
+      version: 'v1',
+      handler: 'users-param',
+      id: 'foo bar',
+      seenRouteHeader: null,
+    });
+
+    // Cached live route GET /items/:id also gates /items/legacy on both HEAD and GET.
+    const itemHead = await app.fetch('/items/legacy', { method: 'HEAD', headers: verHeader });
+    expect(itemHead.status).toBe(200);
+    expect(itemHead.headers.get('x-handler')).toBe('item-param');
+
+    const itemGet = await app.fetch('/items/legacy', { headers: verHeader });
+    expect(itemGet.status).toBe(200);
+    expect(itemGet.headers.get('x-handler')).toBe('item-param');
+    expect(await itemGet.json()).toEqual({
+      version: 'v1',
+      handler: 'item-param',
+      id: 'legacy',
+      seenRouteHeader: null,
+    });
+
+    // Greedy `:rest+` live route dispatches to v1's `/files/:rest+`, not removed `/files/secret/key`.
+    const greedyRes = await app.fetch('/files/secret/key', { headers: verHeader });
+    expect(greedyRes.status).toBe(200);
+    expect(await greedyRes.json()).toEqual({
+      version: 'v1',
+      handler: 'files-greedy',
+      rest: 'secret/key',
+    });
+  }, 30_000);
+
+  // @behaviour CKPT-ROUTE-018
+  test('returns 404 when the matched live pattern is absent from the checkpoint even if an old literal matches the URL (VEC-93)', async () => {
+    await using app = await startApp({
+      routes: [
+        route({ method: 'GET', path: '/absent-pattern/:id' }, (ctx) => ({ version: 'live', id: ctx.params.id })),
+        route({ method: 'GET', path: '/catchall/*' }, () => ({ version: 'live' })),
+      ],
+      config: { experimental: { checkpoints: true } },
+      checkpointGateway: createCheckpointGateway({ storageDir }),
+    });
+
+    const verHeader = { 'x-vector-checkpoint-version': v1[mode] };
+
+    // Checkpoint v1 has `GET /absent-pattern/secret`, NOT `GET /absent-pattern/:id`.
+    const getMissing = await app.fetch('/absent-pattern/secret', { headers: verHeader });
+    expect(getMissing.status).toBe(404);
+    expect(await getMissing.json()).toEqual({ error: true, message: 'Not Found', statusCode: 404 });
+
+    const headMissing = await app.fetch('/absent-pattern/secret', { method: 'HEAD', headers: verHeader });
+    expect(headMissing.status).toBe(404);
+
+    // Wildcard catch-all absent from checkpoint -> 404.
+    const catchallMissing = await app.fetch('/catchall/anything', { headers: verHeader });
+    expect(catchallMissing.status).toBe(404);
+    expect(await catchallMissing.json()).toEqual({ error: true, message: 'Not Found', statusCode: 404 });
+  }, 30_000);
+
+  // @behaviour CKPT-ROUTE-018 CKPT-AUTH-001 CKPT-AUTH-003
+  test('strips client-supplied x-vector-checkpoint-route so clients cannot alter checkpoint dispatch (VEC-93)', async () => {
+    await using app = await startApp({
+      routes: [
+        route({ method: 'GET', path: '/users/:id' }, (ctx) => ({ version: 'live', id: ctx.params.id })),
+        route({ method: 'GET', path: '/absent-pattern/:id' }, (ctx) => ({ version: 'live', id: ctx.params.id })),
+      ],
+      config: { experimental: { checkpoints: true } },
+      checkpointGateway: createCheckpointGateway({ storageDir }),
+    });
+
+    const verHeader = { 'x-vector-checkpoint-version': v1[mode] };
+
+    // Spoofed header (mixed casing) attempting to reach removed `GET /users/admin`.
+    const spoofedExisting = await app.fetch('/users/admin', {
+      headers: {
+        ...verHeader,
+        'X-Vector-Checkpoint-Route': 'GET /users/admin',
+      },
+    });
+    expect(spoofedExisting.status).toBe(200);
+    expect(spoofedExisting.headers.get('x-handler')).toBe('users-param');
+    expect(await spoofedExisting.json()).toEqual({
+      version: 'v1',
+      handler: 'users-param',
+      id: 'admin',
+      seenRouteHeader: null,
+    });
+
+    // Spoofed header (multi-value / whitespace) attempting to reach removed `GET /absent-pattern/secret`.
+    const spoofedAbsent = await app.fetch('/absent-pattern/secret', {
+      headers: {
+        ...verHeader,
+        'x-vector-checkpoint-route': '  GET /absent-pattern/secret, GET /users/admin  ',
+      },
+    });
+    expect(spoofedAbsent.status).toBe(404);
+    expect(await spoofedAbsent.json()).toEqual({ error: true, message: 'Not Found', statusCode: 404 });
   }, 30_000);
 
   // @behaviour CKPT-ROUTE-008 CKPT-ROUTE-012 CKPT-ROUTE-013 CKPT-ROUTE-014 CKPT-ROUTE-015 CKPT-ROUTE-009

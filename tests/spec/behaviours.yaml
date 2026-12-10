@@ -5605,6 +5605,14 @@ behaviours:
       - "docs/routing.md: routes served from a checkpoint also answer `HEAD`"
     layers: [integration]
     status: experimental
+  - id: CKPT-ROUTE-018
+    area: checkpoints
+    statement: "Forwarded requests dispatch only to the checkpoint route matching the parent's exact matched method and pattern (`x-vector-checkpoint-route`), never a removed old-only literal via a broader live pattern, returning `404` when absent and ignoring any client-supplied header."
+    source:
+      - "docs/checkpoints.md: dispatches **only** to its route with that exact method and pattern"
+      - "docs/checkpoints.md: returns JSON `404` with no fallback to raw-path matching"
+    layers: [integration]
+    status: experimental
   - id: CKPT-ACTIVE-001
     area: checkpoints
     statement: "On server start, the version in `active.json` is spawned immediately and pinned so `idleTimeoutMs` never stops it."
@@ -5787,9 +5795,9 @@ behaviours:
     status: experimental
   - id: CKPT-AUTH-001
     area: checkpoints
-    statement: "Client-supplied `x-vector-checkpoint-auth`, `x-vector-checkpoint-context` and `x-vector-checkpoint-context-frame` headers are stripped before forwarding, so a forged context never reaches the child."
+    statement: "Client-supplied `x-vector-checkpoint-auth`, `x-vector-checkpoint-context`, `x-vector-checkpoint-context-frame`, and `x-vector-checkpoint-route` headers are stripped before forwarding, so a forged context or route header never reaches the child."
     source:
-      - "docs/checkpoints.md: client-supplied `x-vector-checkpoint-auth`, `x-vector-checkpoint-context`, and `x-vector-checkpoint-context-frame` headers before forwarding"
+      - "docs/checkpoints.md: client-supplied `x-vector-checkpoint-auth`, `x-vector-checkpoint-context`, `x-vector-checkpoint-context-frame`, and `x-vector-checkpoint-route` headers before forwarding"
       - "CHANGELOG.md: client-supplied `x-vector-checkpoint-context`, `x-vector-checkpoint-context-frame`, and `x-vector-checkpoint-auth` headers before forwarding"
     layers: [integration]
     status: experimental

@@ -11,7 +11,12 @@ import { buildRouteRegex } from '../utils/path';
 import { assertValidBodyLimit, parseBody, parseCookies, parseQuery } from '../utils/request-input';
 import { parseUrl } from '../utils/url-parse';
 import { normalizeLogicalPath } from './artifacts/manifest';
-import { CHECKPOINT_AUTH_HEADER, CHECKPOINT_CONTEXT_FRAME_HEADER, CHECKPOINT_CONTEXT_HEADER } from './forwarder';
+import {
+  CHECKPOINT_AUTH_HEADER,
+  CHECKPOINT_CONTEXT_FRAME_HEADER,
+  CHECKPOINT_CONTEXT_HEADER,
+  CHECKPOINT_ROUTE_HEADER,
+} from './forwarder';
 
 export interface CheckpointRouteOptions {
   method: string;
@@ -180,6 +185,23 @@ export function checkpointForbiddenResponse(): Response {
   });
 }
 
+function checkpointNotFoundResponse(): Response {
+  return Response.json({ error: true, message: 'Not Found', statusCode: 404 }, { status: 404 });
+}
+
+function parseCheckpointRouteHeader(raw: string): { method: string; path: string } | null {
+  const spaceIndex = raw.indexOf(' ');
+  if (spaceIndex <= 0 || spaceIndex === raw.length - 1) {
+    return null;
+  }
+  const method = raw.slice(0, spaceIndex);
+  const path = raw.slice(spaceIndex + 1);
+  if (/\s/.test(method)) {
+    return null;
+  }
+  return { method: method.toUpperCase(), path };
+}
+
 /**
  * Wraps a route handler in the checkpoint child runtime: a fixed-shape context object
  * (every `VectorContext` field initialized upfront, so the JIT sees one hidden class per
@@ -194,7 +216,7 @@ export function createCheckpointRouteHandler(
   options: CheckpointRouteOptions,
   handler: (context: VectorContext) => unknown
 ): (request: Request, fallbackParams?: Record<string, string>) => Promise<Response> {
-  const routeMatcher = options.path.includes(':') ? buildRouteRegex(options.path) : null;
+  const routeMatcher = options.path.includes(':') || options.path.includes('*') ? buildRouteRegex(options.path) : null;
   const development = readCheckpointDevelopmentMode();
   return async (request: Request, fallbackParams?: Record<string, string>): Promise<Response> => {
     try {
@@ -225,29 +247,41 @@ export function createCheckpointRouter(
 ): CheckpointRouterBundle {
   const allPaths = Object.keys(routeTable);
   const selectedNative = selectNativePaths(allPaths);
-  const nativeRoutes: CheckpointRouteTable = {};
-  for (const path of selectedNative) {
-    const methods = routeTable[path];
-    if (methods) {
-      // Bun calls native handlers as `(request, server)`; never let the server become `fallbackParams`.
-      nativeRoutes[path] = Object.fromEntries(Object.entries(methods).map(([m, h]) => [m, (req: Request) => h(req)]));
-    }
-  }
 
+  const routesByPath = new Map<
+    string,
+    {
+      methods: Map<string, CheckpointRouteHandler>;
+      regex: RegExp;
+      isLiteral: boolean;
+    }
+  >();
   const literalRoutes = new Map<string, { [method: string]: CheckpointRouteHandler }>();
   for (const path of allPaths) {
-    if (!path.includes(':') && !path.includes('*')) {
-      const methods = routeTable[path];
-      if (methods) {
-        literalRoutes.set(path, methods);
-      }
+    const methods = routeTable[path];
+    if (!methods) {
+      continue;
+    }
+    const isLiteral = !path.includes(':') && !path.includes('*');
+    const methodMap = new Map<string, CheckpointRouteHandler>();
+    for (const [m, handler] of Object.entries(methods)) {
+      methodMap.set(m.toUpperCase(), handler);
+    }
+    routesByPath.set(path, {
+      methods: methodMap,
+      regex: buildRouteRegex(path),
+      isLiteral,
+    });
+    if (isLiteral) {
+      literalRoutes.set(path, methods);
     }
   }
 
-  const matchers = allPaths
-    .map((path) => ({
+  const matchers = [...routesByPath.entries()]
+    .map(([path, entry]) => ({
       path,
-      regex: buildRouteRegex(path),
+      regex: entry.regex,
+      methods: entry.methods,
       specificity: routeSpecificityScore(path),
     }))
     .sort((a, b) => {
@@ -270,20 +304,43 @@ export function createCheckpointRouter(
     }
 
     const method = request.method.toUpperCase();
+    const expectedRouteHeader = request.headers.get(CHECKPOINT_ROUTE_HEADER);
+    if (expectedRouteHeader !== null) {
+      const target = parseCheckpointRouteHeader(expectedRouteHeader);
+      if (!target) {
+        return checkpointNotFoundResponse();
+      }
+      const entry = routesByPath.get(target.path);
+      if (!entry) {
+        return checkpointNotFoundResponse();
+      }
+      const handler =
+        entry.methods.get(target.method) ??
+        (target.method === 'HEAD' && method === 'HEAD' ? entry.methods.get('GET') : undefined);
+      if (!handler) {
+        return checkpointNotFoundResponse();
+      }
+      if (entry.isLiteral && pathname === target.path) {
+        return handler(request, {});
+      }
+      const match = pathname.match(entry.regex);
+      if (!match) {
+        return checkpointNotFoundResponse();
+      }
+      const params = match.groups ? decodeFallbackParams(match.groups) : {};
+      return handler(request, params);
+    }
+
     const exactMethodMap = literalRoutes.get(pathname);
     if (exactMethodMap) {
       const handler = exactMethodMap[method] ?? (method === 'HEAD' ? exactMethodMap.GET : undefined);
       if (handler) {
-        return handler(request);
+        return handler(request, {});
       }
     }
 
     for (const matcher of matchers) {
-      const methodMap = routeTable[matcher.path];
-      if (!methodMap) {
-        continue;
-      }
-      const handler = methodMap[method] ?? (method === 'HEAD' ? methodMap.GET : undefined);
+      const handler = matcher.methods.get(method) ?? (method === 'HEAD' ? matcher.methods.get('GET') : undefined);
       if (!handler) {
         continue;
       }
@@ -291,12 +348,38 @@ export function createCheckpointRouter(
       if (!match) {
         continue;
       }
-      const params = match.groups ? decodeFallbackParams(match.groups) : undefined;
+      const params = match.groups ? decodeFallbackParams(match.groups) : {};
       return handler(request, params);
     }
 
-    return Response.json({ error: true, message: 'Not Found', statusCode: 404 }, { status: 404 });
+    return checkpointNotFoundResponse();
   };
+
+  const nativeRoutes: CheckpointRouteTable = {};
+  for (const path of selectedNative) {
+    const methods = routeTable[path];
+    if (methods) {
+      // Bun calls native handlers as `(request, server)`; never let the server become `fallbackParams`.
+      // VEC-93: when `x-vector-checkpoint-route` names a different route than this native entry
+      // (e.g. live matched `GET /items/:id` while this native entry is `GET /items/legacy`), delegate
+      // to `fetch` so exact-pattern gating enforces live-route dispatch without shadowing.
+      nativeRoutes[path] = Object.fromEntries(
+        Object.entries(methods).map(([m, h]) => {
+          const routeKey = `${m.toUpperCase()} ${path}`;
+          return [
+            m,
+            (req: Request) => {
+              const expectedRoute = req.headers.get(CHECKPOINT_ROUTE_HEADER);
+              if (expectedRoute !== null && expectedRoute !== routeKey) {
+                return fetch(req);
+              }
+              return h(req);
+            },
+          ];
+        })
+      );
+    }
+  }
 
   return { nativeRoutes, fetch };
 }
@@ -368,14 +451,16 @@ function extractRouteParams(
   fallbackParams?: Record<string, string>,
   routeMatcher: RegExp | null = null
 ): Record<string, string> {
+  // Prefer explicit JS-matched params over Bun's `request.params` so a native route that
+  // delegated to `fetch` under `x-vector-checkpoint-route` never leaks its own params (VEC-93).
+  if (fallbackParams !== undefined) {
+    return fallbackParams;
+  }
   const nativeParams = (request as Request & { params?: Record<string, string> }).params;
   if (nativeParams && typeof nativeParams === 'object' && !Array.isArray(nativeParams)) {
     for (const _ in nativeParams) {
       return nativeParams;
     }
-  }
-  if (fallbackParams) {
-    return fallbackParams;
   }
   if (routeMatcher) {
     try {
@@ -514,6 +599,7 @@ async function splitContextFrame(
   headers.delete(CHECKPOINT_CONTEXT_FRAME_HEADER);
   headers.delete(CHECKPOINT_CONTEXT_HEADER);
   headers.delete(CHECKPOINT_AUTH_HEADER);
+  headers.delete(CHECKPOINT_ROUTE_HEADER);
   const declaredLength = parseStrictContentLength(headers.get('content-length'));
   if (declaredLength !== null && declaredLength >= frameLength) {
     headers.set('content-length', String(declaredLength - frameLength));
@@ -544,7 +630,8 @@ function stripControlHeaders(request: Request): Request {
   if (
     !request.headers.has(CHECKPOINT_AUTH_HEADER) &&
     !request.headers.has(CHECKPOINT_CONTEXT_HEADER) &&
-    !request.headers.has(CHECKPOINT_CONTEXT_FRAME_HEADER)
+    !request.headers.has(CHECKPOINT_CONTEXT_FRAME_HEADER) &&
+    !request.headers.has(CHECKPOINT_ROUTE_HEADER)
   ) {
     return request;
   }
@@ -552,6 +639,7 @@ function stripControlHeaders(request: Request): Request {
   headers.delete(CHECKPOINT_AUTH_HEADER);
   headers.delete(CHECKPOINT_CONTEXT_HEADER);
   headers.delete(CHECKPOINT_CONTEXT_FRAME_HEADER);
+  headers.delete(CHECKPOINT_ROUTE_HEADER);
   const init: RequestInit & { duplex?: 'half' } = {
     method: request.method,
     headers,

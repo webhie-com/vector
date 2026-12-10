@@ -12,11 +12,11 @@ Contributor overview of `src/checkpoint/`. For user-facing setup, CLI usage, and
 | `manager.ts` | Storage layout under `storageDir`, atomic `.staging-*` publish, `manifest.json` validation (`parseManifest`), `active.json`, pruning (`maxCheckpoints`), and mark-and-sweep asset GC (`gcAssets`). |
 | `entrypoint-generator.ts` | Scans `routesDir`, collects declared `route()` records, and generates the child `entrypoint.ts` (inlining `child-runtime`, `/_vector/health`, socket `chmod 0600`, READY handshake, and parent-death hooks). |
 | `bundler.ts` | Compiles `entrypoint.ts` into minified ESM `checkpoint.js` (`compileMode: 'js'`) via `Bun.build` or a native standalone executable `checkpoint` (`compileMode: 'aot'`, mode `0755`) and computes its streaming SHA-256 hash/size. |
-| `child-runtime.ts` | Runs inside each child: reads/erases `VECTOR_CHECKPOINT_SECRET`, enforces `x-vector-checkpoint-auth`, splits body-framed or header context, mirrors live router matching (`selectNativePaths` + JS fallback), parses body/params/query/cookies, and formats responses/errors. |
+| `child-runtime.ts` | Runs inside each child: reads/erases `VECTOR_CHECKPOINT_SECRET`, enforces `x-vector-checkpoint-auth`, enforces exact-pattern live-route gating via `x-vector-checkpoint-route`, splits body-framed or header context, mirrors live router matching (`selectNativePaths` + JS fallback), parses body/params/query/cookies, and formats responses/errors. |
 | `process-manager.ts` | Spawns children via `process.execPath` (`js`) or directly via `[bundlePath]` (`aot`, after verifying `platform`/`arch`), verifies bundle SHA-256 (64-entry LRU), triggers asset materialization, tracks `running`/`pending`/`stopping`/`inFlight`/`pinned` state, enforces `idleTimeoutMs`, health-checks `/_vector/health`, and sweeps dead-PID sockets. |
 | `ipc.ts` | Owns child stdout for the full process lifetime (`monitorCheckpointStdout`): validates the nonce `READY` handshake (10 s timeout, 1 MiB line guard) and forwards all other lines prefixed with `[checkpoint <version>] `. |
 | `resolver.ts` | Extracts and validates the version header (`CheckpointInvalidVersionError` -> `400`, `CheckpointUnknownVersionError` -> `404`), performs single-flight cold spawns, tracks per-version exponential backoff (`1 s` to `60 s`), and builds cache-key override tokens. |
-| `forwarder.ts` | Strips hop-by-hop and client control headers, attaches `x-vector-checkpoint-auth` and context (`readyProtocol >= 3`: body frame on non-`GET`/`HEAD`, header on `GET`/`HEAD` <= 12 KiB), forwards over Unix socket (`redirect: 'manual'`, `decompress: false`), and enforces `forwardTimeoutMs` on response headers only. |
+| `forwarder.ts` | Strips hop-by-hop and client control headers, attaches `x-vector-checkpoint-auth`, `x-vector-checkpoint-route`, and context (`readyProtocol >= 3`: body frame on non-`GET`/`HEAD`, header on `GET`/`HEAD` <= 12 KiB), forwards over Unix socket (`redirect: 'manual'`, `decompress: false`), and enforces `forwardTimeoutMs` on response headers only. |
 | `gateway.ts` | Request entrypoint wired into `src/core/request-pipeline.ts`: maps resolver errors to `400`/`404`/`503`, acquires/releases `inFlight` slots across streaming response bodies, and handles stale `(version, pid)` invalidation + single `GET`/`HEAD` retry on `ECONNREFUSED`/`ENOENT`. |
 | `socket-path.ts` | Computes per-spawn socket paths (`<parentPid>-<8hex>`), enforces the 103-byte `AF_UNIX` limit with `0700` fallback roots (`VECTOR_CHECKPOINT_SOCKET_DIR` -> `$XDG_RUNTIME_DIR/vector` -> `<tmpdir>/vector-<uid>` -> `/tmp/vector-<uid>`), and refuses `win32`. |
 | `version.ts` | Shared validator for version strings (`^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$`, no `..`, no reserved names) and safe manifest entrypoints. |
@@ -37,7 +37,7 @@ sequenceDiagram
 
     C->>P: HTTP request + x-vector-checkpoint-version
     P->>P: Match live route, expose, before, auth, validate, cache
-    P->>G: handle(request, contextPayload)
+    P->>G: handle(request, contextPayload, matchedRoute)
     G->>R: resolve(request)
     alt Invalid or unknown version
         R-->>G: Throw Invalid (400) or Unknown (404)
@@ -52,8 +52,8 @@ sequenceDiagram
     R-->>G: target (socketPath, pid, secret, contextProtocol)
     G->>PM: acquire(version, pid)
     G->>F: forward(request, socketPath, contextPayload, opts)
-    F->>Ch: HTTP over AF_UNIX + x-vector-checkpoint-auth + context
-    Ch->>Ch: Verify secret, strip control headers, run route
+    F->>Ch: HTTP over AF_UNIX + x-vector-checkpoint-auth + x-vector-checkpoint-route + context
+    Ch->>Ch: Verify secret, match exact route, strip control headers, run handler
     Ch-->>F: Response stream
     F-->>G: Mutable Response
     G-->>P: Tracked Response (releases slot on body drain)
@@ -67,7 +67,7 @@ Header-less requests return `null` from `CheckpointGateway.handle()` and fall th
 
 - **`readyProtocol` levels:** `1` = bare `READY` + header context; `2` = JSON nonce `READY`; `3` = body-framed context on non-`GET`/`HEAD` (omits `content`/`state`); `4` (current) = per-spawn context authentication.
 - **Nonce `READY` handshake:** `ProcessManager` passes a fresh UUID in `VECTOR_CHECKPOINT_READY_NONCE`. After `Bun.serve({ unix })` binds and `chmod`s the socket to `0600`, the child writes `{"type":"ready","nonce":"<uuid>"}\n` to stdout. `monitorCheckpointStdout` resolves readiness only on a matching nonce (or `{"type":"error","message":"..."}` to fail fast) and keeps draining stdout until exit.
-- **`x-vector-checkpoint-auth` secret:** `ProcessManager` generates a 32-byte random hex secret (`VECTOR_CHECKPOINT_SECRET`) per spawn. The generated entrypoint calls `readCheckpointSecret()` once at startup — after static ESM route imports evaluate and before binding the socket or serving requests — and deletes it from `process.env`, so request handlers cannot read it from `process.env` (module-scope code at import time runs before removal and can observe it). `Forwarder` strips client-supplied `x-vector-checkpoint-auth`, `-context`, and `-context-frame` headers and sets the parent secret; `child-runtime` verifies every request (including `/_vector/health`) via SHA-256 + `timingSafeEqual` (`403` on mismatch) and strips all control headers before handler execution.
+- **`x-vector-checkpoint-auth` secret:** `ProcessManager` generates a 32-byte random hex secret (`VECTOR_CHECKPOINT_SECRET`) per spawn. The generated entrypoint calls `readCheckpointSecret()` once at startup — after static ESM route imports evaluate and before binding the socket or serving requests — and deletes it from `process.env`, so request handlers cannot read it from `process.env` (module-scope code at import time runs before removal and can observe it). `Forwarder` strips client-supplied `x-vector-checkpoint-auth`, `-context`, `-context-frame`, and `-route` headers and sets the parent secret and matched live route; `child-runtime` verifies every request (including `/_vector/health`) via SHA-256 + `timingSafeEqual` (`403` on mismatch), dispatches strictly to `x-vector-checkpoint-route` when present, and strips all control headers before handler execution.
 - **Parent-death cleanup:** Children handle graceful `SIGTERM` (`server.stop()` + `process.exit(0)`), watch `Bun.stdin` EOF (the parent spawns with `stdin: 'pipe'`, which closes immediately if the parent is `SIGKILL`ed), and poll `process.ppid` every 1 s as an orphan-reparenting fallback.
 
 ## Where Tests Live
