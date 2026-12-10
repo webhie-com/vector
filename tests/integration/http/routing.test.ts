@@ -311,13 +311,19 @@ describe('unknown paths', () => {
     expect(new Date(body.timestamp).toISOString()).toBe(body.timestamp);
   });
 
-  // VEC-106 (CORE-7): the 404 for an unmatched path is `{ error, message, statusCode }` without the
-  // `timestamp` that docs/errors.md shows for every error payload and that 405s and thrown errors carry.
+  // CORE-7 (VEC-106): unmatched-route 404 carries the standard error body including ISO-8601 timestamp.
   // @behaviour ERR-001 MATCH-012
-  test.failing('the 404 for an unknown path carries the ISO-8601 timestamp of the error body (VEC-106)', async () => {
+  test('the 404 for an unknown path carries the ISO-8601 timestamp of the error body (VEC-106)', async () => {
     const res = await app.fetch('/unknown');
     expect(res.status).toBe(404);
-    const body = (await res.json()) as { timestamp?: string };
+    expect(res.headers.get('content-type')).toContain('application/json');
+    const body = (await res.json()) as {
+      error?: boolean;
+      message?: string;
+      statusCode?: number;
+      timestamp?: string;
+    };
+    expect(body).toMatchObject({ error: true, message: 'Not Found', statusCode: 404 });
     expect(typeof body.timestamp).toBe('string');
     expect(new Date(body.timestamp as string).toISOString()).toBe(body.timestamp as string);
   });

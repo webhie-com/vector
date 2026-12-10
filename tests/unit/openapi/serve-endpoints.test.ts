@@ -131,6 +131,7 @@ describe('OpenAPIEndpoints document endpoint', () => {
     expect(response?.headers.get('cache-control')).toBe('public, max-age=0, must-revalidate');
     expect(response?.headers.get('vary')).toBe('accept-encoding');
     expect(response?.headers.get('etag')).toMatch(/^"[0-9a-f]+"$/);
+    expect(response?.headers.get('x-content-type-options')).toBe('nosniff');
     expect(response?.headers.get('content-security-policy')).toBeNull();
     const doc = await json(response);
     expect(doc.info).toMatchObject({ title: 'Shop', version: '2.0.0' });
@@ -161,6 +162,8 @@ describe('OpenAPIEndpoints document endpoint', () => {
       const getResponse = get(e, '/openapi.json', { headers }) as Response;
       const head = get(e, '/openapi.json', { method: 'HEAD', headers }) as Response;
       expect(head.status).toBe(200);
+      expect(getResponse.headers.get('x-content-type-options')).toBe('nosniff');
+      expect(head.headers.get('x-content-type-options')).toBe('nosniff');
       expect(Object.fromEntries(head.headers)).toEqual(Object.fromEntries(getResponse.headers));
     }
   });
@@ -175,6 +178,7 @@ describe('OpenAPIEndpoints document endpoint', () => {
         expect({ ifNoneMatch, status: response?.status }).toEqual({ ifNoneMatch, status: 304 });
         expect(response?.headers.get('etag')).toBe(etag);
         expect(response?.headers.get('cache-control')).toBe('public, max-age=0, must-revalidate');
+        expect(response?.headers.get('x-content-type-options')).toBe('nosniff');
         expect(await response?.text()).toBe('');
       }
       const stale = get(e, '/openapi.json', { headers: { ...headers, 'if-none-match': '"stale"' } });
@@ -231,6 +235,9 @@ describe('OpenAPIEndpoints docs endpoints', () => {
     const e = endpoints({ path: '/spec.json', docs: { enabled: true, path: '/reference' } }, [route('GET', '/a')]);
     const docsDoc = get(e, '/reference/openapi.json') as Response;
     expectDocsSecurityHeaders(docsDoc);
+    const docsDocHead = get(e, '/reference/openapi.json', { method: 'HEAD' }) as Response;
+    expect(docsDocHead.status).toBe(200);
+    expectDocsSecurityHeaders(docsDocHead);
     expect(Object.keys((await json(docsDoc)).paths)).toEqual(['/a']);
     expect(await (get(e, '/reference') as Response).text()).toContain('/reference/openapi.json');
 

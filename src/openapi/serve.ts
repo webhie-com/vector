@@ -48,6 +48,10 @@ export interface OpenAPIRouteSource {
 
 type CacheResponseOptions = { contentType: string; cacheControl: string; docsSecurityHeaders: boolean };
 
+const SPEC_SECURITY_HEADERS: Readonly<Record<string, string>> = {
+  'x-content-type-options': 'nosniff',
+};
+
 const SPEC_JSON_RESPONSE: CacheResponseOptions = {
   contentType: 'application/json; charset=utf-8',
   cacheControl: OPENAPI_JSON_CACHE_CONTROL,
@@ -467,7 +471,7 @@ export class OpenAPIEndpoints {
     const { body, gzip } = entry;
     const useGzip = this.requestAcceptsGzip(request);
     const etag = useGzip ? entry.gzipEtag : entry.etag;
-    const docsSecurityHeaders = options.docsSecurityHeaders ? DOCS_SECURITY_HEADERS : {};
+    const securityHeaders = options.docsSecurityHeaders ? DOCS_SECURITY_HEADERS : SPEC_SECURITY_HEADERS;
     if (matchesIfNoneMatch(request.headers.get('if-none-match'), etag)) {
       return new Response(null, {
         status: 304,
@@ -475,7 +479,7 @@ export class OpenAPIEndpoints {
           etag,
           'cache-control': options.cacheControl,
           vary: 'accept-encoding',
-          ...docsSecurityHeaders,
+          ...securityHeaders,
         },
       });
     }
@@ -488,7 +492,7 @@ export class OpenAPIEndpoints {
           etag,
           'cache-control': options.cacheControl,
           vary: 'accept-encoding',
-          ...docsSecurityHeaders,
+          ...securityHeaders,
         },
       });
     }
@@ -499,7 +503,7 @@ export class OpenAPIEndpoints {
         etag,
         'cache-control': options.cacheControl,
         vary: 'accept-encoding',
-        ...docsSecurityHeaders,
+        ...securityHeaders,
       },
     });
   }

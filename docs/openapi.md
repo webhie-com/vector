@@ -147,9 +147,12 @@ openapi: {
 
 ## Endpoints
 
-- `GET /openapi.json`: returns generated document when enabled; served with `etag` and `cache-control: public, max-age=0, must-revalidate`, honors `If-None-Match` with `304`, and answers `HEAD` with the same headers and an empty body
+- `GET /openapi.json`: returns generated document when enabled; served with `etag`, `cache-control: public, max-age=0, must-revalidate`, and `x-content-type-options: nosniff`, honors `If-None-Match` with `304`, and answers `HEAD` with the same headers and an empty body
 - `GET /docs`: optional built-in docs UI when `openapi.docs.enabled` is `true`; also answers `HEAD`. The page loads its `docs.exposePaths`-filtered document from `<docs.path>/openapi.json` (`/openapi.json` when `docs.path` is `/`). With the docs UI enabled, startup throws if `openapi.path` equals `docs.path`, or, when `docs.exposePaths` is set, equals that document's path, which would serve the unfiltered document instead (e.g. `docs.path: '/'` with `exposePaths` needs an `openapi.path` other than `/openapi.json`)
+- `GET <docs.path>/openapi.json` (and `HEAD`): serves the `docs.exposePaths`-filtered OpenAPI document loaded by the docs UI (the same path is `/openapi.json` when `docs.path` is `/`), with `etag`, `cache-control: public, max-age=0, must-revalidate`, `x-content-type-options: nosniff`, and the docs security headers (`content-security-policy`, `referrer-policy: no-referrer`)
+- `GET /_vector/openapi/*` (and `HEAD`): reserved built-in asset paths when `openapi.docs.enabled` is `true`. The docs UI loads content-hashed assets under `/_vector/openapi/<hash>/*` (`docs.js`, `docs.css`, `logo_dark.svg`, `logo_white.svg`, and `favicon/*`, served with `cache-control: public, max-age=31536000, immutable` and docs security headers); legacy unversioned paths under `/_vector/openapi/*` (such as `/_vector/openapi/docs.js` and `/_vector/openapi/docs.css`) are also reserved and served with `cache-control: public, max-age=0, must-revalidate`
 - `HEAD /openapi.json`, `HEAD /docs`, and `HEAD` on the docs page's document and assets: same status and headers as `GET`, `Content-Length` included, with no body. When `GET` would send gzip for the request's `Accept-Encoding`, `Content-Length` is the gzipped length
+- **Middleware and auth bypass:** all built-in OpenAPI and docs endpoints (`openapi.path`, `docs.path`, `<docs.path>/openapi.json`, and `/_vector/openapi/*` assets) are answered directly before `before` middleware and `auth` (including `defaults.route.auth`), and global `after` (`finally`) middleware does **not** run for them. Only CORS applies (including `OPTIONS` preflight). Keep `openapi` disabled in production unless you intend these endpoints to be publicly accessible (or protect them at a reverse proxy)
 
 ## Simple Output Schema Example
 
@@ -198,7 +201,7 @@ Expected result:
 
 - Routes matching the OpenAPI JSON path and `OPTIONS` routes are excluded from generated route docs. Routes whose method is not an OpenAPI Path Item field (anything but `GET`, `PUT`, `POST`, `DELETE`, `PATCH`, `HEAD` and `TRACE`, e.g. `PROPFIND`, `QUERY` or `ALL`) are excluded too, each with a warning naming the method and route.
 - The docs UI path is excluded only when docs UI is enabled.
-- When OpenAPI/docs are enabled, these built-in paths are reserved at startup.
+- When OpenAPI/docs are enabled, these built-in paths (`openapi.path`, plus `docs.path`, `<docs.path>/openapi.json`, and the `/_vector/openapi/*` asset paths when docs UI is enabled) are reserved at startup.
 - If a user route conflicts with a reserved path, server startup throws a clear error.
 - Routes added after `start()` invalidate the cached document, JSON body and docs HTML, so late registrations appear in `/openapi.json` and `/docs`; a late conflict with a reserved path logs an error and the built-in endpoint keeps precedence.
 - No-body response statuses (e.g. `204`) are emitted without response content.

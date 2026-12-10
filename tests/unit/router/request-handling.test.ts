@@ -26,10 +26,46 @@ describe('Request Handling', () => {
     expect(response.status).toBe(200);
   });
 
-  it('should return 404 for unmatched routes', async () => {
+  it('should return 404 for unmatched routes with standard error body including ISO timestamp', async () => {
     const response = await router.handle(new Request('http://localhost/nonexistent'));
     expect(response).toBeInstanceOf(Response);
     expect(response.status).toBe(404);
+    expect(response.headers.get('content-type')).toBe('application/json');
+    const body = (await response.json()) as {
+      error: boolean;
+      message: string;
+      statusCode: number;
+      timestamp?: string;
+    };
+    expect(body).toMatchObject({ error: true, message: 'Not Found', statusCode: 404 });
+    expect(typeof body.timestamp).toBe('string');
+    expect(new Date(body.timestamp as string).toISOString()).toBe(body.timestamp as string);
+  });
+
+  it('should build a fresh 404 response per unmatched request and run finally middleware + CORS', async () => {
+    let finallySeen = 0;
+    middlewareManager.addFinally((res) => {
+      finallySeen += 1;
+      res.headers.set('x-finally', `hit-${finallySeen}`);
+      return res;
+    });
+    router.setCorsHeaders([['access-control-allow-origin', '*']]);
+
+    const first = await router.handle(new Request('http://localhost/missing-1'));
+    const second = await router.handle(new Request('http://localhost/missing-2', { method: 'HEAD' }));
+
+    expect(first.status).toBe(404);
+    expect(first.headers.get('x-finally')).toBe('hit-1');
+    expect(first.headers.get('access-control-allow-origin')).toBe('*');
+    const firstBody = (await first.json()) as { timestamp: string };
+    expect(new Date(firstBody.timestamp).toISOString()).toBe(firstBody.timestamp);
+
+    expect(second.status).toBe(404);
+    expect(second.headers.get('x-finally')).toBe('hit-2');
+    expect(second.headers.get('access-control-allow-origin')).toBe('*');
+    const secondBody = (await second.json()) as { timestamp: string };
+    expect(new Date(secondBody.timestamp).toISOString()).toBe(secondBody.timestamp);
+    expect(finallySeen).toBe(2);
   });
 
   it('should return 403 for non-exposed routes', async () => {

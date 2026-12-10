@@ -3,11 +3,11 @@ import { rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { AuthManager } from '../../../src/auth/protected';
 import { CacheManager } from '../../../src/cache/manager';
-import { STATIC_RESPONSES } from '../../../src/constants';
 import { ConfigLoader } from '../../../src/core/config-loader';
 import { applyCors, buildStaticCorsEntries, normalizeCorsOptions } from '../../../src/core/cors-runtime';
 import { VectorRouter } from '../../../src/core/router';
 import { VectorServer } from '../../../src/core/server';
+import { APIError } from '../../../src/http';
 import { MiddlewareManager } from '../../../src/middleware/manager';
 import { cors, withMutableHeaders } from '../../../src/utils/cors';
 
@@ -303,7 +303,7 @@ describe('CORS behavior', () => {
       headers: { origin: 'https://app.example.com' },
     });
 
-    const response = (server as any).applyCors(STATIC_RESPONSES.NOT_FOUND.clone(), request) as Response;
+    const response = (server as any).applyCors(APIError.notFound(), request) as Response;
 
     expect(response.status).toBe(404);
     expect(response.headers.get('access-control-allow-origin')).toBe('https://app.example.com');

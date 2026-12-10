@@ -187,7 +187,7 @@ Every generated route explicitly sets `rawRequest: true`, `rawResponse: true`, a
 | `metadata` | `GetMetadataType<TTypes>` | `{}` | Static route metadata forwarded onto the `GET` and `POST` routes in the group. |
 | `compiledExecution` | `boolean` | `true` | Uses Vector's AOT-safe precompiled operation plan executor. Set `false` to fall back to `graphql-js` `execute()`. |
 | `allowGet` | `boolean` | `true` | Allows GraphQL-over-HTTP `GET` (and `HEAD`) read-only queries. Set `false` to return `405` (`Allow: POST`) and omit `GET` from OpenAPI. |
-| `explorer` | `boolean \| 'development' \| GraphQLExplorerOptions` | `'development'` | Configures Vector's zero-CDN Query Explorer (`{ enabled?, title?, path?, auth?, headers? }`). `false` omits all Explorer routes. |
+| `explorer` | `boolean \| 'development' \| GraphQLExplorerOptions` | `'development'` | Configures Vector's zero-CDN Query Explorer (`{ enabled?, title?, path?, auth?, headers? }`). `false` omits all Explorer routes. `headers` values are embedded into the served Explorer HTML, which is public when `auth: false` (never put secrets there). |
 | `introspection` | `boolean \| 'development'` | `'development'` | Enables `__schema` / `__type` and `"Did you mean"` suggestions in development; disabled outside development unless set to `true`. |
 | `maskErrors` | `boolean \| 'development'` | `'development'` | Masks unexpected 5xx and foreign resolver errors to `"Unexpected error."` outside development, along with graphql-js errors that would show a resolver value or foreign error text (see [Error Mapping](#error-mapping-and-production-security-checklist)). Always strips stack traces. |
 | `limits` | `GraphQLLimits` | See table below | Pre-validation AST/token limits, query cost limit, request body byte cap, and optional execution timeout. |
@@ -445,6 +445,7 @@ export const scalarSchema = createSchema({
 - Setting `auth: true` on a `query()`, `mutation()`, or `object().fields` entry checks `ctx.authUser` **strictly before `withArgs` runs**. Unauthenticated callers (a missing or falsy `ctx.authUser`, such as `null` or `false`) immediately receive a `GraphQLError` with `extensions: { code: 'UNAUTHENTICATED', http: { status: 401 } }` without invoking input validation or async `.refine()` callbacks.
 - `ctx.authUser` is populated either by route-level `graphql({ auth: true })` (using Vector's `auth` hook in `vector.config.ts`) or, for mixed public/private GraphQL endpoints, by a `before` middleware that inspects optional credentials and assigns `ctx.authUser`.
 - Setting `expose: false` on a `query()`, `mutation()`, or object field omits it completely from the compiled schema and introspection.
+- In a federated subgraph (`federation: true`), operation-level `auth: true` on individual `query()`/`mutation()` definitions does **not** gate the Federation root fields `_entities` or `_service`. Protect subgraphs with route-level `graphql({ auth: true })`, field-level `auth: true` on sensitive entity fields, and/or explicit checks inside `resolveReference`.
 
 ```ts
 import { createSchema, gqlId, mutation, object, query } from 'vector-framework/graphql';
@@ -511,7 +512,7 @@ Enable it with `federation: true` (defaults to `{ version: '2.7', maxRepresentat
 
 - **Entity keys:** `keys: 'id'`, `keys: ['id', { fields: 'sku', resolvable: false }]`. Entities with only `resolvable: false` keys emit `@key(..., resolvable: false)` and are excluded from the `_Entity` union. Any other entity must define `resolveReference` unless it is an `external: true` stub; otherwise `createSchema()` throws a `ConfigurationError` naming the type. A key or shared field backed by `z.number().int()` maps to `Float` (see [Integers](#custom-scalars-gqlid-fieldtypes-argtypes-valibot-and-jsonscalar)); if another subgraph declares it as `Int`, composition fails, so use `z.int32()` or `gqlScalar(schema, 'Int')` to keep it `Int`.
 - **External entity stubs:** set `external: true` and `externalFields: ['id', 'tier']` (with optional `fieldTypes` when omitting `schema`) to extend entities owned by another subgraph.
-- **Field & object directives:** `requires` (`@requires`), `provides` (`@provides`), `shareable` (`@shareable`), `override` (`@override`, string or `{ from, label }`), `inaccessible` (`@inaccessible`), and `tags` (`@tag`). Schema-level directives such as `@composeDirective` can be attached via `schemaDirectives`.
+- **Field & object directives:** `requires` (`@requires`), `provides` (`@provides`), `shareable` (`@shareable`), `override` (`@override`, string or `{ from, label }`), `inaccessible` (`@inaccessible` — hides a field from the composed supergraph schema for router/composition use, but does **not** hide it from direct subgraph queries or `_entities`; use `{ expose: false }` to remove a field from the subgraph schema entirely, or `{ auth: true }` to gate it), and `tags` (`@tag`). Schema-level directives such as `@composeDirective` can be attached via `schemaDirectives`.
 - **Concurrent batched `resolveReference`:** `_entities` validates all representations upfront (enforcing `maxRepresentations`, default `100`, rejecting excess batches with `BAD_USER_INPUT`) and dispatches every `resolveReference` call synchronously in a single tick so `ctx.loaders` batches all entity lookups into one microtask batch. Entity types are tracked via a `WeakMap` so frozen or cached objects are never mutated.
 - **Directive-preserving SDL:** `printSchemaWithDirectives(schema)` prints valid GraphQL SDL including custom and Federation directives (also powering `_service { sdl }`).
 
@@ -535,10 +536,11 @@ interface ProductRecord {
   weight: number;
   price: number;
   internalMargin: number;
+  warehouseCode: string;
 }
 
 const catalog: ProductRecord[] = [
-  { id: 'prod_1', sku: 'SKU-1', weight: 2.5, price: 29.99, internalMargin: 6.2 },
+  { id: 'prod_1', sku: 'SKU-1', weight: 2.5, price: 29.99, internalMargin: 6.2, warehouseCode: 'WH-WEST-1' },
 ];
 
 const loaders = defineLoaders({
@@ -554,6 +556,7 @@ const ProductSchema = z.object({
   weight: z.number(),
   price: z.number(),
   internalMargin: z.number(),
+  warehouseCode: z.string(),
 });
 
 const Product = object<typeof ProductSchema, SubgraphContext>({
@@ -568,7 +571,11 @@ const Product = object<typeof ProductSchema, SubgraphContext>({
       shareable: true,
       override: { from: 'legacy-pricing', label: 'percent(50)' },
     },
-    internalMargin: { inaccessible: true },
+    // Omitted from the subgraph schema (and `_entities`) completely; still typed on `parent`.
+    internalMargin: { expose: false },
+    // Emits `@inaccessible`: hidden from the composed supergraph schema, but still queryable
+    // directly on this subgraph and via `_entities` (do not use for sensitive secrets).
+    warehouseCode: { inaccessible: true },
     shippingEstimate: {
       requires: 'weight',
       schema: { output: z.number() },
@@ -635,7 +642,7 @@ const schema = buildSubgraphSchema([{
 export const apolloSubgraphApi = graphql({ schema, auth: true });
 ```
 
-> **Security warning — protect federated subgraphs with router-to-subgraph authentication:** Never expose a federated subgraph endpoint directly to the public internet. Even when GraphQL introspection is disabled, `_service { sdl }` returns your subgraph SDL and `_entities` resolves entities directly by key representations. Always restrict subgraphs to internal networking / mTLS and enforce router-to-subgraph authentication (for example, `graphql({ schema, auth: true })` verifying a shared router credential or signed JWT in `vector.config.ts`).
+> **Security warning — protect federated subgraphs with router-to-subgraph authentication:** Never expose a federated subgraph endpoint directly to the public internet. Even when GraphQL introspection is disabled, `_service { sdl }` returns your subgraph SDL and `_entities` resolves entities directly by key representations, and **operation-level `auth: true` on `query()`/`mutation()` does not gate `_entities` or `_service`**. Always restrict subgraphs to internal networking / mTLS and protect them with route-level authentication (`graphql({ schema, auth: true })` verifying a shared router credential or signed JWT in `vector.config.ts`), field-level `auth: true` on sensitive entity fields, and/or explicit checks inside `resolveReference`. Likewise, `@inaccessible` only omits a field from the composed supergraph schema — it does **not** prevent direct subgraph or `_entities` access; use `{ expose: false }` to exclude a field from the subgraph schema altogether.
 
 ## Sync-First Argument Validation
 
@@ -762,7 +769,7 @@ Resolver errors are normalized automatically by `toGraphQLError()` before option
 ### Production Security Checklist
 
 - **Keep `introspection` and `explorer` at `'development'` (default):** unset `NODE_ENV` is treated as production-safe (`development = false`), and `NODE_ENV` is never constant-folded into compiled bundles.
-- **`"Did you mean ...?"` suggestion suppression:** automatically enabled whenever introspection is disabled (across both `graphql@16` and `graphql@17`), preventing field/type enumeration through typo errors.
+- **`"Did you mean ...?"` suggestion suppression:** automatically enabled whenever introspection is disabled (across both `graphql@16` and `graphql@17`), stripping typo hints from validation errors. This does **not** stop schema-name enumeration through standard GraphQL validation errors (probing candidate field, argument, or type names still yields distinct validation errors such as unknown-field vs. missing-subfield or type-mismatch errors); require authentication or persisted/allowlisted operations if your schema names themselves must stay confidential.
 - **Pre-validation `O(V + E)` Tarjan SCC query limits:** Vector runs an iterative, zero-recursion Tarjan strongly connected component analysis on fragment spread graphs **before** `graphql-js` validation, enforcing `depth`, `aliases`, `directives`, and `selections` (plus `tokens` during parse, `bodyBytes`, and optional `executionMs`) to stop exponential fragment-bomb DoS attacks. These count the selections in the query, not the size of the response: a short query of nested list fields within all of them can still return millions of objects, which is what `maxCost` (on by default, see [Query Cost](#query-cost)) rejects before execution. `executionMs` is no substitute, because it cannot interrupt synchronous resolver work.
 - **Cookie-based auth CSRF defense (`allowGet: false`):** if your app authenticates GraphQL requests via browser cookies, set `allowGet: false` so browsers cannot issue cross-site `GET /graphql?query=...` requests without a CORS preflight.
 - **CORS preflight and `Content-Type`:** GraphQL `POST` requests require `Content-Type: application/json` (non-JSON POST bodies are rejected with `415 Unsupported Media Type`), which forces browsers to send a CORS preflight before cross-origin requests. Configure an explicit `cors.origin` allowlist in `vector.config.ts` (combining `origin: '*'` with `credentials: true` is rejected at startup).
@@ -809,6 +816,8 @@ export const protectedGraphqlApi = graphql({
 ```
 
 Setting `explorer.auth` to a different value than route `auth` without setting a distinct `explorer.path` throws a `ConfigurationError` at startup.
+
+> **Security note — `explorer.headers` is embedded in the HTML:** Any headers configured in `explorer.headers` are serialized directly into the served Explorer HTML (`data-headers`), so when the Explorer is served with `auth: false` (as above) those header values are publicly readable by anyone who can fetch the Explorer page. Never place API keys, bearer tokens, or other secrets in `explorer.headers` on a public Explorer route; enter credentials in the Explorer's Headers panel at runtime instead.
 
 ## Standalone Binaries and Checkpoints
 

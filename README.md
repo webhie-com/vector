@@ -22,7 +22,7 @@ bun add vector-framework
 Requirements:
 
 - Bun `>=1.4.0`
-- `@types/bun` (`>= 1.2.3`) is an optional peer dependency for TypeScript typings (required when compiling consumers with `moduleResolution: node16`/`nodenext`)
+- `@types/bun` (`>=1.4.0`) is an optional peer dependency for TypeScript typings (required when compiling consumers with `moduleResolution: node16`/`nodenext`)
 
 ## Quick Start
 
@@ -32,7 +32,7 @@ Requirements:
 import type { VectorConfigSchema } from "vector-framework";
 
 const config: VectorConfigSchema = {
-  // number | string: TCP port for Bun.serve (string is coerced with Number() at runtime)
+  // number | string: TCP port for Bun.serve (strings are trimmed and strictly validated as integers 0-65535)
   port: process.env.PORT ?? 3000,
   // string: host/interface to bind
   hostname: "localhost",

@@ -318,18 +318,31 @@ describe('caching and content negotiation for /openapi.json', () => {
     }
   });
 
-  // VEC-106 OAS-10: the document has no `nosniff`, unlike the docs page and its document.
-  test.failing('/openapi.json carries x-content-type-options: nosniff (VEC-106 OAS-10)', async () => {
-    await using app = await startDocumentApp();
-    const res = await app.fetch('/openapi.json', { headers: IDENTITY });
-    expect(res.status).toBe(200);
-    expect(res.headers.get('x-content-type-options')).toBe('nosniff');
+  // OAS-10 (VEC-106): /openapi.json and <docs.path>/openapi.json both carry nosniff on GET, HEAD, gzip and 304.
+  test('/openapi.json and <docs.path>/openapi.json carry x-content-type-options: nosniff on GET, HEAD and 304 (VEC-106 OAS-10)', async () => {
+    await using app = await startApp({ routes: [health], config: { development: true, openapi: { docs: true } } });
+    for (const path of ['/openapi.json', '/docs/openapi.json']) {
+      for (const headers of [IDENTITY, { 'accept-encoding': 'gzip' }]) {
+        const getRes = await app.fetch(path, { headers });
+        expect(getRes.status, `${path} GET`).toBe(200);
+        expect(getRes.headers.get('x-content-type-options'), `${path} GET nosniff`).toBe('nosniff');
+
+        const headRes = await app.fetch(path, { method: 'HEAD', headers });
+        expect(headRes.status, `${path} HEAD`).toBe(200);
+        expect(headRes.headers.get('x-content-type-options'), `${path} HEAD nosniff`).toBe('nosniff');
+
+        const etag = getRes.headers.get('etag') as string;
+        const notMod = await app.fetch(path, { headers: { ...headers, 'if-none-match': etag } });
+        expect(notMod.status, `${path} 304`).toBe(304);
+        expect(notMod.headers.get('x-content-type-options'), `${path} 304 nosniff`).toBe('nosniff');
+      }
+    }
   });
 });
 
 describe('the built-in endpoints and the request pipeline', () => {
-  // VEC-106 (OAS-1) will document this: the endpoints are answered before middleware and auth,
-  // only CORS applies, and global `after` (`finally`) middleware does not run for them. Untagged until then.
+  // OAS-1 (VEC-106): built-in OpenAPI/docs endpoints are answered before middleware and auth;
+  // only CORS applies, and global `after` (`finally`) middleware does not run for them.
   test('before/after middleware and route auth defaults do not run for /openapi.json and /docs; CORS applies', async () => {
     const seen: string[] = [];
     await using app = await startApp({

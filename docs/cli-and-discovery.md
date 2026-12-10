@@ -40,7 +40,7 @@ Every option accepted by `parseCliArgs` (`src/cli/option-resolution.ts`):
 | `--port <port>` | `-p`  | string  | `3000`                | dev/start  | TCP port for `Bun.serve`                                     |
 | `--host <host>` | `-H`  | string  | `localhost`           | dev/start  | Hostname/interface to bind                                   |
 | `--routes <dir>`| `-r`  | string  | `./routes`            | dev/start  | Route discovery directory                                    |
-| `--config <path>`| `-c` | string  | auto-discovered config | dev/start | Config file to load; a missing file fails startup            |
+| `--config <path>`| `-c` | string  | `./vector.config.ts`  | dev/start | Config file to load (only `<cwd>/vector.config.ts` is auto-discovered; other filenames/extensions like `.js` or `.json` require `--config`); a missing file fails startup |
 | `--watch`       | `-w`  | boolean | `true`                | dev        | `--no-watch` disables the dev supervisor; `start` never watches |
 | `--cors`        | —     | boolean | (none; see below)     | dev/start  | Dev injects `origin: "*"` defaults only when config omits `cors` |
 | `--no-cors`     | —     | boolean | —                     | dev/start  | Disables CORS, overriding any `cors` entry in the config file |
@@ -105,18 +105,21 @@ bun vector start --config ./vector.config.prod.ts --routes ./api
 
 ## Route Discovery
 
-Vector auto-discovers route files from `routesDir` (default `./routes`).
+Vector auto-discovers route files from `routesDir` (default `./routes`), and auto-discovers only `<cwd>/vector.config.ts` when `--config` / `configPath` is omitted (other config filenames or extensions such as `vector.config.js` or `vector.config.json` are not auto-discovered and must be passed explicitly).
 
-Default exclude patterns include:
+Built-in exclude patterns (always applied by runtime route discovery, `vector generate`/`build`/`compile`, and `vector checkpoint publish`):
 
 - `*.test.ts`, `*.test.js`, `*.test.tsx`, `*.test.jsx`
 - `*.spec.ts`, `*.spec.js`, `*.spec.tsx`, `*.spec.jsx`
 - `*.tests.ts`, `*.tests.js`
-- `**/__tests__/**`
+- `**/__tests__`, `**/__tests__/**`
+- `**/__mocks__` (excludes `__mocks__` directories and all files inside them)
+- `**/helpers/**`
+- `**/excluded/**`
 - `*.interface.ts`, `*.type.ts`
 - `*.d.ts`
 
-Customize with `routeExcludePatterns`:
+Customize with `routeExcludePatterns` (or CLI `-e`/`--exclude`) — user patterns are **added to** the built-in excludes above and never replace them:
 
 ```ts
 const config = {
