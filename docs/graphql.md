@@ -176,9 +176,9 @@ Every generated route explicitly sets `rawRequest: true`, `rawResponse: true`, a
 
 | Option | Type | Default | Description |
 | --- | --- | --- | --- |
-| `path` | `string` | `'/graphql'` | Endpoint HTTP path (must start with `/`; normalized; rejects `?`, `#`, `\`, whitespace, and control characters). |
-| `schema` | `GraphQLSchema` | — | Validated executable schema (from `createSchema()` or `graphql-js`). Mutually exclusive with `handler`. |
-| `handler` | `(req, ctx) => Response \| Promise<Response>` | — | Raw HTTP escape hatch (for example, GraphQL Yoga). Mutually exclusive with `schema`. |
+| `path` | `string` | `'/graphql'` | Endpoint HTTP path (must start with `/`; collapses repeated slashes and strips trailing slashes except `/`; rejects `?`, `#`, `\`, whitespace, and control characters by throwing `ConfigurationError`). |
+| `schema` | `GraphQLSchema` | — | Validated executable schema (from `createSchema()` or `graphql-js`). Mutually exclusive with `handler`. Passing both or neither throws `ConfigurationError`. |
+| `handler` | `(req, ctx) => Response \| Promise<Response>` | — | Raw HTTP escape hatch (for example, GraphQL Yoga). Mutually exclusive with `schema`. Passing both or neither throws `ConfigurationError`. |
 | `context` | `(ctx) => TExtra \| Promise<TExtra>` | — | Per-request resolver context factory. When `auth` is statically enabled (`true` or `AuthKind`), `ctx.authUser` is narrowed to non-undefined (your auth user or `true`). Sync factories add zero extra Promise hops. Framework keys (`vector`, `request`, `authUser`) always take precedence; an own non-undefined `loaders` key overrides auto-wired loaders. A thrown `APIError` or `VectorError` with a 4xx/5xx status sets the response status (`APIError.unauthorized()` → `401`, `APIError.forbidden()` → `403`); any other thrown value is `500`. |
 | `loaders` | `LoaderDefinitionSet` | Schema loaders | Per-request batching loaders created via `defineLoaders()`. Overrides loaders attached by `createSchema({ loaders })`. |
 | `auth` | `boolean \| AuthKind` | Inherited from `defaults.route.auth` | Route-level authentication requirement mirrored onto `GET` and `POST`. Explorer asset routes always use `auth: false`. |
@@ -212,7 +212,7 @@ Every generated route explicitly sets `rawRequest: true`, `rawResponse: true`, a
 | `aliases` | `number \| false` | `30` | `ALIAS_LIMIT_EXCEEDED`; prevents alias-amplification attacks. |
 | `directives` | `number \| false` | `50` | `DIRECTIVE_LIMIT_EXCEEDED`; maximum directives allowed on a single field. |
 | `selections` | `number \| false` | `1000` | `SELECTION_LIMIT_EXCEEDED`; caps total expanded field selections across fragment spreads. |
-| `bodyBytes` | `number` | `1_000_000` (1 MB) | Must be a positive finite number (cannot be set to `false`); caps POST body bytes and GET URL query bytes (`413`). |
+| `bodyBytes` | `number` | `1_000_000` (1 MB) | Must be a positive finite number (cannot be set to `false`; invalid values throw `ConfigurationError` synchronously in `graphql()`, `createGraphQLHandler()`, and `resolveGraphQLLimits()`); caps POST body bytes and GET URL query bytes (`413`). |
 | `executionMs` | `number \| false` | `false` (off) | Aborts slow executions with `extensions.code = 'TIMEOUT'` (`504` for `application/graphql-response+json`, `200` for `application/json`). With or without it, a client that disconnects mid-execution aborts it with `extensions.code = 'CLIENT_CLOSED'` (`499`, or `200` for `application/json`), which is not logged as a timeout; a timeout that fired first stays `TIMEOUT`. The timer can only fire while execution waits on a promise, so it cannot interrupt synchronous resolver work or bound the CPU and memory that work uses; `maxCost` limits that before execution. |
 | `maxCost` | `number \| false` | `10000` | `COST_LIMIT_EXCEEDED`; rejects an operation whose estimated cost (see [Query Cost](#query-cost)) is above the limit, after validation and before any resolver or `context` factory runs. |
 | `defaultListSize` | `number` | `10` | List size assumed for a list field when the request gives it no `first`, `last` or `limit` argument (see [Query Cost](#query-cost)). Must be a finite number of at least `1`. |
@@ -878,7 +878,7 @@ export const yogaApi = graphql({
 
 ### `graphql-http` Compliance
 
-Vector's GraphQL HTTP transport is verified against **61/61** `graphql-http` `serverAudits` (0 errors, 0 warnings), covering RFC 9110 `Accept` negotiation (`application/graphql-response+json` vs `application/json` vs `406`), `GET`/`POST`/`HEAD`, `405` on `GET` mutations, `415` on non-JSON `POST`, strict UTF-8 validation, and protocol error status codes.
+Vector's GraphQL HTTP transport is verified against **61/61** `graphql-http` `serverAudits` (0 errors, 0 warnings), covering RFC 9110 `Accept` negotiation (`application/graphql-response+json` vs `application/json` vs `406`), `GET`/`POST`/`HEAD`, `405` on `GET` mutations, `415` on non-JSON `POST`, strict UTF-8 validation (returning `400` on invalid UTF-8 request bodies), and protocol error status codes.
 
 ### Roadmap (Planned — Not Yet Shipped)
 

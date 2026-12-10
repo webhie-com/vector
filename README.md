@@ -108,7 +108,7 @@ console.log(`Listening on ${app.server.hostname}:${app.server.port}`);
 Notes:
 
 - `startVector()` does not enable file watching.
-- `app.stop()` stops immediately (used for dev reload flows).
+- `app.stop()` stops immediately (synchronous; skips the config `shutdown` hook and checkpoint gateway teardown — used for dev reload flows).
 - `await app.shutdown()` performs graceful shutdown and runs config `shutdown` hook (requests in flight get half of `shutdownTimeoutMs`, then open connections are closed).
 
 ## Optional: Validation + OpenAPI

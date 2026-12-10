@@ -124,8 +124,7 @@ export const orders = routeGroup([
     }
   });
 
-  // routeExcludePatterns is documented to change the exclude list, not whether the built-in patterns
-  // stay (DISC-004 question); here they do: a.test.ts below is never imported either.
+  // routeExcludePatterns appends to the built-in excludes (never replacing them).
   // @behaviour DISC-003 DISC-004
   test('files matching a routeExcludePatterns glob are not loaded; the others are', async () => {
     await using dir = await routesDir({

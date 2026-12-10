@@ -15,6 +15,8 @@ Use `APIError` helpers to return consistent error responses.
 
 ## Common Helpers
 
+Omitting `msg` uses the standard HTTP reason phrase for that status code (for example `'Bad Request'`, `'Unauthorized'`, `'Not Found'`, `'Internal Server Error'`), and the aliases default to `'Invalid Argument'`, `'Rate Limit Exceeded'`, and `'Service Under Maintenance'`.
+
 Client errors (4xx):
 
 - `APIError.badRequest()`
@@ -66,6 +68,12 @@ export const createUser = route(
 ```
 
 A `Response` can be sent only once, so create a new one for each request, as each `APIError.*()` call does, rather than keeping one in a variable to return or throw again. A route that returns or throws a `Response` whose body has already been used is answered with a `500` error response using the standard error payload (`"Internal Server Error"` outside development, the `Response body already used` message in development) and the request's full CORS headers, and the `Response body already used` error is logged; a `HEAD` request gets the same `500` status and headers (including `Content-Length`) without a body.
+
+Thrown `Response` objects — including 5xx `APIError.*` helpers such as `APIError.internalServerError(...)` — are returned as-is without redaction. Throw `ServerError` (from `vector-framework/errors`) or a plain `Error` when you want automatic production 5xx redaction.
+
+## Programmatic Error Mapping
+
+`mapErrorToResponse(error, { development?, contentType? })` (exported from `vector-framework/errors`) maps any thrown value to the standard JSON-serialized error payload (`{ error: true, message, statusCode, timestamp }`). Passing `contentType` sets the response `Content-Type` header while keeping the JSON-serialized standard error body.
 
 ## GraphQL Error Mapping
 

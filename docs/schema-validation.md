@@ -28,7 +28,7 @@ If `schema.input` is defined:
 
 - Validation runs before your route handler
 - On failure, Vector returns `422 Unprocessable Entity`
-- Set `validate: false` on the route to skip input validation
+- Set `validate: false` on the route to skip input validation (leaving `ctx.validatedInput` as `undefined`)
 - On success, validator output is assigned to `ctx.validatedInput`
 - Access normalized values from `ctx.validatedInput.body|params|query|cookies`
 - Validation payload includes `params`, `query`, `headers`, `cookies`, and `body`
@@ -51,6 +51,8 @@ Performance note:
 - For true stream passthrough, avoid body validation (or set `validate: false`).
 
 ## Output Schemas
+
+`schema.output` is used for OpenAPI document and docs UI generation only — handler return values are not validated against `schema.output` at runtime.
 
 `schema.output` can be:
 

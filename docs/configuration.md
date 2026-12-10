@@ -21,6 +21,10 @@ interface VectorConfigSchema {
   development?: boolean;
   routesDir?: string;
   routeExcludePatterns?: string[]; // an array appended to the built-in excludes; a single string fails startup
+  // boolean: discover route files from `routesDir`. Default: true on `vector-framework`
+  // when no static `routes` are supplied (false when static `routes` are supplied), and
+  // false on `vector-framework/static`.
+  autoDiscover?: boolean;
   // boolean: fail startup when a route file throws at import, listing every
   // failing file. Default: !development (true outside development).
   strictRouteLoading?: boolean;
@@ -55,6 +59,12 @@ interface VectorConfigSchema {
   // `credentials` defaults to `false`; combining `origin: "*"` with
   // `credentials: true` throws at startup (use an explicit origin list
   // or an origin predicate function instead).
+  // For a disallowed request `Origin` under an array or predicate `origin`,
+  // all `Access-Control-*` headers are omitted while `Vary: Origin` is kept.
+  // For a single non-"*" string `origin`, normal responses statically stamp
+  // `Access-Control-Allow-Origin: <configured>` (with `Vary: Origin`, an
+  // RFC-valid fast path), while `OPTIONS` preflight compares strictly against
+  // the request `Origin` and omits `Access-Control-*` headers on mismatch.
   cors?:
     | boolean
     | {
@@ -262,8 +272,9 @@ GraphQL route groups created with `graphql()` explicitly set `rawRequest: true`,
 
 ## Hook Execution Semantics
 
-- Per-request order is: `before` -> `auth` (when enabled) -> handler/checkpoint -> `after`.
+- Per-request order is: `expose` check -> `before` -> `auth` (when enabled) -> body parsing & `schema.input` validation -> cache lookup -> checkpoint/handler -> `after` -> CORS.
 - `after` runs for every matched-route response: handler/checkpoint results, validation failures, thrown errors/responses, `before` returning `Response` (short-circuit), auth failures (`401`), `expose: false` route rejections (`403`), and `404` for unmatched routes.
+- Multiple `after` middlewares run in array order, each receiving the previous one's returned `Response` (if one throws or returns a non-`Response`, Vector logs/warns and keeps the current `Response`).
 - On `401`/`403`/`before` short-circuits and `404`s the context is reduced: `context.authUser` is unset (`undefined`), and `404` contexts carry no route `metadata`/`params`/`query`/`cookies` — `after` handlers must tolerate that.
 - With CORS enabled, CORS headers are applied after `after` on all of these responses.
 - `after` does NOT run for CORS preflight (`OPTIONS` when CORS is enabled): the preflight is a protocol response with no route context (documented decision).

@@ -186,7 +186,6 @@ describe('OpenAPIEndpoints document endpoint', () => {
     }
   });
 
-  // @behaviour OAS-039
   test('the document is cached until invalidateOpenAPICaches(), then regenerated from the current routes', async () => {
     const list = [route('GET', '/users')];
     const e = new OpenAPIEndpoints(true, true, source(list));
