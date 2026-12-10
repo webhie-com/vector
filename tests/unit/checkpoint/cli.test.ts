@@ -356,10 +356,14 @@ describe('runCheckpointCli config loading and option precedence', () => {
     const log = (message: string, level?: 'info' | 'error') => logs.push({ message, level });
     const createManager = () => makeFakeManager();
 
-    // Missing or empty --config value before or after subcommand -> exit 2
+    // Missing or empty --config / --version / --storage / --routes value before or after subcommand -> exit 2
+    // and every emitted line goes to stderr (`level: 'error'`), never stdout.
     for (const argv of [
       ['--config'],
       ['-c'],
+      ['--config', ''],
+      ['--config', '', '--help'],
+      ['-c', '--experimental', 'list'],
       ['--config', '--help'],
       ['--config='],
       ['-c='],
@@ -367,12 +371,36 @@ describe('runCheckpointCli config loading and option precedence', () => {
       ['list', '-c'],
       ['list', '--config='],
       ['list', '-c='],
+      ['publish', '--version='],
+      ['publish', '-v='],
+      ['publish', '--version', ''],
       ['publish', '--storage='],
       ['publish', '--routes='],
     ]) {
       logs.length = 0;
       expect(await runCheckpointCli(argv, { log, createManager })).toBe(2);
-      expect(logs.some((l) => l.level === 'error')).toBe(true);
+      expect(logs.length).toBeGreaterThan(0);
+      expect(logs.every((l) => l.level === 'error')).toBe(true);
+      expect(logs.some((l) => l.message.includes('Error:'))).toBe(true);
+    }
+
+    // Leading --experimental combined with leading -c works in either order.
+    await writeFile(join(dir, 'alt.config.ts'), 'export default { checkpoint: { storageDir: "./alt-exp" } };\n');
+    for (const argv of [
+      ['--experimental', '-c', 'alt.config.ts', 'list'],
+      ['-c', 'alt.config.ts', '--experimental', 'list'],
+    ]) {
+      const received: Array<CheckpointConfig | undefined> = [];
+      expect(
+        await runCheckpointCli(argv, {
+          log,
+          createManager: (cfg) => {
+            received.push(cfg);
+            return makeFakeManager();
+          },
+        })
+      ).toBe(0);
+      expect(received).toEqual([{ storageDir: './alt-exp' }]);
     }
 
     // --help exits 0 without loading a missing config
@@ -388,6 +416,40 @@ describe('runCheckpointCli config loading and option precedence', () => {
         await runCheckpointCli(['list', ...extra, '--config', './missing.config.ts'], { log, createManager })
       ).toBe(1);
       expect(logs.some((l) => l.level === 'error' && l.message.includes('Config file not found:'))).toBe(true);
+    }
+
+    // Invalid routesDir / routeExcludePatterns in config fail closed on publish without creating a manager.
+    for (const badConfig of [
+      {
+        file: 'bad-routes-dir.config.ts',
+        source: 'export default { experimental: { checkpoints: true }, routesDir: 123 };\n',
+        expected: 'Invalid routesDir',
+      },
+      {
+        file: 'bad-excludes-str.config.ts',
+        source: 'export default { experimental: { checkpoints: true }, routeExcludePatterns: "*.ts" };\n',
+        expected: 'Invalid routeExcludePatterns',
+      },
+      {
+        file: 'bad-excludes-elem.config.ts',
+        source: 'export default { experimental: { checkpoints: true }, routeExcludePatterns: [123] };\n',
+        expected: 'Invalid routeExcludePatterns',
+      },
+    ]) {
+      await writeFile(join(dir, badConfig.file), badConfig.source);
+      logs.length = 0;
+      let managerCreated = false;
+      expect(
+        await runCheckpointCli(['publish', '-v', '1.0.0', '-c', badConfig.file], {
+          log,
+          createManager: () => {
+            managerCreated = true;
+            return makeFakeManager();
+          },
+        })
+      ).toBe(1);
+      expect(managerCreated).toBe(false);
+      expect(logs.some((l) => l.level === 'error' && l.message.includes(badConfig.expected))).toBe(true);
     }
 
     // Broken config fails closed even with --experimental across all subcommands

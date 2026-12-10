@@ -103,19 +103,24 @@ function resolveManagerConfig(config: VectorConfig, cliStorageDir: string | unde
 export async function runCheckpointCli(argv: string[], deps: CheckpointCliDeps = {}): Promise<number> {
   const log = deps.log ?? defaultLog;
   const createManager = deps.createManager ?? defaultCreateManager;
-  const optedInByFlag = argv.includes('--experimental');
-  const args = normalizeShortEquals(argv.filter((arg) => arg !== '--experimental'));
+  const args = normalizeShortEquals(argv);
 
-  // Accept `-c` / `--config` before the subcommand as well as after it.
+  // Accept `--experimental` and `-c` / `--config` before the subcommand as well as after it.
+  let optedInByFlag = false;
   const leadingConfigArgs: string[] = [];
   let idx = 0;
   while (idx < args.length) {
     const token = args[idx] ?? '';
+    if (token === '--experimental') {
+      optedInByFlag = true;
+      idx += 1;
+      continue;
+    }
     if (token === '-c' || token === '--config') {
       const next = args[idx + 1];
-      if (next === undefined || next.startsWith('-')) {
+      if (next === undefined || next.length === 0 || next.startsWith('-')) {
         log(`Error: Option '${token}' requires a non-empty value`, 'error');
-        printCheckpointHelp(log);
+        printCheckpointHelp(log, 'error');
         return 2;
       }
       leadingConfigArgs.push('--config', next);
@@ -125,7 +130,7 @@ export async function runCheckpointCli(argv: string[], deps: CheckpointCliDeps =
     if (token.startsWith('--config=')) {
       if (token.length === '--config='.length) {
         log("Error: Option '--config' requires a non-empty value", 'error');
-        printCheckpointHelp(log);
+        printCheckpointHelp(log, 'error');
         return 2;
       }
       leadingConfigArgs.push(token);
@@ -199,6 +204,7 @@ async function cliPublish(
     force?: boolean;
     embed?: string[];
     sidecar?: string[];
+    experimental?: boolean;
     help?: boolean;
   };
   try {
@@ -213,11 +219,13 @@ async function cliPublish(
         force: { type: 'boolean', default: false },
         embed: { type: 'string', multiple: true, default: [] },
         sidecar: { type: 'string', multiple: true, default: [] },
+        experimental: { type: 'boolean', default: false },
         help: { type: 'boolean', short: 'h', default: false },
       },
       allowNegative: true,
       strict: true,
     }));
+    assertNonEmptyOption(values.version, '--version');
     assertNonEmptyOption(values.config, '--config');
     assertNonEmptyOption(values.storage, '--storage');
     assertNonEmptyOption(values.routes, '--routes');
@@ -230,21 +238,36 @@ async function cliPublish(
     return 0;
   }
 
-  const config = await loadCheckpointCliConfig(values.config, optedInByFlag, log);
+  const config = await loadCheckpointCliConfig(values.config, optedInByFlag || Boolean(values.experimental), log);
   if (!config) {
     return 1;
   }
 
   if (!values.version) {
     log('Error: --version is required for publish', 'error');
-    log('Usage: vector checkpoint publish --version <ver> [--routes <dir>]', 'error');
+    log(usage, 'error');
     return 1;
   }
 
   if (!isValidCheckpointVersion(values.version)) {
     log(`Error: invalid --version ${JSON.stringify(values.version)}.`, 'error');
     log('Version must be 1-64 characters [A-Za-z0-9._-], start with a letter or digit, and not contain "..".', 'error');
-    log('Usage: vector checkpoint publish --version <ver> [--routes <dir>]', 'error');
+    log(usage, 'error');
+    return 1;
+  }
+
+  const rawRoutesDir: unknown = config.routesDir;
+  if (rawRoutesDir !== undefined && (typeof rawRoutesDir !== 'string' || rawRoutesDir.length === 0)) {
+    log('Error: Invalid routesDir in config: it must be a non-empty string.', 'error');
+    return 1;
+  }
+
+  const rawExcludes: unknown = config.routeExcludePatterns;
+  if (
+    rawExcludes !== undefined &&
+    !(Array.isArray(rawExcludes) && rawExcludes.every((pattern) => typeof pattern === 'string'))
+  ) {
+    log('Error: Invalid routeExcludePatterns in config: it must be an array of glob strings.', 'error');
     return 1;
   }
 
@@ -286,13 +309,14 @@ async function cliList(
   createManager: NonNullable<CheckpointCliDeps['createManager']>
 ): Promise<number> {
   const usage = 'Usage: vector checkpoint list [--storage <dir>] [--config <path>]';
-  let values: { storage?: string; config?: string; help?: boolean };
+  let values: { storage?: string; config?: string; experimental?: boolean; help?: boolean };
   try {
     ({ values } = parseArgs({
       args,
       options: {
         storage: { type: 'string', short: 's' },
         config: { type: 'string', short: 'c' },
+        experimental: { type: 'boolean', default: false },
         help: { type: 'boolean', short: 'h', default: false },
       },
       strict: true,
@@ -308,7 +332,7 @@ async function cliList(
     return 0;
   }
 
-  const config = await loadCheckpointCliConfig(values.config, optedInByFlag, log);
+  const config = await loadCheckpointCliConfig(values.config, optedInByFlag || Boolean(values.experimental), log);
   if (!config) {
     return 1;
   }
@@ -350,13 +374,14 @@ async function cliActivate(
 ): Promise<number> {
   const usage = `Usage: vector checkpoint ${deprecated ? 'rollback' : 'activate'} <version> [--storage <dir>] [--config <path>]`;
   let positionals: string[];
-  let values: { storage?: string; config?: string; help?: boolean };
+  let values: { storage?: string; config?: string; experimental?: boolean; help?: boolean };
   try {
     ({ positionals, values } = parseArgs({
       args,
       options: {
         storage: { type: 'string', short: 's' },
         config: { type: 'string', short: 'c' },
+        experimental: { type: 'boolean', default: false },
         help: { type: 'boolean', short: 'h', default: false },
       },
       strict: true,
@@ -373,7 +398,7 @@ async function cliActivate(
     return 0;
   }
 
-  const config = await loadCheckpointCliConfig(values.config, optedInByFlag, log);
+  const config = await loadCheckpointCliConfig(values.config, optedInByFlag || Boolean(values.experimental), log);
   if (!config) {
     return 1;
   }
@@ -419,13 +444,14 @@ async function cliRemove(
 ): Promise<number> {
   const usage = 'Usage: vector checkpoint remove <version> [--storage <dir>] [--config <path>]';
   let positionals: string[];
-  let values: { storage?: string; config?: string; help?: boolean };
+  let values: { storage?: string; config?: string; experimental?: boolean; help?: boolean };
   try {
     ({ positionals, values } = parseArgs({
       args,
       options: {
         storage: { type: 'string', short: 's' },
         config: { type: 'string', short: 'c' },
+        experimental: { type: 'boolean', default: false },
         help: { type: 'boolean', short: 'h', default: false },
       },
       strict: true,
@@ -442,7 +468,7 @@ async function cliRemove(
     return 0;
   }
 
-  const config = await loadCheckpointCliConfig(values.config, optedInByFlag, log);
+  const config = await loadCheckpointCliConfig(values.config, optedInByFlag || Boolean(values.experimental), log);
   if (!config) {
     return 1;
   }
@@ -473,8 +499,9 @@ async function cliRemove(
   }
 }
 
-function printCheckpointHelp(log: NonNullable<CheckpointCliDeps['log']>): void {
-  log(`
+function printCheckpointHelp(log: NonNullable<CheckpointCliDeps['log']>, level: 'info' | 'error' = 'info'): void {
+  log(
+    `
 Usage: vector checkpoint <command>
 
 Checkpoints are experimental: pass --experimental or set \`experimental: { checkpoints: true }\`
@@ -499,5 +526,7 @@ Options:
       --sidecar   Publish an asset as a sidecar blob (repeatable)
       --experimental  Opt in to checkpoints for this command
   -h, --help      Show this help and exit
-`);
+`,
+    level
+  );
 }
