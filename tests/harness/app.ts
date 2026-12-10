@@ -12,6 +12,8 @@ export interface StartAppOptions {
   routes?: StartVectorOptions['routes'];
   /** Config, as `startVector({ config })` takes it. `port` and `hostname` are always overridden. */
   config?: StartVectorOptions['config'];
+  /** Optional checkpoint gateway (instance, factory, or `null`), as `startVector({ checkpointGateway })` takes it. */
+  checkpointGateway?: StartVectorOptions['checkpointGateway'];
   /**
    * `'static'` (default): `vector-framework/static`. `'root'`: the root entry's `startVector()`, which
    * also discovers route files (`config.routesDir`). Each call starts an app with its own runtime.
@@ -120,7 +122,12 @@ function captureConsole(logs: LogEntry[]): () => void {
  * port, with its own temp dir. Prefer `await using app = await startApp(...)` so it stops even
  * when the test fails; if the test times out instead, the preload's safety net stops it.
  */
-export async function startApp({ routes, config, entry = 'static' }: StartAppOptions = {}): Promise<TestApp> {
+export async function startApp({
+  routes,
+  config,
+  checkpointGateway,
+  entry = 'static',
+}: StartAppOptions = {}): Promise<TestApp> {
   const logs: LogEntry[] = [];
   const dir = await makeTempDir('vec-harness-app-');
   const stopCapture = captureConsole(logs);
@@ -132,7 +139,11 @@ export async function startApp({ routes, config, entry = 'static' }: StartAppOpt
   let started: StartedVectorApp;
   try {
     const start = entry === 'root' ? startRootVector : startVector;
-    started = await start({ routes, config: { ...config, port: 0, hostname: '127.0.0.1' } });
+    started = await start({
+      routes,
+      config: { ...config, port: 0, hostname: '127.0.0.1' },
+      ...(checkpointGateway !== undefined ? { checkpointGateway } : {}),
+    });
   } catch (error) {
     await release();
     throw error;

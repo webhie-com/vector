@@ -35,38 +35,8 @@ export interface PendingEntry {
   ticket: string;
 }
 
-const pendingOn = (ticket: string, files: string[]): PendingEntry[] => files.map((file) => ({ file, ticket }));
-
 /** Test files that still break the rule, each with the ticket that rewrites it. */
-export const PENDING: readonly PendingEntry[] = [
-  // Checkpoints (experimental), with real child processes.
-  ...pendingOn(
-    'VEC-117',
-    [
-      'aot-checkpoint',
-      'bundler',
-      'cache-key-override',
-      'entrypoint',
-      'forwarder-published-child',
-      'forwarder',
-      'gateway',
-      'graphql',
-      'manager-cli-flows',
-      'manager-core',
-      'manager-publish',
-      'materializer',
-      'opt-in-static',
-      'parity',
-      'process-manager-child-regressions',
-      'process-manager-regression',
-      'process-manager',
-      'resolver-singleflight',
-      'resolver',
-      'route-groups',
-      'version',
-    ].map((name) => `tests/integration/checkpoint/${name}.test.ts`)
-  ),
-];
+export const PENDING: readonly PendingEntry[] = [];
 
 export interface Violation {
   /** The test file the violation was reached from. */
