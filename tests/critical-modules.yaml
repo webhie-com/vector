@@ -51,11 +51,10 @@ build:
 # A tier left out of a layer is `off`.
 layers:
   unit:
-    # Pending: the critical checkpoint modules (VEC-115).
-    critical: { mode: target, lines: 100, functions: 100, pending: [src/checkpoint/**] }
+    critical: { mode: target, lines: 100, functions: 100 }
     runtime: { mode: target, lines: 95, functions: 95 }
-    build: { mode: ratchet, lines: 90, functions: 90 }
-    experimental: { mode: ratchet, lines: 90, functions: 90 }
+    build: { mode: target, lines: 90, functions: 90 }
+    experimental: { mode: target, lines: 90, functions: 90 }
   integration:
     # Measured from tests that start a real server (VEC-116). Pending: the critical
     # checkpoint modules, whose integration tests VEC-117 rewrites.

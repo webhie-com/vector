@@ -1,7 +1,13 @@
-import { describe, expect, it } from 'bun:test';
+import { afterEach, describe, expect, it } from 'bun:test';
+import { promises as fs } from 'node:fs';
+import { join } from 'node:path';
+import { createCheckpointGateway } from '../../../src/checkpoint';
+import { sha256Hex } from '../../../src/checkpoint/artifacts/hasher';
 import { CheckpointConnectionError, type CheckpointContextPayload } from '../../../src/checkpoint/forwarder';
-import { CheckpointGateway } from '../../../src/checkpoint/gateway';
+import { CheckpointGateway, type CheckpointGatewayHooks } from '../../../src/checkpoint/gateway';
 import { CheckpointInvalidVersionError, CheckpointUnknownVersionError } from '../../../src/checkpoint/resolver';
+import { CHECKPOINT_FORMAT_VERSION } from '../../../src/checkpoint/types';
+import { makeTempDir } from '../../helpers/tmp';
 
 interface ForwardCall {
   socketPath: string;
@@ -26,6 +32,7 @@ function stubGateway(options: {
     acquire(version: string, pid?: number): void;
     release(version: string, pid?: number): void;
   };
+  hooks?: CheckpointGatewayHooks;
 }) {
   const calls: ForwardCall[] = [];
   const invalidated: Array<{ version: string; pid: number | undefined }> = [];
@@ -69,7 +76,12 @@ function stubGateway(options: {
       return new Response('ok');
     },
   };
-  const gateway = new CheckpointGateway(resolver as any, forwarderWithProtocol as any, options.lifecycle);
+  const gateway = new CheckpointGateway(
+    resolver as any,
+    forwarderWithProtocol as any,
+    options.lifecycle,
+    options.hooks
+  );
   return { gateway, calls, invalidated, unusedForwarder: forwarder };
 }
 
@@ -307,5 +319,262 @@ describe('CheckpointGateway context protocol wiring', () => {
       { op: 'acquire', version: '1.0.0', pid: 222 },
       { op: 'release', version: '1.0.0', pid: 222 },
     ]);
+  });
+
+  it('rethrows unexpected resolver errors and non-connection forwarder errors while releasing the slot', async () => {
+    const unexpectedResolver = stubGateway({
+      resolve: async () => {
+        throw new Error('unexpected-resolver-boom');
+      },
+    });
+    await expect(unexpectedResolver.gateway.handle(tagged('1.0.0'))).rejects.toThrow('unexpected-resolver-boom');
+
+    const events: Array<{ op: 'acquire' | 'release'; version: string; pid?: number }> = [];
+    const unexpectedForward = stubGateway({
+      lifecycle: {
+        acquire: (version, pid) => events.push({ op: 'acquire', version, pid }),
+        release: (version, pid) => events.push({ op: 'release', version, pid }),
+      },
+      resolve: async () => ({ version: '1.0.0', socketPath: '/s.sock', secret: 'sec', pid: 77 }),
+      forward: async () => {
+        throw new Error('unexpected-forward-boom');
+      },
+    });
+    await expect(unexpectedForward.gateway.handle(tagged('1.0.0'))).rejects.toThrow('unexpected-forward-boom');
+    expect(events).toEqual([
+      { op: 'acquire', version: '1.0.0', pid: 77 },
+      { op: 'release', version: '1.0.0', pid: 77 },
+    ]);
+  });
+
+  it('does not retry POST on CheckpointConnectionError and returns 503 when GET retry resolve fails', async () => {
+    const postCase = stubGateway({
+      resolve: async () => ({ version: '1.0.0', socketPath: '/s.sock', secret: 'sec', pid: 88 }),
+      forward: async () => {
+        throw new CheckpointConnectionError('ECONNREFUSED');
+      },
+    });
+    const postRes = await postCase.gateway.handle(tagged('1.0.0', 'POST'));
+    expect(postRes!.status).toBe(503);
+    expect(postCase.calls).toHaveLength(1);
+    expect(postCase.invalidated).toEqual([{ version: '1.0.0', pid: 88 }]);
+
+    let attempts = 0;
+    const retryResolveFail = stubGateway({
+      resolve: async () => {
+        if (attempts++ === 0) {
+          return { version: '1.0.0', socketPath: '/s.sock', secret: 'sec', pid: 89 };
+        }
+        throw new Error('resolve-failed-on-retry');
+      },
+      forward: async () => {
+        throw new CheckpointConnectionError('ECONNREFUSED');
+      },
+    });
+    const getRes = await retryResolveFail.gateway.handle(tagged('1.0.0', 'GET'));
+    expect(getRes!.status).toBe(503);
+    expect(retryResolveFail.calls).toHaveLength(1);
+  });
+
+  it('releases the slot immediately for null-body responses and on cancelled/errored streams', async () => {
+    const nullBodyEvents: string[] = [];
+    const nullBodyGateway = stubGateway({
+      lifecycle: {
+        acquire: (v) => nullBodyEvents.push(`acquire:${v}`),
+        release: (v) => nullBodyEvents.push(`release:${v}`),
+      },
+      resolve: async () => ({ version: '1.0.0', socketPath: '/s.sock', secret: 'sec', pid: 10 }),
+      forward: async () => new Response(null, { status: 204 }),
+    });
+    const noContent = await nullBodyGateway.gateway.handle(tagged('1.0.0'));
+    expect(noContent!.status).toBe(204);
+    expect(noContent!.body).toBeNull();
+    expect(nullBodyEvents).toEqual(['acquire:1.0.0', 'release:1.0.0']);
+
+    const cancelEvents: string[] = [];
+    let onReleased!: () => void;
+    const releasedPromise = new Promise<void>((resolve) => {
+      onReleased = resolve;
+    });
+    const cancelGateway = stubGateway({
+      lifecycle: {
+        acquire: (v) => cancelEvents.push(`acquire:${v}`),
+        release: (v) => {
+          cancelEvents.push(`release:${v}`);
+          onReleased();
+        },
+      },
+      resolve: async () => ({ version: '1.0.0', socketPath: '/s.sock', secret: 'sec', pid: 11 }),
+      forward: async () =>
+        new Response(
+          new ReadableStream<Uint8Array>({
+            start(controller) {
+              controller.enqueue(new TextEncoder().encode('chunk'));
+            },
+          })
+        ),
+    });
+    const streamRes = await cancelGateway.gateway.handle(tagged('1.0.0'));
+    expect(cancelEvents).toEqual(['acquire:1.0.0']);
+    await streamRes!.body!.cancel('client-gone');
+    await releasedPromise;
+    expect(cancelEvents).toEqual(['acquire:1.0.0', 'release:1.0.0']);
+
+    const errorEvents: string[] = [];
+    let onErrorReleased!: () => void;
+    const errorReleasedPromise = new Promise<void>((resolve) => {
+      onErrorReleased = resolve;
+    });
+    const errorGateway = stubGateway({
+      lifecycle: {
+        acquire: (v) => errorEvents.push(`acquire:${v}`),
+        release: (v) => {
+          errorEvents.push(`release:${v}`);
+          onErrorReleased();
+        },
+      },
+      resolve: async () => ({ version: '1.0.0', socketPath: '/s.sock', secret: 'sec', pid: 12 }),
+      forward: async () =>
+        new Response(
+          new ReadableStream<Uint8Array>({
+            pull(controller) {
+              controller.error(new Error('upstream-stream-boom'));
+            },
+          })
+        ),
+    });
+    const errRes = await errorGateway.gateway.handle(tagged('1.0.0'));
+    await expect(errRes!.text()).rejects.toThrow('upstream-stream-boom');
+    await errorReleasedPromise;
+    expect(errorEvents).toEqual(['acquire:1.0.0', 'release:1.0.0']);
+  });
+
+  it('delegates start, stop, and setDevelopmentMode to lifecycle hooks when provided', async () => {
+    const hookCalls: string[] = [];
+    const { gateway } = stubGateway({
+      resolve: async () => null,
+      hooks: {
+        start: async () => {
+          hookCalls.push('start');
+        },
+        stop: async () => {
+          hookCalls.push('stop');
+        },
+        setDevelopmentMode: (dev) => {
+          hookCalls.push(`dev:${String(dev)}`);
+        },
+      },
+    });
+    await gateway.start();
+    gateway.setDevelopmentMode(true);
+    await gateway.stop();
+    expect(hookCalls).toEqual(['start', 'dev:true', 'stop']);
+
+    const withoutHooks = stubGateway({ resolve: async () => null }).gateway;
+    await withoutHooks.start();
+    withoutHooks.setDevelopmentMode(false);
+    await withoutHooks.stop();
+  });
+
+  // @behaviour CKPT-GW-001 CKPT-GW-002 CKPT-GW-003
+  it('createCheckpointGateway returns a gateway with the documented methods and null semantics for untagged requests', async () => {
+    const gateway = createCheckpointGateway({
+      enabled: true,
+      storageDir: '/tmp/vec-nonexistent-ckpt-gw-test',
+    });
+
+    expect(typeof gateway.getRequestedVersion).toBe('function');
+    expect(typeof gateway.getCacheKeyOverrideValue).toBe('function');
+    expect(typeof gateway.handle).toBe('function');
+    expect(typeof gateway.start).toBe('function');
+    expect(typeof gateway.stop).toBe('function');
+
+    const untagged = new Request('http://localhost/health');
+    expect(gateway.getRequestedVersion(untagged)).toBeNull();
+    expect(await gateway.handle(untagged)).toBeNull();
+
+    const versioned = new Request('http://localhost/health', {
+      headers: { 'x-vector-checkpoint-version': '1.2.3' },
+    });
+    expect(gateway.getRequestedVersion(versioned)).toBe('1.2.3');
+    expect(gateway.getCacheKeyOverrideValue(versioned)).toBe('x-vector-checkpoint-version:1.2.3');
+
+    await gateway.stop();
+  });
+});
+
+describe('createCheckpointGateway active startup lifecycle', () => {
+  const dirs: string[] = [];
+  afterEach(async () => {
+    while (dirs.length > 0) {
+      await fs.rm(dirs.pop()!, { recursive: true, force: true });
+    }
+  });
+
+  it('pre-starts and pins a valid active checkpoint on start(), forwards setDevelopmentMode, ignores start() after stop(), and tolerates a broken active manifest', async () => {
+    const storageDir = await makeTempDir('vec-gw-start-');
+    dirs.push(storageDir);
+
+    // 1. Broken active pointer (missing manifest) logs error and does not throw
+    await fs.writeFile(
+      join(storageDir, 'active.json'),
+      JSON.stringify({ version: '9.9.9', activatedAt: '2026-01-01T00:00:00.000Z' })
+    );
+    const brokenGw = createCheckpointGateway({ enabled: true, storageDir });
+    await brokenGw.start();
+    await brokenGw.stop();
+
+    // 2. Valid active checkpoint spawns with forwarded development mode, serves requests, and refuses restart after stop()
+    const versionDir = join(storageDir, '1.0.0');
+    await fs.mkdir(versionDir, { recursive: true });
+    const bundleSource = `const server = Bun.serve({
+  unix: process.env.VECTOR_CHECKPOINT_SOCKET,
+  fetch() { return new Response('from-active-child:dev=' + String(process.env.VECTOR_CHECKPOINT_DEVELOPMENT)); },
+});
+process.stdout.write(JSON.stringify({ type: 'ready', nonce: process.env.VECTOR_CHECKPOINT_READY_NONCE }) + '\\n');
+process.on('SIGTERM', async () => { try { await server.stop(); } catch {} process.exit(0); });
+`;
+    const bundlePath = join(versionDir, 'checkpoint.js');
+    await fs.writeFile(bundlePath, bundleSource, 'utf-8');
+    const bytes = new Uint8Array(await fs.readFile(bundlePath));
+    await fs.writeFile(
+      join(versionDir, 'manifest.json'),
+      JSON.stringify({
+        formatVersion: CHECKPOINT_FORMAT_VERSION,
+        version: '1.0.0',
+        createdAt: '2026-01-01T00:00:00.000Z',
+        entrypoint: 'checkpoint.js',
+        compileMode: 'js',
+        routes: [],
+        assets: [],
+        bundleHash: sha256Hex(bytes),
+        bundleSize: bytes.byteLength,
+        readyProtocol: 4,
+      })
+    );
+    await fs.writeFile(
+      join(storageDir, 'active.json'),
+      JSON.stringify({ version: '1.0.0', activatedAt: '2026-01-01T00:00:00.000Z' })
+    );
+
+    const gw = createCheckpointGateway({ enabled: true, storageDir });
+    gw.setDevelopmentMode?.(true);
+    try {
+      await gw.start();
+      const res = await gw.handle(
+        new Request('http://localhost/ping', { headers: { 'x-vector-checkpoint-version': '1.0.0' } })
+      );
+      expect(res!.status).toBe(200);
+      expect(await res!.text()).toBe('from-active-child:dev=true');
+    } finally {
+      await gw.stop();
+    }
+
+    // Calling start() after stop() must not respawn the active child
+    await gw.start();
+    const afterStopRes = await gw.handle(
+      new Request('http://localhost/ping', { headers: { 'x-vector-checkpoint-version': '1.0.0' } })
+    );
+    expect(afterStopRes!.status).toBe(503);
   });
 });
