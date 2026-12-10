@@ -73,5 +73,5 @@ Header-less requests return `null` from `CheckpointGateway.handle()` and fall th
 ## Where Tests Live
 
 - **Unit tests:** `tests/unit/checkpoint/` — `asset-store`, `child-runtime`, `compressor`, `config-hooks-lifecycle`, `config-hooks-validation`, `context-payload`, `gateway-protocol`, `ipc`, `manifest-paths`, `packager`, `resolver-cache-key`, `socket-path`.
-- **Integration tests:** `tests/integration/checkpoint/` — `bundler`, `entrypoint`, `forwarder`, `forwarder-published-child`, `gateway`, `manager-cli-flows`, `manager-core`, `manager-publish`, `materializer`, `parent-death`, `parity`, `process-manager`, `process-manager-child-regressions`, `process-manager-regression`, `resolver`, `resolver-singleflight`, `version`.
+- **Integration tests:** `tests/integration/checkpoint/` — `cache`, `context-and-auth`, `experimental-opt-in`, `graphql`, `head`, `lifecycle-and-faults`, `node-env`, `parent-death`, `routing-and-config`, `storage-and-sockets`, `streaming-and-timeouts`.
 - **Contract tests:** `tests/contract/checkpoint-publish-contract.test.ts` — packs `vector-framework` into a tarball, installs it into a temp consumer, runs `node_modules/.bin/vector checkpoint publish`, and verifies the published child over a Unix socket.

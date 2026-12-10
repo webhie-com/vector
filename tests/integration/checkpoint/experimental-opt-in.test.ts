@@ -14,12 +14,12 @@ import {
   startVector,
 } from '../../../src/index';
 import { startVector as startStaticVector } from '../../../src/static';
+import { onFreePort } from '../../harness';
+import { CHECKPOINT_MODES, CLI_ENTRY, publishCheckpoint, VECTOR_IMPORT } from '../../helpers/checkpoint-integration';
 import { withTempDir } from '../../helpers/tmp';
 
-const REPO_ROOT = join(import.meta.dir, '../../..');
-const CLI_ENTRY = join(REPO_ROOT, 'src', 'cli', 'index.ts');
-const VECTOR_IMPORT = JSON.stringify(join(REPO_ROOT, 'src', 'index.ts'));
-const VERSION = '1.0.0';
+const VERSION_JS = '1.0.0-js';
+const VERSION_AOT = '1.0.0-aot';
 const FLAG_HINT = 'experimental: { checkpoints: true }';
 // The published checkpoint appends its pid here whenever a checkpoint child process loads it.
 const SPAWN_MARKER_ENV = 'VEC108_CHECKPOINT_SPAWN_MARKER';
@@ -83,18 +83,15 @@ export const info = route({ method: 'GET', path: '/api/info' }, () => ({ source:
 `
   );
 
-  // Publish + activate through the CLI, opted in via the config file in its cwd. The active
-  // version is pre-started on every server start that enables checkpoints.
+  // Publish both js and aot bundles; activate js via the CLI opted in via vector.config.ts.
   await configDir('opted-in', '{ experimental: { checkpoints: true } }');
-  const publish = await runCli(
-    ['checkpoint', 'publish', '--version', VERSION, '--routes', ckptRoutesDir, '--storage', storageDir],
-    optedInCwd
-  );
-  expect(publish.stderr).toBe('');
-  expect(publish.exitCode).toBe(0);
-  const activate = await runCli(['checkpoint', 'activate', VERSION, '--storage', storageDir], optedInCwd);
+  await Promise.all([
+    publishCheckpoint({ version: VERSION_JS, routesDir: ckptRoutesDir, storageDir, mode: 'js', cwd: optedInCwd }),
+    publishCheckpoint({ version: VERSION_AOT, routesDir: ckptRoutesDir, storageDir, mode: 'aot', cwd: optedInCwd }),
+  ]);
+  const activate = await runCli(['checkpoint', 'activate', VERSION_JS, '--storage', storageDir], optedInCwd);
   expect(activate.exitCode).toBe(0);
-}, 60_000);
+}, 120_000);
 
 const liveRoutes = [route({ method: 'GET', path: '/api/info' }, () => ({ source: 'live', pid: process.pid }))];
 const baseConfig = { port: 0, hostname: '127.0.0.1', openapi: false } as const;
@@ -105,13 +102,17 @@ const entrypoints: [string, Starter][] = [
   ['vector-framework/static', startStaticVector],
 ];
 
-function fakeGateway(): CheckpointGatewayLike & { startCalls: number } {
+function fakeGateway(): CheckpointGatewayLike & { startCalls: number; stopCalls: number } {
   return {
     startCalls: 0,
+    stopCalls: 0,
     getRequestedVersion: () => null,
     handle: async () => null,
     start() {
       this.startCalls += 1;
+    },
+    stop() {
+      this.stopCalls += 1;
     },
   };
 }
@@ -175,6 +176,7 @@ describe('startVector() without experimental.checkpoints', () => {
 
   for (const block of checkpointBlocks) {
     for (const flag of missingFlags) {
+      // @behaviour CKPT-OPTIN-002
       it(`rejects checkpoint: ${JSON.stringify(block)} with ${JSON.stringify(flag)} and spawns no child`, async () => {
         await expectRejectedWithoutChild(() =>
           startVector({
@@ -186,6 +188,7 @@ describe('startVector() without experimental.checkpoints', () => {
     }
   }
 
+  // @behaviour CKPT-OPTIN-002 CKPT-OPTIN-016
   it('rejects a checkpoint block on vector-framework/static with the createCheckpointGateway factory', async () => {
     await expectRejectedWithoutChild(() =>
       startStaticVector({
@@ -197,6 +200,7 @@ describe('startVector() without experimental.checkpoints', () => {
   }, 20_000);
 
   for (const [name, start] of entrypoints) {
+    // @behaviour CKPT-OPTIN-003 CKPT-OPTIN-016
     it(`${name}: rejects an explicit checkpointGateway instance and never starts it`, async () => {
       const gateway = fakeGateway();
       await expectRejectedWithoutChild(() =>
@@ -205,6 +209,7 @@ describe('startVector() without experimental.checkpoints', () => {
       expect(gateway.startCalls).toBe(0);
     }, 20_000);
 
+    // @behaviour CKPT-OPTIN-003 CKPT-OPTIN-016
     it(`${name}: rejects an explicit createCheckpointGateway() instance and spawns no child`, async () => {
       await expectRejectedWithoutChild(() =>
         start({
@@ -215,6 +220,31 @@ describe('startVector() without experimental.checkpoints', () => {
       );
     }, 20_000);
   }
+
+  // @behaviour CKPT-OPTIN-004
+  it('raises the opt-in error before the startup hook runs, before the port is bound, and before any child spawns', async () => {
+    let startupHookRan = false;
+    await onFreePort(async (port) => {
+      await expectRejectedWithoutChild(() =>
+        startVector({
+          config: {
+            port,
+            hostname: '127.0.0.1',
+            openapi: false,
+            checkpoint: { storageDir },
+            startup: () => {
+              startupHookRan = true;
+            },
+          },
+          routes: liveRoutes,
+        })
+      );
+      expect(startupHookRan).toBe(false);
+      // Confirm the port was never bound by binding it ourselves right after the rejection.
+      const probe = Bun.serve({ port, hostname: '127.0.0.1', fetch: () => new Response('ok') });
+      await probe.stop(true);
+    });
+  }, 20_000);
 });
 
 describe('startVector() with experimental.checkpoints: true', () => {
@@ -235,7 +265,7 @@ describe('startVector() with experimental.checkpoints: true', () => {
         }),
     ],
     [
-      'vector-framework/static with an explicit gateway',
+      'vector-framework/static with an explicit gateway instance',
       () =>
         startStaticVector({
           config: { ...baseConfig, experimental: { checkpoints: true } },
@@ -243,10 +273,20 @@ describe('startVector() with experimental.checkpoints: true', () => {
           checkpointGateway: createCheckpointGateway({ storageDir }),
         }),
     ],
+    [
+      'vector-framework/static with a gateway factory and checkpoint block',
+      () =>
+        startStaticVector({
+          config: { ...baseConfig, experimental: { checkpoints: true }, checkpoint: { storageDir } },
+          routes: liveRoutes,
+          checkpointGateway: createCheckpointGateway,
+        }),
+    ],
   ];
 
   for (const [name, start] of optedInStarts) {
-    it(`${name}: starts checkpoints and logs exactly one experimental warning`, async () => {
+    // @behaviour CKPT-OPTIN-001 CKPT-OPTIN-008 CKPT-GW-004 CKPT-GW-005
+    it(`${name}: starts checkpoints (js & aot) and logs exactly one experimental warning`, async () => {
       capture = captureExperimentalWarnings();
       const { app, error, marker } = await startWithMarker(start);
       expect(error).toBeUndefined();
@@ -255,15 +295,25 @@ describe('startVector() with experimental.checkpoints: true', () => {
       }
 
       try {
-        // The active version was pre-started in its own process.
-        const [childPid] = spawnedChildPids(marker);
-        expect(childPid).toBeGreaterThan(0);
-        expect(childPid).not.toBe(process.pid);
+        // The active JS version was pre-started in its own process.
+        const [activePid] = spawnedChildPids(marker);
+        expect(activePid).toBeGreaterThan(0);
+        expect(activePid).not.toBe(process.pid);
 
-        const res = await fetch(`http://127.0.0.1:${app.config.port}/api/info`, {
-          headers: { 'x-vector-checkpoint-version': VERSION },
-        });
-        expect(await res.json()).toEqual({ source: 'checkpoint', pid: childPid });
+        for (const mode of CHECKPOINT_MODES) {
+          const version = mode === 'js' ? VERSION_JS : VERSION_AOT;
+          const res = await fetch(`http://127.0.0.1:${app.config.port}/api/info`, {
+            headers: { 'x-vector-checkpoint-version': version },
+          });
+          expect(res.status).toBe(200);
+          const body = (await res.json()) as { source: string; pid: number };
+          expect(body.source).toBe('checkpoint');
+          expect(body.pid).toBeGreaterThan(0);
+          expect(body.pid).not.toBe(process.pid);
+          if (mode === 'js') {
+            expect(body.pid).toBe(activePid!);
+          }
+        }
 
         expect(capture.warnings).toHaveLength(1);
         expect(capture.warnings[0]).toContain('not covered by the security policy');
@@ -272,6 +322,40 @@ describe('startVector() with experimental.checkpoints: true', () => {
       }
     }, 30_000);
   }
+
+  // @behaviour CKPT-GW-005
+  it('vector-framework/static rejects an enabled checkpoint block without checkpointGateway', async () => {
+    await expect(
+      startStaticVector({
+        config: { ...baseConfig, experimental: { checkpoints: true }, checkpoint: { storageDir } },
+        routes: liveRoutes,
+      })
+    ).rejects.toThrow("Checkpoint gateway is not available in 'vector-framework/static'");
+  }, 20_000);
+
+  // @behaviour CKPT-GW-004
+  it('rolls back and calls gateway.stop() when an explicit gateway start() throws', async () => {
+    let stopCalls = 0;
+    const failingGateway: CheckpointGatewayLike = {
+      getRequestedVersion: () => null,
+      handle: async () => null,
+      start() {
+        throw new Error('gateway start exploded');
+      },
+      stop() {
+        stopCalls += 1;
+      },
+    };
+
+    await expect(
+      startStaticVector({
+        config: { ...baseConfig, experimental: { checkpoints: true } },
+        routes: liveRoutes,
+        checkpointGateway: failingGateway,
+      })
+    ).rejects.toThrow('gateway start exploded');
+    expect(stopCalls).toBe(1);
+  }, 20_000);
 });
 
 describe('checkpoint config that starts nothing needs no flag', () => {
@@ -286,6 +370,15 @@ describe('checkpoint config that starts nothing needs no flag', () => {
     [
       'checkpoint.enabled: false',
       () => startVector({ config: { ...baseConfig, checkpoint: { enabled: false, storageDir } }, routes: liveRoutes }),
+    ],
+    [
+      'checkpoint.enabled: false with explicit gateway instance',
+      () =>
+        startVector({
+          config: { ...baseConfig, checkpoint: { enabled: false, storageDir } },
+          routes: liveRoutes,
+          checkpointGateway: createCheckpointGateway({ storageDir }),
+        }),
     ],
     [
       'checkpointGateway: null with a checkpoint block',
@@ -308,6 +401,7 @@ describe('checkpoint config that starts nothing needs no flag', () => {
   ];
 
   for (const [name, start] of inertStarts) {
+    // @behaviour CKPT-OPTIN-007 CKPT-CFG-001 CKPT-GW-004
     it(`${name}: starts live-only without an experimental warning`, async () => {
       capture = captureExperimentalWarnings();
       const { app, error, marker } = await startWithMarker(start);
@@ -318,7 +412,7 @@ describe('checkpoint config that starts nothing needs no flag', () => {
 
       try {
         const res = await fetch(`http://127.0.0.1:${app.config.port}/api/info`, {
-          headers: { 'x-vector-checkpoint-version': VERSION },
+          headers: { 'x-vector-checkpoint-version': VERSION_JS },
         });
         expect(await res.json()).toEqual({ source: 'live', pid: process.pid });
         expect(spawnedChildPids(marker)).toEqual([]);
@@ -354,9 +448,9 @@ describe('vector checkpoint requires --experimental or the config flag', () => {
   const commands = [
     ['list'],
     ['publish', '--version', '9.9.9', '--routes', './routes'],
-    ['activate', VERSION],
-    ['rollback', VERSION],
-    ['remove', VERSION],
+    ['activate', VERSION_JS],
+    ['rollback', VERSION_JS],
+    ['remove', VERSION_JS],
   ];
 
   it('every subcommand exits non-zero with the explanation when neither is set', async () => {
@@ -372,13 +466,13 @@ describe('vector checkpoint requires --experimental or the config flag', () => {
         expect(result.exitCode).toBe(1);
         expect(result.stderr).toContain('--experimental');
         expect(result.stderr).toContain(FLAG_HINT);
-        expect(result.stdout).not.toContain(VERSION);
+        expect(result.stdout).not.toContain(VERSION_JS);
       }
     }
 
     // Nothing was published, activated, or removed.
     const list = await runCli(['checkpoint', 'list', '--experimental', '--storage', storageDir], noConfigCwd);
-    expect(list.stdout).toContain(VERSION);
+    expect(list.stdout).toContain(VERSION_JS);
     expect(list.stdout).toContain('● active');
     expect(list.stdout).not.toContain('9.9.9');
   }, 30_000);
@@ -394,7 +488,7 @@ describe('vector checkpoint requires --experimental or the config flag', () => {
       const result = await runCli(args, cwd);
       expect(result.stderr).toBe('');
       expect(result.exitCode).toBe(0);
-      expect(result.stdout).toContain(VERSION);
+      expect(result.stdout).toContain(VERSION_JS);
     }
   }, 30_000);
 
@@ -402,7 +496,7 @@ describe('vector checkpoint requires --experimental or the config flag', () => {
     const result = await runCli(['checkpoint', 'list', '--storage', storageDir], optedInCwd);
     expect(result.stderr).toBe('');
     expect(result.exitCode).toBe(0);
-    expect(result.stdout).toContain(VERSION);
+    expect(result.stdout).toContain(VERSION_JS);
   }, 30_000);
 
   it('help works without opting in and labels checkpoints experimental', async () => {

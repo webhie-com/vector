@@ -247,14 +247,14 @@ exclusions:
       document, which was parsed from JSON. JSON-parsed values have no cycles, BigInts or
       throwing toJSON methods, so JSON.stringify cannot throw.
     layers: [unit]
-  # --- Checkpoint child (VEC-123) ---
+  # --- Checkpoint child & publish-only CLI modules (VEC-117, VEC-123) ---
   - file: src/checkpoint/child-runtime.ts
-    function: registerCheckpointRouteDefinition
+    lines: all
     reason: >-
-      Registers a route in the checkpoint child's route table. It runs only inside the checkpoint
-      child process, which integration tests spawn, and the test runner's coverage does not include
-      child processes, so it shows as never run there. Its bodyLimit check (VEC-123) and its
-      registration are unit tested in tests/unit/checkpoint/child-runtime.test.ts.
+      Runs inside spawned checkpoint child processes (and collectDeclaredRoutes runs only inside the
+      `vector checkpoint publish` CLI subprocess). Bun's test runner coverage does not include child
+      processes, so no parent-process HTTP test attributes hits here. Unit tested in
+      tests/unit/checkpoint/child-runtime.test.ts.
     layers: [integration]
   # --- Integration layer: HTTP runtime (VEC-116 part 1) ---
   # Code that the public API cannot reach, so no test through a real server can run it. The tests
@@ -485,4 +485,223 @@ exclusions:
     reason: >-
       A test-only seam (VEC-16) that lets unit tests count URL parses; nothing in src/ calls it and
       it is not exported from any public entry point.
+    layers: [integration]
+  # --- Integration layer: checkpoints (VEC-117) ---
+  # Code statically imported by CheckpointManager (or internal runtime helpers) that runs only in
+  # `vector checkpoint` CLI subprocesses or is never called from any public runtime entry point.
+  - file: src/checkpoint/entrypoint-generator.ts
+    lines: all
+    reason: >-
+      Generates the temporary child entrypoint during `vector checkpoint publish`. Integration tests
+      publish checkpoints via the real `vector` CLI subprocess, whose coverage is not attributed to
+      the parent test runner, and `createCheckpointGateway()` never calls `CheckpointManager.publish()`.
+    layers: [integration]
+  - file: src/checkpoint/bundler.ts
+    lines: all
+    reason: >-
+      Bundles and AOT-compiles checkpoint entrypoints during `vector checkpoint publish`, which runs
+      in the `vector` CLI subprocess; `createCheckpointGateway()` never calls `publish()`.
+    layers: [integration]
+  - file: src/checkpoint/artifacts/packager.ts
+    lines: all
+    reason: >-
+      Packages `.tar.gz` archives during `vector checkpoint publish`, which runs in the `vector` CLI
+      subprocess; `createCheckpointGateway()` never calls `publish()`.
+    layers: [integration]
+  - file: src/checkpoint/asset-store.ts
+    lines: all
+    reason: >-
+      Collects `--embed`/`--sidecar` assets and validates budgets during `vector checkpoint publish`,
+      which runs in the `vector` CLI subprocess; `createCheckpointGateway()` never calls `publish()`.
+    layers: [integration]
+  - file: src/checkpoint/artifacts/store.ts
+    lines: all
+    reason: >-
+      Content-addressed asset writer used only by `AssetStore` during `vector checkpoint publish` in
+      the `vector` CLI subprocess; runtime materialization reads blobs via `materializer.ts`.
+    layers: [integration]
+  - file: src/checkpoint/manager.ts
+    function: isPidAlive
+    reason: >-
+      Used only by `CheckpointManager.findLivePidInDir()` during CLI `publish --force`, `remove` and
+      `pruneOld`; never called by `createCheckpointGateway()`.
+    layers: [integration]
+  - file: src/checkpoint/manager.ts
+    function: CheckpointManager.socketPath
+    reason: >-
+      Used only by `CheckpointManager.publish()` in the CLI subprocess; runtime spawning computes
+      per-spawn sockets in `CheckpointProcessManager`.
+    layers: [integration]
+  - file: src/checkpoint/manager.ts
+    function: CheckpointManager.ensureStorageDir
+    reason: >-
+      Used only by CLI `publish()` and `setActive()`; `createCheckpointGateway()` only reads existing
+      manifests and `active.json`.
+    layers: [integration]
+  - file: src/checkpoint/manager.ts
+    function: CheckpointManager.publish
+    reason: >-
+      Invoked only by `vector checkpoint publish` (CLI subprocess); `CheckpointManager` is not exported
+      from any public entry point.
+    layers: [integration]
+  - file: src/checkpoint/manager.ts
+    function: CheckpointManager.writeManifest
+    reason: >-
+      Not called anywhere in src/ and `CheckpointManager` is not exported from any public entry point.
+    layers: [integration]
+  - file: src/checkpoint/manager.ts
+    function: CheckpointManager.listVersions
+    reason: >-
+      Invoked only by CLI `list`, `pruneOld` and `gcAssets`; never called by `createCheckpointGateway()`.
+    layers: [integration]
+  - file: src/checkpoint/manager.ts
+    function: CheckpointManager.setActive
+    reason: >-
+      Invoked only by CLI `activate`/`rollback` subprocesses; never called by `createCheckpointGateway()`.
+    layers: [integration]
+  - file: src/checkpoint/manager.ts
+    function: CheckpointManager.remove
+    reason: >-
+      Invoked only by CLI `remove` subprocess; never called by `createCheckpointGateway()`.
+    layers: [integration]
+  - file: src/checkpoint/manager.ts
+    function: CheckpointManager.pruneOld
+    reason: >-
+      Invoked only by CLI `publish()`; never called by `createCheckpointGateway()`.
+    layers: [integration]
+  - file: src/checkpoint/manager.ts
+    function: CheckpointManager.gcAssets
+    reason: >-
+      Invoked only by CLI `remove()` and `pruneOld()`; never called by `createCheckpointGateway()`.
+    layers: [integration]
+  - file: src/checkpoint/manager.ts
+    function: CheckpointManager.listStagingManifests
+    reason: >-
+      Invoked only by `gcAssets()` during CLI `remove()`/`pruneOld()`; never called at HTTP runtime.
+    layers: [integration]
+  - file: src/checkpoint/manager.ts
+    function: CheckpointManager.removeArchives
+    reason: >-
+      Invoked only by CLI `remove()` and `pruneOld()`; never called by `createCheckpointGateway()`.
+    layers: [integration]
+  - file: src/checkpoint/manager.ts
+    function: CheckpointManager.findLiveSpawnPid
+    reason: >-
+      Invoked only by CLI `publish --force`, `remove()` and `pruneOld()`; never called at HTTP runtime.
+    layers: [integration]
+  - file: src/checkpoint/manager.ts
+    function: CheckpointManager.findLivePidInDir
+    reason: >-
+      Invoked only by `findLiveSpawnPid()` during CLI operations; never called at HTTP runtime.
+    layers: [integration]
+  - file: src/checkpoint/utils.ts
+    function: formatBytes
+    reason: >-
+      Used only by `src/checkpoint/cli.ts` and `src/checkpoint/asset-store.ts` in CLI subprocesses.
+    layers: [integration]
+  - file: src/checkpoint/utils.ts
+    function: collectAssets
+    reason: >-
+      Used only by `src/checkpoint/asset-store.ts` during CLI `publish`; never called at HTTP runtime.
+    layers: [integration]
+  - file: src/checkpoint/utils.ts
+    function: isAlreadyExistsOrLocked
+    reason: >-
+      Called only from `materializer.ts`'s `writeAtomically()` catch block when `fs.rename()` onto an
+      existing file fails with `EEXIST`/`EPERM` (Windows behaviour). On POSIX (Linux/macOS), `rename()`
+      atomically replaces existing files so the catch never runs.
+    layers: [integration]
+  - file: src/checkpoint/utils.ts
+    lines: [38]
+    reason: >-
+      Defensive non-object / missing-`code` branch in `getErrorCode()`. Its only integration caller is
+      `isAlreadyExists(error)` on `fs.mkdir()` errors in `materializer.ts`, which are always Node
+      `ErrnoException` objects with a `code` property.
+    layers: [integration]
+  - file: src/checkpoint/artifacts/materializer.ts
+    lines: ["61-63", "66-68", "71-73", "77-79"]
+    reason: >-
+      Asset hash format validation throws in `assertValidAssetHashes()`. Through the public gateway,
+      `CheckpointManager.readManifest()` runs `parseManifest()` and `normalizeAndValidateAsset()` first,
+      rejecting any malformed hash before `CheckpointProcessManager` ever calls `materializer.materialize()`.
+    layers: [integration]
+  - file: src/checkpoint/artifacts/materializer.ts
+    lines: [141]
+    reason: >-
+      `if (!asset) continue` guard for `noUncheckedIndexedAccess` while iterating the dense
+      `manifest.assets` array by index (`cursor < manifest.assets.length`).
+    layers: [integration]
+  - file: src/checkpoint/artifacts/materializer.ts
+    lines: [237]
+    reason: >-
+      `tryReuseCachedFile()` branch when `verifyChecksums` is `false`. `CheckpointProcessManager` always
+      constructs `new CheckpointArtifactMaterializer()` with default `verifyChecksums: true`, and the
+      class is not exported from any public entry point.
+    layers: [integration]
+  - file: src/checkpoint/artifacts/materializer.ts
+    lines: ["282-284", "286-287"]
+    reason: >-
+      Windows `fs.rename()` `EEXIST`/`EPERM` retry in `writeAtomically()`; POSIX `rename()` atomically
+      replaces existing files so this catch does not run on Linux or macOS.
+    layers: [integration]
+  - file: src/checkpoint/artifacts/compressor.ts
+    function: compressBytes
+    reason: >-
+      Used only by `src/checkpoint/artifacts/store.ts` during CLI `publish`; runtime materialization
+      only calls `decompressBytes`.
+    layers: [integration]
+  - file: src/checkpoint/artifacts/manifest.ts
+    function: normalizeRelativePath
+    reason: >-
+      Used only by `src/checkpoint/artifacts/store.ts` during CLI `publish`; never called at HTTP runtime.
+    layers: [integration]
+  - file: src/checkpoint/ipc.ts
+    function: waitForReady
+    reason: >-
+      Deprecated helper not called anywhere in src/ and not exported from any public entry point.
+    layers: [integration]
+  - file: src/checkpoint/process-manager.ts
+    lines: ["137-139"]
+    reason: >-
+      The legacy numeric `readyTimeoutMs` constructor overload; `createCheckpointGateway()` always
+      constructs `CheckpointProcessManager` with an options object, and the class is not exported.
+    layers: [integration]
+  - file: src/checkpoint/process-manager.ts
+    function: CheckpointProcessManager.unpin
+    reason: >-
+      Not called anywhere in src/ and `CheckpointProcessManager` is not exported from any public entry point.
+    layers: [integration]
+  - file: src/checkpoint/process-manager.ts
+    function: CheckpointProcessManager.isPinned
+    reason: >-
+      Not called anywhere in src/ and `CheckpointProcessManager` is not exported from any public entry point.
+    layers: [integration]
+  - file: src/checkpoint/process-manager.ts
+    function: CheckpointProcessManager.isRunning
+    reason: >-
+      Not called anywhere in src/ and `CheckpointProcessManager` is not exported from any public entry point.
+    layers: [integration]
+  - file: src/checkpoint/process-manager.ts
+    function: CheckpointProcessManager.health
+    reason: >-
+      Not called anywhere in src/ and `CheckpointProcessManager` is not exported from any public entry point.
+    layers: [integration]
+  - file: src/checkpoint/process-manager.ts
+    function: CheckpointProcessManager.getRunningVersions
+    reason: >-
+      Not called anywhere in src/ and `CheckpointProcessManager` is not exported from any public entry point.
+    layers: [integration]
+  - file: src/utils/glob-matcher.ts
+    function: compileExcludePatterns
+    reason: >-
+      Called only by `src/dev/route-generator.ts` and `src/checkpoint/entrypoint-generator.ts` in CLI
+      build/publish subprocesses; never called by the HTTP server runtime.
+    layers: [integration]
+  - file: src/core/router.ts
+    lines: ["340-341"]
+    reason: >-
+      The `else` URL-parse fallback in `VectorRouter.handle()` when no pre-parsed `routing` info is
+      passed. Over HTTP, `VectorServer.fetch()` always parses `request.url` once and passes `routing`,
+      so only a direct internal `router.handle(request)` call reaches these lines (same as
+      `src/openapi/serve.ts:602-605`).
     layers: [integration]
