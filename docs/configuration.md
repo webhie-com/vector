@@ -148,6 +148,7 @@ interface VectorConfigSchema {
     idleTimeoutMs?: number; // default: 600000 (10 minutes)
     cacheKeyOverride?: boolean; // default: true
     forwardTimeoutMs?: number; // default: 30000; 0 disables
+    maxRunningChildren?: number; // default: 4; <= 0 disables
     compileMode?: "js" | "aot"; // default: "js"
   };
 
@@ -461,6 +462,8 @@ const config: VectorConfigSchema = {
     // number (ms): 504 when a checkpoint child does not return response headers in time
     // (streams keep flowing after headers arrive; 0 disables)
     forwardTimeoutMs: 30000,
+    // number: maximum concurrent checkpoint child processes (evicts LRU idle child; 503 if none idle)
+    maxRunningChildren: 4,
     // "js" | "aot": bundle checkpoints as minified ESM ("js", default) or native binaries ("aot")
     compileMode: "js",
   },

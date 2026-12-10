@@ -53,6 +53,8 @@ export interface CheckpointForwardOptions {
   secret?: string;
   /** Matched live route (`METHOD routePath`, e.g. `GET /users/:id`) sent in `x-vector-checkpoint-route` (VEC-93). */
   matchedRoute?: string;
+  /** Optional callback invoked when the forward headers timeout fires (before returning 504). */
+  onTimeout?: () => void;
 }
 
 export class CheckpointForwarder {
@@ -173,6 +175,7 @@ export class CheckpointForwarder {
       });
     } catch (error) {
       if (timedOut && !request.signal.aborted) {
+        forwardOptions.onTimeout?.();
         return jsonError(504, 'Checkpoint timed out');
       }
 

@@ -5255,6 +5255,20 @@ behaviours:
       - "docs/configuration.md: compileMode?: \"js\" | \"aot\""
     layers: [e2e]
     status: experimental
+  - id: CKPT-CFG-009
+    area: checkpoints
+    statement: "`maxRunningChildren` (default `4`) caps concurrent checkpoint child processes; spawning beyond the cap stops the least-recently-used idle unpinned child first, or returns `503` without evicting when none is idle."
+    source:
+      - "docs/checkpoints.md: Maximum number of checkpoint child processes running concurrently."
+      - "type vector-framework#CheckpointConfig.maxRunningChildren"
+    layers: [integration]
+    status: experimental
+  - id: CKPT-CFG-010
+    area: checkpoints
+    statement: "The parent server's resolved `maxRequestBodySize` is forwarded to checkpoint children so bodies above Bun's 128 MiB default are accepted when the parent allows them."
+    source: "docs/checkpoints.md: resolved `maxRequestBodySize` is forwarded at child spawn"
+    layers: [integration]
+    status: experimental
   - id: CKPT-CACHE-001
     area: checkpoints
     statement: "On version-tagged requests, default and function cache keys always get `:checkpoint=<version>` appended, regardless of `cacheKeyOverride`."
@@ -5684,7 +5698,7 @@ behaviours:
   - id: CKPT-STORE-005
     area: checkpoints
     statement: "Asset blobs are verified by SHA-256 on first materialization before a child spawns (subsequent spawns re-verify marker and file size), and decompressed cache files under `_assets/cache/` are read-only (`0444`)."
-    source: "docs/checkpoints.md: under `_assets/blobs/`. On the first materialization"
+    source: "docs/checkpoints.md: On the first materialization of a version"
     layers: [integration]
     status: experimental
   - id: CKPT-STORE-006
@@ -5692,6 +5706,12 @@ behaviours:
     statement: "`remove` and pruning garbage-collect asset files that no manifest references and whose `mtime` is older than one hour, keeping referenced and recent ones."
     source: "docs/checkpoints.md: `mtime` is older than **1 hour**"
     layers: [e2e]
+    status: experimental
+  - id: CKPT-STORE-007
+    area: checkpoints
+    statement: "Publishing assets whose inputs normalize to the same logical path fails naming both conflicting input paths."
+    source: "docs/checkpoints.md: normalize to the same `logicalPath`"
+    layers: [integration]
     status: experimental
   - id: CKPT-SOCK-001
     area: checkpoints
@@ -5875,8 +5895,8 @@ behaviours:
     status: experimental
   - id: CKPT-PROC-001
     area: checkpoints
-    statement: "After a child exits unexpectedly (e.g. `SIGKILL`), the next request respawns it automatically."
-    source: "docs/checkpoints.md: next request respawns the version automatically"
+    statement: "After a child exits unexpectedly after `READY` (e.g. `SIGKILL`), per-version exponential crash backoff applies (`503` with `Retry-After` and no respawn during the window); once the backoff expires, the next request respawns it automatically."
+    source: "docs/checkpoints.md: first request after the backoff expires respawns the version automatically"
     layers: [integration]
     status: experimental
   - id: CKPT-PROC-002
@@ -5894,12 +5914,12 @@ behaviours:
   - id: CKPT-PROC-004
     area: checkpoints
     statement: "Recovering from a dead socket never stops a newer healthy child of the same version serving concurrent requests."
-    source: "docs/checkpoints.md: dead `(version, pid)` so concurrent requests never"
+    source: "docs/checkpoints.md: so concurrent requests never kill a newly respawned healthy child"
     layers: [integration]
     status: experimental
   - id: CKPT-PROC-005
     area: checkpoints
-    statement: "Repeated spawn failures (including a 10 s `READY` timeout, a boot crash or a hash mismatch) trigger per-version exponential backoff from 1 s up to 60 s, answering `503` with `retry-after: 1` meanwhile."
+    statement: "Repeated spawn failures (including a 10 s `READY` timeout, a boot crash or a hash mismatch) and post-`READY` crashes trigger per-version exponential backoff from 1 s up to 60 s, answering `503` with `Retry-After` meanwhile."
     source: "docs/checkpoints.md: hash mismatch), `CheckpointResolver` applies per-version exponential backoff"
     layers: [integration]
     status: experimental
@@ -5917,11 +5937,12 @@ behaviours:
     status: experimental
   - id: CKPT-PROC-008
     area: checkpoints
-    statement: "The parent health-checks running children via `/_vector/health`."
-    source: "docs/checkpoints-architecture.md: `running`/`pending`/`stopping`/`inFlight`/`pinned` state, enforces `idleTimeoutMs`, health-checks `/_vector/health`"
+    statement: "After a forward timeout, the parent probes `/_vector/health` on the child (deduplicating concurrent probes) and invalidates/terminates it (escalating `SIGTERM` to `SIGKILL` after the grace period while tracking it until exit) only when the probe fails, leaving slow-but-healthy children running."
+    source:
+      - "docs/checkpoints.md: probes `/_vector/health` on that child"
+      - "docs/checkpoints-architecture.md: probes `/_vector/health` (deduplicated per `(version, pid)`)"
     layers: [integration]
     status: experimental
-    question: "Health-check cadence and consequence (restart? 503?) are not documented."
   - id: CKPT-PROC-009
     area: checkpoints
     statement: "`app.shutdown()` stops the checkpoint gateway and its children."

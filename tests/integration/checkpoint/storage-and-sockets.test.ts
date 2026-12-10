@@ -15,6 +15,7 @@ import {
   type CheckpointMode,
   findVersionSockets,
   publishModePair,
+  runCheckpointCli,
   sha256Hex,
   VECTOR_IMPORT,
   writeFaultCheckpoint,
@@ -647,4 +648,73 @@ process.on('SIGTERM', () => { server.stop(true); process.exit(0); });
       }
     }
   }, 20_000);
+
+  // @behaviour CKPT-STORE-007
+  test('rejects publishing assets whose logical paths collide after normalization and names both paths (CKPT-10)', async () => {
+    await using local = await tempDir('vec-ckpt-asset-collision-');
+    const localStorage = join(local.path, 'storage');
+    const routesDir = join(local.path, 'routes');
+    const workspaceDir = join(local.path, 'app');
+    const parentSharedDir = join(local.path, 'shared');
+    const innerSharedDir = join(workspaceDir, 'shared');
+
+    await mkdir(routesDir, { recursive: true });
+    await mkdir(parentSharedDir, { recursive: true });
+    await mkdir(innerSharedDir, { recursive: true });
+    await writeFile(
+      join(routesDir, 'ping.ts'),
+      `import { route } from ${VECTOR_IMPORT};
+export const ping = route({ method: 'GET', path: '/ping' }, () => ({ ok: true }));
+`
+    );
+    await writeFile(join(parentSharedDir, 'a.json'), '{"from":"parent"}', 'utf8');
+    await writeFile(join(innerSharedDir, 'a.json'), '{"from":"inner"}', 'utf8');
+    await writeFile(join(workspaceDir, 'dup.json'), '{"from":"dup"}', 'utf8');
+
+    const res1 = await runCheckpointCli(
+      [
+        'publish',
+        '--experimental',
+        '--version',
+        '1.0.0',
+        '--routes',
+        routesDir,
+        '--storage',
+        localStorage,
+        '--embed',
+        '../shared/a.json',
+        '--sidecar',
+        'shared/a.json',
+      ],
+      { cwd: workspaceDir }
+    );
+    expect(res1.exitCode).toBe(1);
+    const combined1 = `${res1.stdout}\n${res1.stderr}`;
+    expect(combined1).toContain('../shared/a.json');
+    expect(combined1).toContain('shared/a.json');
+    expect(existsSync(join(localStorage, '1.0.0'))).toBe(false);
+
+    const res2 = await runCheckpointCli(
+      [
+        'publish',
+        '--experimental',
+        '--version',
+        '1.0.1',
+        '--routes',
+        routesDir,
+        '--storage',
+        localStorage,
+        '--embed',
+        './dup.json',
+        '--embed',
+        'dup.json',
+      ],
+      { cwd: workspaceDir }
+    );
+    expect(res2.exitCode).toBe(1);
+    const combined2 = `${res2.stdout}\n${res2.stderr}`;
+    expect(combined2).toContain('./dup.json');
+    expect(combined2).toContain('dup.json');
+    expect(existsSync(join(localStorage, '1.0.1'))).toBe(false);
+  }, 30_000);
 });

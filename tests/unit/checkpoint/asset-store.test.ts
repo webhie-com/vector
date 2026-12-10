@@ -167,6 +167,13 @@ describe('AssetStore', () => {
       const records = await store.collect([], []);
       expect(records).toEqual([]);
     });
+
+    it('rejects colliding embedded and sidecar paths naming both inputs (CKPT-10)', async () => {
+      await expect(store.collect(['../shared/a.json'], ['shared/a.json'])).rejects.toThrow(
+        /"\.\.\/shared\/a\.json".*"shared\/a\.json"/
+      );
+      await expect(store.collect(['./a.json', 'a.json'], [])).rejects.toThrow(/"\.\/a\.json".*"a\.json"/);
+    });
   });
 
   describe('validateBudgets', () => {

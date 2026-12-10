@@ -396,6 +396,8 @@ export interface CheckpointGatewayLike {
   handle(request: Request, contextPayload?: Record<string, unknown>, matchedRoute?: string): Promise<Response | null>;
   /** Optional hook receiving the host app's explicit `development` flag before `start()`. */
   setDevelopmentMode?(development?: boolean): void;
+  /** Optional hook receiving the host server's resolved `maxRequestBodySize` in bytes before `start()`. */
+  setMaxRequestBodySize?(maxRequestBodySize?: number): void;
   /** Optional startup hook (e.g. pre-spawning and pinning the active checkpoint). */
   start?(): Promise<void> | void;
   /** Optional teardown hook invoked on server restart and `app.shutdown()`. */

@@ -1,6 +1,6 @@
 import { logger } from '../utils/logger';
 import type { CheckpointManager } from './manager';
-import type { CheckpointProcessManager } from './process-manager';
+import { CheckpointCapacityError, type CheckpointProcessManager } from './process-manager';
 import type { CheckpointManifest } from './types';
 import { isValidCheckpointVersion } from './version';
 
@@ -31,6 +31,7 @@ interface StartFailureState {
   attempts: number;
   backoffMs: number;
   until: number;
+  lastReadyAt?: number;
 }
 
 export interface CheckpointResolverOptions {
@@ -66,6 +67,9 @@ export class CheckpointResolver {
     this.versionHeader = normalizeHeaderName(options.versionHeader ?? DEFAULT_VERSION_HEADER);
     this.cacheKeyOverride = options.cacheKeyOverride !== false;
     this.allowFallbackVersionHeader = options.versionHeader === undefined;
+    this.processManager.onUnexpectedExit?.((version, code) => {
+      this.recordUnexpectedExit(version, code);
+    });
   }
 
   async resolve(request: Request): Promise<CheckpointResolvedTarget | null> {
@@ -161,7 +165,20 @@ export class CheckpointResolver {
 
         try {
           const spawned = await this.processManager.spawn(manifest, this.manager.getStorageDir());
-          this.startFailures.delete(version);
+          const now = Date.now();
+          const previous = this.startFailures.get(version);
+          if (previous) {
+            if (previous.lastReadyAt !== undefined && now - previous.lastReadyAt >= MAX_BACKOFF_MS) {
+              this.startFailures.delete(version);
+            } else {
+              this.startFailures.set(version, {
+                attempts: previous.attempts,
+                backoffMs: previous.backoffMs,
+                until: 0,
+                lastReadyAt: now,
+              });
+            }
+          }
           return {
             version,
             socketPath: spawned.socketPath,
@@ -170,6 +187,9 @@ export class CheckpointResolver {
             contextProtocol: spawned.contextProtocol ?? 1,
           };
         } catch (err) {
+          if (err instanceof CheckpointCapacityError) {
+            return null;
+          }
           this.recordStartFailure(version, err);
           return null;
         }
@@ -202,11 +222,21 @@ export class CheckpointResolver {
   }
 
   /**
-   * Drop a specific stale running entry (matching `pid`) so the next request
+   * Drop a specific stale running entry (matching `pid` when provided) so the next request
    * respawns it without touching a healthy child already respawned by another request.
    */
-  invalidate(version: string, pid: number): void {
+  invalidate(version: string, pid?: number): void {
     this.processManager.invalidate(version, pid);
+  }
+
+  /** Remaining backoff window in whole seconds (minimum `1`), used for `Retry-After` on `503`. */
+  getRetryAfterSeconds(version: string): number {
+    const failure = this.startFailures.get(version);
+    if (!failure) {
+      return 1;
+    }
+    const remainingMs = failure.until - Date.now();
+    return remainingMs > 0 ? Math.max(1, Math.ceil(remainingMs / 1000)) : 1;
   }
 
   private isBackingOff(version: string): boolean {
@@ -215,12 +245,25 @@ export class CheckpointResolver {
   }
 
   private recordStartFailure(version: string, err: unknown): void {
+    const now = Date.now();
     const previous = this.startFailures.get(version);
-    const attempts = (previous?.attempts ?? 0) + 1;
+    const attempts = (previous?.lastReadyAt !== undefined ? 0 : (previous?.attempts ?? 0)) + 1;
     const backoffMs = Math.min(INITIAL_BACKOFF_MS * 2 ** (attempts - 1), MAX_BACKOFF_MS);
-    this.startFailures.set(version, { attempts, backoffMs, until: Date.now() + backoffMs });
+    this.startFailures.set(version, { attempts, backoffMs, until: now + backoffMs });
     const message = err instanceof Error ? err.message : String(err);
     logger.error(`[Checkpoint] Failed to start version ${version}: ${message}`);
+  }
+
+  private recordUnexpectedExit(version: string, code: number | null): void {
+    const now = Date.now();
+    const previous = this.startFailures.get(version);
+    const ranStably = previous?.lastReadyAt !== undefined && now - previous.lastReadyAt >= MAX_BACKOFF_MS;
+    const attempts = (ranStably ? 0 : (previous?.attempts ?? 0)) + 1;
+    const backoffMs = Math.min(INITIAL_BACKOFF_MS * 2 ** (attempts - 1), MAX_BACKOFF_MS);
+    this.startFailures.set(version, { attempts, backoffMs, until: now + backoffMs });
+    logger.warn(
+      `[Checkpoint] Backing off version ${version} for ${backoffMs}ms after unexpected exit (code ${String(code)})`
+    );
   }
 }
 

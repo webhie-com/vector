@@ -15,6 +15,7 @@ interface ForwardCall {
   contextProtocol?: number;
   secret?: string;
   matchedRoute?: string;
+  onTimeout?: () => void;
 }
 
 interface ResolvedTarget {
@@ -28,10 +29,12 @@ interface ResolvedTarget {
 function stubGateway(options: {
   resolve: (request: Request) => Promise<ResolvedTarget | null>;
   protocols?: Record<string, number>;
+  retryAfterSeconds?: Record<string, number>;
   forward?: (request: Request, call: ForwardCall) => Promise<Response>;
   lifecycle?: {
     acquire(version: string, pid?: number): void;
     release(version: string, pid?: number): void;
+    health?(version: string, pid?: number): Promise<boolean>;
   };
   hooks?: CheckpointGatewayHooks;
 }) {
@@ -44,6 +47,9 @@ function stubGateway(options: {
     resolve: options.resolve,
     invalidate: (version: string, pid?: number) => invalidated.push({ version, pid }),
     getContextProtocol: (version: string) => options.protocols?.[version] ?? 1,
+    ...(options.retryAfterSeconds
+      ? { getRetryAfterSeconds: (version: string) => options.retryAfterSeconds![version] ?? 1 }
+      : {}),
   };
   const forwarder = {
     forward: async (request: Request, socketPath: string, contextPayload?: CheckpointContextPayload) => {
@@ -55,14 +61,14 @@ function stubGateway(options: {
       return new Response('ok');
     },
   };
-  // The gateway calls forward(request, socketPath, contextPayload, { contextProtocol, secret, matchedRoute });
+  // The gateway calls forward(request, socketPath, contextPayload, { contextProtocol, secret, matchedRoute, onTimeout });
   // capture the 4th argument too.
   const forwarderWithProtocol = {
     forward: async (
       request: Request,
       socketPath: string,
       contextPayload?: CheckpointContextPayload,
-      opts?: { contextProtocol?: number; secret?: string; matchedRoute?: string }
+      opts?: { contextProtocol?: number; secret?: string; matchedRoute?: string; onTimeout?: () => void }
     ) => {
       const call: ForwardCall = {
         socketPath,
@@ -70,6 +76,7 @@ function stubGateway(options: {
         contextProtocol: opts?.contextProtocol,
         secret: opts?.secret,
         matchedRoute: opts?.matchedRoute,
+        onTimeout: opts?.onTimeout,
       };
       calls.push(call);
       if (options.forward) {
@@ -453,7 +460,7 @@ describe('CheckpointGateway context protocol wiring', () => {
     expect(errorEvents).toEqual(['acquire:1.0.0', 'release:1.0.0']);
   });
 
-  it('delegates start, stop, and setDevelopmentMode to lifecycle hooks when provided', async () => {
+  it('delegates start, stop, setDevelopmentMode, and setMaxRequestBodySize to lifecycle hooks when provided', async () => {
     const hookCalls: string[] = [];
     const { gateway } = stubGateway({
       resolve: async () => null,
@@ -467,17 +474,141 @@ describe('CheckpointGateway context protocol wiring', () => {
         setDevelopmentMode: (dev) => {
           hookCalls.push(`dev:${String(dev)}`);
         },
+        setMaxRequestBodySize: (size) => {
+          hookCalls.push(`body:${String(size)}`);
+        },
       },
     });
     await gateway.start();
     gateway.setDevelopmentMode(true);
+    gateway.setMaxRequestBodySize(150_000_000);
     await gateway.stop();
-    expect(hookCalls).toEqual(['start', 'dev:true', 'stop']);
+    expect(hookCalls).toEqual(['start', 'dev:true', 'body:150000000', 'stop']);
 
     const withoutHooks = stubGateway({ resolve: async () => null }).gateway;
     await withoutHooks.start();
     withoutHooks.setDevelopmentMode(false);
+    withoutHooks.setMaxRequestBodySize(1024);
     await withoutHooks.stop();
+  });
+
+  it('probes health after a forward timeout, recycles unhealthy children, keeps healthy slow children, and deduplicates concurrent probes (CKPT-5)', async () => {
+    // 1. Unhealthy child on timeout -> invalidated; concurrent timeouts share ONE health probe
+    let releaseHealth!: (healthy: boolean) => void;
+    let healthCalls = 0;
+    const events: string[] = [];
+    const unhealthyGw = stubGateway({
+      resolve: async () => ({ version: '1.0.0', socketPath: '/s.sock', secret: 'sec', pid: 401 }),
+      lifecycle: {
+        acquire: (v, p) => events.push(`acq:${v}:${p}`),
+        release: (v, p) => events.push(`rel:${v}:${p}`),
+        health: async () => {
+          healthCalls += 1;
+          return await new Promise<boolean>((resolve) => {
+            releaseHealth = resolve;
+          });
+        },
+      },
+      forward: async (_req, call) => {
+        call.onTimeout?.();
+        return new Response(JSON.stringify({ error: true, message: 'Checkpoint timed out', statusCode: 504 }), {
+          status: 504,
+        });
+      },
+    });
+
+    const p1 = unhealthyGw.gateway.handle(tagged('1.0.0'));
+    const p2 = unhealthyGw.gateway.handle(tagged('1.0.0'));
+    await Bun.sleep(10);
+    expect(healthCalls).toBe(1);
+    releaseHealth(false);
+    const [r1, r2] = await Promise.all([p1, p2]);
+    expect(r1!.status).toBe(504);
+    expect(r2!.status).toBe(504);
+    expect(healthCalls).toBe(1);
+    expect(unhealthyGw.invalidated).toEqual([{ version: '1.0.0', pid: 401 }]);
+    expect(events).toEqual(['acq:1.0.0:401', 'acq:1.0.0:401', 'rel:1.0.0:401', 'rel:1.0.0:401']);
+
+    // 2. Slow but healthy child -> NOT invalidated
+    let healthyProbeCalls = 0;
+    const healthyGw = stubGateway({
+      resolve: async () => ({ version: '1.0.0', socketPath: '/s.sock', secret: 'sec', pid: 402 }),
+      lifecycle: {
+        acquire: () => {},
+        release: () => {},
+        health: async () => {
+          healthyProbeCalls += 1;
+          return true;
+        },
+      },
+      forward: async (_req, call) => {
+        call.onTimeout?.();
+        return new Response('timeout', { status: 504 });
+      },
+    });
+    const slowRes = await healthyGw.gateway.handle(tagged('1.0.0'));
+    expect(slowRes!.status).toBe(504);
+    expect(healthyProbeCalls).toBe(1);
+    expect(healthyGw.invalidated).toEqual([]);
+
+    // 3. Throwing (both async rejection and synchronous throw) health probe -> treated as unhealthy and invalidated
+    const throwingProbeGw = stubGateway({
+      resolve: async () => ({ version: '1.0.0', socketPath: '/s.sock', secret: 'sec', pid: 403 }),
+      lifecycle: {
+        acquire: () => {},
+        release: () => {},
+        health: async () => {
+          throw new Error('probe boom');
+        },
+      },
+      forward: async (_req, call) => {
+        call.onTimeout?.();
+        return new Response('timeout', { status: 504 });
+      },
+    });
+    const asyncThrowRes = await throwingProbeGw.gateway.handle(tagged('1.0.0'));
+    expect(asyncThrowRes!.status).toBe(504);
+    expect(throwingProbeGw.invalidated).toEqual([{ version: '1.0.0', pid: 403 }]);
+
+    const syncThrowingProbeGw = stubGateway({
+      resolve: async () => ({ version: '1.0.0', socketPath: '/s.sock', secret: 'sec', pid: 405 }),
+      lifecycle: {
+        acquire: () => {},
+        release: () => {},
+        health: () => {
+          throw new Error('sync probe boom');
+        },
+      },
+      forward: async (_req, call) => {
+        call.onTimeout?.();
+        return new Response('timeout', { status: 504 });
+      },
+    });
+    const syncThrowRes = await syncThrowingProbeGw.gateway.handle(tagged('1.0.0'));
+    expect(syncThrowRes!.status).toBe(504);
+    expect(syncThrowingProbeGw.invalidated).toEqual([{ version: '1.0.0', pid: 405 }]);
+
+    // 4. Missing lifecycle.health hook -> safely returns 504 without invalidating
+    const noHealthGw = stubGateway({
+      resolve: async () => ({ version: '1.0.0', socketPath: '/s.sock', secret: 'sec', pid: 404 }),
+      lifecycle: { acquire: () => {}, release: () => {} },
+      forward: async (_req, call) => {
+        call.onTimeout?.();
+        return new Response('timeout', { status: 504 });
+      },
+    });
+    const noHealthRes = await noHealthGw.gateway.handle(tagged('1.0.0'));
+    expect(noHealthRes!.status).toBe(504);
+    expect(noHealthGw.invalidated).toEqual([]);
+
+    // 5. Dynamic Retry-After header from resolver.getRetryAfterSeconds
+    const backoffGw = stubGateway({
+      resolve: async () => null,
+      retryAfterSeconds: { '1.0.0': 4 },
+    });
+    const backoffRes = await backoffGw.gateway.handle(tagged('1.0.0'));
+    expect(backoffRes!.status).toBe(503);
+    expect(backoffRes!.headers.get('retry-after')).toBe('4');
   });
 
   // @behaviour CKPT-GW-001 CKPT-GW-002 CKPT-GW-003
@@ -533,7 +664,14 @@ describe('createCheckpointGateway active startup lifecycle', () => {
     await fs.mkdir(versionDir, { recursive: true });
     const bundleSource = `const server = Bun.serve({
   unix: process.env.VECTOR_CHECKPOINT_SOCKET,
-  fetch() { return new Response('from-active-child:dev=' + String(process.env.VECTOR_CHECKPOINT_DEVELOPMENT)); },
+  fetch() {
+    return new Response(
+      'from-active-child:dev=' +
+        String(process.env.VECTOR_CHECKPOINT_DEVELOPMENT) +
+        ':maxBody=' +
+        String(process.env.VECTOR_CHECKPOINT_MAX_REQUEST_BODY_SIZE)
+    );
+  },
 });
 process.stdout.write(JSON.stringify({ type: 'ready', nonce: process.env.VECTOR_CHECKPOINT_READY_NONCE }) + '\\n');
 process.on('SIGTERM', async () => { try { await server.stop(); } catch {} process.exit(0); });
@@ -563,13 +701,14 @@ process.on('SIGTERM', async () => { try { await server.stop(); } catch {} proces
 
     const gw = createCheckpointGateway({ enabled: true, storageDir });
     gw.setDevelopmentMode?.(true);
+    gw.setMaxRequestBodySize?.(150_000_000);
     try {
       await gw.start();
       const res = await gw.handle(
         new Request('http://localhost/ping', { headers: { 'x-vector-checkpoint-version': '1.0.0' } })
       );
       expect(res!.status).toBe(200);
-      expect(await res!.text()).toBe('from-active-child:dev=true');
+      expect(await res!.text()).toBe('from-active-child:dev=true:maxBody=150000000');
     } finally {
       await gw.stop();
     }

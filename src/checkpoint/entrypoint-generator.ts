@@ -178,6 +178,7 @@ import {
   createCheckpointRouter,
   isCheckpointRequestAuthorized,
   readCheckpointDevelopmentMode,
+  readCheckpointMaxRequestBodySize,
   readCheckpointSecret,
   registerCheckpointModule,
 } from ${JSON.stringify(childRuntimePath)};
@@ -207,11 +208,13 @@ routeTable['/_vector/health'] = {
 };
 
 const checkpointRouter = createCheckpointRouter(routeTable, checkpointSecret);
+const maxRequestBodySize = readCheckpointMaxRequestBodySize();
 
 const server = Bun.serve({
   unix: socketPath,
   routes: checkpointRouter.nativeRoutes,
   development: false,
+  maxRequestBodySize,
   fetch: checkpointRouter.fetch,
 });
 

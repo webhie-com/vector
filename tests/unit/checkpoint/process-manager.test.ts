@@ -2,8 +2,13 @@ import { afterEach, describe, expect, it } from 'bun:test';
 import { existsSync, promises as fs } from 'node:fs';
 import { join } from 'node:path';
 import { sha256Hex } from '../../../src/checkpoint/artifacts/hasher';
-import { CheckpointProcessManager } from '../../../src/checkpoint/process-manager';
+import {
+  buildCheckpointChildEnv,
+  CheckpointCapacityError,
+  CheckpointProcessManager,
+} from '../../../src/checkpoint/process-manager';
 import { CHECKPOINT_FORMAT_VERSION, type CheckpointManifest } from '../../../src/checkpoint/types';
+import { isPidAlive } from '../../helpers/checkpoint-integration';
 import { makeTempDir } from '../../helpers/tmp';
 import { waitFor } from '../../helpers/wait';
 
@@ -30,7 +35,7 @@ afterEach(async () => {
 async function writeFakeChildBundle(
   storageDir: string,
   version: string,
-  opts: { readyProtocol?: number; mode?: 'ok' | 'unhealthy' | 'hang' } = {}
+  opts: { readyProtocol?: number; mode?: 'ok' | 'unhealthy' | 'hang' | 'ignore-sigterm' | 'hang-health' } = {}
 ): Promise<CheckpointManifest> {
   const versionDir = join(storageDir, version);
   await fs.mkdir(versionDir, { recursive: true });
@@ -48,6 +53,9 @@ const server = Bun.serve({
   fetch(req) {
     const url = new URL(req.url);
     if (url.pathname === '/_vector/health') {
+      if (${mode === 'hang-health' ? 'true' : 'false'}) {
+        return new Promise(() => {});
+      }
       if (${mode === 'unhealthy' ? 'true' : 'false'}) {
         return new Response('unhealthy', { status: 503 });
       }
@@ -56,7 +64,10 @@ const server = Bun.serve({
       }
       return Response.json({ status: 'ok' });
     }
-    return new Response('ok');
+    return Response.json({
+      pid: process.pid,
+      maxBody: process.env.VECTOR_CHECKPOINT_MAX_REQUEST_BODY_SIZE ?? null,
+    });
   },
 });
 if (${(opts.readyProtocol ?? 4) >= 2 ? 'true' : 'false'} && nonce) {
@@ -65,6 +76,9 @@ if (${(opts.readyProtocol ?? 4) >= 2 ? 'true' : 'false'} && nonce) {
   process.stdout.write('READY\\n');
 }
 process.on('SIGTERM', async () => {
+  if (${mode === 'ignore-sigterm' ? 'true' : 'false'}) {
+    return;
+  }
   try { await server.stop(); } catch {}
   process.exit(0);
 });
@@ -217,5 +231,204 @@ describe('CheckpointProcessManager lifecycle', () => {
     const shortPm = new CheckpointProcessManager({ readyTimeoutMs: 60, idleTimeoutMs: 0 });
     managers.push(shortPm);
     await expect(shortPm.spawn(hangManifest, storageDir)).rejects.toThrow(/did not become ready within/i);
+  });
+
+  it('invalidate() escalates to SIGKILL after grace period, tracks dying child until exit, and does not trigger crash callback (CKPT-11)', async () => {
+    const root = await createTmp('vec-pm-inv-sigkill-');
+    const storageDir = join(root, 'storage');
+    const stubbornManifest = await writeFakeChildBundle(storageDir, '1.0.0', { mode: 'ignore-sigterm' });
+
+    const unexpectedExits: Array<{ version: string; code: number | null }> = [];
+    const pm = new CheckpointProcessManager({
+      readyTimeoutMs: 5_000,
+      idleTimeoutMs: 0,
+      stopTimeoutMs: 120,
+    });
+    managers.push(pm);
+    pm.onUnexpectedExit((version, code) => unexpectedExits.push({ version, code }));
+
+    const spawned = await pm.spawn(stubbornManifest, storageDir);
+    expect(isPidAlive(spawned.pid)).toBe(true);
+
+    // invalidate() removes from active map immediately so new requests can respawn right away,
+    // while keeping the dying process tracked until SIGKILL completes.
+    pm.invalidate('1.0.0', spawned.pid);
+    expect(pm.isRunning('1.0.0')).toBe(false);
+    // Still alive briefly during grace period because it ignores SIGTERM.
+    expect(isPidAlive(spawned.pid)).toBe(true);
+
+    // stop('1.0.0') and stopAll() both wait for the invalidated child to actually exit.
+    let stopResolved = false;
+    const stopPromise = pm.stop('1.0.0').then(() => {
+      stopResolved = true;
+    });
+    await Bun.sleep(30);
+    expect(stopResolved).toBe(false);
+    expect(isPidAlive(spawned.pid)).toBe(true);
+
+    await stopPromise;
+    expect(stopResolved).toBe(true);
+    expect(isPidAlive(spawned.pid)).toBe(false);
+    expect(unexpectedExits).toEqual([]);
+
+    // Also verify invalidate(version) without pid + stopAll() waits for SIGKILL escalation.
+    const spawned2 = await pm.spawn(stubbornManifest, storageDir);
+    pm.invalidate('1.0.0');
+    expect(pm.isRunning('1.0.0')).toBe(false);
+    await pm.stopAll();
+    expect(isPidAlive(spawned2.pid)).toBe(false);
+    expect(unexpectedExits).toEqual([]);
+  });
+
+  it('notifies onUnexpectedExit only for post-READY crashes and not for intentional stops (CKPT-4)', async () => {
+    const root = await createTmp('vec-pm-crash-cb-');
+    const storageDir = join(root, 'storage');
+    const m1 = await writeFakeChildBundle(storageDir, '1.0.0');
+    const m2 = await writeFakeChildBundle(storageDir, '2.0.0');
+
+    const unexpectedExits: Array<{ version: string; code: number | null }> = [];
+    const pm = new CheckpointProcessManager({ readyTimeoutMs: 5_000, idleTimeoutMs: 0 });
+    managers.push(pm);
+    pm.onUnexpectedExit((version, code) => unexpectedExits.push({ version, code }));
+
+    // Intentional stop does not fire onUnexpectedExit
+    const s1 = await pm.spawn(m1, storageDir);
+    await pm.stop('1.0.0');
+    expect(isPidAlive(s1.pid)).toBe(false);
+    expect(unexpectedExits).toEqual([]);
+
+    // Unexpected post-READY SIGKILL fires onUnexpectedExit
+    const s2 = await pm.spawn(m2, storageDir);
+    s2.process.kill('SIGKILL');
+    await waitFor(() => unexpectedExits.length === 1, { timeoutMs: 2_000, intervalMs: 10 });
+    expect(unexpectedExits[0]!.version).toBe('2.0.0');
+    expect(pm.isRunning('2.0.0')).toBe(false);
+  });
+
+  it('enforces maxRunningChildren via LRU idle eviction, rejects with CheckpointCapacityError when none idle, and serializes concurrent spawns (CKPT-3)', async () => {
+    const root = await createTmp('vec-pm-cap-');
+    const storageDir = join(root, 'storage');
+    const m1 = await writeFakeChildBundle(storageDir, '1.0.0');
+    const m2 = await writeFakeChildBundle(storageDir, '2.0.0');
+    const m3 = await writeFakeChildBundle(storageDir, '3.0.0');
+    const m4 = await writeFakeChildBundle(storageDir, '4.0.0');
+
+    const unexpectedExits: string[] = [];
+    const pm = new CheckpointProcessManager({
+      readyTimeoutMs: 5_000,
+      idleTimeoutMs: 0,
+      maxRunningChildren: 2,
+    });
+    managers.push(pm);
+    pm.onUnexpectedExit((version) => unexpectedExits.push(version));
+
+    const s1 = await pm.spawn(m1, storageDir);
+    const s2 = await pm.spawn(m2, storageDir);
+    // Touch 1.0.0 so 2.0.0 becomes the LRU idle child
+    pm.markUsed('1.0.0');
+
+    // Spawning 3.0.0 evicts LRU idle 2.0.0 (not 1.0.0) without triggering crash callback
+    const s3 = await pm.spawn(m3, storageDir);
+    expect(pm.isRunning('1.0.0')).toBe(true);
+    expect(pm.isRunning('2.0.0')).toBe(false);
+    expect(pm.isRunning('3.0.0')).toBe(true);
+    expect(isPidAlive(s2.pid)).toBe(false);
+    expect(unexpectedExits).toEqual([]);
+
+    // Pin 1.0.0 and hold in-flight on 3.0.0 -> no idle child left -> spawning 4.0.0 throws CheckpointCapacityError
+    pm.pin('1.0.0');
+    pm.acquire('3.0.0', s3.pid);
+    await expect(pm.spawn(m4, storageDir)).rejects.toThrow(CheckpointCapacityError);
+    expect(pm.getRunningVersions().sort()).toEqual(['1.0.0', '3.0.0']);
+
+    // Release 3.0.0 -> stop 3.0.0 so 1 slot is free (1.0.0 pinned) -> concurrent spawns of 2.0.0 and 4.0.0 race for the last slot
+    pm.release('3.0.0', s3.pid);
+    await pm.stop('3.0.0');
+    expect(pm.getRunningVersions()).toEqual(['1.0.0']);
+
+    const results = await Promise.allSettled([pm.spawn(m2, storageDir), pm.spawn(m4, storageDir)]);
+    const fulfilled = results.filter((r) => r.status === 'fulfilled');
+    const rejected = results.filter((r) => r.status === 'rejected') as PromiseRejectedResult[];
+    expect(fulfilled).toHaveLength(1);
+    expect(rejected).toHaveLength(1);
+    expect(rejected[0]!.reason).toBeInstanceOf(CheckpointCapacityError);
+    expect(pm.getRunningVersions()).toHaveLength(2);
+    expect(pm.isRunning('1.0.0')).toBe(true);
+    expect(isPidAlive(s1.pid)).toBe(true);
+
+    // Fractional maxRunningChildren floors (1.9 -> 1); NaN / Infinity / <= 0 disable the cap
+    const flooredPm = new CheckpointProcessManager({
+      readyTimeoutMs: 5_000,
+      idleTimeoutMs: 0,
+      maxRunningChildren: 1.9,
+    });
+    managers.push(flooredPm);
+    await flooredPm.spawn(m1, storageDir);
+    await flooredPm.spawn(m2, storageDir);
+    expect(flooredPm.getRunningVersions()).toEqual(['2.0.0']);
+
+    const unboundedPm = new CheckpointProcessManager({
+      readyTimeoutMs: 5_000,
+      idleTimeoutMs: 0,
+      maxRunningChildren: Number.NaN,
+    });
+    managers.push(unboundedPm);
+    await unboundedPm.spawn(m1, storageDir);
+    await unboundedPm.spawn(m2, storageDir);
+    expect(unboundedPm.getRunningVersions().sort()).toEqual(['1.0.0', '2.0.0']);
+  });
+
+  it('supports healthTimeoutMs, pid-checked health(), and VECTOR_CHECKPOINT_MAX_REQUEST_BODY_SIZE env forwarding (CKPT-5, CKPT-6)', async () => {
+    const root = await createTmp('vec-pm-env-health-');
+    const storageDir = join(root, 'storage');
+
+    // Env helper forwarding and stripping
+    const withLimit = buildCheckpointChildEnv({
+      socketPath: '/tmp/a.sock',
+      version: '1.0.0',
+      readyNonce: 'n',
+      secret: 's',
+      assetsDir: '/tmp/a',
+      maxRequestBodySize: 150 * 1024 * 1024,
+      baseEnv: { VECTOR_CHECKPOINT_MAX_REQUEST_BODY_SIZE: '999' },
+    });
+    expect(withLimit.VECTOR_CHECKPOINT_MAX_REQUEST_BODY_SIZE).toBe(String(150 * 1024 * 1024));
+
+    const stripped = buildCheckpointChildEnv({
+      socketPath: '/tmp/a.sock',
+      version: '1.0.0',
+      readyNonce: 'n',
+      secret: 's',
+      assetsDir: '/tmp/a',
+      maxRequestBodySize: undefined,
+      baseEnv: { VECTOR_CHECKPOINT_MAX_REQUEST_BODY_SIZE: '999' },
+    });
+    expect(stripped.VECTOR_CHECKPOINT_MAX_REQUEST_BODY_SIZE).toBeUndefined();
+
+    // Child observes forwarded VECTOR_CHECKPOINT_MAX_REQUEST_BODY_SIZE
+    const okManifest = await writeFakeChildBundle(storageDir, '1.0.0');
+    const pm = new CheckpointProcessManager({
+      readyTimeoutMs: 5_000,
+      idleTimeoutMs: 0,
+      healthTimeoutMs: 80,
+      maxRunningChildren: 0,
+    });
+    managers.push(pm);
+    pm.setMaxRequestBodySize(135 * 1024 * 1024);
+
+    const spawned = await pm.spawn(okManifest, storageDir);
+    expect(await pm.health('1.0.0', spawned.pid + 1)).toBe(false);
+    expect(await pm.health('1.0.0', spawned.pid)).toBe(true);
+
+    const childRes = await fetch('http://localhost/info', { unix: spawned.socketPath } as RequestInit);
+    const body = (await childRes.json()) as { maxBody: string | null };
+    expect(body.maxBody).toBe(String(135 * 1024 * 1024));
+
+    // Hung /_vector/health times out cleanly within healthTimeoutMs
+    const hangHealthManifest = await writeFakeChildBundle(storageDir, '2.0.0', { mode: 'hang-health' });
+    const hung = await pm.spawn(hangHealthManifest, storageDir);
+    const start = Date.now();
+    expect(await pm.health('2.0.0', hung.pid)).toBe(false);
+    expect(Date.now() - start).toBeLessThan(1_000);
   });
 });

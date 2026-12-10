@@ -389,7 +389,7 @@ exclusions:
       way to start it again.
     layers: [integration]
   - file: src/core/vector-runtime.ts
-    lines: ["86-87", "99-100", "111-112", "329-330", "333-334", "337-338", "341-342"]
+    lines: ["86-87", "99-100", "111-112", "330-331", "334-335", "338-339", "342-343"]
     reason: >-
       Internal accessors of the runtime (getProtectedHandler, getCacheHandler, addRoute, getServer,
       getRouter, getCacheManager, getAuthManager). Nothing in src/ calls them, and the app that
@@ -431,7 +431,7 @@ exclusions:
       Not called anywhere in src/, and VectorServer is not exported.
     layers: [integration]
   - file: src/core/server.ts
-    lines: ["169-170"]
+    lines: ["183-184"]
     reason: >-
       Bun.serve's last-resort `error` handler. Every route handler, `appFetch`, and the native
       OpenAPI handlers wrap their own work in try/catch, and `finalizeResponse` /
@@ -439,7 +439,7 @@ exclusions:
       (VEC-150), so no normal request reaches Bun's request-less `error` callback.
     layers: [unit, integration]
   - file: src/core/server.ts
-    lines: [196, "199-201", 204, "207-215"]
+    lines: [210, "213-215", 218, "221-229"]
     reason: >-
       The router's routes-changed listener on a running server (drop the OpenAPI caches, log late
       reserved-path conflicts, reload Bun's native routes). Every public entry registers all routes
@@ -612,7 +612,7 @@ exclusions:
       atomically replaces existing files so the catch never runs.
     layers: [integration]
   - file: src/checkpoint/utils.ts
-    lines: [38]
+    lines: [40]
     reason: >-
       Defensive non-object / missing-`code` branch in `getErrorCode()`. Its only integration caller is
       `isAlreadyExists(error)` on `fs.mkdir()` errors in `materializer.ts`, which are always Node
@@ -651,6 +651,11 @@ exclusions:
       only calls `decompressBytes`.
     layers: [integration]
   - file: src/checkpoint/artifacts/manifest.ts
+    function: assertNoAssetPathCollisions
+    reason: >-
+      Used only by `CheckpointManager.publish()` and `collectAssets()` during CLI `publish`; never called at HTTP runtime.
+    layers: [integration]
+  - file: src/checkpoint/artifacts/manifest.ts
     function: normalizeRelativePath
     reason: >-
       Used only by `src/checkpoint/artifacts/store.ts` during CLI `publish`; never called at HTTP runtime.
@@ -661,7 +666,7 @@ exclusions:
       Deprecated helper not called anywhere in src/ and not exported from any public entry point.
     layers: [integration]
   - file: src/checkpoint/process-manager.ts
-    lines: ["137-139"]
+    lines: ["188-194"]
     reason: >-
       The legacy numeric `readyTimeoutMs` constructor overload; `createCheckpointGateway()` always
       constructs `CheckpointProcessManager` with an options object, and the class is not exported.
@@ -678,11 +683,6 @@ exclusions:
     layers: [integration]
   - file: src/checkpoint/process-manager.ts
     function: CheckpointProcessManager.isRunning
-    reason: >-
-      Not called anywhere in src/ and `CheckpointProcessManager` is not exported from any public entry point.
-    layers: [integration]
-  - file: src/checkpoint/process-manager.ts
-    function: CheckpointProcessManager.health
     reason: >-
       Not called anywhere in src/ and `CheckpointProcessManager` is not exported from any public entry point.
     layers: [integration]

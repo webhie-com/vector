@@ -34,6 +34,7 @@ export function createCheckpointGateway(config?: CheckpointConfig): ManagedCheck
   const manager = new CheckpointManager(config);
   const processManager = new CheckpointProcessManager({
     idleTimeoutMs: config?.idleTimeoutMs,
+    maxRunningChildren: config?.maxRunningChildren,
   });
   const resolver = new CheckpointResolver(manager, processManager, {
     versionHeader: config?.versionHeader,
@@ -75,6 +76,9 @@ export function createCheckpointGateway(config?: CheckpointConfig): ManagedCheck
     },
     setDevelopmentMode: (development?: boolean) => {
       processManager.setDevelopmentMode(development);
+    },
+    setMaxRequestBodySize: (maxRequestBodySize?: number) => {
+      processManager.setMaxRequestBodySize(maxRequestBodySize);
     },
   });
 }

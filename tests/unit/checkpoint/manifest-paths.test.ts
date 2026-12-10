@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'bun:test';
 import {
+  assertNoAssetPathCollisions,
   isAbsolutePathPortable,
   normalizeLogicalPath,
   resolveSafeCacheExtension,
@@ -40,5 +41,16 @@ describe('checkpoint manifest path normalization', () => {
     expect(resolveSafeCacheExtension('dir/file..')).toBe('.bin');
     expect(resolveSafeCacheExtension('dir/noext')).toBe('.bin');
     expect(resolveSafeCacheExtension('..')).toBe('.bin');
+  });
+
+  it('rejects colliding asset logical paths after normalization and names both inputs (CKPT-10)', () => {
+    expect(() => assertNoAssetPathCollisions(['config/a.json', 'config/b.json'])).not.toThrow();
+
+    expect(() => assertNoAssetPathCollisions(['../shared/a.json', 'shared/a.json'])).toThrow(
+      /Checkpoint asset logical path collision: "\.\.\/shared\/a\.json" and "shared\/a\.json" both normalize to "shared\/a\.json"/
+    );
+    expect(() => assertNoAssetPathCollisions(['./a.json', 'a.json'])).toThrow(
+      /Checkpoint asset logical path collision: "\.\/a\.json" and "a\.json" both normalize to "a\.json"/
+    );
   });
 });

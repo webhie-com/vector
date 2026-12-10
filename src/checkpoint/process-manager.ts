@@ -63,16 +63,45 @@ export interface SpawnedCheckpoint {
 
 const DEFAULT_READY_TIMEOUT_MS = 10_000;
 const DEFAULT_IDLE_TIMEOUT_MS = 10 * 60 * 1000;
-const STOP_TIMEOUT_MS = 5_000;
+const DEFAULT_STOP_TIMEOUT_MS = 5_000;
+const DEFAULT_HEALTH_TIMEOUT_MS = 1_500;
+const DEFAULT_MAX_RUNNING_CHILDREN = 4;
 const MAX_BUNDLE_INTEGRITY_CACHE_ENTRIES = 64;
+
+function normalizeMaxRunningChildren(value: number | undefined): number {
+  if (value === undefined) {
+    return DEFAULT_MAX_RUNNING_CHILDREN;
+  }
+  if (!Number.isFinite(value) || value <= 0) {
+    return 0;
+  }
+  return Math.floor(value);
+}
 
 const STALE_RUN_SOCKET = /^run-(\d+)-[0-9a-f]{8}\.sock$/;
 const STALE_ROOT_SOCKET = /^vector-(?:[a-z0-9-]+-)?[0-9a-f]{16}-(\d+)-[0-9a-f]{8}\.sock$/;
 
+export class CheckpointCapacityError extends Error {
+  readonly version: string;
+  readonly maxRunningChildren: number;
+  constructor(version: string, maxRunningChildren: number) {
+    super(
+      `Cannot spawn checkpoint "${version}": running-child cap (${maxRunningChildren}) reached and no idle child is available to evict`
+    );
+    this.name = 'CheckpointCapacityError';
+    this.version = version;
+    this.maxRunningChildren = maxRunningChildren;
+  }
+}
+
 export interface CheckpointProcessManagerOptions {
   readyTimeoutMs?: number;
   idleTimeoutMs?: number;
+  stopTimeoutMs?: number;
+  healthTimeoutMs?: number;
+  maxRunningChildren?: number;
   development?: boolean;
+  maxRequestBodySize?: number;
 }
 
 export interface CheckpointChildEnvOptions {
@@ -82,6 +111,7 @@ export interface CheckpointChildEnvOptions {
   secret: string;
   assetsDir: string;
   development?: boolean;
+  maxRequestBodySize?: number;
   baseEnv?: NodeJS.ProcessEnv;
 }
 
@@ -92,6 +122,9 @@ export interface CheckpointChildEnvOptions {
  * forwards `VECTOR_CHECKPOINT_DEVELOPMENT` as `'true'` or `'false'`. When `development`
  * is `undefined`, explicitly strips any inherited `VECTOR_CHECKPOINT_DEVELOPMENT` so the
  * child cleanly falls back to `resolveDevelopmentMode()`.
+ *
+ * Similarly forwards `VECTOR_CHECKPOINT_MAX_REQUEST_BODY_SIZE` when the parent resolves
+ * a positive finite `maxRequestBodySize`, and strips any inherited value otherwise.
  */
 export function buildCheckpointChildEnv(options: CheckpointChildEnvOptions): Record<string, string | undefined> {
   const env: Record<string, string | undefined> = {
@@ -111,6 +144,16 @@ export function buildCheckpointChildEnv(options: CheckpointChildEnvOptions): Rec
     delete env.VECTOR_CHECKPOINT_DEVELOPMENT;
   }
 
+  if (
+    typeof options.maxRequestBodySize === 'number' &&
+    Number.isFinite(options.maxRequestBodySize) &&
+    options.maxRequestBodySize > 0
+  ) {
+    env.VECTOR_CHECKPOINT_MAX_REQUEST_BODY_SIZE = String(Math.floor(options.maxRequestBodySize));
+  } else {
+    delete env.VECTOR_CHECKPOINT_MAX_REQUEST_BODY_SIZE;
+  }
+
   return env;
 }
 
@@ -118,15 +161,23 @@ export class CheckpointProcessManager {
   private running: Map<string, SpawnedCheckpoint> = new Map();
   private pending: Map<string, Promise<SpawnedCheckpoint>> = new Map();
   private stopping: Map<string, Promise<void>> = new Map();
+  private terminating: Map<number, { version: string; promise: Promise<void> }> = new Map();
+  private reservedSlots: Set<string> = new Set();
+  private capacityQueue: Promise<void> = Promise.resolve();
   private closed = false;
   private readyTimeoutMs: number;
   private idleTimeoutMs: number;
+  private stopTimeoutMs: number;
+  private healthTimeoutMs: number;
+  private maxRunningChildren: number;
   private development: boolean | undefined;
+  private maxRequestBodySize: number | undefined;
   private idleTimers: Map<string, ReturnType<typeof setTimeout>> = new Map();
   private lastUsedAt: Map<string, number> = new Map();
   private inFlight: Map<string, number> = new Map();
   private pinned: Set<string> = new Set();
   private stoppedPids: Set<number> = new Set();
+  private unexpectedExitListeners: Set<(version: string, code: number | null) => void> = new Set();
   private materializer: CheckpointArtifactMaterializer;
   private bundleIntegrityCache = new Map<string, { size: number; mtimeMs: number; hash: string; version: string }>();
   private versionBundlePaths: Map<string, string> = new Map();
@@ -136,11 +187,19 @@ export class CheckpointProcessManager {
     if (typeof options === 'number') {
       this.readyTimeoutMs = options;
       this.idleTimeoutMs = DEFAULT_IDLE_TIMEOUT_MS;
+      this.stopTimeoutMs = DEFAULT_STOP_TIMEOUT_MS;
+      this.healthTimeoutMs = DEFAULT_HEALTH_TIMEOUT_MS;
+      this.maxRunningChildren = DEFAULT_MAX_RUNNING_CHILDREN;
       this.development = undefined;
+      this.maxRequestBodySize = undefined;
     } else {
       this.readyTimeoutMs = options.readyTimeoutMs ?? DEFAULT_READY_TIMEOUT_MS;
       this.idleTimeoutMs = options.idleTimeoutMs ?? DEFAULT_IDLE_TIMEOUT_MS;
+      this.stopTimeoutMs = options.stopTimeoutMs ?? DEFAULT_STOP_TIMEOUT_MS;
+      this.healthTimeoutMs = options.healthTimeoutMs ?? DEFAULT_HEALTH_TIMEOUT_MS;
+      this.maxRunningChildren = normalizeMaxRunningChildren(options.maxRunningChildren);
       this.development = options.development;
+      this.maxRequestBodySize = options.maxRequestBodySize;
     }
 
     this.materializer = new CheckpointArtifactMaterializer();
@@ -149,6 +208,14 @@ export class CheckpointProcessManager {
 
   setDevelopmentMode(development?: boolean): void {
     this.development = development;
+  }
+
+  setMaxRequestBodySize(maxRequestBodySize?: number): void {
+    this.maxRequestBodySize = maxRequestBodySize;
+  }
+
+  onUnexpectedExit(listener: (version: string, code: number | null) => void): void {
+    this.unexpectedExitListeners.add(listener);
   }
 
   async spawn(manifest: CheckpointManifest, storageDir: string): Promise<SpawnedCheckpoint> {
@@ -236,82 +303,95 @@ export class CheckpointProcessManager {
       throw new Error(`CheckpointProcessManager is closed; aborted spawn of version ${manifest.version}`);
     }
 
-    // `stdin: 'pipe'` lets the child detect parent death via stdin EOF (CKPT-13b);
-    // `process.execPath` avoids PATH lookups for the `bun` binary (CKPT-26), while
-    // AOT checkpoints execute their verified native binary path directly.
-    const spawnBundlePath = manifest.compileMode === 'aot' ? toAbsolute(bundlePath) : bundlePath;
-    const spawnCommand = buildCheckpointSpawnCommand(manifest, spawnBundlePath);
-    const proc = Bun.spawn(spawnCommand, {
-      env: buildCheckpointChildEnv({
-        socketPath,
-        version: manifest.version,
-        readyNonce,
-        secret,
-        assetsDir: join(versionDir, '_materialized'),
-        development: this.development,
-      }),
-      stdin: 'pipe',
-      stdout: 'pipe',
-      stderr: 'inherit',
-    });
+    await this.reserveSpawnSlot(manifest.version);
 
-    // Guard against null stdout (shouldn't happen with stdout: 'pipe' but be safe)
-    if (!proc.stdout) {
-      await this.terminate(proc, socketPath);
-      throw new Error(`Checkpoint process for ${manifest.version} did not provide stdout`);
-    }
-
-    const monitor = monitorCheckpointStdout(proc.stdout as ReadableStream<Uint8Array>, {
-      version: manifest.version,
-      nonce: readyNonce,
-      legacyReady: (manifest.readyProtocol ?? 1) < 2,
-      timeoutMs: this.readyTimeoutMs,
-    });
     try {
-      await monitor.ready;
-    } catch (err) {
-      await this.terminate(proc, socketPath);
-      throw err;
-    }
+      // `stdin: 'pipe'` lets the child detect parent death via stdin EOF (CKPT-13b);
+      // `process.execPath` avoids PATH lookups for the `bun` binary (CKPT-26), while
+      // AOT checkpoints execute their verified native binary path directly.
+      const spawnBundlePath = manifest.compileMode === 'aot' ? toAbsolute(bundlePath) : bundlePath;
+      const spawnCommand = buildCheckpointSpawnCommand(manifest, spawnBundlePath);
+      const proc = Bun.spawn(spawnCommand, {
+        env: buildCheckpointChildEnv({
+          socketPath,
+          version: manifest.version,
+          readyNonce,
+          secret,
+          assetsDir: join(versionDir, '_materialized'),
+          development: this.development,
+          maxRequestBodySize: this.maxRequestBodySize,
+        }),
+        stdin: 'pipe',
+        stdout: 'pipe',
+        stderr: 'inherit',
+      });
 
-    if (this.closed) {
-      await this.terminate(proc, socketPath);
-      throw new Error(`CheckpointProcessManager is closed; aborted spawn of version ${manifest.version}`);
-    }
-
-    const spawned: SpawnedCheckpoint = {
-      version: manifest.version,
-      socketPath,
-      process: proc,
-      pid: proc.pid,
-      contextProtocol: manifest.readyProtocol ?? 1,
-      secret,
-    };
-
-    this.running.set(manifest.version, spawned);
-    this.lastUsedAt.set(manifest.version, Date.now());
-    this.scheduleIdleCheck(manifest.version);
-
-    // Detect crashes (kill -9, OOM, ...): drop the entry so the next request respawns.
-    void proc.exited.then((code) => {
-      const intentional = this.stoppedPids.delete(proc.pid);
-      if (!intentional && this.running.get(manifest.version)?.process === proc) {
-        this.running.delete(manifest.version);
-        this.clearIdleTimer(manifest.version);
-        this.lastUsedAt.delete(manifest.version);
-        this.inFlight.delete(manifest.version);
-        this.evictBundleIntegrityForVersion(manifest.version);
-        this.tryUnlinkSocket(socketPath);
-        logger.error(`[CheckpointProcessManager] Checkpoint ${manifest.version} exited with code ${code}`);
+      // Guard against null stdout (shouldn't happen with stdout: 'pipe' but be safe)
+      if (!proc.stdout) {
+        await this.terminate(proc, socketPath);
+        throw new Error(`Checkpoint process for ${manifest.version} did not provide stdout`);
       }
-    });
 
-    return spawned;
+      const monitor = monitorCheckpointStdout(proc.stdout as ReadableStream<Uint8Array>, {
+        version: manifest.version,
+        nonce: readyNonce,
+        legacyReady: (manifest.readyProtocol ?? 1) < 2,
+        timeoutMs: this.readyTimeoutMs,
+      });
+      try {
+        await monitor.ready;
+      } catch (err) {
+        await this.terminate(proc, socketPath);
+        throw err;
+      }
+
+      if (this.closed) {
+        await this.terminate(proc, socketPath);
+        throw new Error(`CheckpointProcessManager is closed; aborted spawn of version ${manifest.version}`);
+      }
+
+      const spawned: SpawnedCheckpoint = {
+        version: manifest.version,
+        socketPath,
+        process: proc,
+        pid: proc.pid,
+        contextProtocol: manifest.readyProtocol ?? 1,
+        secret,
+      };
+
+      this.reservedSlots.delete(manifest.version);
+      this.running.set(manifest.version, spawned);
+      this.lastUsedAt.delete(manifest.version);
+      this.lastUsedAt.set(manifest.version, Date.now());
+      this.scheduleIdleCheck(manifest.version);
+
+      // Detect unexpected post-READY crashes (kill -9, OOM, uncaught exit): drop the entry
+      // and notify crash-backoff listeners (CKPT-4) without triggering on intentional stops.
+      void proc.exited.then((code) => {
+        const intentional = this.stoppedPids.delete(proc.pid);
+        if (!intentional && this.running.get(manifest.version)?.process === proc) {
+          this.running.delete(manifest.version);
+          this.clearIdleTimer(manifest.version);
+          this.lastUsedAt.delete(manifest.version);
+          this.inFlight.delete(manifest.version);
+          this.evictBundleIntegrityForVersion(manifest.version);
+          this.tryUnlinkSocket(socketPath);
+          logger.error(`[CheckpointProcessManager] Checkpoint ${manifest.version} exited with code ${code}`);
+          for (const listener of this.unexpectedExitListeners) {
+            listener(manifest.version, code);
+          }
+        }
+      });
+
+      return spawned;
+    } finally {
+      this.reservedSlots.delete(manifest.version);
+    }
   }
 
-  invalidate(version: string, pid: number): void {
+  invalidate(version: string, pid?: number): void {
     const entry = this.running.get(version);
-    if (!entry || entry.pid !== pid) {
+    if (!entry || (pid !== undefined && entry.pid !== pid)) {
       return;
     }
     this.running.delete(version);
@@ -319,18 +399,23 @@ export class CheckpointProcessManager {
     this.lastUsedAt.delete(version);
     this.inFlight.delete(version);
     this.evictBundleIntegrityForVersion(version);
+    this.stoppedPids.add(entry.pid);
     this.tryUnlinkSocket(entry.socketPath);
-    try {
-      entry.process?.kill('SIGTERM');
-    } catch {
-      // Process may have already exited
-    }
+
+    // Reuse `terminate()` (SIGTERM -> grace period -> SIGKILL -> await exit) while
+    // tracking the dying process so `stop()` / `stopAll()` wait for it and its exit
+    // never triggers crash backoff (CKPT-11).
+    const termPromise = this.terminate(entry.process, entry.socketPath).finally(() => {
+      this.terminating.delete(entry.pid);
+    });
+    this.terminating.set(entry.pid, { version, promise: termPromise });
   }
 
   markUsed(version: string): void {
     if (!this.running.has(version)) {
       return;
     }
+    this.lastUsedAt.delete(version);
     this.lastUsedAt.set(version, Date.now());
   }
 
@@ -391,27 +476,33 @@ export class CheckpointProcessManager {
     const inProgress = this.stopping.get(version);
     if (inProgress) {
       await inProgress.catch(() => {});
-      return;
     }
 
     const snap = this.running.get(version);
-    if (!snap) return;
+    if (snap) {
+      this.running.delete(version);
+      this.clearIdleTimer(version);
+      this.lastUsedAt.delete(version);
+      this.inFlight.delete(version);
+      this.evictBundleIntegrityForVersion(version);
+      this.stoppedPids.add(snap.pid);
 
-    this.running.delete(version);
-    this.clearIdleTimer(version);
-    this.lastUsedAt.delete(version);
-    this.inFlight.delete(version);
-    this.evictBundleIntegrityForVersion(version);
-    this.stoppedPids.add(snap.pid);
-
-    const promise = this.terminate(snap.process, snap.socketPath);
-    this.stopping.set(version, promise);
-    try {
-      await promise;
-    } finally {
-      if (this.stopping.get(version) === promise) {
-        this.stopping.delete(version);
+      const promise = this.terminate(snap.process, snap.socketPath);
+      this.stopping.set(version, promise);
+      try {
+        await promise;
+      } finally {
+        if (this.stopping.get(version) === promise) {
+          this.stopping.delete(version);
+        }
       }
+    }
+
+    const pendingTerminations = [...this.terminating.values()]
+      .filter((entry) => entry.version === version)
+      .map((entry) => entry.promise);
+    if (pendingTerminations.length > 0) {
+      await Promise.allSettled(pendingTerminations);
     }
   }
 
@@ -423,8 +514,13 @@ export class CheckpointProcessManager {
     await Promise.allSettled(this.pending.values());
 
     const inFlightStops = [...this.stopping.values()];
+    const inFlightTerminations = [...this.terminating.values()].map((entry) => entry.promise);
     const versions = [...this.running.keys()];
-    await Promise.allSettled([...versions.map((version) => this.stop(version)), ...inFlightStops]);
+    await Promise.allSettled([
+      ...versions.map((version) => this.stop(version)),
+      ...inFlightStops,
+      ...inFlightTerminations,
+    ]);
     this.bundleIntegrityCache.clear();
     this.versionBundlePaths.clear();
   }
@@ -437,12 +533,12 @@ export class CheckpointProcessManager {
     return this.running.get(version);
   }
 
-  async health(version: string): Promise<boolean> {
+  async health(version: string, pid?: number): Promise<boolean> {
     const snap = this.running.get(version);
-    if (!snap) return false;
+    if (!snap || (pid !== undefined && snap.pid !== pid)) return false;
 
     const controller = new AbortController();
-    const timer = setTimeout(() => controller.abort(), 2000);
+    const timer = setTimeout(() => controller.abort(), this.healthTimeoutMs);
     if (typeof timer.unref === 'function') {
       timer.unref();
     }
@@ -468,6 +564,60 @@ export class CheckpointProcessManager {
 
   getRunningVersions(): string[] {
     return [...this.running.keys()];
+  }
+
+  /**
+   * Serializes running-child cap enforcement (CKPT-3) across concurrent spawns so
+   * `running.size + reservedSlots.size` never exceeds `maxRunningChildren`. Evicts
+   * the least-recently-used idle (unpinned, `inFlight === 0`) child when at cap, or
+   * throws `CheckpointCapacityError` if every running child is active or pinned.
+   */
+  private async reserveSpawnSlot(version: string): Promise<void> {
+    if (this.maxRunningChildren <= 0) {
+      return;
+    }
+
+    const previous = this.capacityQueue;
+    let releaseQueue!: () => void;
+    this.capacityQueue = new Promise<void>((resolve) => {
+      releaseQueue = resolve;
+    });
+
+    await previous;
+    try {
+      if (this.closed) {
+        throw new Error(`CheckpointProcessManager is closed; aborted spawn of version ${version}`);
+      }
+      while (this.running.size + this.reservedSlots.size >= this.maxRunningChildren) {
+        const victim = this.findLruIdleVersion();
+        if (!victim) {
+          throw new CheckpointCapacityError(version, this.maxRunningChildren);
+        }
+        await this.stop(victim);
+        if (this.closed) {
+          throw new Error(`CheckpointProcessManager is closed; aborted spawn of version ${version}`);
+        }
+      }
+      this.reservedSlots.add(version);
+    } finally {
+      releaseQueue();
+    }
+  }
+
+  private findLruIdleVersion(): string | null {
+    for (const version of this.lastUsedAt.keys()) {
+      if (!this.running.has(version)) {
+        continue;
+      }
+      if (this.pinned.has(version)) {
+        continue;
+      }
+      if ((this.inFlight.get(version) ?? 0) > 0) {
+        continue;
+      }
+      return version;
+    }
+    return null;
   }
 
   private scheduleIdleCheck(version: string, delayMs = this.idleTimeoutMs): void {
@@ -676,7 +826,7 @@ export class CheckpointProcessManager {
   }
 
   /**
-   * SIGTERM → wait STOP_TIMEOUT_MS → SIGKILL → await exit → unlink socket.
+   * SIGTERM → wait stopTimeoutMs → SIGKILL → await exit → unlink socket.
    */
   private async terminate(proc: ReturnType<typeof Bun.spawn>, socketPath: string): Promise<void> {
     try {
@@ -691,7 +841,7 @@ export class CheckpointProcessManager {
       exited = await Promise.race([
         proc.exited.then(() => true),
         new Promise<false>((resolve) => {
-          stopTimer = setTimeout(() => resolve(false), STOP_TIMEOUT_MS);
+          stopTimer = setTimeout(() => resolve(false), this.stopTimeoutMs);
           if (typeof stopTimer.unref === 'function') {
             stopTimer.unref();
           }
