@@ -1,0 +1,59 @@
+{
+  "tolerance": 1,
+  "modules": {
+    "src/auth/protected.ts": {
+      "score": 95.45
+    },
+    "src/cache/envelope.ts": {
+      "score": 79.69
+    },
+    "src/cache/manager.ts": {
+      "score": 77.73
+    },
+    "src/cache/redis.ts": {
+      "score": 92.91
+    },
+    "src/checkpoint/forwarder.ts": {
+      "score": 76.44
+    },
+    "src/checkpoint/gateway.ts": {
+      "score": 79.07
+    },
+    "src/checkpoint/resolver.ts": {
+      "score": 84.4
+    },
+    "src/core/config-loader.ts": {
+      "score": 97.14
+    },
+    "src/core/cors-runtime.ts": {
+      "score": 86.67
+    },
+    "src/core/route-cache.ts": {
+      "score": 82.78
+    },
+    "src/graphql/errors.ts": {
+      "score": 73.43
+    },
+    "src/graphql/handler.ts": {
+      "score": 69.99
+    },
+    "src/graphql/loaders.ts": {
+      "score": 87.21
+    },
+    "src/graphql/rules.ts": {
+      "score": 57.93
+    },
+    "src/openapi/serve.ts": {
+      "score": 84.2
+    },
+    "src/utils/cors.ts": {
+      "score": 88.16
+    },
+    "src/utils/request-input.ts": {
+      "score": 83.52
+    },
+    "src/utils/thrown-value.ts": {
+      "score": 95.24
+    }
+  }
+}

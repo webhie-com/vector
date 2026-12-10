@@ -24,6 +24,8 @@ Thank you for your interest in contributing to `vector-framework`!
 | `bun run test:coverage` | Run the unit and integration layers with coverage (`test:coverage:unit` + `test:coverage:integration`). |
 | `bun run test:coverage:<layer>` | Run one layer (`unit` = `tests/unit` + `tests/property`; `integration` = `tests/integration` + the harness's own real-server tests in `tests/harness`; `e2e`) with coverage, writing lcov to `coverage/<layer>/lcov.info`. `e2e` needs `bun run build` first. |
 | `bun run coverage:gate <layer>` | Enforce the risk-based coverage gate for a layer's lcov (see [Coverage gate](#coverage-gate)). Without `--runs` it reads the existing lcov; `--runs=N` runs the layer's tests first and gates the result, N times (`--runs=1` is one fresh run); `--update-baseline --runs=10` rewrites that layer's baseline from the lowest value of 10 runs. |
+| `bun run test:mutation` | Run Stryker mutation testing on critical modules with `VECTOR_MUTATION_RUN=1` and automatic `Timeout` mutant recheck (see [Mutation gate](#mutation-gate)). |
+| `bun run mutation:gate` | Enforce the per-module mutation baseline gate against `reports/mutation/mutation.json`. For local changed-lines gating, run `bun run test:mutation -- --changed-lines [base-ref]` (or pass `--ranges <file:start-end,...>` alongside `--changed-lines` so cached untouched survivors are excluded). |
 | `bun run test:e2e` | Run the end-to-end suite (sequential, `--max-concurrency 1`). |
 | `bun run test:all` | `test` + `build` + `test:e2e`. |
 | `bun run lint` | Lint the repository with oxlint using [`.oxlintrc.json`](.oxlintrc.json). `--max-warnings` equals the current warning count (21) and only ever goes down, towards 0. |
@@ -82,6 +84,71 @@ Some covered lines depend on timing or on the machine: a concurrency race, or wh
 - **Prefer a CI-like environment.** CI's gates run on a checkout without a built `dist/` and without `REDIS_URL` set (the live Redis tests run in their own job). Match that: run `rm -rf dist` first and don't set `REDIS_URL`. A built `dist/` lowers coverage: `src/graphql/explorer.ts` then serves the prebuilt assets, and the gate prints a note when `dist/` exists. Some paths only run on fresh machines. For example, `src/checkpoint/process-manager.ts` covers its missing-socket-directory path on CI runners but not on a machine that has run the tests before. A local minimum is lower than CI, which makes it a safe floor.
 
 Commit the baseline diff for review.
+
+## Mutation gate
+
+Critical modules listed under `critical:` in [`tests/critical-modules.yaml`](tests/critical-modules.yaml) are gated on mutation score by [Stryker](https://stryker-mutator.io) (configured in [`stryker.conf.mjs`](stryker.conf.mjs) with `@hughescr/stryker-bun-runner` and the TypeScript checker) and [`scripts/check-mutation-gate.ts`](scripts/check-mutation-gate.ts).
+
+### Running the mutation gate locally
+
+All mutation commands automatically set `VECTOR_MUTATION_RUN=1` so wall-clock timing-budget assertions in `tests/helpers/timing.ts` skip under load, and automatically recheck any `Timeout` mutants at `concurrency=1` with a higher timeout so load-induced timeouts are not miscounted as kills:
+
+```bash
+# Run Stryker on all critical modules (writes reports/mutation/mutation.json + mutation.html)
+bun run test:mutation
+
+# Run Stryker and enforce the per-module baseline gate
+bun run test:mutation -- --gate
+
+# Fast single-module iteration while killing survivors
+bun run test:mutation -- --mutate src/auth/protected.ts
+
+# Preview the PR changed-lines check against origin/main (or omit the ref for uncommitted edits)
+bun run test:mutation -- --changed-lines origin/main
+
+# Re-run the gate script against an existing reports/mutation/mutation.json
+bun run mutation:gate
+bun run mutation:gate -- --list-all-survivors
+```
+
+### Reading survivors
+
+When a module fails the gate (or when `--list-all-survivors` or `--changed-lines` reports survivors), each surviving or uncovered mutant is printed as `file:line`, status, mutator name, and replacement text:
+
+```text
+  - src/utils/thrown-value.ts:8 [Survived] BlockStatement -> {}
+```
+
+- **`file:line`** points directly to the mutated expression or statement in `src/`.
+- **Status** is either `Survived` (covering tests ran and still passed with the mutation active) or `NoCoverage` (no test executed that code path).
+- **Mutator and replacement** tell you what Stryker changed (for example, `BlockStatement -> {}` emptied a block, `EqualityOperator -> !==` inverted a comparison, `ConditionalExpression -> true` forced a branch).
+- Open `reports/mutation/mutation.html` in a browser (or download the `mutation-report-pr` / `mutation-report-nightly` artifact from GitHub Actions) for an interactive side-by-side source view of every mutant and which tests covered it.
+
+### Suppression policy
+
+Kill survivors by strengthening tests whenever the mutant changes observable behavior. Only **equivalent mutants** (mutations that cannot change externally observable behavior — for example, a fast-path optimization whose fallback produces the identical result) may be suppressed, and **only** with a single-line, mutator-specific, reasoned comment reviewed in the PR:
+
+```ts
+// Stryker disable next-line BlockStatement: fast-path for strings; String(value) below returns the same string
+if (typeof value === 'string') {
+  return value;
+}
+```
+
+- **Always name the specific mutator(s)** and include `: <reason>` after the mutator name (`// Stryker disable next-line <Mutator>: <reason>`).
+- **Never use file-wide or block-wide disables** (`// Stryker disable all`) and never leave a suppression without a reason.
+
+### CI workflows and raising a module to 85%
+
+- **PR check ([`.github/workflows/mutation-pr.yml`](.github/workflows/mutation-pr.yml)):** When a PR changes lines in any critical module, CI restores the incremental cache from `main`, mutates **only the changed line ranges**, rechecks any `Timeout` mutants, and fails on any new unsuppressed survivor in the changed lines (budgeted to finish in ≤ 20 minutes).
+- **Nightly ratchet ([`.github/workflows/mutation-nightly.yml`](.github/workflows/mutation-nightly.yml)):** Runs all critical modules sharded across parallel runners, rechecks `Timeout` mutants, merges the reports, refreshes the `main` incremental cache, uploads the HTML and JSON reports, and enforces [`tests/mutation-baseline.json`](tests/mutation-baseline.json). Any module that drops more than `1.0` percentage point below its recorded baseline fails the nightly run.
+- **Raising a module to 85%:** Each module in [`tests/mutation-baseline.json`](tests/mutation-baseline.json) starts at its measured baseline score and ratchets upward as layer tickets kill survivors. Once a module's layer ticket is **Done** and its mutation score reaches at least 85%, lock its floor in [`tests/mutation-baseline.json`](tests/mutation-baseline.json) by regenerating the baseline (`bun run test:mutation -- --force --update-baseline`) and setting `"target": 85` on that module entry:
+
+  ```json
+  "src/auth/protected.ts": { "score": 91.5, "target": 85 }
+  ```
+
+  With `"target": 85` set, the gate fails both if the module drops more than `1.0` point below `score` **and** if it ever falls below `85%`. Commit the `tests/mutation-baseline.json` diff for review.
 
 ## Behaviour spec
 
