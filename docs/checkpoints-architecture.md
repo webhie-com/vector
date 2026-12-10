@@ -2,7 +2,7 @@
 
 Contributor overview of `src/checkpoint/`. For user-facing setup, CLI usage, and configuration, see [Checkpoints](./checkpoints.md).
 
-> **Experimental.** Checkpoints are gated behind `experimental: { checkpoints: true }` and are not covered by the [security policy](../SECURITY.md) until they graduate. `VectorRuntime.startServer()` (`src/core/vector-runtime.ts`) throws before the startup hook runs or the port is bound when a start would attach a gateway (an explicit `checkpointGateway` instance, or an enabled `checkpoint` block) without the flag, and logs one warning when it is set. `cli.ts` refuses every subcommand without `--experimental` or the flag in `./vector.config.ts`.
+> **Experimental.** Checkpoints are gated behind `experimental: { checkpoints: true }` and are not covered by the [security policy](../SECURITY.md) until they graduate. `VectorRuntime.startServer()` (`src/core/vector-runtime.ts`) throws before the startup hook runs or the port is bound when a start would attach a gateway (an explicit `checkpointGateway` instance, or an enabled `checkpoint` block) without the flag, and logs one warning when a checkpoint gateway actually starts (no warning is logged when the flag is set without an active gateway). `cli.ts` refuses every subcommand without `--experimental` or the flag in `./vector.config.ts`.
 
 ## Components
 

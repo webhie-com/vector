@@ -188,6 +188,16 @@ describe('startVector() without experimental.checkpoints', () => {
     }
   }
 
+  // @behaviour CKPT-OPTIN-002 CKPT-OPTIN-016 CKPT-GW-005
+  it('rejects an enabled checkpoint block on vector-framework/static without checkpointGateway using the opt-in error first', async () => {
+    await expectRejectedWithoutChild(() =>
+      startStaticVector({
+        config: { ...baseConfig, checkpoint: { storageDir } },
+        routes: liveRoutes,
+      })
+    );
+  }, 20_000);
+
   // @behaviour CKPT-OPTIN-002 CKPT-OPTIN-016
   it('rejects a checkpoint block on vector-framework/static with the createCheckpointGateway factory', async () => {
     await expectRejectedWithoutChild(() =>
@@ -322,6 +332,45 @@ describe('startVector() with experimental.checkpoints: true', () => {
       }
     }, 30_000);
   }
+
+  // @behaviour CKPT-OPTIN-008
+  it('logs no experimental warning when experimental.checkpoints: true is set without starting a gateway', async () => {
+    const noGatewayStarts: [string, () => Promise<StartedVectorApp>][] = [
+      [
+        'no checkpoint block',
+        () => startVector({ config: { ...baseConfig, experimental: { checkpoints: true } }, routes: liveRoutes }),
+      ],
+      [
+        'checkpoint.enabled: false',
+        () =>
+          startVector({
+            config: { ...baseConfig, experimental: { checkpoints: true }, checkpoint: { enabled: false, storageDir } },
+            routes: liveRoutes,
+          }),
+      ],
+      [
+        'checkpointGateway: null',
+        () =>
+          startVector({
+            config: { ...baseConfig, experimental: { checkpoints: true }, checkpoint: { storageDir } },
+            routes: liveRoutes,
+            checkpointGateway: null,
+          }),
+      ],
+    ];
+
+    for (const [, start] of noGatewayStarts) {
+      capture = captureExperimentalWarnings();
+      const app = await start();
+      try {
+        expect(capture.warnings).toEqual([]);
+      } finally {
+        await app.shutdown();
+        capture.restore();
+        capture = undefined;
+      }
+    }
+  }, 20_000);
 
   // @behaviour CKPT-GW-005
   it('vector-framework/static rejects an enabled checkpoint block without checkpointGateway', async () => {

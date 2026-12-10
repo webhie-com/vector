@@ -70,7 +70,7 @@ Options:
 Option values follow the flag or an =, or attach to a short flag (-e <glob>, -e=<glob>, -e<glob>); a value starting with - needs the = form.
 
 Extra flags (e.g. --external sharp, --asset ./public, --aot-allow-code-from-disk)
-are forwarded directly to \`bun build\`. Code in the output reads process.env.NODE_ENV when it runs,
+are forwarded directly to \`bun build\` (unknown flags are forwarded with or without \`--\`; \`--\` guarantees verbatim forwarding). Code in the output reads process.env.NODE_ENV when it runs,
 unless you forward --define process.env.NODE_ENV=<value> (or an --env that inlines it).
 `;
 

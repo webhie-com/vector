@@ -753,7 +753,6 @@ export const second = route({ method: 'POST', path: '/static-ns/second' }, () =>
 describe('handlers and config mutation', () => {
   const whoami = route({ method: 'GET', path: '/prog-whoami', auth: true }, (ctx) => ctx.authUser);
 
-  // Precedence over a config `auth` (and the meaning of `null`) is not documented (PROG-007 question).
   // @behaviour PROG-007
   test.each(ENTRIES)('%s: protectedHandler is the auth handler of auth routes', async (entry) => {
     const protectedHandler = (ctx: { request: Request }) => {
@@ -769,7 +768,71 @@ describe('handlers and config mutation', () => {
     });
   });
 
-  // Precedence over a config `cache` (and the meaning of `null`) is not documented (PROG-008 question).
+  // @behaviour PROG-007
+  test.each(
+    ENTRIES
+  )('%s: protectedHandler overrides options.config.auth, and null explicitly disables auth', async (entry) => {
+    const fromConfig = () => ({ id: 'config-user' });
+    const fromOption = () => ({ id: 'option-user' });
+
+    await using app = await start(entry, {
+      routes: [whoami],
+      config: { ...LOCAL, auth: fromConfig },
+      protectedHandler: fromOption,
+    });
+    expect(await get(`${app.url}/prog-whoami`)).toEqual({
+      status: 200,
+      body: '{"id":"option-user"}',
+    });
+
+    await expect(
+      start(entry, {
+        routes: [whoami],
+        config: { ...LOCAL, auth: fromConfig },
+        protectedHandler: null,
+      })
+    ).rejects.toThrow(/has auth enabled but no auth handler is configured/);
+  });
+
+  // @behaviour PROG-007
+  test('root: options.config.auth overrides config file auth, and protectedHandler wins over both', async () => {
+    await using dir = await tempDir('vec-prog-auth-prec-');
+    const configPath = join(dir.path, 'vector.config.ts');
+    await writeFile(
+      configPath,
+      `export default { port: 0, hostname: '127.0.0.1', auth: () => ({ id: 'file-user' }) };\n`
+    );
+
+    await using fromConfig = await start('root', {
+      configPath,
+      routes: [whoami],
+      config: { ...LOCAL, auth: () => ({ id: 'inline-user' }) },
+    });
+    expect(await get(`${fromConfig.url}/prog-whoami`)).toEqual({
+      status: 200,
+      body: '{"id":"inline-user"}',
+    });
+
+    await using fromOption = await start('root', {
+      configPath,
+      routes: [whoami],
+      config: { ...LOCAL, auth: () => ({ id: 'inline-user' }) },
+      protectedHandler: () => ({ id: 'option-user' }),
+    });
+    expect(await get(`${fromOption.url}/prog-whoami`)).toEqual({
+      status: 200,
+      body: '{"id":"option-user"}',
+    });
+
+    await expect(
+      start('root', {
+        configPath,
+        routes: [whoami],
+        protectedHandler: null,
+      })
+    ).rejects.toThrow(/has auth enabled but no auth handler is configured/);
+  });
+
   // @behaviour PROG-008
   test.each(ENTRIES)('%s: cacheHandler is the cache of cached routes', async (entry) => {
     const calls: { key: string; ttl: number }[] = [];
@@ -787,6 +850,100 @@ describe('handlers and config mutation', () => {
     expect(await get(`${app.url}/prog-cached`)).toEqual({ status: 200, body: '{"runs":1}' });
     expect(calls).toHaveLength(2);
     expect(calls.every((call) => call.ttl === 45 && call.key === calls[0]?.key)).toBe(true);
+  });
+
+  // @behaviour PROG-008
+  test.each(
+    ENTRIES
+  )('%s: cacheHandler overrides options.config.cache, and null reverts to built-in memory cache', async (entry) => {
+    const hits: string[] = [];
+    const configStore = new Map<string, unknown>();
+    const optionStore = new Map<string, unknown>();
+    const fromConfig: CacheHandler = async (key, factory) => {
+      hits.push('config');
+      if (!configStore.has(key)) configStore.set(key, await factory());
+      return configStore.get(key);
+    };
+    const fromOption: CacheHandler = async (key, factory) => {
+      hits.push('option');
+      if (!optionStore.has(key)) optionStore.set(key, await factory());
+      return optionStore.get(key);
+    };
+
+    let runsA = 0;
+    const cachedA = route({ method: 'GET', path: '/prog-cache-prec', cache: 60 }, () => ({ runs: ++runsA }));
+    await using app = await start(entry, {
+      routes: [cachedA],
+      config: { ...LOCAL, cache: fromConfig },
+      cacheHandler: fromOption,
+    });
+    expect(await get(`${app.url}/prog-cache-prec`)).toEqual({ status: 200, body: '{"runs":1}' });
+    expect(await get(`${app.url}/prog-cache-prec`)).toEqual({ status: 200, body: '{"runs":1}' });
+    expect(hits).toEqual(['option', 'option']);
+
+    hits.length = 0;
+    let runsB = 0;
+    const cachedB = route({ method: 'GET', path: '/prog-cache-null', cache: 60 }, () => ({ runs: ++runsB }));
+    await using fallbackApp = await start(entry, {
+      routes: [cachedB],
+      config: { ...LOCAL, cache: fromConfig },
+      cacheHandler: null,
+    });
+    expect(await get(`${fallbackApp.url}/prog-cache-null`)).toEqual({ status: 200, body: '{"runs":1}' });
+    expect(await get(`${fallbackApp.url}/prog-cache-null`)).toEqual({ status: 200, body: '{"runs":1}' });
+    expect(hits).toEqual([]);
+  });
+
+  // @behaviour PROG-008
+  test('root: options.config.cache overrides config file cache, and cacheHandler: null reverts to memory cache', async () => {
+    await using dir = await tempDir('vec-prog-cache-prec-');
+    const configPath = join(dir.path, 'vector.config.ts');
+    await writeFile(
+      configPath,
+      [
+        'const store = new Map();',
+        'export default {',
+        "  port: 0, hostname: '127.0.0.1',",
+        '  cache: async (key, factory) => {',
+        '    if (!store.has(key)) store.set(key, await factory());',
+        '    const env = store.get(key);',
+        "    return { ...env, headers: [...env.headers, ['x-cache-src', 'file']] };",
+        '  },',
+        '};',
+      ].join('\n')
+    );
+
+    const inlineStore = new Map<string, unknown>();
+    let inlineHits = 0;
+    const inlineCache: CacheHandler = async (key, factory) => {
+      inlineHits += 1;
+      if (!inlineStore.has(key)) inlineStore.set(key, await factory());
+      return inlineStore.get(key);
+    };
+
+    let runs = 0;
+    const cached = route({ method: 'GET', path: '/prog-file-cache', cache: 60 }, () => ({ runs: ++runs }));
+    await using fromInline = await start('root', {
+      configPath,
+      routes: [cached],
+      config: { ...LOCAL, cache: inlineCache },
+    });
+    const res1 = await fetch(`${fromInline.url}/prog-file-cache`);
+    expect(res1.headers.get('x-cache-src')).toBeNull();
+    expect(await res1.text()).toBe('{"runs":1}');
+    expect(inlineHits).toBe(1);
+
+    let runs2 = 0;
+    const cached2 = route({ method: 'GET', path: '/prog-file-cache-null', cache: 60 }, () => ({ runs: ++runs2 }));
+    await using cleared = await start('root', {
+      configPath,
+      routes: [cached2],
+      cacheHandler: null,
+    });
+    const res2 = await fetch(`${cleared.url}/prog-file-cache-null`);
+    expect(res2.headers.get('x-cache-src')).toBeNull();
+    expect(await res2.text()).toBe('{"runs":1}');
+    expect((await get(`${cleared.url}/prog-file-cache-null`)).body).toBe('{"runs":1}');
   });
 
   // @behaviour PROG-009

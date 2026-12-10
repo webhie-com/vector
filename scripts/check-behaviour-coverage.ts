@@ -305,12 +305,13 @@ export function formatReport(input: ReportInput, verbose = false): string[] {
     return `${layer} ${done}/${required.length}`;
   });
 
+  const openQuestions = behaviours.filter((b) => b.question !== undefined);
   const lines = [
     `${LOG_PREFIX} ${behaviours.length} behaviours (${active.length} active, ${count('experimental')} experimental, ${count('known-bug')} known-bug); ${tags.length} tags in ${files} test files`,
     `${LOG_PREFIX} active layer coverage: ${perLayer.join(', ')}`,
     `${LOG_PREFIX} errors (always fail): ${result.unknown.length} unknown IDs, ${malformed.length} malformed tags, ${staleSources.length} stale sources`,
     `${LOG_PREFIX} gaps (fail with --strict): ${result.missing.length} active behaviours lack a tagged test`,
-    `${LOG_PREFIX} warnings: ${result.offLayer.length} off-layer tags`,
+    `${LOG_PREFIX} warnings: ${result.offLayer.length} off-layer tags, ${openQuestions.length} open questions`,
   ];
   const section = (title: string, items: string[]) => {
     if (items.length > 0) lines.push(`${LOG_PREFIX} ${title}:`, ...items.map((item) => `  ${item}`));
@@ -333,8 +334,12 @@ export function formatReport(input: ReportInput, verbose = false): string[] {
       'warning: tags at a layer the entry does not list',
       result.offLayer.map((t) => `${t.file}:${t.line}: ${t.id} (${t.layer})`)
     );
-  } else if (result.missing.length > 0 || result.offLayer.length > 0) {
-    lines.push(`${LOG_PREFIX} pass --verbose to list missing tests and off-layer tags`);
+    section(
+      'open questions',
+      openQuestions.map((b) => `${b.id}: ${b.question}`)
+    );
+  } else if (result.missing.length > 0 || result.offLayer.length > 0 || openQuestions.length > 0) {
+    lines.push(`${LOG_PREFIX} pass --verbose to list missing tests, off-layer tags and open questions`);
   }
   return lines;
 }

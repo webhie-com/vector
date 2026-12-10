@@ -94,7 +94,8 @@ Each handler receives a `VectorContext` object:
 
 - `rawRequest: true` skips body parsing.
 - `rawResponse: true` returns raw handler output (no JSON wrapping).
-- `validate: false` disables `schema.input` validation for the route (raw and non-raw requests).
+- Plain (non-`Response`) values returned from a handler are JSON-serialized with HTTP `200` for every method (use `createResponse(201, ...)` or return a `Response` for other status codes).
+- `validate: false` disables `schema.input` validation for the route (raw and non-raw requests), leaving `ctx.validatedInput` as `undefined`.
 
 ## Custom Response Headers and Cookies
 
@@ -173,11 +174,12 @@ Cookie objects are validated so user-controlled data cannot inject attributes in
   and leaves it unset for `/files`, where `*` matched nothing. A second `*` fills `wildcard2`,
   and so on; these are the same names the OpenAPI document uses (`/files/{wildcard}`), so
   they are reserved: registering `*` together with a `:wildcard` or `:wildcardN` param throws.
+- When multiple routes match a path, Vector picks the most specific one: exact static paths beat parameterized paths; per segment, static segments outrank static-prefix dot-params (`foo.:ext`), which outrank partial-param segments (`:name.json`), which outrank pure `:param` / `:param+` segments, and `*` wildcards carry a penalty; longer paths score higher, and equal scores break ties by UTF-16 code-point order of the route path (independent of the runtime locale).
 
 ## Method Mismatch and OPTIONS
 
-- A path that matches a route but not its method returns `405` (`notFound`-style error body)
-  with a sorted `Allow` header listing the registered methods plus the implicit `HEAD`
+- A path that matches a route but not its method returns `405` with the standard `APIError`
+  JSON body (`statusCode: 405`, `message: "Method Not Allowed"`) and a sorted `Allow` header listing the registered methods plus the implicit `HEAD`
   (when `GET` exists) and `OPTIONS` — e.g. `Allow: GET, HEAD, OPTIONS` on a GET-only route.
   Unknown paths still return `404`.
 - `OPTIONS` to a known path without an explicit `OPTIONS` handler returns `204` with the same
@@ -247,7 +249,7 @@ Note: cached routes are **fully buffered** (the body is read into the envelope).
 
 ### Built-in memory cache bounds
 
-Without a custom handler, entries live in an in-memory LRU bounded by `memoryCache.maxEntries` (default **1000**; oldest entries are evicted on insert, hits refresh recency) and the optional `memoryCache.maxBytes` (**unset by default**, so there is no byte ceiling until you configure it; counted from envelope body + header bytes, or serialized payload size). Values are `structuredClone`d on store and read, so mutating a value returned by `cacheManager.get` never affects the next read (non-cloneable values, e.g. functions, are passed by reference with a one-time warning). `memoryCache` bounds apply only to the built-in in-memory store — custom handlers such as `createRedisCache()` have no client-side entry count cap (bound Redis capacity via Redis's `maxmemory` and eviction policy).
+Without a custom handler, entries live in an in-memory LRU bounded by `memoryCache.maxEntries` (default **1000**; oldest entries are evicted on insert, hits refresh recency) and the optional `memoryCache.maxBytes` (**unset by default**, so there is no byte ceiling until you configure it; counted from envelope body + header bytes, or serialized payload size). Values are `structuredClone`d on store and read, so mutating a value returned by `ctx.cache` never affects the next read (non-cloneable values, e.g. functions, are passed by reference with a one-time warning). `memoryCache` bounds apply only to the built-in in-memory store — custom handlers such as `createRedisCache()` have no client-side entry count cap (bound Redis capacity via Redis's `maxmemory` and eviction policy).
 
 ### Cache key composition
 
@@ -272,8 +274,8 @@ Handlers may throw `APIError` responses, plain `Error`s, or `vector-framework/er
 
 - `VectorError` classes map to their documented status codes: `AuthenticationError` 401, `ValidationError` 400, `RouteNotFoundError` 404, `ServerError` 500, `ConfigurationError` 500 (no `statusCode` set). 4xx messages are always public; 5xx messages (including `ConfigurationError`) are redacted to `"Internal Server Error"` outside development. Cross-bundle instances are recognized via a `Symbol.for('vector-framework.error')` brand, so `instanceof` is not required.
 - Any other thrown error yields `500`. Outside development the body message is `"Internal Server Error"` and the original error is always logged server-side (`console.error`); in development the original message is returned.
-- Thrown `Response` objects are returned as-is.
-- `schema.input` failures return `422` with normalized `issues` (`message`, `path`, `code`); per-issue `raw` validator output is included only in development. If the validator itself throws a non-issue value, the `500` message is `"Internal Server Error"` outside development (with the real error logged). A malformed schema object (not a Standard Schema) keeps the stable `"Invalid route schema configuration"` message.
+- Thrown `Response` objects are returned as-is. This includes 5xx `APIError.*` responses, which are never redacted outside development (throw `ServerError` or a plain `Error` for automatic production 5xx redaction).
+- `schema.input` failures return `422` with normalized `issues` (`message`, `path`, `code`); per-issue `raw` validator output is included only in development. If the validator itself throws a non-issue value, the `500` message is `"Internal Server Error"` outside development (with the real error logged). A malformed `schema.input` (not a Standard Schema) returns HTTP `500` per request in all modes with the stable `"Invalid route schema configuration"` message.
 - `expose: false` yields `403` and auth failures yield `401` (`"Unauthorized"` outside development, the inner message in development); `after` middleware runs for both (`context.authUser` is unset on them).
 
 Development mode is `development ?? (NODE_ENV === "development")` (see [Configuration](./configuration.md)); an unset `NODE_ENV` is production-safe. For GraphQL resolver error mapping and masking, see [GraphQL Error Mapping](./graphql.md#error-mapping-and-production-security-checklist).
@@ -282,7 +284,7 @@ Development mode is `development ?? (NODE_ENV === "development")` (see [Configur
 
 When `auth` is truthy (`true` or an `AuthKind` enum value), Vector invokes your configured auth handler before running the route, as `auth(context, route)`: `route` is `{ kind, method, path }` of the matched route (`kind` is its `AuthKind`, also one inherited from `defaults.route.auth`, or `undefined` for plain `auth: true`; `method` and `path` are the registered method and path pattern), so one handler can check an API key on `ApiKey` routes and a bearer token on `HttpBearer` routes.
 If `defaults.route.auth` is an `AuthKind`, `auth: true` routes inherit that kind for OpenAPI security generation.
-Startup fails fast with `Route GET /x has auth enabled but no auth handler is configured (vector.config.ts → auth)` when a registered `auth` route has no `auth` handler configured; routes added after startup fall back to a per-request `401`.
+Startup fails fast with `Route GET /x has auth enabled but no auth handler is configured (vector.config.ts → auth)` when a registered `auth` route has no `auth` handler configured.
 
 If auth fails, a `401` response is returned.
 Auth-failure `401` responses run route `after` middleware (with `context.authUser` unset).

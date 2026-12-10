@@ -353,13 +353,23 @@ describe('formatReport', () => {
     expect(lines[1]).toContain('active layer coverage: unit 1/1, integration 0/0, e2e 0/1');
     expect(lines[2]).toContain('errors (always fail): 0 unknown IDs, 0 malformed tags, 0 stale sources');
     expect(lines[3]).toContain('gaps (fail with --strict): 1 active behaviours lack a tagged test');
+    expect(lines[4]).toContain('warnings: 1 off-layer tags, 0 open questions');
     expect(lines.join('\n')).not.toContain('A-001: e2e');
   });
 
-  it('lists missing tests and off-layer warnings with verbose', () => {
-    const out = formatReport(input, true).join('\n');
+  it('lists missing tests, off-layer warnings and open questions with verbose', () => {
+    const withQuestion = {
+      ...input,
+      behaviours: [{ ...behaviours[0]!, question: 'Still open?' }, behaviours[1]!],
+    };
+    const summary = formatReport(withQuestion).join('\n');
+    expect(summary).toContain('warnings: 1 off-layer tags, 1 open questions');
+    expect(summary).not.toContain('Still open?');
+
+    const out = formatReport(withQuestion, true).join('\n');
     expect(out).toContain('  A-001: e2e');
     expect(out).toContain('  tests/e2e/b.test.ts:1: A-002 (e2e)');
+    expect(out).toContain('  A-001: Still open?');
   });
 });
 

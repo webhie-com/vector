@@ -35,7 +35,7 @@ export default config;
 
 - `enabled`: defaults to `true` in development, `false` in production
 - `path`: document endpoint (`/openapi.json` by default)
-- `target`: output target — `openapi-3.0`, `draft-2020-12`, or `draft-07` (anything else throws at startup); `draft-07` documents set `jsonSchemaDialect: "http://json-schema.org/draft-07/schema#"` on the `3.1.0` document
+- `target`: output target — `openapi-3.0`, `draft-2020-12`, or `draft-07` (anything else throws at startup); `openapi-3.0` emits OpenAPI `3.0.3`, `draft-2020-12` emits `3.1.0`, and `draft-07` documents set `jsonSchemaDialect: "http://json-schema.org/draft-07/schema#"` on the `3.1.0` document
 - `docs`: `false` by default; enable to serve built-in docs UI
 - `docs.exposePaths`: optional array of OpenAPI path strings/patterns to show in `/docs` (e.g. `["/health", "/users*"]`; `*` wildcard supported)
 - `info`: OpenAPI info object fields
@@ -199,11 +199,10 @@ Expected result:
 
 ## Notes
 
-- Routes matching the OpenAPI JSON path and `OPTIONS` routes are excluded from generated route docs. Routes whose method is not an OpenAPI Path Item field (anything but `GET`, `PUT`, `POST`, `DELETE`, `PATCH`, `HEAD` and `TRACE`, e.g. `PROPFIND`, `QUERY` or `ALL`) are excluded too, each with a warning naming the method and route.
+- `OPTIONS` routes are excluded from generated route docs. Routes whose method is not an OpenAPI Path Item field (anything but `GET`, `PUT`, `POST`, `DELETE`, `PATCH`, `HEAD` and `TRACE`, e.g. `PROPFIND`, `QUERY` or `ALL`) are excluded too, each with a warning naming the method and route.
 - The docs UI path is excluded only when docs UI is enabled.
 - When OpenAPI/docs are enabled, these built-in paths (`openapi.path`, plus `docs.path`, `<docs.path>/openapi.json`, and the `/_vector/openapi/*` asset paths when docs UI is enabled) are reserved at startup.
 - If a user route conflicts with a reserved path, server startup throws a clear error.
-- Routes added after `start()` invalidate the cached document, JSON body and docs HTML, so late registrations appear in `/openapi.json` and `/docs`; a late conflict with a reserved path logs an error and the built-in endpoint keeps precedence.
 - No-body response statuses (e.g. `204`) are emitted without response content.
 - Response keys accept numeric statuses, wildcard ranges (`1XX`–`5XX`), and `default` (described as `Default response`, not `OK`).
 - Route paths convert by whole-path scan (`/:(\w+)\+?`, `*` → `{wildcard}`/`{wildcard2}`, …): `/files/:name.:ext` → `/files/{name}.{ext}` (2 params), and declared `in: 'path'` parameters always equal the template placeholders (extra ones are dropped with a warning naming the route and param). Paths that differ only in parameter names or a trailing slash (`/users/:id`, `/users/:userId`, `/users/:id/`) are all emitted, each later one with a warning that Vector matches them against the same URL paths (and, when parameter names differ, that OpenAPI forbids such equivalent paths). When routes convert to the same path and method (`GET /files/:wildcard+` and `GET /files/*`), the last one registered is documented and a warning names both.
