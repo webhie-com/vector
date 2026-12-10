@@ -36,12 +36,14 @@ import {
 export interface CheckpointLifecycle {
   acquire(version: string, pid?: number): void;
   release(version: string, pid?: number): void;
+  health?(version: string, pid?: number): Promise<boolean>;
 }
 
 export interface CheckpointGatewayHooks {
   start?: () => Promise<void> | void;
   stop?: () => Promise<void> | void;
   setDevelopmentMode?: (development?: boolean) => void;
+  setMaxRequestBodySize?: (maxRequestBodySize?: number) => void;
 }
 
 export class CheckpointGateway implements ManagedCheckpointGateway {
@@ -49,6 +51,7 @@ export class CheckpointGateway implements ManagedCheckpointGateway {
   private forwarder: CheckpointForwarder;
   private lifecycle: CheckpointLifecycle | null;
   private hooks: CheckpointGatewayHooks | null;
+  private healthProbes: Map<string, Promise<void>> = new Map();
 
   constructor(
     resolver: CheckpointResolver,
@@ -72,6 +75,10 @@ export class CheckpointGateway implements ManagedCheckpointGateway {
 
   setDevelopmentMode(development?: boolean): void {
     this.hooks?.setDevelopmentMode?.(development);
+  }
+
+  setMaxRequestBodySize(maxRequestBodySize?: number): void {
+    this.hooks?.setMaxRequestBodySize?.(maxRequestBodySize);
   }
 
   getRequestedVersion(request: Request): string | null {
@@ -103,12 +110,11 @@ export class CheckpointGateway implements ManagedCheckpointGateway {
     if (!target) {
       if (requestedVersion) {
         return jsonError(503, `Requested checkpoint version "${requestedVersion}" is unavailable`, {
-          'retry-after': '1',
+          'retry-after': String(this.resolver.getRetryAfterSeconds?.(requestedVersion) ?? 1),
         });
       }
       return null;
     }
-    const { socketPath, secret } = target;
 
     const version = target.version ?? requestedVersion;
     const acquireSlot = (slotVersion: string | null, slotPid: number | undefined): (() => void) => {
@@ -129,14 +135,7 @@ export class CheckpointGateway implements ManagedCheckpointGateway {
 
     try {
       try {
-        const contextProtocol =
-          target.contextProtocol ?? (version ? this.resolver.getContextProtocol?.(version) : undefined);
-        const response = await this.forwarder.forward(request, socketPath, contextPayload, {
-          contextProtocol,
-          secret,
-          matchedRoute,
-        });
-        return this.trackResponseBody(response, release);
+        return await this.forwardToTarget(request, target, version, contextPayload, matchedRoute, release);
       } catch (err) {
         if (err instanceof CheckpointConnectionError && version) {
           this.resolver.invalidate(version, target.pid);
@@ -148,12 +147,14 @@ export class CheckpointGateway implements ManagedCheckpointGateway {
               const retryVersion = retryTarget.version ?? version;
               const retryRelease = acquireSlot(retryVersion, retryTarget.pid);
               try {
-                const retryResponse = await this.forwarder.forward(request, retryTarget.socketPath, contextPayload, {
-                  contextProtocol: retryTarget.contextProtocol ?? this.resolver.getContextProtocol?.(retryVersion),
-                  secret: retryTarget.secret,
+                return await this.forwardToTarget(
+                  request,
+                  retryTarget,
+                  retryVersion,
+                  contextPayload,
                   matchedRoute,
-                });
-                return this.trackResponseBody(retryResponse, retryRelease);
+                  retryRelease
+                );
               } catch {
                 retryRelease();
                 // Retry also failed; fall through to 503 below.
@@ -161,7 +162,7 @@ export class CheckpointGateway implements ManagedCheckpointGateway {
             }
           }
           return jsonError(503, `Requested checkpoint version "${version}" is unavailable`, {
-            'retry-after': '1',
+            'retry-after': String(this.resolver.getRetryAfterSeconds?.(version) ?? 1),
           });
         }
         throw err;
@@ -170,6 +171,71 @@ export class CheckpointGateway implements ManagedCheckpointGateway {
       release();
       throw err;
     }
+  }
+
+  private async forwardToTarget(
+    request: Request,
+    target: CheckpointResolvedTarget,
+    version: string | null,
+    contextPayload: CheckpointContextPayload | undefined,
+    matchedRoute: string | undefined,
+    release: () => void
+  ): Promise<Response> {
+    let timedOut = false;
+    const contextProtocol =
+      target.contextProtocol ?? (version ? this.resolver.getContextProtocol?.(version) : undefined);
+    const response = await this.forwarder.forward(request, target.socketPath, contextPayload, {
+      contextProtocol,
+      secret: target.secret,
+      matchedRoute,
+      onTimeout: () => {
+        timedOut = true;
+      },
+    });
+    if (timedOut) {
+      release();
+      if (version) {
+        await this.probeAndRecycleIfUnhealthy(version, target.pid);
+      }
+      return response;
+    }
+    return this.trackResponseBody(response, release);
+  }
+
+  /**
+   * Probes child health after a forward timeout (CKPT-5) and invalidates the child only
+   * if the health check fails. Concurrent probes for the same `(version, pid)` share one
+   * in-flight check.
+   */
+  private async probeAndRecycleIfUnhealthy(version: string, pid: number): Promise<void> {
+    const healthCheck = this.lifecycle?.health;
+    if (!healthCheck) {
+      return;
+    }
+
+    const key = `${version}:${pid}`;
+    let probe = this.healthProbes.get(key);
+    if (!probe) {
+      const current = (async () => {
+        let healthy = false;
+        try {
+          healthy = await healthCheck.call(this.lifecycle, version, pid);
+        } catch {
+          // Treat synchronous throws or rejected probes as unhealthy.
+        }
+        if (!healthy) {
+          this.resolver.invalidate(version, pid);
+        }
+      })().finally(() => {
+        if (this.healthProbes.get(key) === current) {
+          this.healthProbes.delete(key);
+        }
+      });
+      this.healthProbes.set(key, current);
+      probe = current;
+    }
+
+    await probe;
   }
 
   /**

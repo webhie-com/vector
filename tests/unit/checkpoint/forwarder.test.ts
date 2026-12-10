@@ -425,8 +425,9 @@ describe('CheckpointForwarder context transport, framing, headers, and errors', 
     expect(fetchCalled).toBe(false);
   });
 
-  it('returns 504 JSON when the headers timeout fires before the child responds', async () => {
+  it('returns 504 JSON and invokes onTimeout when the headers timeout fires before the child responds', async () => {
     const forwarder = new CheckpointForwarder({ forwardTimeoutMs: 15 });
+    let timeoutNotified = 0;
 
     await withMockFetch(
       (_input, init) =>
@@ -436,8 +437,18 @@ describe('CheckpointForwarder context transport, framing, headers, and errors', 
           });
         }),
       async () => {
-        const res = await forwarder.forward(new Request('http://localhost/slow', { method: 'GET' }), '/tmp/ckpt.sock');
+        const res = await forwarder.forward(
+          new Request('http://localhost/slow', { method: 'GET' }),
+          '/tmp/ckpt.sock',
+          undefined,
+          {
+            onTimeout: () => {
+              timeoutNotified += 1;
+            },
+          }
+        );
         expect(res.status).toBe(504);
+        expect(timeoutNotified).toBe(1);
         expect(await res.json()).toEqual({
           error: true,
           message: 'Checkpoint timed out',

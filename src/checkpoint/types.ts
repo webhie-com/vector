@@ -79,6 +79,13 @@ export interface CheckpointConfig {
    * arrive. `0` disables the timeout. Default: 30000.
    */
   forwardTimeoutMs?: number;
+  /**
+   * Maximum number of checkpoint child processes allowed to run concurrently.
+   * When spawning a new version would exceed this cap, the least-recently-used idle
+   * (unpinned, no in-flight requests) child is stopped first; if none is idle, the
+   * request fails with `503`. Set `<= 0` to disable the cap. Default: `4`.
+   */
+  maxRunningChildren?: number;
   /** Checkpoint compilation mode: 'js' (minified ESM bundle, default) or 'aot' (native standalone executable). */
   compileMode?: CheckpointCompileMode;
 }

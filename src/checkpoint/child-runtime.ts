@@ -122,6 +122,32 @@ export function resetCheckpointDevelopmentModeCache(): void {
   cachedCheckpointDevelopment = undefined;
 }
 
+/** Bun's default `maxRequestBodySize` (128 MiB) when the parent opts into Bun's default (`0` / `Infinity`). */
+const BUN_DEFAULT_MAX_REQUEST_BODY_SIZE = 128 * 1024 * 1024;
+/** Extra bytes added to the child server's `maxRequestBodySize` to cover the parent's prepended context frame. */
+const CHECKPOINT_CONTEXT_FRAME_HEADROOM_BYTES = 1024 * 1024;
+const DEFAULT_CHILD_MAX_REQUEST_BODY_SIZE = BUN_DEFAULT_MAX_REQUEST_BODY_SIZE + CHECKPOINT_CONTEXT_FRAME_HEADROOM_BYTES;
+
+export function parseCheckpointMaxRequestBodySizeEnv(raw: string | undefined): number {
+  if (!raw) {
+    return DEFAULT_CHILD_MAX_REQUEST_BODY_SIZE;
+  }
+  const parsed = Number(raw);
+  if (!Number.isFinite(parsed) || parsed <= 0) {
+    return DEFAULT_CHILD_MAX_REQUEST_BODY_SIZE;
+  }
+  return Math.min(Number.MAX_SAFE_INTEGER, Math.floor(parsed) + CHECKPOINT_CONTEXT_FRAME_HEADROOM_BYTES);
+}
+
+/**
+ * Reads `VECTOR_CHECKPOINT_MAX_REQUEST_BODY_SIZE` set by the parent gateway so the
+ * child's `Bun.serve({ maxRequestBodySize })` honors the parent's configured body limit
+ * (plus headroom for the prepended context frame, including at Bun's 128 MiB default, CKPT-6).
+ */
+export function readCheckpointMaxRequestBodySize(): number {
+  return parseCheckpointMaxRequestBodySizeEnv(process.env.VECTOR_CHECKPOINT_MAX_REQUEST_BODY_SIZE);
+}
+
 function getSecretDigest(secret: string): Buffer {
   if (cachedSecretValue === secret && cachedSecretDigest !== null) {
     return cachedSecretDigest;

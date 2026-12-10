@@ -63,6 +63,16 @@ export const slowUpload = route({ method: 'POST', path: '/slow-upload', rawReque
   return { received: text.length };
 });
 
+export const bigUpload = route({ method: 'POST', path: '/big-upload', rawRequest: true }, async (ctx) => {
+  let received = 0;
+  if (ctx.request.body) {
+    for await (const chunk of ctx.request.body as AsyncIterable<Uint8Array>) {
+      received += chunk.byteLength;
+    }
+  }
+  return { received };
+});
+
 export const sseRoute = route({ method: 'GET', path: '/sse', rawResponse: true }, (ctx) => {
   const delay = Number(ctx.query.delay ?? '120');
   const encoder = new TextEncoder();
@@ -260,5 +270,48 @@ describe.each(CHECKPOINT_MODES)('checkpoint streaming, redirects, compression & 
 
     await waitFor(() => existsSync(marker), { timeoutMs: 5_000, intervalMs: 20 });
     expect(await readFile(marker, 'utf8')).toBe('aborted');
+  }, 30_000);
+
+  // @behaviour CKPT-CFG-010
+  test('accepts a request body above Bun 128 MiB default when parent maxRequestBodySize allows it (CKPT-6)', async () => {
+    const PAYLOAD_MIB = 129;
+    const CHUNK_SIZE = 1024 * 1024;
+    const TOTAL_BYTES = PAYLOAD_MIB * CHUNK_SIZE;
+    const oneMiB = new Uint8Array(CHUNK_SIZE);
+    oneMiB.fill(0x61);
+
+    await using app = await startApp({
+      routes: [route({ method: 'POST', path: '/big-upload', rawRequest: true }, () => ({ live: true }))],
+      config: {
+        experimental: { checkpoints: true },
+        maxRequestBodySize: 135 * 1024 * 1024,
+      },
+      checkpointGateway: createCheckpointGateway({ storageDir, forwardTimeoutMs: 0 }),
+    });
+
+    let sentChunks = 0;
+    const stream = new ReadableStream<Uint8Array>({
+      pull(controller) {
+        if (sentChunks >= PAYLOAD_MIB) {
+          controller.close();
+          return;
+        }
+        sentChunks += 1;
+        controller.enqueue(oneMiB);
+      },
+    });
+
+    const res = await app.fetch('/big-upload', {
+      method: 'POST',
+      headers: {
+        'x-vector-checkpoint-version': versions[mode],
+        'content-type': 'application/octet-stream',
+      },
+      body: stream,
+      duplex: 'half',
+    } as RequestInit);
+
+    expect(res.status).toBe(200);
+    expect(await res.json()).toEqual({ received: TOTAL_BYTES });
   }, 30_000);
 });

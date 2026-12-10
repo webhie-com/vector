@@ -19,6 +19,20 @@ import type { VectorRouter } from './router';
 const DEFAULT_PORT = 3000;
 const DEFAULT_MAX_REQUEST_BODY_SIZE = 10 * 1024 * 1024; // 10 MB framework default
 
+/**
+ * Resolves Bun's `maxRequestBodySize` in bytes: 10 MB framework default; `0` or `Infinity` opts
+ * back into Bun's own default (128 MB).
+ */
+export function resolveMaxRequestBodySize(value: number | undefined): number | undefined {
+  if (value === undefined) {
+    return DEFAULT_MAX_REQUEST_BODY_SIZE;
+  }
+  if (!Number.isFinite(value) || value <= 0) {
+    return undefined;
+  }
+  return value;
+}
+
 /** Bun's own `Bun.serve`/`server.reload` options type (route table included). */
 type BunServeOptions = Parameters<typeof Bun.serve>[0];
 
@@ -233,19 +247,8 @@ export class VectorServer<TTypes extends VectorTypes = DefaultVectorTypes> {
     }
   }
 
-  /**
-   * Bun's `maxRequestBodySize` in bytes: 10 MB framework default; `0` or `Infinity` opts
-   * back into Bun's own default (128 MB).
-   */
   private resolveMaxRequestBodySize(): number | undefined {
-    const value = this.config.maxRequestBodySize;
-    if (value === undefined) {
-      return DEFAULT_MAX_REQUEST_BODY_SIZE;
-    }
-    if (!Number.isFinite(value) || value <= 0) {
-      return undefined;
-    }
-    return value;
+    return resolveMaxRequestBodySize(this.config.maxRequestBodySize);
   }
 
   private createNativeOpenAPIHandler(

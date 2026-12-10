@@ -3,6 +3,7 @@ import { existsSync, promises as fs, readdirSync } from 'node:fs';
 import { basename, join, resolve } from 'node:path';
 import { writeJsonAtomic } from './artifacts/atomic-json';
 import {
+  assertNoAssetPathCollisions,
   isAbsolutePathPortable,
   isValidSha256Hex,
   resolveSafeCacheExtension,
@@ -239,6 +240,8 @@ export class CheckpointManager {
     if (compileMode !== 'js' && compileMode !== 'aot') {
       throw new Error(`Invalid checkpoint compileMode ${JSON.stringify(compileMode)}: expected "js" or "aot"`);
     }
+
+    assertNoAssetPathCollisions([...(options.embeddedAssetPaths ?? []), ...(options.sidecarAssetPaths ?? [])]);
 
     const nonce = randomUUID().replace(/-/g, '').slice(0, 12);
     const stagingDir = join(this.storageDir, `.staging-${nonce}`);

@@ -90,8 +90,10 @@ describe.each(CHECKPOINT_MODES)('checkpoint lifecycle, active pin, idle stop & s
     expect(socketsBefore[0]).toContain(`-${process.pid}-`);
     expect(await findVersionSockets(localStorage, ver)).toEqual(socketsBefore);
 
-    // SIGKILL the pinned active child -> wait for parent's proc.exited crash detector, then next
-    // request respawns it, and the respawned child stays pinned!
+    // SIGKILL the pinned active child -> wait for parent's proc.exited crash detector.
+    // CKPT-4: an unexpected post-READY exit records crash backoff (1s initial); requests during
+    // the window get 503 + Retry-After without respawning, then the first request after backoff
+    // expires respawns it with its active pin preserved.
     process.kill(firstPid, 'SIGKILL');
     await waitFor(
       () =>
@@ -100,6 +102,13 @@ describe.each(CHECKPOINT_MODES)('checkpoint lifecycle, active pin, idle stop & s
       { timeoutMs: 3_000, intervalMs: 15 }
     );
 
+    const duringBackoff = await app.fetch('/pid', { headers: { 'x-vector-checkpoint-version': ver } });
+    expect(duringBackoff.status).toBe(503);
+    expect(Number(duringBackoff.headers.get('retry-after'))).toBeGreaterThanOrEqual(1);
+    expect(await findVersionSockets(localStorage, ver)).toEqual([]);
+
+    // Wait for the 1s crash backoff to expire, then verify respawn succeeds and stays pinned.
+    await Bun.sleep(1_050);
     const r2 = await app.fetch('/pid', { headers: { 'x-vector-checkpoint-version': ver } });
     expect(r2.status).toBe(200);
     respawnedPid = ((await r2.json()) as { pid: number }).pid;
@@ -628,4 +637,323 @@ setInterval(() => {}, 1000);
     await waitFor(() => !isPidAlive(childPid), { timeoutMs: 3_000, intervalMs: 20 });
     expect(isPidAlive(childPid)).toBe(false);
   }, 20_000);
+
+  // @behaviour CKPT-PROC-001 CKPT-PROC-005
+  test('applies crash backoff after post-READY exit (503 + Retry-After, no respawn until expiry) while intentional idle stop does not back off (CKPT-4)', async () => {
+    await using local = await tempDir('vec-ckpt-post-ready-backoff-');
+    const localStorage = join(local.path, 'storage');
+    const spawnLog = join(local.path, 'spawns.log');
+
+    await writeFaultCheckpoint({
+      storageDir: localStorage,
+      version: 'crash-after-ready',
+      bundleCode: `
+import { appendFileSync } from 'node:fs';
+const socketPath = process.env.VECTOR_CHECKPOINT_SOCKET;
+const nonce = process.env.VECTOR_CHECKPOINT_READY_NONCE;
+appendFileSync(${JSON.stringify(spawnLog)}, process.pid + '\\n');
+const server = Bun.serve({
+  unix: socketPath,
+  fetch(req) {
+    const url = new URL(req.url);
+    if (url.pathname === '/_vector/health') return Response.json({ status: 'ok' });
+    if (url.pathname === '/die') {
+      setTimeout(() => process.exit(1), 15);
+      return Response.json({ dying: true, pid: process.pid });
+    }
+    return Response.json({ ok: true, pid: process.pid });
+  },
+});
+process.stdout.write(JSON.stringify({ type: 'ready', nonce }) + '\\n');
+process.on('SIGTERM', () => { server.stop(true); process.exit(0); });
+`,
+    });
+
+    await using app = await startApp({
+      routes: [
+        route({ method: 'GET', path: '/ok' }, () => ({ live: true })),
+        route({ method: 'GET', path: '/die' }, () => ({ live: true })),
+      ],
+      config: { experimental: { checkpoints: true } },
+      checkpointGateway: createCheckpointGateway({ storageDir: localStorage, idleTimeoutMs: 150 }),
+    });
+
+    const headers = { 'x-vector-checkpoint-version': 'crash-after-ready' };
+    const r1 = await app.fetch('/ok', { headers });
+    expect(r1.status).toBe(200);
+    const pid1 = ((await r1.json()) as { pid: number }).pid;
+
+    // 1. Intentional idle stop must NOT trigger crash backoff: immediate request respawns with 200.
+    await waitFor(() => !isPidAlive(pid1), { timeoutMs: 3_000, intervalMs: 20 });
+    const afterIdle = await app.fetch('/ok', { headers });
+    expect(afterIdle.status).toBe(200);
+    const pid2 = ((await afterIdle.json()) as { pid: number }).pid;
+    expect(pid2).not.toBe(pid1);
+
+    // 2. Unexpected exit after READY triggers crash backoff (1s): requests in window get 503 + Retry-After
+    // and do NOT spawn a third child.
+    expect((await app.fetch('/die', { headers })).status).toBe(200);
+    await waitFor(
+      () =>
+        !isPidAlive(pid2) &&
+        app.logs.some((l) => l.level === 'error' && l.text.includes('Checkpoint crash-after-ready exited with code')),
+      { timeoutMs: 3_000, intervalMs: 15 }
+    );
+
+    const during1 = await app.fetch('/ok', { headers });
+    const during2 = await app.fetch('/ok', { headers });
+    expect(during1.status).toBe(503);
+    expect(during1.headers.get('retry-after')).toBe('1');
+    expect(during2.status).toBe(503);
+    expect(during2.headers.get('retry-after')).toBe('1');
+
+    const spawnsDuringBackoff = (await readFile(spawnLog, 'utf8')).trim().split('\n').filter(Boolean);
+    expect(spawnsDuringBackoff).toHaveLength(2);
+
+    // 3. After backoff expires (1s), next request respawns and serves 200.
+    await Bun.sleep(1_050);
+    const recovered = await app.fetch('/ok', { headers });
+    expect(recovered.status).toBe(200);
+    const pid3 = ((await recovered.json()) as { pid: number }).pid;
+    expect(pid3).not.toBe(pid2);
+    const spawnsAfterRecovery = (await readFile(spawnLog, 'utf8')).trim().split('\n').filter(Boolean);
+    expect(spawnsAfterRecovery).toHaveLength(3);
+  }, 20_000);
+
+  // @behaviour CKPT-PROC-008 CKPT-CFG-007
+  test('recycles a child that stops responding after forward timeout + failed health probe, deduplicates concurrent probes, and keeps a slow-but-healthy child alive (CKPT-5, CKPT-11)', async () => {
+    await using local = await tempDir('vec-ckpt-hung-recycle-');
+    const localStorage = join(local.path, 'storage');
+    const healthHitsFile = join(local.path, 'health-hits.log');
+    const modeFile = join(local.path, 'hung-mode.txt');
+
+    // Child 1 ("slow-healthy"): /slow sleeps 350ms (> forwardTimeoutMs: 120) while /_vector/health responds 200 immediately.
+    await writeFaultCheckpoint({
+      storageDir: localStorage,
+      version: 'slow-healthy',
+      bundleCode: `
+const socketPath = process.env.VECTOR_CHECKPOINT_SOCKET;
+const secret = process.env.VECTOR_CHECKPOINT_SECRET;
+const nonce = process.env.VECTOR_CHECKPOINT_READY_NONCE;
+const server = Bun.serve({
+  unix: socketPath,
+  async fetch(req) {
+    const url = new URL(req.url);
+    if (url.pathname === '/_vector/health') {
+      if (secret && req.headers.get('x-vector-checkpoint-auth') !== secret) {
+        return new Response('forbidden', { status: 403 });
+      }
+      return Response.json({ status: 'ok' });
+    }
+    if (url.pathname === '/slow') {
+      await Bun.sleep(350);
+      return Response.json({ slow: true, pid: process.pid });
+    }
+    return Response.json({ pid: process.pid });
+  },
+});
+process.stdout.write(JSON.stringify({ type: 'ready', nonce }) + '\\n');
+process.on('SIGTERM', () => { server.stop(true); process.exit(0); });
+`,
+    });
+
+    // Child 2 ("hung-child"): first spawn hangs on /hang AND returns 503 on /_vector/health after 80ms
+    // (counting hits to prove concurrent probes are deduplicated), and ignores SIGTERM to also exercise
+    // SIGKILL escalation + exit tracking via invalidate() (CKPT-11). Second spawn is healthy.
+    await writeFaultCheckpoint({
+      storageDir: localStorage,
+      version: 'hung-child',
+      bundleCode: `
+import { appendFileSync, existsSync, writeFileSync } from 'node:fs';
+const socketPath = process.env.VECTOR_CHECKPOINT_SOCKET;
+const secret = process.env.VECTOR_CHECKPOINT_SECRET;
+const nonce = process.env.VECTOR_CHECKPOINT_READY_NONCE;
+const isFirstSpawn = !existsSync(${JSON.stringify(modeFile)});
+writeFileSync(${JSON.stringify(modeFile)}, String(process.pid));
+let hung = false;
+
+const server = Bun.serve({
+  unix: socketPath,
+  async fetch(req) {
+    const url = new URL(req.url);
+    if (url.pathname === '/_vector/health') {
+      if (secret && req.headers.get('x-vector-checkpoint-auth') !== secret) {
+        return new Response('forbidden', { status: 403 });
+      }
+      appendFileSync(${JSON.stringify(healthHitsFile)}, process.pid + '\\n');
+      if (isFirstSpawn && hung) {
+        await Bun.sleep(80);
+        return new Response('unhealthy', { status: 503 });
+      }
+      return Response.json({ status: 'ok' });
+    }
+    if (url.pathname === '/hang' && isFirstSpawn) {
+      hung = true;
+      return new Promise(() => {});
+    }
+    return Response.json({ pid: process.pid, healthy: true });
+  },
+});
+process.stdout.write(JSON.stringify({ type: 'ready', nonce }) + '\\n');
+process.on('SIGTERM', () => {
+  if (isFirstSpawn) {
+    // Deliberately ignore SIGTERM on the hung spawn so invalidate() must escalate to SIGKILL.
+    return;
+  }
+  server.stop(true);
+  process.exit(0);
+});
+`,
+    });
+
+    let hungPid = -1;
+    let replacementPid = -1;
+
+    await using app = await startApp({
+      routes: [
+        route({ method: 'GET', path: '/pid' }, () => ({ live: true })),
+        route({ method: 'GET', path: '/slow' }, () => ({ live: true })),
+        route({ method: 'GET', path: '/hang' }, () => ({ live: true })),
+      ],
+      config: { experimental: { checkpoints: true } },
+      checkpointGateway: createCheckpointGateway({ storageDir: localStorage, forwardTimeoutMs: 120 }),
+    });
+
+    // 1. Slow-but-healthy child times out with 504, health probe succeeds, and SAME pid stays alive!
+    const slowHeaders = { 'x-vector-checkpoint-version': 'slow-healthy' };
+    const warmSlow = (await (await app.fetch('/pid', { headers: slowHeaders })).json()) as { pid: number };
+    const timedOutSlow = await app.fetch('/slow', { headers: slowHeaders });
+    expect(timedOutSlow.status).toBe(504);
+    const afterSlow = (await (await app.fetch('/pid', { headers: slowHeaders })).json()) as { pid: number };
+    expect(afterSlow.pid).toBe(warmSlow.pid);
+    expect(isPidAlive(warmSlow.pid)).toBe(true);
+
+    // 2. Hung child times out on two concurrent requests -> ONE deduplicated health probe fails -> child invalidated.
+    const hungHeaders = { 'x-vector-checkpoint-version': 'hung-child' };
+    const warmHung = (await (await app.fetch('/pid', { headers: hungHeaders })).json()) as { pid: number };
+    hungPid = warmHung.pid;
+
+    const [h1, h2] = await Promise.all([
+      app.fetch('/hang', { headers: hungHeaders }),
+      app.fetch('/hang', { headers: hungHeaders }),
+    ]);
+    expect(h1.status).toBe(504);
+    expect(h2.status).toBe(504);
+
+    // Health probe was deduplicated to a single /_vector/health call for the hung pid.
+    const hits = (await readFile(healthHitsFile, 'utf8')).trim().split('\n').filter(Boolean);
+    expect(hits).toEqual([String(hungPid)]);
+
+    // Next request immediately respawns a fresh healthy child (even while old stubborn pid is in SIGTERM grace period).
+    const fresh = await app.fetch('/pid', { headers: hungHeaders });
+    expect(fresh.status).toBe(200);
+    replacementPid = ((await fresh.json()) as { pid: number }).pid;
+    expect(replacementPid).not.toBe(hungPid);
+    expect(isPidAlive(replacementPid)).toBe(true);
+
+    // app.stop() tracks the invalidated SIGTERM-ignoring hung child until SIGKILL kills it (CKPT-11).
+    await app.stop();
+    expect(isPidAlive(hungPid)).toBe(false);
+    expect(isPidAlive(replacementPid)).toBe(false);
+  }, 30_000);
+
+  // @behaviour CKPT-CFG-009
+  test('enforces maxRunningChildren: 2 by evicting LRU idle child and returning 503 when none is idle (CKPT-3)', async () => {
+    await using local = await tempDir('vec-ckpt-max-children-');
+    const localStorage = join(local.path, 'storage');
+
+    const childBundle = (label: string) => `
+const socketPath = process.env.VECTOR_CHECKPOINT_SOCKET;
+const nonce = process.env.VECTOR_CHECKPOINT_READY_NONCE;
+const server = Bun.serve({
+  unix: socketPath,
+  fetch(req) {
+    const url = new URL(req.url);
+    if (url.pathname === '/_vector/health') return Response.json({ status: 'ok' });
+    if (url.pathname === '/hold') {
+      const encoder = new TextEncoder();
+      const body = new ReadableStream({
+        start(controller) {
+          controller.enqueue(encoder.encode('open\\n'));
+          const timer = setInterval(() => {
+            try { controller.enqueue(encoder.encode('tick\\n')); } catch { clearInterval(timer); }
+          }, 50);
+          req.signal.addEventListener('abort', () => {
+            clearInterval(timer);
+            try { controller.close(); } catch {}
+          });
+        },
+      });
+      return new Response(body, { headers: { 'content-type': 'text/plain' } });
+    }
+    return Response.json({ version: ${JSON.stringify(label)}, pid: process.pid });
+  },
+});
+process.stdout.write(JSON.stringify({ type: 'ready', nonce }) + '\\n');
+process.on('SIGTERM', () => { server.stop(true); process.exit(0); });
+`;
+
+    await writeFaultCheckpoint({ storageDir: localStorage, version: 'cap-1', bundleCode: childBundle('cap-1') });
+    await writeFaultCheckpoint({ storageDir: localStorage, version: 'cap-2', bundleCode: childBundle('cap-2') });
+    await writeFaultCheckpoint({ storageDir: localStorage, version: 'cap-3', bundleCode: childBundle('cap-3') });
+    await activateCheckpoint('cap-1', localStorage, local.path);
+
+    await using app = await startApp({
+      routes: [
+        route({ method: 'GET', path: '/info' }, () => ({ live: true })),
+        route({ method: 'GET', path: '/hold' }, () => ({ live: true })),
+      ],
+      config: { experimental: { checkpoints: true } },
+      checkpointGateway: createCheckpointGateway({ storageDir: localStorage, maxRunningChildren: 2 }),
+    });
+
+    // cap-1 is pre-started and pinned; spawn cap-2 so 2 children are running (cap-1 pinned, cap-2 idle).
+    const r1 = (await (await app.fetch('/info', { headers: { 'x-vector-checkpoint-version': 'cap-1' } })).json()) as {
+      pid: number;
+    };
+    const r2 = (await (await app.fetch('/info', { headers: { 'x-vector-checkpoint-version': 'cap-2' } })).json()) as {
+      pid: number;
+    };
+    expect(isPidAlive(r1.pid)).toBe(true);
+    expect(isPidAlive(r2.pid)).toBe(true);
+
+    // 1. Hold an open stream on cap-2 (in-flight > 0) while cap-1 is pinned -> no idle child exists!
+    // Requesting cap-3 must return 503 without evicting cap-1 or cap-2.
+    const holdController = new AbortController();
+    const holdRes = await app.fetch('/hold', {
+      headers: { 'x-vector-checkpoint-version': 'cap-2' },
+      signal: holdController.signal,
+    });
+    expect(holdRes.status).toBe(200);
+    const holdReader = holdRes.body!.getReader();
+    await holdReader.read();
+
+    const rejected = await app.fetch('/info', { headers: { 'x-vector-checkpoint-version': 'cap-3' } });
+    expect(rejected.status).toBe(503);
+    expect(rejected.headers.get('retry-after')).toBe('1');
+    expect(isPidAlive(r1.pid)).toBe(true);
+    expect(isPidAlive(r2.pid)).toBe(true);
+
+    // 2. Close the stream on cap-2 so cap-2 becomes idle -> requesting cap-3 evicts cap-2
+    // (never pinned cap-1!) and succeeds with 200 (no backoff from the earlier capacity 503).
+    holdController.abort();
+    await holdReader.cancel().catch(() => {});
+
+    let r3: { pid: number } | null = null;
+    await waitFor(
+      async () => {
+        const res = await app.fetch('/info', { headers: { 'x-vector-checkpoint-version': 'cap-3' } });
+        if (res.status !== 200) {
+          return false;
+        }
+        r3 = (await res.json()) as { pid: number };
+        return true;
+      },
+      { timeoutMs: 3_000, intervalMs: 25 }
+    );
+    expect(r3).not.toBeNull();
+    expect(isPidAlive(r1.pid)).toBe(true);
+    expect(isPidAlive(r3!.pid)).toBe(true);
+    expect(isPidAlive(r2.pid)).toBe(false);
+  }, 30_000);
 });

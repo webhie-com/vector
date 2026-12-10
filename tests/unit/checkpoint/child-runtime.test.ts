@@ -7,6 +7,8 @@ import {
   isCheckpointRequestAuthorized,
   isRouteDefinition,
   isRouteGroup,
+  parseCheckpointMaxRequestBodySizeEnv,
+  readCheckpointMaxRequestBodySize,
   registerCheckpointModule,
   resolveCheckpointAsset,
 } from '../../../src/checkpoint/child-runtime';
@@ -873,6 +875,31 @@ describe('checkpoint child route bodyLimit (VEC-123)', () => {
     } finally {
       if (prev === undefined) delete process.env.VECTOR_CHECKPOINT_ASSETS_DIR;
       else process.env.VECTOR_CHECKPOINT_ASSETS_DIR = prev;
+    }
+  });
+
+  it('parses VECTOR_CHECKPOINT_MAX_REQUEST_BODY_SIZE with frame headroom and defaults to 128 MiB + headroom when unset/invalid (CKPT-6)', () => {
+    const defaultWithHeadroom = 128 * 1024 * 1024 + 1024 * 1024;
+    expect(parseCheckpointMaxRequestBodySizeEnv(undefined)).toBe(defaultWithHeadroom);
+    expect(parseCheckpointMaxRequestBodySizeEnv('')).toBe(defaultWithHeadroom);
+    expect(parseCheckpointMaxRequestBodySizeEnv('0')).toBe(defaultWithHeadroom);
+    expect(parseCheckpointMaxRequestBodySizeEnv('-5')).toBe(defaultWithHeadroom);
+    expect(parseCheckpointMaxRequestBodySizeEnv('not-a-number')).toBe(defaultWithHeadroom);
+    expect(parseCheckpointMaxRequestBodySizeEnv('Infinity')).toBe(defaultWithHeadroom);
+
+    const target = 135 * 1024 * 1024;
+    expect(parseCheckpointMaxRequestBodySizeEnv(String(target))).toBe(target + 1024 * 1024);
+
+    const prev = process.env.VECTOR_CHECKPOINT_MAX_REQUEST_BODY_SIZE;
+    try {
+      delete process.env.VECTOR_CHECKPOINT_MAX_REQUEST_BODY_SIZE;
+      expect(readCheckpointMaxRequestBodySize()).toBe(defaultWithHeadroom);
+
+      process.env.VECTOR_CHECKPOINT_MAX_REQUEST_BODY_SIZE = String(target);
+      expect(readCheckpointMaxRequestBodySize()).toBe(target + 1024 * 1024);
+    } finally {
+      if (prev === undefined) delete process.env.VECTOR_CHECKPOINT_MAX_REQUEST_BODY_SIZE;
+      else process.env.VECTOR_CHECKPOINT_MAX_REQUEST_BODY_SIZE = prev;
     }
   });
 });

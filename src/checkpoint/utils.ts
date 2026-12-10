@@ -2,6 +2,7 @@
  * Shared checkpoint helpers: byte formatting, asset collection loops, and the two
  * EEXIST error predicates with intentionally different semantics (CKPT-25).
  */
+import { assertNoAssetPathCollisions } from './artifacts/manifest';
 
 /** Human-readable byte size (`B` / `KB` / `MB`, one decimal). */
 export function formatBytes(bytes: number): string {
@@ -20,6 +21,7 @@ export async function collectAssets<T>(
   addEmbedded: (path: string) => Promise<T>,
   addSidecar: (path: string) => Promise<T>
 ): Promise<T[]> {
+  assertNoAssetPathCollisions([...embeddedPaths, ...sidecarPaths]);
   const records: T[] = [];
 
   for (const embeddedPath of embeddedPaths) {

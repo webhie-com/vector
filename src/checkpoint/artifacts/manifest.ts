@@ -64,6 +64,25 @@ export function normalizeLogicalPath(input: string): string {
   return `external/${fallback}`;
 }
 
+/**
+ * Rejects an asset input list when two entries normalize to the same `logicalPath`
+ * (CKPT-10), throwing an error that names both conflicting input paths and the
+ * normalized target path.
+ */
+export function assertNoAssetPathCollisions(assetPaths: readonly string[]): void {
+  const seen = new Map<string, string>();
+  for (const inputPath of assetPaths) {
+    const logicalPath = normalizeLogicalPath(inputPath);
+    const existing = seen.get(logicalPath);
+    if (existing !== undefined) {
+      throw new Error(
+        `Checkpoint asset logical path collision: "${existing}" and "${inputPath}" both normalize to "${logicalPath}"`
+      );
+    }
+    seen.set(logicalPath, inputPath);
+  }
+}
+
 export function resolveSafeCacheExtension(logicalPath: string): string {
   const normalized = normalizeLogicalPath(logicalPath);
   const ext = extname(normalized);

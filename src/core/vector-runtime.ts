@@ -20,7 +20,7 @@ import type {
 import { logger } from '../utils/logger';
 import { validateServerConfig } from './config-normalizer';
 import { VectorRouter } from './router';
-import { VectorServer } from './server';
+import { resolveMaxRequestBodySize, VectorServer } from './server';
 import { registerStaticRoutes } from './static-routes';
 
 /** The longest delay `setTimeout` honours; Bun fires longer ones after 1 ms. */
@@ -261,6 +261,7 @@ export class VectorRuntime<TTypes extends VectorTypes = DefaultVectorTypes> {
     await this.stopCheckpointGateway();
     this.activeCheckpointGateway = gateway;
     gateway.setDevelopmentMode?.(this.config.development);
+    gateway.setMaxRequestBodySize?.(resolveMaxRequestBodySize(this.config.maxRequestBodySize));
     this.server.setCheckpointGateway(gateway);
     await gateway.start?.();
   }

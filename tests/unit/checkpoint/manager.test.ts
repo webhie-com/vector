@@ -339,4 +339,24 @@ export const ping = route({ method: 'GET', path: ${JSON.stringify(path)} }, () =
     await unlimited.pruneOld();
     expect(existsSync(join(storageDir, '3.0.0'))).toBe(true);
   });
+
+  it('rejects publish when two asset inputs collide after logical path normalization and names both inputs (CKPT-10)', async () => {
+    const root = await createTmp('vec-mgr-asset-collision-');
+    const storageDir = join(root, 'checkpoints');
+    const routesDir = join(root, 'routes');
+    await writeSampleRoute(routesDir, '/ping', 'v1');
+
+    const manager = new CheckpointManager({ storageDir });
+    await expect(
+      manager.publish({
+        version: '1.0.0',
+        routesDir,
+        embeddedAssetPaths: ['../shared/a.json'],
+        sidecarAssetPaths: ['shared/a.json'],
+      })
+    ).rejects.toThrow(
+      /Checkpoint asset logical path collision: "\.\.\/shared\/a\.json" and "shared\/a\.json" both normalize to "shared\/a\.json"/
+    );
+    expect(existsSync(join(storageDir, '1.0.0'))).toBe(false);
+  });
 });
