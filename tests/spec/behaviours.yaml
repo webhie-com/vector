@@ -5121,10 +5121,10 @@ behaviours:
     question: "docs/checkpoints.md says the server logs one warning \"with the opt-in\", and docs/checkpoints-architecture.md says it warns \"when it is set\". Is the warning also logged when the flag is set but no gateway starts (no `checkpoint` block, or `enabled: false`)?"
   - id: CKPT-OPTIN-009
     area: checkpoints
-    statement: "Every `vector checkpoint` subcommand run without `--experimental`, where `./vector.config.ts` is absent or loads without `experimental.checkpoints`, prints the opt-in error and exits `1` without touching storage."
+    statement: "Every `vector checkpoint` subcommand run without `--experimental`, where `./vector.config.ts` (or `-c`/`--config <path>`) is absent or loads without `experimental.checkpoints`, prints the opt-in error and exits `1` without touching storage."
     source:
-      - "docs/checkpoints.md: touching storage. Without `--experimental`, a `vector.config.ts`"
-      - "docs/checkpoints.md: (without `--experimental`), missing subcommand (`vector checkpoint`"
+      - "docs/checkpoints.md: otherwise it exits `1` without touching storage."
+      - "docs/checkpoints.md: Checkpoints not opted in (no `--experimental` and no `experimental.checkpoints` in the loaded config)"
       - "CHANGELOG.md: `vector checkpoint <command>` requires `--experimental`"
     layers: [e2e]
     status: active
@@ -5188,10 +5188,10 @@ behaviours:
     status: active
   - id: CKPT-OPTIN-017
     area: checkpoints
-    statement: "Without `--experimental`, a `vector checkpoint` subcommand run where `./vector.config.ts` fails to load (a syntax error or a throw at import time) prints `Failed to load config from <path>: <cause>` instead of the opt-in error and exits `1`."
+    statement: "A `vector checkpoint` subcommand run where `./vector.config.ts` (or `-c`/`--config <path>`) fails to load (a syntax error or a throw at import time) prints `Failed to load config from <path>: <cause>` instead of the opt-in error and exits `1` (with or without `--experimental`)."
     source:
-      - "docs/checkpoints.md: error (`Failed to load config from <path>: <cause>`)"
-      - "docs/checkpoints.md: load (without `--experimental`), missing subcommand (`vector checkpoint`"
+      - "docs/checkpoints.md: a config that fails to load (`Failed to load config from <path>: <cause>`)"
+      - "docs/checkpoints.md: a config file that fails to load / does not default-export an object / missing explicit `--config`"
       - "CHANGELOG.md: `vector checkpoint <command>` without `--experimental` reports a `vector.config.ts`"
     layers: [e2e]
     status: active
@@ -5219,7 +5219,6 @@ behaviours:
       - "docs/checkpoints.md: **Pruning (`maxCheckpoints`):** after each `publish`, versions beyond"
     layers: [e2e]
     status: experimental
-    question: "`maxCheckpoints` lives in `vector.config.ts`, but nothing says `vector checkpoint publish` reads it; VEC-95 tracks the CLI loading the config `checkpoint` block."
   - id: CKPT-CFG-004
     area: checkpoints
     statement: "The version header defaults to `x-vector-checkpoint-version` with `x-vector-checkpoint` as a fallback alias; when `versionHeader` is configured, only that header is read."
@@ -5256,7 +5255,6 @@ behaviours:
       - "docs/configuration.md: compileMode?: \"js\" | \"aot\""
     layers: [e2e]
     status: experimental
-    question: "The docs tie `compileMode` to `CheckpointManager.publish()`, which is not a public export; VEC-95 tracks the CLI honouring the config `compileMode`."
   - id: CKPT-CACHE-001
     area: checkpoints
     statement: "On version-tagged requests, default and function cache keys always get `:checkpoint=<version>` appended, regardless of `cacheKeyOverride`."
@@ -5325,10 +5323,10 @@ behaviours:
     status: experimental
   - id: CKPT-CLI-006
     area: checkpoints
-    statement: "`-s/--storage <dir>` (default `.vector/checkpoints`) selects the storage directory for every checkpoint subcommand."
+    statement: "`-s/--storage <dir>` (default: config `checkpoint.storageDir`, or `.vector/checkpoints`) selects the storage directory for every checkpoint subcommand."
     source:
-      - "docs/checkpoints.md: `-s, --storage <dir>` (default: `.vector/checkpoints`): Checkpoint storage directory."
-      - "docs/checkpoints.md: - `-s, --storage <dir>` (default: `.vector/checkpoints`)"
+      - "docs/checkpoints.md: `-s, --storage <dir>` (default: config `checkpoint.storageDir`, or `.vector/checkpoints`): Checkpoint storage directory."
+      - "docs/checkpoints.md: - `-s, --storage <dir>` (default: config `checkpoint.storageDir`, or `.vector/checkpoints`)"
     layers: [e2e]
     status: experimental
   - id: CKPT-CLI-007
@@ -5458,6 +5456,22 @@ behaviours:
     statement: "Route code that `publish` bundles, with or without `--aot`, reads `process.env.NODE_ENV` (dot or bracket form) from the environment the checkpoint child runs in, not the `NODE_ENV` the publish ran with."
     source: "docs/checkpoints.md: they see the `NODE_ENV` the child inherits from your server, not the one `publish` ran with"
     layers: [integration]
+    status: experimental
+  - id: CKPT-CLI-025
+    area: checkpoints
+    statement: "`vector checkpoint` subcommands read `checkpoint.storageDir`, `checkpoint.maxCheckpoints`, `checkpoint.compileMode`, `routesDir`, and `routeExcludePatterns` from `vector.config.ts` (or `-c`/`--config <path>`), with CLI flags (`--storage`, `--routes`, `--aot`/`--no-aot`) overriding config and config overriding built-in defaults."
+    source:
+      - "docs/checkpoints.md: Settings resolve in **CLI flag > config (`vector.config.ts` / `--config <path>`) > built-in default** order"
+      - "docs/checkpoints.md: `--no-aot` forces `compileMode: \"js\"`, overriding `checkpoint.compileMode: \"aot\"` from config."
+    layers: [e2e]
+    status: experimental
+  - id: CKPT-CLI-026
+    area: checkpoints
+    statement: "`-c`/`--config <path>` (before or after the subcommand, as `-c <path>`, `-c=<path>`, `--config <path>`, or `--config=<path>`) selects the config file for every `vector checkpoint` subcommand, including the `experimental.checkpoints` opt-in check; a missing or empty value exits `2`, and a nonexistent explicit config file exits `1`."
+    source:
+      - "docs/checkpoints.md: `-c` / `--config <path>` is accepted in any form"
+      - "docs/checkpoints.md: an explicit `--config` path that does not exist (`Config file not found: <path>`) exits `1`"
+    layers: [e2e]
     status: experimental
   - id: CKPT-VER-001
     area: checkpoints
