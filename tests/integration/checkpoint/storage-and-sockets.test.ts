@@ -62,8 +62,8 @@ export const readAssets = route({ method: 'GET', path: '/assets' }, () => {
     routesDir,
     storageDir,
     baseVersion: '1.0.0',
-    embed: [embedFile],
-    sidecar: [sidecarFile],
+    embed: ['assets/defaults.json'],
+    sidecar: ['assets/template.txt'],
     cwd: workDir,
   });
 }, 120_000);
