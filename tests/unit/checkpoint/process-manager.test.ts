@@ -125,17 +125,6 @@ describe('CheckpointProcessManager lifecycle', () => {
     expect(await pm.health('1.0.0')).toBe(true);
     expect(await pm.health('9.9.9')).toBe(false);
 
-    // Acquire/release/markUsed with valid & mismatched pids
-    pm.markUsed('9.9.9');
-    pm.acquire('9.9.9');
-    pm.acquire('1.0.0', s1.pid + 1); // wrong pid ignored
-    pm.acquire('1.0.0', s1.pid);
-    pm.acquire('1.0.0', s1.pid);
-    pm.release('1.0.0', s1.pid + 1); // wrong pid ignored
-    pm.release('1.0.0', s1.pid);
-    pm.release('1.0.0', s1.pid);
-    pm.release('1.0.0'); // extra release is no-op
-
     // Pin/unpin
     pm.pin('1.0.0');
     expect(pm.isPinned('1.0.0')).toBe(true);
@@ -180,7 +169,7 @@ describe('CheckpointProcessManager lifecycle', () => {
     const pm = new CheckpointProcessManager({ readyTimeoutMs: 5_000, idleTimeoutMs: 40 });
     managers.push(pm);
 
-    // Pin before spawn so idle check skips it, then acquire in-flight, unpin, release -> stops on idle
+    // Pin before spawn so the 40ms idle timer fires and skips stopping the pinned child
     pm.pin('1.0.0');
     const spawned = await pm.spawn(legacyManifest, storageDir);
     expect(spawned.contextProtocol).toBe(1);
@@ -189,11 +178,26 @@ describe('CheckpointProcessManager lifecycle', () => {
     expect(existsSync(liveSock)).toBe(true);
     expect(existsSync(otherFile)).toBe(true);
 
-    // Hold in-flight while unpinned -> stays alive until released, then stops automatically
+    const pinnedStart = Date.now();
+    await waitFor(() => Date.now() - pinnedStart >= 80, { timeoutMs: 1_000, intervalMs: 10 });
+    expect(pm.isRunning('1.0.0')).toBe(true);
+
+    // Acquire an in-flight slot and unpin; unknown versions and wrong-PID releases must not drop the slot
+    pm.markUsed('9.9.9');
+    pm.acquire('9.9.9');
+    pm.acquire('1.0.0', spawned.pid + 1);
     pm.acquire('1.0.0', spawned.pid);
     pm.unpin('1.0.0');
+    pm.release('1.0.0', spawned.pid + 1);
+
+    // Wait past the 40ms idle window: in-flight deferral must keep the child alive
+    const unpinnedStart = Date.now();
+    await waitFor(() => Date.now() - unpinnedStart >= 80, { timeoutMs: 1_000, intervalMs: 10 });
     expect(pm.isRunning('1.0.0')).toBe(true);
+
+    // Release the real slot (plus an extra no-op release) -> idle check now stops the child
     pm.release('1.0.0', spawned.pid);
+    pm.release('1.0.0');
 
     await waitFor(() => !pm.isRunning('1.0.0'), { timeoutMs: 2_000, intervalMs: 10 });
     expect(pm.isRunning('1.0.0')).toBe(false);

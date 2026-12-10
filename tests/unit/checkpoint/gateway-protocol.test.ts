@@ -419,6 +419,34 @@ describe('CheckpointGateway context protocol wiring', () => {
     await streamRes!.body!.cancel('client-gone');
     await releasedPromise;
     expect(cancelEvents).toEqual(['acquire:1.0.0', 'release:1.0.0']);
+
+    const errorEvents: string[] = [];
+    let onErrorReleased!: () => void;
+    const errorReleasedPromise = new Promise<void>((resolve) => {
+      onErrorReleased = resolve;
+    });
+    const errorGateway = stubGateway({
+      lifecycle: {
+        acquire: (v) => errorEvents.push(`acquire:${v}`),
+        release: (v) => {
+          errorEvents.push(`release:${v}`);
+          onErrorReleased();
+        },
+      },
+      resolve: async () => ({ version: '1.0.0', socketPath: '/s.sock', secret: 'sec', pid: 12 }),
+      forward: async () =>
+        new Response(
+          new ReadableStream<Uint8Array>({
+            pull(controller) {
+              controller.error(new Error('upstream-stream-boom'));
+            },
+          })
+        ),
+    });
+    const errRes = await errorGateway.gateway.handle(tagged('1.0.0'));
+    await expect(errRes!.text()).rejects.toThrow('upstream-stream-boom');
+    await errorReleasedPromise;
+    expect(errorEvents).toEqual(['acquire:1.0.0', 'release:1.0.0']);
   });
 
   it('delegates start, stop, and setDevelopmentMode to lifecycle hooks when provided', async () => {
@@ -471,11 +499,7 @@ describe('CheckpointGateway context protocol wiring', () => {
     expect(gateway.getRequestedVersion(versioned)).toBe('1.2.3');
     expect(gateway.getCacheKeyOverrideValue(versioned)).toBe('x-vector-checkpoint-version:1.2.3');
 
-    await gateway.start();
-    gateway.setDevelopmentMode?.(true);
     await gateway.stop();
-    // Calling start() after stop() is a no-op
-    await gateway.start();
   });
 });
 
@@ -487,7 +511,7 @@ describe('createCheckpointGateway active startup lifecycle', () => {
     }
   });
 
-  it('pre-starts and pins a valid active checkpoint on start() and tolerates a broken active manifest', async () => {
+  it('pre-starts and pins a valid active checkpoint on start(), forwards setDevelopmentMode, ignores start() after stop(), and tolerates a broken active manifest', async () => {
     const storageDir = await makeTempDir('vec-gw-start-');
     dirs.push(storageDir);
 
@@ -500,12 +524,12 @@ describe('createCheckpointGateway active startup lifecycle', () => {
     await brokenGw.start();
     await brokenGw.stop();
 
-    // 2. Valid active checkpoint spawns and serves health / requests, then stops cleanly
+    // 2. Valid active checkpoint spawns with forwarded development mode, serves requests, and refuses restart after stop()
     const versionDir = join(storageDir, '1.0.0');
     await fs.mkdir(versionDir, { recursive: true });
     const bundleSource = `const server = Bun.serve({
   unix: process.env.VECTOR_CHECKPOINT_SOCKET,
-  fetch() { return new Response('from-active-child'); },
+  fetch() { return new Response('from-active-child:dev=' + String(process.env.VECTOR_CHECKPOINT_DEVELOPMENT)); },
 });
 process.stdout.write(JSON.stringify({ type: 'ready', nonce: process.env.VECTOR_CHECKPOINT_READY_NONCE }) + '\\n');
 process.on('SIGTERM', async () => { try { await server.stop(); } catch {} process.exit(0); });
@@ -534,15 +558,23 @@ process.on('SIGTERM', async () => { try { await server.stop(); } catch {} proces
     );
 
     const gw = createCheckpointGateway({ enabled: true, storageDir });
+    gw.setDevelopmentMode?.(true);
     try {
       await gw.start();
       const res = await gw.handle(
         new Request('http://localhost/ping', { headers: { 'x-vector-checkpoint-version': '1.0.0' } })
       );
       expect(res!.status).toBe(200);
-      expect(await res!.text()).toBe('from-active-child');
+      expect(await res!.text()).toBe('from-active-child:dev=true');
     } finally {
       await gw.stop();
     }
+
+    // Calling start() after stop() must not respawn the active child
+    await gw.start();
+    const afterStopRes = await gw.handle(
+      new Request('http://localhost/ping', { headers: { 'x-vector-checkpoint-version': '1.0.0' } })
+    );
+    expect(afterStopRes!.status).toBe(503);
   });
 });

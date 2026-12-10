@@ -162,11 +162,13 @@ describe('CheckpointArtifactMaterializer', () => {
     await materializer.materialize(fullManifest, storageDir);
     expect(await fs.readFile(matWelcome, 'utf-8')).toBe('hello-gz');
 
-    // verifyChecksums: false reuses cache file when size matches
+    // verifyChecksums: false skips SHA-256 verification and reuses the cached file when size matches
     const fastMat = new CheckpointArtifactMaterializer({ verifyChecksums: false });
+    await fs.chmod(cacheFile, 0o644);
+    await fs.writeFile(cacheFile, 'YYYYYYYY'); // same length (8) as 'hello-gz', distinct content
     await fs.rm(join(versionDir, '.assets.ready.json'), { force: true });
     await fastMat.materialize(fullManifest, storageDir);
-    expect(await fs.readFile(matWelcome, 'utf-8')).toBe('hello-gz');
+    expect(await fs.readFile(matWelcome, 'utf-8')).toBe('YYYYYYYY');
   });
 
   it('rejects invalid hashes, checksum mismatches, missing blobs, and escaping paths', async () => {
