@@ -185,9 +185,10 @@ import {
 const socketPath = process.env.VECTOR_CHECKPOINT_SOCKET ?? ${JSON.stringify(options.socketPath)};
 const checkpointVersion = ${JSON.stringify(options.version)};
 
-// Read the per-spawn secret ONCE at startup and delete it from process.env (CKPT-10):
-// route handlers can never observe it, and every request (health check included) must
-// carry a matching \`x-vector-checkpoint-auth\` header or receive 403.
+// Read the per-spawn secret ONCE at startup (after static route module imports evaluate)
+// and delete it from process.env (CKPT-10): request handlers cannot read it from process.env
+// (though module-scope import code runs before deletion), and every request (health check
+// included) must carry a matching \`x-vector-checkpoint-auth\` header or receive 403.
 const checkpointSecret = readCheckpointSecret();
 // Read and cache explicit host development mode ONCE at startup so child contexts
 // preserve \`development: false\` even when \`NODE_ENV=development\` is present.
@@ -214,8 +215,10 @@ const server = Bun.serve({
   fetch: checkpointRouter.fetch,
 });
 
-// Defence in depth: the 0700 run directory is the main barrier, but the socket itself
-// should never be group/world reachable either.
+// Restrict the socket file itself to owner-only (0600): only fallback socket roots are
+// enforced as 0700 (ensureSocketRoot), whereas the default <storageDir>/<version>/
+// directory inherits the process umask, so chmod 0600 (alongside x-vector-checkpoint-auth)
+// prevents group/world local access to the socket.
 try {
   chmodSync(socketPath, 0o600);
 } catch {}

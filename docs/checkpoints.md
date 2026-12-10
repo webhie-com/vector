@@ -315,7 +315,7 @@ All checkpoint artifacts live under `storageDir` (default `.vector/checkpoints`)
 ### Pruning and Asset Garbage Collection
 
 - **Pruning (`maxCheckpoints`):** after each `publish`, versions beyond the newest `maxCheckpoints` (default `10`, ordered by `createdAt` descending) are deleted along with their `_archives/<version>.tar[.gz]` files. The active version and any version with a live child PID are skipped.
-- **Assets (`--embed` / `--sidecar`):** both types are stored as content-addressed gzip blobs under `_assets/blobs/`. Before a child spawns, the materializer verifies blob and content SHA-256 digests, populates the read-only (`0444`) decompressed cache under `_assets/cache/`, and hard-links (falling back to symlink, then copy) files into `<version>/_materialized/`. Inside a spawned child, `process.env.VECTOR_CHECKPOINT_ASSETS_DIR` points to `<version>/_materialized`.
+- **Assets (`--embed` / `--sidecar`):** both types are stored as content-addressed gzip blobs under `_assets/blobs/`. On the first materialization of a version (or whenever the readiness check fails), the materializer verifies blob and content SHA-256 digests, populates the read-only (`0444`) decompressed cache under `_assets/cache/`, hard-links (falling back to symlink, then copy) files into `<version>/_materialized/`, and writes `.assets.ready.json` with the asset fingerprint. On subsequent spawns, if `.assets.ready.json` matches the manifest fingerprint, materialized assets are re-verified by marker and file size only — not re-hashed with SHA-256. Inside a spawned child, `process.env.VECTOR_CHECKPOINT_ASSETS_DIR` points to `<version>/_materialized`.
 - **Asset GC:** `remove` and `pruneOld` run mark-and-sweep GC over `_assets/blobs/` and `_assets/cache/`, preserving everything referenced by remaining manifests and any in-flight `.staging-*` manifests, and deleting unreferenced files only when their `mtime` is older than **1 hour** (reusing an existing blob touches its `mtime`).
 
 ## Unix Domain Sockets
@@ -366,7 +366,7 @@ Notes on context serialization:
 
 ### Context Authentication (`x-vector-checkpoint-auth`)
 
-Each child spawn receives a random 256-bit hex secret in `VECTOR_CHECKPOINT_SECRET`. The child reads it once at startup and immediately deletes it from `process.env` so route handlers can never observe it.
+Each child spawn receives a random 256-bit hex secret in `VECTOR_CHECKPOINT_SECRET`. The child entrypoint reads it once at startup — after static ESM route module imports finish evaluating and before the server binds or handles requests — and deletes it from `process.env`. Request handlers cannot read `VECTOR_CHECKPOINT_SECRET` from `process.env`, but module-scope code in route files (or their imports) runs before deletion and can observe it at import time.
 
 - The parent strips any client-supplied `x-vector-checkpoint-auth`, `x-vector-checkpoint-context`, and `x-vector-checkpoint-context-frame` headers before forwarding, then attaches the real per-spawn secret in `x-vector-checkpoint-auth`.
 - Current bundles (`readyProtocol: 4`) verify `x-vector-checkpoint-auth` on **every** request (including `/_vector/health`) using SHA-256 + `crypto.timingSafeEqual`, returning `403 Forbidden` on mismatch, and strip all three control headers before handlers inspect `ctx.request.headers`.

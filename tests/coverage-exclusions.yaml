@@ -102,14 +102,14 @@ exclusions:
       so the function shows as never run.
     layers: [unit]
   - file: src/openapi/serve.ts
-    lines: [386]
+    lines: [390]
     reason: >-
       generateOpenAPIDocument always returns a document whose `paths` is an object (the
       OpenAPIDocument type requires it), so the docs.exposePaths filter's `{}` fallback for a
       missing or non-object `paths` cannot run.
     layers: [unit, integration]
   - file: src/openapi/serve.ts
-    lines: ["604-605"]
+    lines: ["608-609"]
     reason: >-
       tryHandleOpenAPIRequest parses `request.url` only when the caller passes no pathname. The
       URL of a constructed Request is always absolute (the Request constructor rejects anything
@@ -117,7 +117,7 @@ exclusions:
       setUrlParser(), the test seam in src/utils/url-parse.ts, with a parser that throws.
     layers: [unit]
   - file: src/openapi/serve.ts
-    lines: ["602-605"]
+    lines: ["606-609"]
     reason: >-
       Over HTTP the pathname is always passed in: the server's fetch handler parses the URL once and
       hands its pathname over, and the native handlers of the reserved paths pass their own path.
@@ -328,7 +328,7 @@ exclusions:
       not exported.
     layers: [integration]
   - file: src/core/router.ts
-    lines: ["122-133", "135-141", 146]
+    lines: ["121-132", "134-140", 145]
     reason: >-
       setRouteBooleanDefaults() re-applying the defaults to routes registered before it, and
       re-wrapping those whose flags change. Only the runtime's internal addRoute() registers a route
@@ -337,7 +337,7 @@ exclusions:
       CFG-DEFAULTS-007 is covered through those routes.
     layers: [integration]
   - file: src/core/router.ts
-    lines: [346]
+    lines: [345]
     reason: >-
       Serving a static Response route. Static routes are registered only through
       VectorRouter.addStaticRoute(), which nothing in src/ calls: no public API creates one.
@@ -455,7 +455,7 @@ exclusions:
       them always has one. tests/unit/core covers the default.
     layers: [integration]
   - file: src/openapi/serve.ts
-    lines: [529]
+    lines: [533]
     reason: >-
       findReservedOpenAPIPathConflicts() returning early when reserved is empty (OpenAPI disabled).
       validateAtStartup() already returns early when OpenAPI is disabled, and the only other caller

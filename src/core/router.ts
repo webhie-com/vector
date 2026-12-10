@@ -1,6 +1,5 @@
 import type { AuthManager } from '../auth/protected';
 import type { CacheManager } from '../cache/manager';
-import { STATIC_RESPONSES } from '../constants';
 import { APIError } from '../http';
 import type { MiddlewareManager } from '../middleware/manager';
 import {
@@ -379,11 +378,12 @@ export class VectorRouter<TTypes extends VectorTypes = DefaultVectorTypes> {
       );
     }
 
-    // STATIC_RESPONSES are shared singletons; clone before per-request header mutation.
     // VEC-14: unmatched requests run global `finally` (logging/metrics) before CORS.
+    // CORE-7: build a fresh 404 via APIError.notFound() so unmatched 404 bodies carry a
+    // per-request ISO timestamp matching 405 and all other standard error responses.
     return await finalizeUnmatched(
       this.middlewareManager,
-      STATIC_RESPONSES.NOT_FOUND.clone() as unknown as Response,
+      APIError.notFound(),
       request,
       this.corsState,
       server,

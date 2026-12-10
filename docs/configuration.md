@@ -9,7 +9,7 @@ import type { AuthUser, ProtectedHandler, VectorContext, VectorTypes } from "vec
 
 interface VectorConfigSchema {
   // Server
-  port?: number | string;
+  port?: number | string; // integer 0-65535; strings are trimmed and strictly validated as digits only
   hostname?: string;
   // boolean: enable SO_REUSEPORT so multiple processes may bind the same
   // port. Default: false (opt in with `true`; without it a second server on
@@ -20,7 +20,7 @@ interface VectorConfigSchema {
   // NODE_ENV === "development" (unset or "test" NODE_ENV is production-safe).
   development?: boolean;
   routesDir?: string;
-  routeExcludePatterns?: string[]; // an array; a single string fails startup
+  routeExcludePatterns?: string[]; // an array appended to the built-in excludes; a single string fails startup
   // boolean: fail startup when a route file throws at import, listing every
   // failing file. Default: !development (true outside development).
   strictRouteLoading?: boolean;
@@ -47,7 +47,10 @@ interface VectorConfigSchema {
   };
 
   // CORS
-  // `true` enables CORS with origin "*" and credentials: false.
+  // `true` enables CORS with origin "*", credentials: false,
+  // allowHeaders: "Content-Type, Authorization",
+  // allowMethods: "GET, POST, PUT, PATCH, DELETE, OPTIONS",
+  // exposeHeaders: "Authorization", and maxAge: 86400.
   // `false` disables CORS entirely (no Access-Control-* headers).
   // `credentials` defaults to `false`; combining `origin: "*"` with
   // `credentials: true` throws at startup (use an explicit origin list
@@ -57,9 +60,9 @@ interface VectorConfigSchema {
     | {
         origin?: string | string[] | ((origin: string) => boolean);
         credentials?: boolean; // default: false
-        allowHeaders?: string | string[];
-        allowMethods?: string | string[];
-        exposeHeaders?: string | string[];
+        allowHeaders?: string | string[]; // default: "Content-Type, Authorization"
+        allowMethods?: string | string[]; // default: "GET, POST, PUT, PATCH, DELETE, OPTIONS"
+        exposeHeaders?: string | string[]; // default: "Authorization"
         maxAge?: number; // whole seconds, 0 to Number.MAX_SAFE_INTEGER (default 86400); other values fail startup
       };
 
@@ -159,10 +162,11 @@ interface VectorConfigSchema {
     authUser: AuthUser | true, // never called for a request without an authUser
   ) => string | null | undefined; // default: id ?? sub ?? userId
 
-  // Built-in in-memory cache bounds (used when no custom `cache` handler is set)
+  // Built-in in-memory cache bounds (used when no custom `cache` handler is set;
+  // custom handlers such as `createRedisCache()` do not apply these bounds)
   memoryCache?: {
     maxEntries?: number; // default: 1000; oldest entries evicted on insert (LRU)
-    maxBytes?: number; // optional; evicts oldest when cached body bytes exceed this
+    maxBytes?: number; // unset by default (no byte cap); evicts oldest when cached entry bytes exceed this
   };
 
   // Middleware
@@ -180,8 +184,8 @@ interface VectorConfigSchema {
 
 ## Runtime Note
 
-`dev` and `start` both load your config file (`vector.config.ts` by default, or `--config <path>`).
-`startVector()` also loads the same config file by default (or `configPath` override).
+`dev` and `start` both load your config file (`<cwd>/vector.config.ts` by default, or `--config <path>`).
+`startVector()` also loads the same config file by default (or `configPath` override). Only `<cwd>/vector.config.ts` is auto-discovered; other filenames or extensions (such as `.js` or `.json`) must be passed explicitly via `--config` / `configPath`.
 
 - `start` uses production mode (`NODE_ENV=production`).
 - Function-based handlers and middleware (`auth`, `cache`, `before`, `after`, function `cors.origin`) are available in both modes.
@@ -262,6 +266,7 @@ GraphQL route groups created with `graphql()` explicitly set `rawRequest: true`,
 - On `401`/`403`/`before` short-circuits and `404`s the context is reduced: `context.authUser` is unset (`undefined`), and `404` contexts carry no route `metadata`/`params`/`query`/`cookies` — `after` handlers must tolerate that.
 - With CORS enabled, CORS headers are applied after `after` on all of these responses.
 - `after` does NOT run for CORS preflight (`OPTIONS` when CORS is enabled): the preflight is a protocol response with no route context (documented decision).
+- Built-in OpenAPI/docs endpoints (`openapi.path`, `docs.path`, `<docs.path>/openapi.json`, and `/_vector/openapi/*` assets) are answered before `before` middleware, `auth` (including `defaults.route.auth`), and global `after` (`finally`) middleware; only CORS applies to them (see [OpenAPI Endpoints](./openapi.md#endpoints)).
 - Observability tip: `after` now sees denied/short-circuit and `404` requests, so security headers, request logging, and metrics can be centralized there (instrument `before`/`auth` only if you need per-stage detail).
 
 ## Redis Cache Adapter
@@ -285,6 +290,10 @@ Redis outages are bounded and recover on their own:
   its own once Redis is back. A supplied `client` is never closed or replaced.
 - Both options must be greater than 0 and at most 2 147 483 647 ms, or `createRedisCache()` throws
   a `RangeError`.
+- **No client-side entry count or byte cap:** `createRedisCache()` imposes no entry count limit and
+  does not apply `memoryCache.maxEntries` / `memoryCache.maxBytes` (which only bound the built-in
+  in-memory LRU, where `maxBytes` is also unset by default). Redis keys expire by their `EX`/`PX`
+  TTL only, so configure Redis's own `maxmemory` and eviction policy to bound Redis memory.
 
 See [Distributed caching](./performance.md#distributed-caching-with-bunredis) for the details.
 
@@ -321,7 +330,7 @@ declare function loadOramaDatastore(): Promise<void>;
 declare function closeOramaDatastore(): Promise<void>;
 
 const config: VectorConfigSchema = {
-  // number | string: TCP port for Bun.serve (string is coerced with Number() at runtime)
+  // number | string: TCP port for Bun.serve (strings are trimmed and strictly validated as integers 0-65535)
   port: process.env.PORT ?? 3000,
   // string: host/interface to bind
   hostname: "0.0.0.0",
@@ -330,7 +339,7 @@ const config: VectorConfigSchema = {
   development: process.env.NODE_ENV === "development",
   // string: directory scanned for route files
   routesDir: "./routes",
-  // string[]: glob patterns skipped by route discovery (always an array)
+  // string[]: glob patterns skipped by route discovery (always an array; added to built-in excludes)
   routeExcludePatterns: ["*.test.ts", "*.spec.ts", "**/__tests__/**"],
   // number (whole seconds, 0-255): keep-alive timeout for idle connections
   idleTimeout: 60,
@@ -362,7 +371,10 @@ const config: VectorConfigSchema = {
 
   cors: {
     // string | string[] | (origin) => boolean
-    // `cors: true` is shorthand for origin "*" with credentials: false.
+    // `cors: true` is shorthand for origin "*" with credentials: false,
+    // allowHeaders: "Content-Type, Authorization",
+    // allowMethods: "GET, POST, PUT, PATCH, DELETE, OPTIONS",
+    // exposeHeaders: "Authorization", and maxAge: 86400.
     origin: ["https://app.example.com"],
     // boolean: include Access-Control-Allow-Credentials (default: false)
     // `origin: "*"` + `credentials: true` throws at startup; list explicit

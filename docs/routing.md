@@ -247,7 +247,7 @@ Note: cached routes are **fully buffered** (the body is read into the envelope).
 
 ### Built-in memory cache bounds
 
-Without a custom handler, entries live in an in-memory LRU bounded by `memoryCache.maxEntries` (default **1000**; oldest entries are evicted on insert, hits refresh recency) and the optional `memoryCache.maxBytes` (counted from envelope body length). Values are `structuredClone`d on store and read, so mutating a value returned by `cacheManager.get` never affects the next read (non-cloneable values, e.g. functions, are passed by reference with a one-time warning).
+Without a custom handler, entries live in an in-memory LRU bounded by `memoryCache.maxEntries` (default **1000**; oldest entries are evicted on insert, hits refresh recency) and the optional `memoryCache.maxBytes` (**unset by default**, so there is no byte ceiling until you configure it; counted from envelope body + header bytes, or serialized payload size). Values are `structuredClone`d on store and read, so mutating a value returned by `cacheManager.get` never affects the next read (non-cloneable values, e.g. functions, are passed by reference with a one-time warning). `memoryCache` bounds apply only to the built-in in-memory store — custom handlers such as `createRedisCache()` have no client-side entry count cap (bound Redis capacity via Redis's `maxmemory` and eviction policy).
 
 ### Cache key composition
 

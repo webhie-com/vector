@@ -62,14 +62,13 @@ behaviours:
     status: active
   - id: PKG-INSTALL-004
     area: package
-    statement: "`@types/bun` (`>= 1.2.3`) is an optional peer dependency; a consumer compiling with `moduleResolution: node16`/`nodenext` and `@types/bun` installed type-checks against the published declarations."
+    statement: "`@types/bun` (`>=1.4.0`) is an optional peer dependency; a consumer compiling with `moduleResolution: node16`/`nodenext` and `@types/bun` installed type-checks against the published declarations."
     source:
-      - "README.md: `@types/bun` (`>= 1.2.3`) is an optional peer dependency"
+      - "README.md: `@types/bun` (`>=1.4.0`) is an optional peer dependency"
       - "package.json#peerDependencies"
       - "package.json#peerDependenciesMeta"
     layers: [e2e]
     status: active
-    question: "README.md documents `@types/bun >= 1.2.3`, but `package.json#peerDependencies` declares `>=1.4.0`. Which range is intended?"
   - id: PKG-EXPORT-001
     area: package
     statement: "The root entry `vector-framework` resolves for both ESM `import` and CJS `require`, each with its own type declarations."
@@ -227,9 +226,9 @@ behaviours:
     status: active
   - id: CFG-SERVER-002
     area: config
-    statement: "A string `port` (e.g. `\"8080\"`) is coerced with `Number()` and the server listens on that port."
+    statement: "A string `port` (e.g. `\"8080\"`) is trimmed and strictly validated as an integer 0-65535 and the server listens on that port."
     source:
-      - "README.md: port for Bun.serve (string is coerced with Number()"
+      - "README.md: port for Bun.serve (strings are trimmed and strictly validated"
       - "docs/configuration.md: port: process.env.PORT ?? 3000"
     layers: [integration]
     status: active
@@ -288,7 +287,7 @@ behaviours:
     area: config
     statement: "A `routeExcludePatterns` that is not an array of strings (for example a single glob string) fails startup with a `ConfigurationError` (`Invalid routeExcludePatterns: ...`) instead of being split into one-character patterns."
     source:
-      - "docs/configuration.md: array; a single string fails startup"
+      - "docs/configuration.md: built-in excludes; a single string fails startup"
       - "docs/configuration.md: // string[]: glob patterns"
       - "CHANGELOG.md: split into one-character patterns), fail startup"
     layers: [integration]
@@ -2081,10 +2080,10 @@ behaviours:
     status: active
   - id: MEMCACHE-003
     area: cache
-    statement: "`memoryCache.maxBytes` evicts the oldest entries once the total cached body length exceeds it."
+    statement: "`memoryCache.maxBytes` evicts the oldest entries once the total cached entry bytes exceed it."
     source:
-      - "docs/configuration.md: evicts oldest when cached body"
-      - "docs/routing.md: `memoryCache.maxBytes` (counted from envelope body length)."
+      - "docs/configuration.md: evicts oldest when cached entry bytes"
+      - "docs/routing.md: `memoryCache.maxBytes` (**unset by default**"
     layers: [unit, integration]
     status: active
   - id: MEMCACHE-004
@@ -2463,7 +2462,7 @@ behaviours:
   - id: OAS-011
     area: openapi
     statement: "`GET /openapi.json` responses carry an `etag` and `cache-control: public, max-age=0, must-revalidate`."
-    source: "docs/openapi.md: `etag` and `cache-control: public, max-age=0, must-revalidate`"
+    source: "docs/openapi.md: `etag`, `cache-control: public, max-age=0, must-revalidate`"
     layers: [unit, integration]
     status: active
   - id: OAS-012
@@ -2670,7 +2669,7 @@ behaviours:
     area: openapi
     statement: "The docs UI path is reserved only when the docs UI is enabled: a user route on `/docs` is allowed when docs are disabled and conflicts (startup error) when enabled."
     source:
-      - "docs/openapi.md: OpenAPI/docs are enabled, these built-in paths are reserved"
+      - "docs/openapi.md: OpenAPI/docs are enabled, these built-in paths"
       - "docs/migration.md: Docs UI path is reserved only"
     layers: [unit, integration]
     status: active
@@ -3457,14 +3456,14 @@ behaviours:
     area: route-discovery
     statement: "Route files are discovered recursively under `routesDir` (default `./routes`), including subdirectories such as `admin/stats.ts`."
     source:
-      - "docs/cli-and-discovery.md: route files from `routesDir` (default `./routes`)."
+      - "docs/cli-and-discovery.md: route files from `routesDir` (default `./routes`)"
       - "docs/cli-and-discovery.md: │ └── admin/stats.ts"
     layers: [integration]
     status: active
   - id: DISC-002
     area: route-discovery
-    statement: "By default, files matching `*.test.*`, `*.spec.*` (ts/js/tsx/jsx), `*.tests.ts`, `*.tests.js`, `**/__tests__/**`, `*.interface.ts`, `*.type.ts` and `*.d.ts` are not loaded as routes."
-    source: "docs/cli-and-discovery.md: Default exclude patterns include"
+    statement: "By default, files matching `*.test.*`, `*.spec.*` (ts/js/tsx/jsx), `*.tests.ts`, `*.tests.js`, `**/__tests__`, `**/__tests__/**`, `**/__mocks__`, `**/helpers/**`, `**/excluded/**`, `*.interface.ts`, `*.type.ts` and `*.d.ts` are not loaded as routes."
+    source: "docs/cli-and-discovery.md: Built-in exclude patterns"
     layers: [integration]
     status: active
   - id: DISC-003
@@ -5657,13 +5656,13 @@ behaviours:
   - id: CKPT-STORE-004
     area: checkpoints
     statement: "Inside a child, `process.env.VECTOR_CHECKPOINT_ASSETS_DIR` points to `<version>/_materialized`, which contains the published `--embed`/`--sidecar` files."
-    source: "docs/checkpoints.md: `<version>/_materialized/`. Inside a spawned child, `process.env.VECTOR_CHECKPOINT_ASSETS_DIR` points"
+    source: "docs/checkpoints.md: Inside a spawned child, `process.env.VECTOR_CHECKPOINT_ASSETS_DIR` points"
     layers: [integration]
     status: experimental
   - id: CKPT-STORE-005
     area: checkpoints
-    statement: "Asset blobs are verified by SHA-256 before a child spawns, and decompressed cache files under `_assets/cache/` are read-only (`0444`)."
-    source: "docs/checkpoints.md: under `_assets/blobs/`. Before a child spawns"
+    statement: "Asset blobs are verified by SHA-256 on first materialization before a child spawns (subsequent spawns re-verify marker and file size), and decompressed cache files under `_assets/cache/` are read-only (`0444`)."
+    source: "docs/checkpoints.md: under `_assets/blobs/`. On the first materialization"
     layers: [integration]
     status: experimental
   - id: CKPT-STORE-006
