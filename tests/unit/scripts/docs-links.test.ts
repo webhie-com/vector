@@ -200,4 +200,15 @@ describe('Documentation relative links and checkpoint CLI parity (VEC-59)', () =
     const guide = readFileSync(join(REPO_ROOT, 'docs/checkpoints.md'), 'utf8');
     expect(guide).toContain(cliHelp);
   });
+
+  // @behaviour CKPT-OPTIN-015
+  test('SECURITY.md lists experimental features and checkpoint surfaces as out of scope until they graduate', () => {
+    const security = readFileSync(join(REPO_ROOT, 'SECURITY.md'), 'utf8');
+    expect(security).toContain('## Out of scope');
+    expect(security).toContain('**Experimental features**, until they graduate');
+    expect(security).toContain('`experimental` config block');
+    expect(security).toContain('`checkpoint` config block');
+    expect(security).toContain('`checkpointGateway` / `vector-framework/checkpoint`');
+    expect(security).toContain('`vector checkpoint` CLI');
+  });
 });
