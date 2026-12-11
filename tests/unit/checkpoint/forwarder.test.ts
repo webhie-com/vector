@@ -578,4 +578,29 @@ describe('CheckpointForwarder context transport, framing, headers, and errors', 
 
     expect(seenRoutes).toEqual([null, 'GET /users/:id']);
   });
+
+  it('allows a context frame whose byte length equals MAX_CONTEXT_FRAME_BYTES exactly', async () => {
+    const forwarder = new CheckpointForwarder({ forwardTimeoutMs: 0 });
+    const wrapper = '{"metadata":{"pad":""}}';
+    const exactPad = 'a'.repeat(MAX_CONTEXT_FRAME_BYTES - Buffer.byteLength(wrapper, 'utf8'));
+    const seenFrameHeaders: Array<string | null> = [];
+
+    await withMockFetch(
+      (_input, init) => {
+        seenFrameHeaders.push(new Headers(init?.headers).get(CHECKPOINT_CONTEXT_FRAME_HEADER));
+        return new Response('ok', { status: 200 });
+      },
+      async () => {
+        const res = await forwarder.forward(
+          new Request('http://localhost/exact-frame', { method: 'POST', body: 'hi' }),
+          '/tmp/ckpt.sock',
+          { metadata: { pad: exactPad } },
+          { contextProtocol: 4 }
+        );
+        expect(res.status).toBe(200);
+      }
+    );
+
+    expect(seenFrameHeaders).toEqual([String(MAX_CONTEXT_FRAME_BYTES)]);
+  });
 });

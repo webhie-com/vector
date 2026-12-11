@@ -102,7 +102,7 @@ export class CheckpointForwarder {
       return jsonError(413, 'Checkpoint context too large');
     }
 
-    if (useFrameContext && frame && frame.byteLength > MAX_CONTEXT_FRAME_BYTES) {
+    if (frame && frame.byteLength > MAX_CONTEXT_FRAME_BYTES) {
       return jsonError(413, 'Checkpoint context frame too large');
     }
 
