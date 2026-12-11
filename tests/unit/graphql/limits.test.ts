@@ -11,6 +11,7 @@ import {
   selectionLimitRule,
   VECTOR_DEVELOPMENT_SYMBOL,
 } from '../../../src/graphql';
+import { INTROSPECTION_QUERY } from '../../../src/graphql/ui/lib';
 import { expectElapsedBelow, timingTest } from '../../helpers/timing';
 
 const gql = requireGraphqlPeer();
@@ -432,6 +433,269 @@ describe('VEC-51 GraphQL security limits, introspection, suggestion hiding, and 
     const typenameRes = await postGraphQL(introOff, { query: '{ __typename node { __typename } }' });
     expect(typenameRes.status).toBe(200);
     expect(await typenameRes.json()).toEqual({ data: { __typename: 'Query', node: { __typename: 'Node' } } });
+  });
+
+  it('bounds cyclic introspection depth while allowing standard getIntrospectionQuery and Explorer INTROSPECTION_QUERY', async () => {
+    const schema = buildLimitsTestSchema();
+    let validateCalls = 0;
+    const instrumentedPeer = {
+      ...gql,
+      validate: (...args: Parameters<typeof gql.validate>) => {
+        validateCalls += 1;
+        return gql.validate(...args);
+      },
+    };
+    const handler = createGraphQLHandler({ schema, introspection: true, graphql: instrumentedPeer });
+
+    // Standard introspection queries succeed under default limits.
+    for (const query of [getIntrospectionQuery(), INTROSPECTION_QUERY]) {
+      const res = await postGraphQL(handler, { query });
+      expect(res.status).toBe(200);
+      const body = (await res.json()) as ErrorBody;
+      expect(body.errors).toBeUndefined();
+      expect(body.data?.__schema).toBeDefined();
+    }
+
+    // Deeply nested cyclic introspection (3+ transitions across fields/inputFields/interfaces/possibleTypes)
+    // is rejected with DEPTH_LIMIT_EXCEEDED BEFORE graphql.validate() runs.
+    const cyclicIntrospectionQueries = [
+      '{ __schema { types { fields { type { fields { type { fields { name } } } } } } } }',
+      '{ __schema { types { fields { type { ofType { ofType { fields { type { fields { name } } } } } } } } } }',
+      '{ __type(name: "Query") { interfaces { possibleTypes { inputFields { name } } } } }',
+      'query { __schema { types { ...A } } } fragment A on __Type { fields { type { ...B } } } fragment B on __Type { interfaces { ...C } } fragment C on __Type { possibleTypes { name } }',
+      'query { __schema { types { ...A } } } fragment A on __Type { fields { type { ...A } } }',
+      'query { ...IntroFrag } fragment IntroFrag on Query { __schema { types { fields { type { fields { type { fields { name } } } } } } } }',
+      'query { __schema { ...CycA } } fragment CycA on __Schema { types { fields { type { ...CycB } } } } fragment CycB on __Type { fields { type { ...CycA } } }',
+      // Orphan fragment with cyclic introspection inside __schema
+      'query { hello } fragment OrphanIntro on Query { __schema { types { fields { type { fields { type { fields { name } } } } } } } }',
+      // Duplicate fragment with cyclic introspection
+      'query { ...F } fragment F on __Type { name } fragment F on __Type { __schema { types { fields { type { fields { type { fields { name } } } } } } } }',
+      // Cyclic SCC that itself enters __schema internally (zero non-introspection depth along cycle)
+      'query { ...C1 } fragment C1 on Query { __schema { types { fields { type { ...C2 } } } } } fragment C2 on __Type { ...C1 }',
+      // Cyclic SCC with cross-SCC outgoing edge to a fragment carrying cyclic introspection fields
+      'query { __schema { types { ...S1 } } } fragment S1 on __Type { ...S2 ...Leaf } fragment S2 on __Type { ...S1 } fragment Leaf on __Type { fields { type { fields { type { fields { name } } } } } }',
+      // Cyclic SCC whose member directly triggers cyclic introspection inside __schema
+      'query { ...T1 } fragment T1 on Query { __schema { types { fields { type { fields { type { fields { name } } } } } } } ...T2 } fragment T2 on Query { ...T1 }',
+      // Duplicate fragment spreading cyclic introspection fragment under __schema
+      'query { ...F } fragment F on Query { hello } fragment F on Query { __schema { types { ...DeepIntro } } } fragment DeepIntro on __Type { fields { type { fields { type { fields { name } } } } } }',
+    ];
+    for (const query of cyclicIntrospectionQueries) {
+      const beforeValidate = validateCalls;
+      const res = await postGraphQL(handler, { query });
+      expect(res.status).toBe(400);
+      const body = (await res.json()) as ErrorBody;
+      expect(body.errors?.[0]?.extensions?.code).toBe('DEPTH_LIMIT_EXCEEDED');
+      expect(body.errors?.[0]?.message).toBe('Introspection query exceeds maximum allowed cyclic depth of 2.');
+      expect(validateCalls).toBe(beforeValidate);
+    }
+
+    // Exact boundary: introCycleDepth === 2 passes; regular depth === depthLimit passes;
+    // benign cycles under __schema without cyclic fields pass; non-introspection cycles with `fields`
+    // within depthLimit pass; depth: false disables cyclic introspection depth.
+    expect(
+      analyzeDocumentLimits(parse('{ __schema { types { fields { type { fields { name } } } } } }'), { depth: 12 })
+    ).toEqual([]);
+    expect(
+      analyzeDocumentLimits(parse('{ __schema { types { fields { type { fields { name } } } } } }'), { depth: 2 })
+    ).toEqual([]);
+    expect(analyzeDocumentLimits(parse('{ node { id } }'), { depth: 2 })).toEqual([]);
+    expect(
+      analyzeDocumentLimits(
+        parse(
+          'query { __schema { types { ...A } } } fragment A on __Type { name ...B } fragment B on __Type { kind ...A }'
+        ),
+        { depth: 12 }
+      )
+    ).toEqual([]);
+    expect(
+      analyzeDocumentLimits(
+        parse('query { ...A } fragment A on Query { __schema { types { ...B } } } fragment B on __Type { ...A }'),
+        { depth: 12 }
+      )
+    ).toEqual([]);
+    expect(
+      analyzeDocumentLimits(
+        parse(
+          'query { ...A } fragment A on Node { fields { fields { fields { name } } } ...B } fragment B on Node { ...A }'
+        ),
+        { depth: 12 }
+      )
+    ).toEqual([]);
+    expect(
+      analyzeDocumentLimits(
+        parse('{ ...UserFields } fragment UserFields on Node { fields { fields { fields { name } } } }'),
+        { depth: 12 }
+      )
+    ).toEqual([]);
+    expect(
+      analyzeDocumentLimits(
+        parse('{ __schema { types { fields { type { fields { type { fields { name } } } } } } } }'),
+        { depth: false }
+      )
+    ).toEqual([]);
+
+    // Depth offender attribution & error message distinction across multi-operation documents:
+    // an earlier operation at the exact boundary (`=== limit`) must NOT be attributed as the offender,
+    // and the first offending operation is attributed (not a later offending op).
+    const multiDepthErrors = analyzeDocumentLimits(
+      parse(
+        'query AtLimit { node { id } }\nquery Bad1 { node { child { id } } }\nquery Bad2 { node { child { id } } }'
+      ),
+      { depth: 2 }
+    );
+    expect(multiDepthErrors).toHaveLength(1);
+    expect(multiDepthErrors[0]?.message).toBe('Query depth exceeds maximum allowed depth of 2.');
+    expect(multiDepthErrors[0]?.locations?.[0]?.line).toBe(2);
+
+    const multiIntroErrors = analyzeDocumentLimits(
+      parse(
+        'query AtLimitIntro { __schema { types { fields { type { fields { name } } } } } }\nquery BadIntro1 { __schema { types { fields { type { fields { type { fields { name } } } } } } } }\nquery BadIntro2 { __schema { types { fields { type { fields { type { fields { name } } } } } } } }'
+      ),
+      { depth: 12 }
+    );
+    expect(multiIntroErrors).toHaveLength(1);
+    expect(multiIntroErrors[0]?.message).toBe('Introspection query exceeds maximum allowed cyclic depth of 2.');
+    expect(multiIntroErrors[0]?.locations?.[0]?.line).toBe(2);
+
+    // When normal depth is AT the exact limit (`=== depthLimit`) while cyclic introspection exceeds its limit,
+    // the error message must report the introspection cyclic depth (not general depth).
+    const boundaryDepthWithCyclicIntro = analyzeDocumentLimits(
+      parse('{ node { id } __schema { types { fields { type { fields { type { fields { name } } } } } } } }'),
+      { depth: 2 }
+    );
+    expect(boundaryDepthWithCyclicIntro).toHaveLength(1);
+    expect(boundaryDepthWithCyclicIntro[0]?.message).toBe(
+      'Introspection query exceeds maximum allowed cyclic depth of 2.'
+    );
+
+    // Normal non-introspection query with a user field named `fields` nested 3 deep is NOT affected.
+    expect(analyzeDocumentLimits(parse('{ fields { fields { fields { name } } } }'), { depth: 12 })).toEqual([]);
+  });
+
+  it('enforces limits.directives across all 6 executable directive locations before validate()', async () => {
+    const schema = buildLimitsTestSchema();
+    let validateCalls = 0;
+    const instrumentedPeer = {
+      ...gql,
+      validate: (...args: Parameters<typeof gql.validate>) => {
+        validateCalls += 1;
+        return gql.validate(...args);
+      },
+    };
+    const handler = createGraphQLHandler({ schema, limits: { directives: 2 }, graphql: instrumentedPeer });
+    const d3 = '@tag @tag @tag';
+
+    const overLimitLocations: Array<[string, string, string]> = [
+      ['anonymous OperationDefinition', `query ${d3} { hello }`, 'Operation exceeds maximum allowed directives of 2.'],
+      [
+        'named OperationDefinition',
+        `query MyOp ${d3} { hello }`,
+        'Operation "MyOp" exceeds maximum allowed directives of 2.',
+      ],
+      [
+        'VariableDefinition',
+        `query ($x: Int ${d3}) { hello }`,
+        'Variable "$x" exceeds maximum allowed directives of 2.',
+      ],
+      ['Field', `{ hello ${d3} }`, 'Field "hello" exceeds maximum allowed directives of 2.'],
+      [
+        'InlineFragment',
+        `{ ... on Query ${d3} { hello } }`,
+        'Inline fragment exceeds maximum allowed directives of 2.',
+      ],
+      [
+        'FragmentSpread (defined)',
+        `{ ...F ${d3} } fragment F on Query { hello }`,
+        'Fragment spread "...F" exceeds maximum allowed directives of 2.',
+      ],
+      [
+        'FragmentSpread (undefined fast path)',
+        `{ ...Missing ${d3} }`,
+        'Fragment spread "...Missing" exceeds maximum allowed directives of 2.',
+      ],
+      [
+        'FragmentDefinition',
+        `{ ...F } fragment F on Query ${d3} { hello }`,
+        'Fragment "F" exceeds maximum allowed directives of 2.',
+      ],
+      [
+        'Duplicate FragmentDefinition',
+        `{ ...F } fragment F on Query { hello } fragment F on Query ${d3} { hello }`,
+        'Fragment "F" exceeds maximum allowed directives of 2.',
+      ],
+      [
+        'OperationDefinition with fragments present',
+        `query OpWithFrag ${d3} { ...F } fragment F on Query { hello }`,
+        'Operation "OpWithFrag" exceeds maximum allowed directives of 2.',
+      ],
+    ];
+
+    for (const [_label, query, expectedMessage] of overLimitLocations) {
+      const beforeValidate = validateCalls;
+      const res = await postGraphQL(handler, { query });
+      expect(res.status).toBe(400);
+      const body = (await res.json()) as ErrorBody;
+      expect(body.errors?.[0]?.extensions?.code).toBe('DIRECTIVE_LIMIT_EXCEEDED');
+      expect(body.errors?.[0]?.message).toBe(expectedMessage);
+      expect(validateCalls).toBe(beforeValidate);
+    }
+
+    // Exact boundary (2 directives when directives: 2) and disabled (directives: false) pass on every location.
+    const d2 = '@tag @tag';
+    const atLimitAndDisabledQueries = [
+      `query ${d2} { hello }`,
+      `query ($x: Int ${d2}) { hello }`,
+      `{ hello ${d2} }`,
+      `{ ... on Query ${d2} { hello } }`,
+      `{ ...F ${d2} } fragment F on Query { hello }`,
+      `{ ...F } fragment F on Query ${d2} { hello }`,
+      `{ ...F } fragment F on Query { hello } fragment F on Query ${d2} { hello }`,
+    ];
+    for (const query of atLimitAndDisabledQueries) {
+      expect(analyzeDocumentLimits(parse(query), { directives: 2 })).toEqual([]);
+      expect(analyzeDocumentLimits(parse(query), { directives: false })).toEqual([]);
+    }
+
+    // First offending node wins when multiple executable locations exceed directiveLimit.
+    const inlineFirst = analyzeDocumentLimits(parse(`{ ... on Query ${d3} { hello ${d3} } }`), { directives: 2 });
+    expect(inlineFirst[0]?.message).toBe('Inline fragment exceeds maximum allowed directives of 2.');
+    const fieldBeforeInline = analyzeDocumentLimits(parse(`{ hello ${d3} ... on Query ${d3} { hello } }`), {
+      directives: 2,
+    });
+    expect(fieldBeforeInline[0]?.message).toBe('Field "hello" exceeds maximum allowed directives of 2.');
+    const spreadFirst = analyzeDocumentLimits(parse(`{ ...F ${d3} hello ${d3} } fragment F on Query { hello }`), {
+      directives: 2,
+    });
+    expect(spreadFirst[0]?.message).toBe('Fragment spread "...F" exceeds maximum allowed directives of 2.');
+    const fieldBeforeSpread = analyzeDocumentLimits(parse(`{ hello ${d3} ...F ${d3} } fragment F on Query { hello }`), {
+      directives: 2,
+    });
+    expect(fieldBeforeSpread[0]?.message).toBe('Field "hello" exceeds maximum allowed directives of 2.');
+
+    // Synthetic AST nodes with `directives: undefined` do not throw when directives limit is active.
+    const syntheticDoc = {
+      kind: 'Document',
+      definitions: [
+        {
+          kind: 'OperationDefinition',
+          operation: 'query',
+          directives: undefined,
+          variableDefinitions: [
+            {
+              kind: 'VariableDefinition',
+              variable: { kind: 'Variable', name: { kind: 'Name', value: 'x' } },
+              type: { kind: 'NamedType', name: { kind: 'Name', value: 'Int' } },
+              directives: undefined,
+            },
+          ],
+          selectionSet: {
+            kind: 'SelectionSet',
+            selections: [{ kind: 'Field', name: { kind: 'Name', value: 'hello' }, directives: undefined }],
+          },
+        },
+      ],
+    } as unknown as ReturnType<typeof parse>;
+    expect(analyzeDocumentLimits(syntheticDoc, { directives: 2 })).toEqual([]);
   });
 
   it('isolates dual dev/prod validation and cache pipelines under introspection: "development"', async () => {

@@ -129,7 +129,7 @@ describe('CI, Dependabot, Docker, and tsconfig hygiene (VEC-83)', () => {
 
     const benchYml = readRepoFile('.github/workflows/bench.yml');
     const benchLatestSection = benchYml.slice(benchYml.indexOf('bench-latest:'));
-    expect(benchLatestSection).toContain('actions/cache@');
+    expect(benchLatestSection).toContain('actions/cache/restore@');
     expect(benchLatestSection).toContain('~/.bun/install/cache');
 
     const ciYml = readRepoFile('.github/workflows/ci.yml');

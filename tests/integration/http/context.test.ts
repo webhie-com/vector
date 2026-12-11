@@ -70,9 +70,12 @@ describe.each(routerMatrix('/ctx'))('query and cookies, $name', (variant) => {
   });
 
   // @behaviour CTX-006 CTX-007
-  test('cookies are parsed without decoding and the later duplicate wins', async () => {
+  test('cookies are parsed without decoding and the first duplicate wins (RFC 6265 §5.4)', async () => {
     const seen = await observe('', { cookie: 'session=first; encoded=a%20b; session=second' });
-    expect(seen.cookies.values).toEqual({ session: 'second', encoded: 'a%20b' });
+    expect(seen.cookies.values).toEqual({ session: 'first', encoded: 'a%20b' });
+
+    const tossed = await observe('', { cookie: 'session=specific; session=tossed' });
+    expect(tossed.cookies.values).toEqual({ session: 'specific' });
   });
 
   // @behaviour CTX-008

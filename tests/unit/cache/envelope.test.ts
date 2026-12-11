@@ -267,7 +267,7 @@ describe('isCacheableResponse', () => {
     }
   });
 
-  it('accepts a Vary naming only Accept-Encoding, in any case or spacing', () => {
+  it('accepts a Vary naming only Accept-Encoding on uncompressed responses, in any case or spacing', () => {
     for (const vary of [
       'Accept-Encoding',
       'accept-encoding',
@@ -276,7 +276,25 @@ describe('isCacheableResponse', () => {
       'Accept-Encoding,',
     ]) {
       expect(isCacheableResponse(new Response('x', { headers: { vary } }))).toBe(true);
+      expect(isCacheableResponse(new Response('x', { headers: { vary, 'content-encoding': 'identity' } }))).toBe(true);
     }
+  });
+
+  it('rejects Vary: Accept-Encoding responses with non-identity Content-Encoding to prevent cache poisoning', () => {
+    for (const encoding of ['gzip', 'br', 'deflate', 'zstd', 'identity, gzip']) {
+      expect(
+        isCacheableResponse(
+          new Response('compressed', {
+            headers: { vary: 'Accept-Encoding', 'content-encoding': encoding },
+          })
+        )
+      ).toBe(false);
+    }
+    // Static (non-negotiated) Content-Encoding without Vary or with blank/comma-only Vary stays cacheable.
+    expect(isCacheableResponse(new Response('compressed', { headers: { 'content-encoding': 'gzip' } }))).toBe(true);
+    expect(
+      isCacheableResponse(new Response('compressed', { headers: { vary: ' , ', 'content-encoding': 'gzip' } }))
+    ).toBe(true);
   });
 });
 

@@ -119,12 +119,16 @@ describe('cookies (property)', () => {
     .map((chars) => chars.join(''));
 
   // @behaviour CTX-006 CTX-007
-  it('values come back exactly as sent (trimmed, never percent- or plus-decoded); a repeated name keeps the last', () => {
+  it('values come back exactly as sent (trimmed, never percent- or plus-decoded); a repeated name keeps the first', () => {
     fc.assert(
       fc.property(fc.array(fc.tuple(name, value), { minLength: 1, maxLength: 6 }), (list) => {
         const header = list.map(([n, v]) => `${n}=${v}`).join('; ');
         const expectedCookies = new Map<string, string>();
-        for (const [n, v] of list) expectedCookies.set(n, v.trim());
+        for (const [n, v] of list) {
+          if (!expectedCookies.has(n)) {
+            expectedCookies.set(n, v.trim());
+          }
+        }
         const parsed = parseCookies(header);
         expect(Object.getPrototypeOf(parsed)).toBe(Object.prototype);
         expect(parsed).toEqual(Object.fromEntries(expectedCookies));

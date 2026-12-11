@@ -157,9 +157,9 @@ Cookie objects are validated so user-controlled data cannot inject attributes in
 - `ctx.query`: repeated keys (`?a=1&a=2`) accumulate into arrays. Every key becomes an own
   data property, so `?constructor=a&toString=b&__proto__=c` yields exactly those three own
   string properties and `Object.getPrototypeOf(ctx.query) === Object.prototype`.
-- `ctx.cookies`: parsed from the `cookie` header without decoding; later duplicates of the
-  same name win. Like query, names such as `__proto__` or `constructor` become plain own
-  properties and never touch the prototype chain.
+- `ctx.cookies`: parsed from the `cookie` header without decoding; the first duplicate of the
+  same name wins (RFC 6265 §5.4, matching Bun's native `CookieMap`). Like query, names such as
+  `__proto__` or `constructor` become plain own properties and never touch the prototype chain.
 
 ### Path matching
 
@@ -182,6 +182,7 @@ Cookie objects are validated so user-controlled data cannot inject attributes in
 - A path that matches a route but not its method returns `405` with the standard `APIError`
   JSON body (`statusCode: 405`, `message: "Method Not Allowed"`) and a sorted `Allow` header listing the registered methods plus the implicit `HEAD`
   (when `GET` exists) and `OPTIONS` — e.g. `Allow: GET, HEAD, OPTIONS` on a GET-only route.
+  Routes with `expose: false` are omitted from `Allow` headers (returning `404` when no exposed methods match a path, while direct requests to the unexposed method still return `403`).
   Unknown paths still return `404`.
 - `OPTIONS` to a known path without an explicit `OPTIONS` handler returns `204` with the same
   `Allow` header (the `GET` handler is never invoked); unknown paths return `404`.
@@ -236,7 +237,7 @@ A response is stored **only** when all of these hold:
 
 - Status is `2xx` (no `3xx`/`4xx`/`5xx`, including gateway `503`s and `422` validation failures — body parsing and `schema.input` validation run before the cache lookup and their failures are returned directly, never cached).
 - The response carries no `Set-Cookie` header (so session cookies are never served to another client; such routes run the handler on every request).
-- `cache-control` contains neither `no-store` nor `private`, and `Vary` is absent or names only `Accept-Encoding` (case-insensitive). Cache keys never include request headers, so a response with `Vary: *` or a `Vary` naming any other header (`Accept-Language`, `Cookie`, `Authorization`, ...) is returned to its caller but not stored, and the next request runs the handler again. A `Vary` added after the cache is not checked: CORS adds `Vary: Origin` after it, and to cache per language you can key the route on the header with a function `key` and set `Vary: Accept-Language` in `after` middleware.
+- `cache-control` contains neither `no-store` nor `private`, and `Vary` is absent or names only `Accept-Encoding` (case-insensitive) on an uncompressed response (`Content-Encoding` absent or `identity`). Cache keys never include request headers, so a response with `Vary: *`, a `Vary` naming any other header (`Accept-Language`, `Cookie`, `Authorization`, ...), or a negotiated compressed response (`Vary: Accept-Encoding` with a non-identity `Content-Encoding` such as `gzip`, `br`, or `zstd`) is returned to its caller but not stored, and the next request runs the handler again. Likewise, a cold-cache `HEAD` miss whose response has an empty body (`null`, `""`, or empty bytes) on a non-null-body status (such as `200`) is not stored under the shared `GET` cache key. A `Vary` added after the cache is not checked: CORS adds `Vary: Origin` after it, and to cache per language you can key the route on the header with a function `key` and set `Vary: Accept-Language` in `after` middleware.
 
 Thrown errors (`APIError`, `Error`) reject the factory, so nothing is stored and concurrent waiters all see the rejection. Handlers that return `500`s re-run on every request.
 

@@ -376,7 +376,7 @@ describe('createGraphQLHandler', () => {
 
   it('handles GET/HEAD queries, Vary: Accept, byte limits, operation selection before GET 405, and sync zero-hop fast path', async () => {
     const schema = buildTestSchema();
-    const handler = createGraphQLHandler({ schema, limits: { bodyBytes: 128 } });
+    const handler = createGraphQLHandler({ schema, limits: { bodyBytes: 256 } });
 
     // Sync zero-hop fast path: GET with sync resolver returns Response directly (not a Promise)!
     const syncUrl = new URL('http://localhost/graphql');
@@ -429,10 +429,21 @@ describe('createGraphQLHandler', () => {
     const noQueryRes = await handler({ request: new Request('http://localhost/graphql') });
     expect(noQueryRes.status).toBe(400);
 
+    // GET at exact bodyBytes boundary succeeds; one byte over returns 413
+    const exactBase = 'query=%7Bhello%7D';
+    const exactAtLimitRes = await handler({
+      request: new Request(`http://localhost/graphql?${exactBase}${'+'.repeat(256 - exactBase.length)}`),
+    });
+    expect(exactAtLimitRes.status).toBe(200);
+    const oneByteOverRes = await handler({
+      request: new Request(`http://localhost/graphql?${exactBase}${'+'.repeat(257 - exactBase.length)}`),
+    });
+    expect(oneByteOverRes.status).toBe(413);
+
     // GET exceeding bodyBytes across query + variables + extensions -> 413
     const hugeGetUrl = new URL('http://localhost/graphql');
     hugeGetUrl.searchParams.set('query', '{ hello }');
-    hugeGetUrl.searchParams.set('variables', JSON.stringify({ pad: 'x'.repeat(150) }));
+    hugeGetUrl.searchParams.set('variables', JSON.stringify({ pad: 'x'.repeat(260) }));
     const hugeGetRes = await handler({ request: new Request(hugeGetUrl.toString()) });
     expect(hugeGetRes.status).toBe(413);
     expect(hugeGetRes.headers.get('vary')).toBe('Accept');
@@ -440,10 +451,24 @@ describe('createGraphQLHandler', () => {
     // GET exceeding bodyBytes via operationName -> 413
     const hugeOpNameUrl = new URL('http://localhost/graphql');
     hugeOpNameUrl.searchParams.set('query', '{ hello }');
-    hugeOpNameUrl.searchParams.set('operationName', 'O'.repeat(130));
+    hugeOpNameUrl.searchParams.set('operationName', 'O'.repeat(260));
     const hugeOpNameRes = await handler({ request: new Request(hugeOpNameUrl.toString()) });
     expect(hugeOpNameRes.status).toBe(413);
     expect(hugeOpNameRes.headers.get('vary')).toBe('Accept');
+
+    // GET exceeding bodyBytes via extra unrelated query param (?query={hello}&pad=...) -> 413
+    const extraPadRes = await handler({
+      request: new Request(`http://localhost/graphql?query=%7Bhello%7D&pad=${'x'.repeat(260)}`),
+    });
+    expect(extraPadRes.status).toBe(413);
+    expect(extraPadRes.headers.get('vary')).toBe('Accept');
+
+    // GET exceeding bodyBytes via duplicate query param (?query=...&query=...) -> 413
+    const dupQueryRes = await handler({
+      request: new Request(`http://localhost/graphql?query=%7Bhello%7D&query=${'x'.repeat(260)}`),
+    });
+    expect(dupQueryRes.status).toBe(413);
+    expect(dupQueryRes.headers.get('vary')).toBe('Accept');
 
     // Operation selection happens BEFORE GET mutation 405!
     const multiDoc = 'query Q { hello } mutation M { setGreeting(value: "hi") }';

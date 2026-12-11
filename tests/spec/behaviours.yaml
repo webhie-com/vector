@@ -1079,8 +1079,8 @@ behaviours:
     status: active
   - id: CTX-007
     area: context
-    statement: "When a cookie name repeats, the later value wins."
-    source: "docs/routing.md: `cookie` header without decoding; later"
+    statement: "When a cookie name repeats, the first value wins (RFC 6265 §5.4)."
+    source: "docs/routing.md: `cookie` header without decoding; the first duplicate"
     layers: [unit, integration]
     status: active
   - id: CTX-008
@@ -2045,9 +2045,9 @@ behaviours:
     status: active
   - id: CACHE-041
     area: cache
-    statement: "A response whose `Vary` names only `Accept-Encoding` is still cached, and so is one whose `Vary` is added after the cache (the `Vary: Origin` from CORS, or `Vary` set in `after` middleware)."
+    statement: "An uncompressed response whose `Vary` names only `Accept-Encoding` is still cached, and so is one whose `Vary` is added after the cache (the `Vary: Origin` from CORS, or `Vary` set in `after` middleware)."
     source:
-      - "docs/routing.md: names only `Accept-Encoding` (case-insensitive). Cache"
+      - "docs/routing.md: names only `Accept-Encoding` (case-insensitive)"
       - "CHANGELOG.md: set `Vary` in `after` middleware."
     layers: [unit, integration]
     status: active
@@ -4132,8 +4132,8 @@ behaviours:
     status: active
   - id: GQL-LIMIT-004
     area: graphql
-    statement: "More than `limits.directives` (default 50) directives on one field fails with `DIRECTIVE_LIMIT_EXCEEDED`."
-    source: "docs/graphql.md: `DIRECTIVE_LIMIT_EXCEEDED`; maximum directives allowed on a single field."
+    statement: "More than `limits.directives` (default 50) directives on one field or other executable AST node fails with `DIRECTIVE_LIMIT_EXCEEDED`."
+    source: "docs/graphql.md: `DIRECTIVE_LIMIT_EXCEEDED`; maximum directives allowed on a single field"
     layers: [integration]
     status: active
   - id: GQL-LIMIT-005
@@ -4240,7 +4240,7 @@ behaviours:
     status: active
   - id: GQL-LIMIT-019
     area: graphql
-    statement: "`__typename` and the `__schema`/`__type` subtrees add no cost of their own, so the standard introspection query passes the default cost limit when introspection is enabled; a list whose items select only `__typename` still counts 1 per item."
+    statement: "`__typename` and non-cyclic `__schema`/`__type` subtrees add no cost of their own, so the standard introspection query passes the default cost limit when introspection is enabled (while cyclic introspection is costed); a list whose items select only `__typename` still counts 1 per item."
     source: "docs/graphql.md: list whose items select only `__typename` still counts"
     layers: [unit, integration]
     status: active

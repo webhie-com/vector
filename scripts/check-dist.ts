@@ -56,6 +56,8 @@ export const REQUIRED_DIST_FILES: readonly string[] = [
   'openapi/assets/favicon/site.webmanifest',
 ];
 
+export const ALLOWED_DIST_FILES: ReadonlySet<string> = new Set(REQUIRED_DIST_FILES);
+
 export const ALLOWED_DECLARATION_FILES: ReadonlySet<string> = new Set([
   'index.d.ts',
   'index.d.cts',
@@ -162,6 +164,10 @@ export function checkDist(options: CheckDistOptions = {}): CheckDistResult {
 
   for (const file of distFiles) {
     const relPath = toPosix(relative(distDir, file));
+
+    if (!ALLOWED_DIST_FILES.has(relPath)) {
+      failures.push(`Found unexpected file in dist: ${distDir}/${relPath}`);
+    }
 
     if (relPath.endsWith('.map')) {
       failures.push(`Found source map in dist: ${distDir}/${relPath}`);

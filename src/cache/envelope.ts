@@ -48,7 +48,7 @@ export class UncacheableResult extends Error {
 const TEXTUAL_CONTENT_TYPE =
   /^(text\/|application\/(json|xml|xhtml\+xml|javascript|ecmascript|x-www-form-urlencoded|sql|rtf)|[\w.+-]+\/[\w.+-]*\+(json|xml))/i;
 
-const NULL_BODY_STATUSES = new Set([101, 204, 205, 304]);
+export const NULL_BODY_STATUSES: ReadonlySet<number> = new Set([101, 204, 205, 304]);
 
 const UTF8_FATAL_DECODER = new TextDecoder('utf-8', { fatal: true, ignoreBOM: true });
 
@@ -146,8 +146,10 @@ export function isCacheableResponse(response: Response): boolean {
 
 /**
  * True for a response without `Set-Cookie`, without `cache-control: no-store`/`private`, and whose
- * `Vary` names nothing but `Accept-Encoding`. Cache keys never include request headers, so a
- * response that varies on one (`Vary: *`, `Accept-Language`, `Cookie`, ...) is not shared.
+ * `Vary` names nothing but `Accept-Encoding` (and when it does name `Accept-Encoding`, does not
+ * carry a non-identity `Content-Encoding` that would poison `Accept-Encoding: identity` clients).
+ * Cache keys never include request headers, so a response that varies on one (`Vary: *`,
+ * `Accept-Language`, `Cookie`, ...) is not shared.
  */
 export function hasShareableHeaders(response: Response): boolean {
   if (response.headers.has('set-cookie')) {
@@ -162,11 +164,17 @@ export function hasShareableHeaders(response: Response): boolean {
   }
   const vary = response.headers.get('vary');
   if (vary) {
+    let variesOnAcceptEncoding = false;
     for (const field of vary.split(',')) {
       const name = field.trim().toLowerCase();
-      if (name !== '' && name !== 'accept-encoding') {
+      if (name === 'accept-encoding') {
+        variesOnAcceptEncoding = true;
+      } else if (name !== '') {
         return false;
       }
+    }
+    if (variesOnAcceptEncoding && hasNonIdentityContentEncoding(response.headers.get('content-encoding'))) {
+      return false;
     }
   }
   return true;

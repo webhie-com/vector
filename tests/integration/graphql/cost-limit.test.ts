@@ -380,15 +380,26 @@ describe.each(ENGINES)('$engine', ({ compiledExecution }) => {
   });
 
   // @behaviour GQL-LIMIT-019
-  test('introspection costs nothing: the standard introspection query passes the default limit', async () => {
+  test('non-cyclic introspection costs nothing while cyclic and aliased cyclic introspection hit COST_LIMIT_EXCEEDED', async () => {
     await using app = await costApp({ compiledExecution, introspection: true });
     const sent = await post(app, getIntrospectionQuery());
     expectExecuted(sent);
     expect((sent.body.data as { __schema: { types: unknown[] } }).__schema.types.length).toBeGreaterThan(10);
-    // Five nested introspection lists would cost over 10^5 if they counted (graphql-js's own
-    // MaxIntrospectionDepthRule allows this: it counts `fields` but not `args`).
-    expectExecuted(await post(app, '{ __schema { types { fields { args { type { fields { args { name } } } } } } } }'));
     expectExecuted(await post(app, '{ __type(name: "Node") { fields { args { name } } } }'));
+
+    // Cyclic introspection with nested lists (5 lists across cycle depth 2) is rejected before execution.
+    const before = snapshot();
+    expectCostRejection(
+      await post(app, '{ __schema { types { fields { args { type { fields { args { name } } } } } } } }'),
+      before
+    );
+
+    // Aliased shallow cyclic introspection is also rejected before execution.
+    const aliasedCyclic = `{ ${Array.from(
+      { length: 10 },
+      (_, i) => `a${i}: __schema { types { fields { type { fields { name } } } } }`
+    ).join(' ')} }`;
+    expectCostRejection(await post(app, aliasedCyclic), before);
   });
 
   // @behaviour GQL-LIMIT-023
@@ -754,5 +765,63 @@ describe('code-first per-field overrides', () => {
     expect(sent.status).toBe(400);
     expect(codes(sent.body)).toEqual(['COST_LIMIT_EXCEEDED']);
     expect(runs).toEqual(before);
+  });
+});
+
+describe('Federation _entities cost accounting', () => {
+  test.each(
+    ENGINES
+  )('$engine: rejects 100 representations over maxCost before resolveReference runs while 5 succeed', async ({
+    compiledExecution,
+  }) => {
+    let resolveReferenceCalls = 0;
+    const EntitySchema = z.object({ id: z.string() });
+    const Product = object({
+      name: 'Product',
+      schema: EntitySchema,
+      keys: 'id',
+      resolveReference: ({ ref }) => {
+        resolveReferenceCalls += 1;
+        return { id: String(ref.id) };
+      },
+      fields: {
+        // id (1) + heavy (9) = 10 per entity
+        heavy: { schema: { output: z.string() }, cost: 9, handler: () => 'v' },
+      },
+    });
+    const fedSchema = createSchema({
+      federation: { maxRepresentations: 100 },
+      objects: [Product],
+    });
+    await using app = await startApp({
+      routes: [graphql({ schema: fedSchema, explorer: false, compiledExecution, limits: { maxCost: 500 } })],
+    });
+
+    const makeReps = (n: number) => Array.from({ length: n }, (_, i) => ({ __typename: 'Product', id: String(i) }));
+    const varQuery = 'query ($r: [_Any!]!) { _entities(representations: $r) { ... on Product { id heavy } } }';
+
+    // 5 representations (cost 51 <= 500) succeeds.
+    const smallVar = await post(app, varQuery, { r: makeReps(5) });
+    expectExecuted(smallVar);
+    expect(resolveReferenceCalls).toBe(5);
+
+    // 100 representations via $r on the SAME cached document (cost 1001 > 500) fails BEFORE resolveReference.
+    const beforeVar = resolveReferenceCalls;
+    const bigVar = await post(app, varQuery, { r: makeReps(100) });
+    expect(bigVar.status).toBe(400);
+    expect(codes(bigVar.body)).toEqual(['COST_LIMIT_EXCEEDED']);
+    expect(resolveReferenceCalls).toBe(beforeVar);
+
+    // 100 representations as a literal list also fails BEFORE resolveReference.
+    const literal100 = `[${Array.from({ length: 100 }, (_, i) => `{ __typename: "Product", id: "${i}" }`).join(', ')}]`;
+    const bigLiteral = await post(app, `{ _entities(representations: ${literal100}) { ... on Product { id heavy } } }`);
+    expect(bigLiteral.status).toBe(400);
+    expect(codes(bigLiteral.body)).toEqual(['COST_LIMIT_EXCEEDED']);
+    expect(resolveReferenceCalls).toBe(beforeVar);
+
+    // Invalid variable falls back to extensions.listSize (100 -> cost 1001 > 500) without running resolveReference.
+    const invalidVar = await post(app, varQuery, { r: null });
+    expect(invalidVar.status).toBe(400);
+    expect(resolveReferenceCalls).toBe(beforeVar);
   });
 });

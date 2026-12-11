@@ -32,7 +32,7 @@ exclusions:
       (size > maxEntries >= 1, or size > 0), so keys().next() always yields a key.
     layers: [unit, integration]
   - file: src/core/request-pipeline.ts
-    lines: [557]
+    lines: [570]
     reason: >-
       The 'Authentication failed' message for a failed authentication that threw something other than
       an Error. AuthManager.authenticate() rethrows only a Response or a VectorError and wraps anything
@@ -53,13 +53,13 @@ exclusions:
       (ctx.params = undefined) could reach this, and that is not a supported input.
     layers: [unit, integration]
   - file: src/utils/request-input.ts
-    lines: [128, 146, 289]
+    lines: [129, 147, 290]
     reason: >-
       Catches around reader.releaseLock() after cancel() or a finished read. Bun's releaseLock() rejects
       pending reads instead of throwing, and none is pending at these points, so the catch never runs.
     layers: [unit, integration]
   - file: src/utils/request-input.ts
-    lines: [277]
+    lines: [278]
     reason: >-
       readBodyBytes() skips a read that yields no chunk. A request body only yields Uint8Array chunks
       (an empty one is still a Uint8Array and is counted as 0 bytes); only a hand-built stream that
@@ -124,27 +124,27 @@ exclusions:
       Only a direct tryHandleOpenAPIRequest(request) call, which nothing in src/ makes, parses here.
     layers: [integration]
   - file: src/graphql/handler.ts
-    lines: [441]
+    lines: [434]
     reason: >-
       The body reader skips an empty chunk. A request body that reaches a handler over HTTP never
       yields one: in chunked encoding a zero-size chunk ends the body, and Bun delivers
       Content-Length bodies in non-empty pieces. Same reason as src/utils/request-input.ts:121.
     layers: [integration]
   - file: src/graphql/handler.ts
-    lines: [463]
+    lines: [456]
     reason: >-
       releaseLock() runs in a finally block after every read() has settled, so no read is
       pending and it does not throw (Bun and the Streams spec only reject pending reads). The
       empty catch is defensive.
     layers: [unit, integration]
   - file: src/graphql/handler.ts
-    lines: [683, 883, 899]
+    lines: [670, 870, 886]
     reason: >-
       `if (!err) continue` guards that exist for noUncheckedIndexedAccess: they index a dense
       readonly GraphQLError[] inside `for (i < errors.length)`, so the element is never undefined.
     layers: [unit, integration]
   - file: src/graphql/handler.ts
-    lines: [1237]
+    lines: [1224]
     reason: >-
       The pipeline always includes graphql-js specifiedRules. A parsed document with zero
       operations either has a non-executable definition (ExecutableDefinitionsRule) or only
@@ -152,7 +152,7 @@ exclusions:
       rejected in validation before operation selection checks operationCount === 0.
     layers: [unit, integration]
   - file: src/graphql/handler.ts
-    lines: [1261]
+    lines: [1248]
     reason: >-
       After operation selection, `operation` is set: one operation gives defaultOperation
       (that operation), zero or several operations return an error earlier, and an unknown
@@ -160,8 +160,8 @@ exclusions:
       defensive.
     layers: [unit, integration]
   - file: src/graphql/rules.ts
-    lines: [196, 203, 294, 332, 373, 377, 407, 412, 427, 431, "499-501", 528, 597, 674, "705-706", 737, 769,
-            773, "815-817", 824, 861, 880, 906, 927, 938, 975, 989, 1054, 1071, 1081, 1117, 1132, 1152]
+    lines: [274, 281, 387, 425, 466, 470, 500, 505, 520, 524, "592-594", 621, 692, 771, "814-815", 851, 885,
+            889, "931-933", 940, 977, 996, 1024, 1045, 1058, 1105, 1121, 1204, 1223, 1234, 1273, 1289, 1313]
     reason: >-
       Guards that exist for noUncheckedIndexedAccess (`if (x === undefined) continue`,
       `if (!e) continue`, an empty-stack `pop()` check). Each one reads a dense array the
@@ -328,7 +328,7 @@ exclusions:
       not exported.
     layers: [integration]
   - file: src/core/router.ts
-    lines: ["121-132", "134-140", 145]
+    lines: ["121-132", "134-141", 146]
     reason: >-
       setRouteBooleanDefaults() re-applying the defaults to routes registered before it, and
       re-wrapping those whose flags change. Only the runtime's internal addRoute() registers a route
@@ -337,7 +337,7 @@ exclusions:
       CFG-DEFAULTS-007 is covered through those routes.
     layers: [integration]
   - file: src/core/router.ts
-    lines: [345]
+    lines: [348]
     reason: >-
       Serving a static Response route. Static routes are registered only through
       VectorRouter.addStaticRoute(), which nothing in src/ calls: no public API creates one.
@@ -356,7 +356,7 @@ exclusions:
       calls: no public API creates one.
     layers: [integration]
   - file: src/core/route-table.ts
-    lines: [122, 183, 184, 292, "319-320", "324-328", 330, "332-334", 336]
+    lines: [124, 195, 196, 304, "334-335", "339-343", 345, "347-349", 351]
     reason: >-
       The static Response route branches of the route table: a method route on a static route's
       path, the exact-path static lookup, skipping static entries when collecting allowed methods,
@@ -397,13 +397,13 @@ exclusions:
       API reaches them.
     layers: [integration]
   - file: src/utils/request-input.ts
-    lines: [99]
+    lines: [100]
     reason: >-
       createBoundedRequest() returns the request unchanged when it has no body. Both callers in
       request-pipeline.ts check `request.body !== null` before calling it, so it never runs.
     layers: [integration]
   - file: src/utils/request-input.ts
-    lines: [121]
+    lines: [122]
     reason: >-
       The bounded body stream skips an empty chunk. A request body that reaches a handler never
       yields one: in chunked encoding a zero-size chunk ends the body, and Bun delivers
@@ -713,7 +713,7 @@ exclusions:
       build/publish subprocesses; never called by the HTTP server runtime.
     layers: [integration]
   - file: src/core/router.ts
-    lines: ["340-341"]
+    lines: ["343-344"]
     reason: >-
       The `else` URL-parse fallback in `VectorRouter.handle()` when no pre-parsed `routing` info is
       passed. Over HTTP, `VectorServer.fetch()` always parses `request.url` once and passes `routing`,

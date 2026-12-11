@@ -3,16 +3,19 @@ import type {
   DocumentNode,
   FieldNode,
   FragmentDefinitionNode,
+  FragmentSpreadNode,
   GraphQLError,
   GraphQLField,
   GraphQLInterfaceType,
   GraphQLNamedType,
   GraphQLObjectType,
   GraphQLSchema,
+  InlineFragmentNode,
   OperationDefinitionNode,
   SelectionSetNode,
   ValidationContext,
   ValidationRule,
+  VariableDefinitionNode,
 } from 'graphql';
 import { ConfigurationError } from '../errors';
 import { coerceVariablesCompat, type GraphQLPeerWithCompat } from './executor';
@@ -53,17 +56,36 @@ export interface AliasLimitRuleOptions {
   readonly maxDirectivesPerField?: number;
 }
 
+const INTROSPECTION_CYCLE_FIELDS: ReadonlySet<string> = new Set([
+  'fields',
+  'inputFields',
+  'interfaces',
+  'possibleTypes',
+]);
+const MAX_INTROSPECTION_CYCLE_DEPTH = 2;
+
+type DirectiveLimitNode =
+  | FieldNode
+  | InlineFragmentNode
+  | FragmentSpreadNode
+  | OperationDefinitionNode
+  | VariableDefinitionNode
+  | FragmentDefinitionNode;
+
 interface SpreadEdge {
   readonly target: number;
   readonly edgeDepth: number;
+  readonly edgeIntroCycle: number;
   readonly skipDepth: boolean;
 }
 
 interface DirectScanResult {
   readonly maxDepth: number;
+  readonly maxIntroCycle: number;
+  readonly maxTriggeredIntroCycle: number;
   readonly aliases: number;
   readonly selections: number;
-  readonly offendingDirectiveNode: FieldNode | null;
+  readonly offendingDirectiveNode: DirectiveLimitNode | null;
   readonly edges: SpreadEdge[];
 }
 
@@ -159,6 +181,55 @@ function satMul(a: number, b: number, cap: number): number {
   return product >= cap ? cap : product;
 }
 
+function mergeIntroCycleFromEdge(
+  edge: SpreadEdge,
+  targetIntroCycle: number,
+  targetTriggered: number,
+  introCycleCap: number,
+  currentTriggered: number
+): number {
+  const fromSpread = edge.skipDepth ? satAdd(edge.edgeIntroCycle, targetIntroCycle, introCycleCap) : 0;
+  return Math.max(currentTriggered, targetTriggered, fromSpread);
+}
+
+function hasTooManyDirectives(directives: readonly unknown[] | undefined, directiveLimit: number): boolean {
+  return directiveLimit > 0 && directives !== undefined && directives.length > directiveLimit;
+}
+
+function findOperationDirectiveOffender(
+  op: OperationDefinitionNode,
+  directiveLimit: number
+): DirectiveLimitNode | null {
+  if (hasTooManyDirectives(op.directives, directiveLimit)) {
+    return op;
+  }
+  if (op.variableDefinitions !== undefined) {
+    for (const varDef of op.variableDefinitions) {
+      if (hasTooManyDirectives(varDef.directives, directiveLimit)) {
+        return varDef;
+      }
+    }
+  }
+  return null;
+}
+
+function formatDirectiveLimitMessage(node: DirectiveLimitNode, directiveLimit: number): string {
+  switch (node.kind) {
+    case 'Field':
+      return `Field "${node.name.value}" exceeds maximum allowed directives of ${directiveLimit}.`;
+    case 'OperationDefinition':
+      return `Operation${node.name ? ` "${node.name.value}"` : ''} exceeds maximum allowed directives of ${directiveLimit}.`;
+    case 'VariableDefinition':
+      return `Variable "$${node.variable.name.value}" exceeds maximum allowed directives of ${directiveLimit}.`;
+    case 'InlineFragment':
+      return `Inline fragment exceeds maximum allowed directives of ${directiveLimit}.`;
+    case 'FragmentSpread':
+      return `Fragment spread "...${node.name.value}" exceeds maximum allowed directives of ${directiveLimit}.`;
+    default:
+      return `Fragment "${(node as FragmentDefinitionNode).name.value}" exceeds maximum allowed directives of ${directiveLimit}.`;
+  }
+}
+
 /**
  * Iteratively walks a SelectionSet AST (zero JS call-stack recursion),
  * collecting saturating direct metrics and outgoing `FragmentSpread` edges.
@@ -166,33 +237,40 @@ function satMul(a: number, b: number, cap: number): number {
 function scanSelectionSetIterative(
   rootSelectionSet: SelectionSetNode,
   depthCap: number,
+  introCycleCap: number,
   aliasCap: number,
   directiveLimit: number,
   selectionCap: number,
   fragmentIndexByName: Map<string, number> | null,
   ssStack: SelectionSetNode[],
   depthStack: number[],
+  introCycleStack: number[],
   skipStack: boolean[]
 ): DirectScanResult {
   let maxDepth = 0;
+  let maxIntroCycle = 0;
+  let maxTriggeredIntroCycle = 0;
   let aliases = 0;
   let selections = 0;
-  let offendingDirectiveNode: FieldNode | null = null;
+  let offendingDirectiveNode: DirectiveLimitNode | null = null;
   const edges: SpreadEdge[] = [];
 
   ssStack.length = 0;
   depthStack.length = 0;
+  introCycleStack.length = 0;
   skipStack.length = 0;
 
   ssStack.push(rootSelectionSet);
   depthStack.push(0);
+  introCycleStack.push(0);
   skipStack.push(false);
 
   while (ssStack.length > 0) {
     const ss = ssStack.pop();
     const baseDepth = depthStack.pop();
+    const baseIntroCycle = introCycleStack.pop();
     const skipDepth = skipStack.pop();
-    if (ss === undefined || baseDepth === undefined || skipDepth === undefined) {
+    if (ss === undefined || baseDepth === undefined || baseIntroCycle === undefined || skipDepth === undefined) {
       continue;
     }
 
@@ -210,18 +288,15 @@ function scanSelectionSetIterative(
         if (aliasCap > 0 && sel.alias !== undefined) {
           aliases = satAdd(aliases, 1, aliasCap);
         }
-        if (
-          directiveLimit > 0 &&
-          offendingDirectiveNode === null &&
-          sel.directives !== undefined &&
-          sel.directives.length > directiveLimit
-        ) {
+        if (offendingDirectiveNode === null && hasTooManyDirectives(sel.directives, directiveLimit)) {
           offendingDirectiveNode = sel;
         }
 
         const fieldName = sel.name.value;
-        const nextSkipDepth = skipDepth || fieldName === '__schema' || fieldName === '__type';
+        const entersIntrospection = !skipDepth && (fieldName === '__schema' || fieldName === '__type');
+        const nextSkipDepth = skipDepth || entersIntrospection;
         let nextDepth = baseDepth;
+        let nextIntroCycle = entersIntrospection ? 0 : baseIntroCycle;
 
         if (depthCap > 0 && !nextSkipDepth) {
           nextDepth = baseDepth >= depthCap ? depthCap : baseDepth + 1;
@@ -229,30 +304,48 @@ function scanSelectionSetIterative(
             maxDepth = nextDepth;
           }
         }
+        if (INTROSPECTION_CYCLE_FIELDS.has(fieldName)) {
+          nextIntroCycle = Math.min(nextIntroCycle + 1, introCycleCap);
+          maxIntroCycle = Math.max(maxIntroCycle, nextIntroCycle);
+          if (nextSkipDepth) {
+            maxTriggeredIntroCycle = Math.max(maxTriggeredIntroCycle, nextIntroCycle);
+          }
+        }
 
         if (sel.selectionSet !== undefined) {
           ssStack.push(sel.selectionSet);
           depthStack.push(nextDepth);
+          introCycleStack.push(nextIntroCycle);
           skipStack.push(nextSkipDepth);
         }
       } else if (sel.kind === 'InlineFragment') {
+        if (offendingDirectiveNode === null && hasTooManyDirectives(sel.directives, directiveLimit)) {
+          offendingDirectiveNode = sel;
+        }
         ssStack.push(sel.selectionSet);
         depthStack.push(baseDepth);
+        introCycleStack.push(baseIntroCycle);
         skipStack.push(skipDepth);
-      } else if (fragmentIndexByName !== null) {
-        const target = fragmentIndexByName.get(sel.name.value);
-        if (target !== undefined) {
-          edges.push({
-            target,
-            edgeDepth: skipDepth ? 0 : baseDepth,
-            skipDepth,
-          });
+      } else {
+        if (offendingDirectiveNode === null && hasTooManyDirectives(sel.directives, directiveLimit)) {
+          offendingDirectiveNode = sel;
+        }
+        if (fragmentIndexByName !== null) {
+          const target = fragmentIndexByName.get(sel.name.value);
+          if (target !== undefined) {
+            edges.push({
+              target,
+              edgeDepth: skipDepth ? 0 : baseDepth,
+              edgeIntroCycle: baseIntroCycle,
+              skipDepth,
+            });
+          }
         }
       }
     }
   }
 
-  return { maxDepth, aliases, selections, offendingDirectiveNode, edges };
+  return { maxDepth, maxIntroCycle, maxTriggeredIntroCycle, aliases, selections, offendingDirectiveNode, edges };
 }
 
 /**
@@ -582,6 +675,8 @@ export function analyzeDocumentLimits(
   }
 
   const depthCap = capFor(depthLimit);
+  const introCycleLimit = Math.min(depthLimit, MAX_INTROSPECTION_CYCLE_DEPTH);
+  const introCycleCap = capFor(introCycleLimit);
   const aliasCap = capFor(aliasLimit);
   const selectionCap = capFor(selectionLimit);
 
@@ -625,28 +720,30 @@ export function analyzeDocumentLimits(
 
   const ssStack: SelectionSetNode[] = [];
   const depthStack: number[] = [];
+  const introCycleStack: number[] = [];
   const skipStack: boolean[] = [];
 
   let docMaxDepth = 0;
+  let docMaxIntroCycle = 0;
   let depthOffender: OperationDefinitionNode | FragmentDefinitionNode | null = null;
   let docAliases = 0;
   let aliasOffender: OperationDefinitionNode | FragmentDefinitionNode | null = null;
   let docSelections = 0;
   let selectionOffender: OperationDefinitionNode | FragmentDefinitionNode | null = null;
-  let directiveOffender: FieldNode | null = null;
+  let directiveOffender: DirectiveLimitNode | null = null;
 
   const mergeTopLevel = (
     sourceNode: OperationDefinitionNode | FragmentDefinitionNode,
     maxDepth: number,
+    triggeredIntroCycle: number,
     aliases: number,
     selections: number,
-    offendingDir: FieldNode | null
+    offendingDir: DirectiveLimitNode | null
   ): void => {
-    if (depthCap > 0 && maxDepth > docMaxDepth) {
-      docMaxDepth = maxDepth;
-      if (depthOffender === null && docMaxDepth > depthLimit) {
-        depthOffender = sourceNode;
-      }
+    docMaxDepth = Math.max(docMaxDepth, maxDepth);
+    docMaxIntroCycle = Math.max(docMaxIntroCycle, triggeredIntroCycle);
+    if (depthOffender === null && (docMaxDepth > depthLimit || docMaxIntroCycle > introCycleLimit)) {
+      depthOffender = sourceNode;
     }
     if (aliasCap > 0 && aliases > 0) {
       docAliases = satAdd(docAliases, aliases, aliasCap);
@@ -673,18 +770,28 @@ export function analyzeDocumentLimits(
         if (!op) {
           continue;
         }
+        const opDir = findOperationDirectiveOffender(op, directiveLimit);
         const scan = scanSelectionSetIterative(
           op.selectionSet,
           depthCap,
+          introCycleCap,
           aliasCap,
           directiveLimit,
           selectionCap,
           null,
           ssStack,
           depthStack,
+          introCycleStack,
           skipStack
         );
-        mergeTopLevel(op, scan.maxDepth, scan.aliases, scan.selections, scan.offendingDirectiveNode);
+        mergeTopLevel(
+          op,
+          scan.maxDepth,
+          scan.maxTriggeredIntroCycle,
+          scan.aliases,
+          scan.selections,
+          opDir ?? scan.offendingDirectiveNode
+        );
       }
     }
   } else {
@@ -692,9 +799,11 @@ export function analyzeDocumentLimits(
 
     // Step 1: Linear iterative pass extracting direct summary + spread edges per fragment.
     const directMaxDepth = new Float64Array(V);
+    const directIntroCycle = new Float64Array(V);
+    const directTriggeredIntroCycle = new Float64Array(V);
     const directAliases = new Float64Array(V);
     const directSelections = new Float64Array(V);
-    const directDirective: Array<FieldNode | null> = [];
+    const directDirective: Array<DirectiveLimitNode | null> = [];
     directDirective.length = V;
     directDirective.fill(null);
     const fragEdges: SpreadEdge[][] = [];
@@ -705,21 +814,26 @@ export function analyzeDocumentLimits(
         fragEdges.push([]);
         continue;
       }
+      const fragDir = hasTooManyDirectives(fragDef.directives, directiveLimit) ? fragDef : null;
       const scan = scanSelectionSetIterative(
         fragDef.selectionSet,
         depthCap,
+        introCycleCap,
         aliasCap,
         directiveLimit,
         selectionCap,
         fragmentIndexByName,
         ssStack,
         depthStack,
+        introCycleStack,
         skipStack
       );
       directMaxDepth[u] = scan.maxDepth;
+      directIntroCycle[u] = scan.maxIntroCycle;
+      directTriggeredIntroCycle[u] = scan.maxTriggeredIntroCycle;
       directAliases[u] = scan.aliases;
       directSelections[u] = scan.selections;
-      directDirective[u] = scan.offendingDirectiveNode;
+      directDirective[u] = fragDir ?? scan.offendingDirectiveNode;
       fragEdges.push(scan.edges);
     }
 
@@ -739,12 +853,14 @@ export function analyzeDocumentLimits(
         const scan = scanSelectionSetIterative(
           op.selectionSet,
           depthCap,
+          introCycleCap,
           aliasCap,
           directiveLimit,
           selectionCap,
           fragmentIndexByName,
           ssStack,
           depthStack,
+          introCycleStack,
           skipStack
         );
         opScans.push(scan);
@@ -890,9 +1006,11 @@ export function analyzeDocumentLimits(
 
     // Step 3: Process each SCC in reverse topological order.
     const finalMaxDepth = new Float64Array(V);
+    const finalIntroCycle = new Float64Array(V);
+    const finalTriggeredIntroCycle = new Float64Array(V);
     const finalAliases = new Float64Array(V);
     const finalSelections = new Float64Array(V);
-    const finalDirective: Array<FieldNode | null> = [];
+    const finalDirective: Array<DirectiveLimitNode | null> = [];
     finalDirective.length = V;
     finalDirective.fill(null);
     const baseAliases = new Float64Array(V);
@@ -927,6 +1045,8 @@ export function analyzeDocumentLimits(
           continue;
         }
         let d = directMaxDepth[u] ?? 0;
+        let ic = directIntroCycle[u] ?? 0;
+        let tic = directTriggeredIntroCycle[u] ?? 0;
         let a = directAliases[u] ?? 0;
         let s = directSelections[u] ?? 0;
         let dir = directDirective[u] ?? null;
@@ -941,6 +1061,8 @@ export function analyzeDocumentLimits(
             const vs = finalSelections[v] ?? 0;
             const va = finalAliases[v] ?? 0;
             const vd = finalMaxDepth[v] ?? 0;
+            const vic = finalIntroCycle[v] ?? 0;
+            const vtic = finalTriggeredIntroCycle[v] ?? 0;
             const vDir = finalDirective[v] ?? null;
             if (selectionCap > 0 && vs > 0) {
               s = satAdd(s, vs, selectionCap);
@@ -957,17 +1079,25 @@ export function analyzeDocumentLimits(
                 d = combined;
               }
             }
+            ic = Math.max(ic, satAdd(e.edgeIntroCycle, vic, introCycleCap));
+            tic = mergeIntroCycleFromEdge(e, vic, vtic, introCycleCap, tic);
           }
         }
         finalMaxDepth[u] = d;
+        finalIntroCycle[u] = ic;
+        finalTriggeredIntroCycle[u] = tic;
         finalAliases[u] = a;
         finalSelections[u] = s;
         finalDirective[u] = dir;
       } else {
         // Cyclic SCC: aggregate base metrics from direct fields + cross-SCC outgoing edges.
         let sccMaxDepth = 0;
+        let sccIntroCycle = 0;
+        let sccTriggeredIntroCycle = 0;
         let hasPositiveDepthInternalEdge = false;
-        let sccDir: FieldNode | null = null;
+        let hasPositiveIntroCycleInternalEdge = false;
+        let hasIntroInternalEdge = false;
+        let sccDir: DirectiveLimitNode | null = null;
 
         for (let i = 0; i < component.length; i += 1) {
           const w = component[i];
@@ -975,6 +1105,8 @@ export function analyzeDocumentLimits(
             continue;
           }
           let wd = directMaxDepth[w] ?? 0;
+          let wic = directIntroCycle[w] ?? 0;
+          let wtic = directTriggeredIntroCycle[w] ?? 0;
           let wa = directAliases[w] ?? 0;
           let ws = directSelections[w] ?? 0;
           const wDirectDir = directDirective[w] ?? null;
@@ -993,10 +1125,18 @@ export function analyzeDocumentLimits(
                 if (depthCap > 0 && !e.skipDepth && e.edgeDepth > 0) {
                   hasPositiveDepthInternalEdge = true;
                 }
+                if (e.edgeIntroCycle > 0) {
+                  hasPositiveIntroCycleInternalEdge = true;
+                }
+                if (e.skipDepth) {
+                  hasIntroInternalEdge = true;
+                }
               } else {
                 const vs = finalSelections[v] ?? 0;
                 const va = finalAliases[v] ?? 0;
                 const vd = finalMaxDepth[v] ?? 0;
+                const vic = finalIntroCycle[v] ?? 0;
+                const vtic = finalTriggeredIntroCycle[v] ?? 0;
                 const vDir = finalDirective[v] ?? null;
                 if (selectionCap > 0 && vs > 0) {
                   ws = satAdd(ws, vs, selectionCap);
@@ -1013,18 +1153,28 @@ export function analyzeDocumentLimits(
                     wd = combined;
                   }
                 }
+                wic = Math.max(wic, satAdd(e.edgeIntroCycle, vic, introCycleCap));
+                wtic = mergeIntroCycleFromEdge(e, vic, vtic, introCycleCap, wtic);
               }
             }
           }
           if (wd > sccMaxDepth) {
             sccMaxDepth = wd;
           }
+          sccIntroCycle = Math.max(sccIntroCycle, wic);
+          sccTriggeredIntroCycle = Math.max(sccTriggeredIntroCycle, wtic);
           baseAliases[w] = wa;
           baseSelections[w] = ws;
         }
 
         if (depthCap > 0 && hasPositiveDepthInternalEdge) {
           sccMaxDepth = depthCap;
+        }
+        if (hasPositiveIntroCycleInternalEdge) {
+          sccIntroCycle = introCycleCap;
+        }
+        if (hasIntroInternalEdge) {
+          sccTriggeredIntroCycle = Math.max(sccTriggeredIntroCycle, sccIntroCycle);
         }
 
         const sccAliases = computeCyclicSccAdditiveMetric(
@@ -1054,6 +1204,8 @@ export function analyzeDocumentLimits(
             continue;
           }
           finalMaxDepth[w] = sccMaxDepth;
+          finalIntroCycle[w] = sccIntroCycle;
+          finalTriggeredIntroCycle[w] = sccTriggeredIntroCycle;
           finalAliases[w] = sccAliases;
           finalSelections[w] = sccSelections;
           finalDirective[w] = sccDir;
@@ -1071,9 +1223,10 @@ export function analyzeDocumentLimits(
           continue;
         }
         let d = scan.maxDepth;
+        let tic = scan.maxTriggeredIntroCycle;
         let a = scan.aliases;
         let s = scan.selections;
-        let dir = scan.offendingDirectiveNode;
+        let dir = findOperationDirectiveOffender(op, directiveLimit) ?? scan.offendingDirectiveNode;
 
         for (let j = 0; j < scan.edges.length; j += 1) {
           const e = scan.edges[j];
@@ -1084,6 +1237,8 @@ export function analyzeDocumentLimits(
           const vs = finalSelections[v] ?? 0;
           const va = finalAliases[v] ?? 0;
           const vd = finalMaxDepth[v] ?? 0;
+          const vic = finalIntroCycle[v] ?? 0;
+          const vtic = finalTriggeredIntroCycle[v] ?? 0;
           const vDir = finalDirective[v] ?? null;
           if (selectionCap > 0 && vs > 0) {
             s = satAdd(s, vs, selectionCap);
@@ -1100,9 +1255,10 @@ export function analyzeDocumentLimits(
               d = combined;
             }
           }
+          tic = mergeIntroCycleFromEdge(e, vic, vtic, introCycleCap, tic);
         }
 
-        mergeTopLevel(op, d, a, s, dir);
+        mergeTopLevel(op, d, tic, a, s, dir);
       }
     }
 
@@ -1119,6 +1275,7 @@ export function analyzeDocumentLimits(
       mergeTopLevel(
         fragDef,
         finalMaxDepth[u] ?? 0,
+        finalTriggeredIntroCycle[u] ?? 0,
         finalAliases[u] ?? 0,
         finalSelections[u] ?? 0,
         finalDirective[u] ?? null
@@ -1131,21 +1288,25 @@ export function analyzeDocumentLimits(
         if (!fragDef) {
           continue;
         }
+        const fragDir = hasTooManyDirectives(fragDef.directives, directiveLimit) ? fragDef : null;
         const scan = scanSelectionSetIterative(
           fragDef.selectionSet,
           depthCap,
+          introCycleCap,
           aliasCap,
           directiveLimit,
           selectionCap,
           fragmentIndexByName,
           ssStack,
           depthStack,
+          introCycleStack,
           skipStack
         );
         let d = scan.maxDepth;
+        let tic = scan.maxTriggeredIntroCycle;
         let a = scan.aliases;
         let s = scan.selections;
-        let dir = scan.offendingDirectiveNode;
+        let dir = fragDir ?? scan.offendingDirectiveNode;
         for (let j = 0; j < scan.edges.length; j += 1) {
           const e = scan.edges[j];
           if (!e) {
@@ -1155,6 +1316,8 @@ export function analyzeDocumentLimits(
           const vs = finalSelections[v] ?? 0;
           const va = finalAliases[v] ?? 0;
           const vd = finalMaxDepth[v] ?? 0;
+          const vic = finalIntroCycle[v] ?? 0;
+          const vtic = finalTriggeredIntroCycle[v] ?? 0;
           const vDir = finalDirective[v] ?? null;
           if (selectionCap > 0 && vs > 0) {
             s = satAdd(s, vs, selectionCap);
@@ -1171,15 +1334,17 @@ export function analyzeDocumentLimits(
               d = combined;
             }
           }
+          tic = mergeIntroCycleFromEdge(e, vic, vtic, introCycleCap, tic);
         }
-        mergeTopLevel(fragDef, d, a, s, dir);
+        mergeTopLevel(fragDef, d, tic, a, s, dir);
       }
     }
   }
 
-  const depthExceeded = depthLimit > 0 && docMaxDepth > depthLimit;
+  const depthExceeded = docMaxDepth > depthLimit || docMaxIntroCycle > introCycleLimit;
   const aliasExceeded = aliasLimit > 0 && docAliases > aliasLimit;
-  const directiveExceeded = directiveLimit > 0 && directiveOffender !== null;
+  // Stryker disable next-line ConditionalExpression: fast-path guard; the error push below re-checks directiveOffender !== null so falling through still returns []
+  const directiveExceeded = directiveOffender !== null;
   const selectionExceeded = selectionLimit > 0 && docSelections > selectionLimit;
 
   if (!depthExceeded && !aliasExceeded && !directiveExceeded && !selectionExceeded) {
@@ -1190,8 +1355,12 @@ export function analyzeDocumentLimits(
   const errors: GraphQLError[] = [];
 
   if (depthExceeded) {
+    const depthMessage =
+      docMaxDepth > depthLimit
+        ? `Query depth exceeds maximum allowed depth of ${depthLimit}.`
+        : `Introspection query exceeds maximum allowed cyclic depth of ${introCycleLimit}.`;
     errors.push(
-      new GraphQLErrorCtor(`Query depth exceeds maximum allowed depth of ${depthLimit}.`, {
+      new GraphQLErrorCtor(depthMessage, {
         nodes: depthOffender ?? undefined,
         extensions: { code: 'DEPTH_LIMIT_EXCEEDED' },
       })
@@ -1206,15 +1375,12 @@ export function analyzeDocumentLimits(
     );
   }
   if (directiveExceeded && directiveOffender !== null) {
-    const offendingField: FieldNode = directiveOffender;
+    const offendingNode: DirectiveLimitNode = directiveOffender;
     errors.push(
-      new GraphQLErrorCtor(
-        `Field "${offendingField.name.value}" exceeds maximum allowed directives of ${directiveLimit}.`,
-        {
-          nodes: offendingField,
-          extensions: { code: 'DIRECTIVE_LIMIT_EXCEEDED' },
-        }
-      )
+      new GraphQLErrorCtor(formatDirectiveLimitMessage(offendingNode, directiveLimit), {
+        nodes: offendingNode,
+        extensions: { code: 'DIRECTIVE_LIMIT_EXCEEDED' },
+      })
     );
   }
   if (selectionExceeded) {
@@ -1355,8 +1521,41 @@ function fieldOverride(
   return overrides[key];
 }
 
-/** A list field's largest `first`, `last` or `limit` argument that is a number of at least 0, rounded up. */
-function argumentListSize(walk: CostWalk, field: GraphQLField<unknown, unknown>, node: FieldNode): number | undefined {
+/**
+ * A list field's largest `first`, `last` or `limit` argument that is a number of at least 0,
+ * rounded up — or, for Apollo Federation's `_entities(representations:)`, the length of the
+ * supplied representations list (clamped to `fieldListSizeOverride` when configured).
+ */
+function argumentListSize(
+  walk: CostWalk,
+  field: GraphQLField<unknown, unknown>,
+  node: FieldNode,
+  fieldListSizeOverride: number | undefined
+): number | undefined {
+  if (field.name === '_entities') {
+    const repArg = node.arguments?.find((arg) => arg.name.value === 'representations');
+    if (repArg !== undefined) {
+      let count: number | undefined;
+      if (repArg.value.kind === 'ListValue') {
+        count = repArg.value.values.length;
+      } else {
+        if (repArg.value.kind === 'Variable') {
+          walk.cacheable = false;
+        }
+        try {
+          const values = walk.gql.getArgumentValues(field, node, coercedVariables(walk));
+          if (Array.isArray(values.representations)) {
+            count = values.representations.length;
+          }
+        } catch {
+          // An argument that cannot be coerced fails at execution, before this field's resolver runs.
+        }
+      }
+      if (count !== undefined) {
+        return fieldListSizeOverride !== undefined ? Math.min(count, fieldListSizeOverride) : count;
+      }
+    }
+  }
   let size = -1;
   if (field.args.some((arg) => LIST_SIZE_ARGUMENTS.has(arg.name))) {
     for (const argument of node.arguments ?? []) {
@@ -1380,29 +1579,56 @@ function argumentListSize(walk: CostWalk, field: GraphQLField<unknown, unknown>,
   return size >= 0 ? size : undefined;
 }
 
-function fieldCost(walk: CostWalk, node: FieldNode, parentType: GraphQLNamedType | undefined): number {
-  // Introspection (`__typename`, `__schema`, `__type`) is free, as it is exempt from `depth`.
-  if (node.name.value.startsWith('__')) {
-    return 0;
+function fieldCost(
+  walk: CostWalk,
+  node: FieldNode,
+  parentType: GraphQLNamedType | undefined,
+  introCycleDepth: number
+): number {
+  const fieldName = node.name.value;
+  if (fieldName === '__schema' || fieldName === '__type') {
+    const introType = walk.schema.getType(fieldName === '__schema' ? '__Schema' : '__Type') ?? undefined;
+    return node.selectionSet === undefined ? 0 : selectionSetCost(walk, node.selectionSet, introType, 0);
   }
   const { gql } = walk;
   if (parentType === undefined || !(gql.isObjectType(parentType) || gql.isInterfaceType(parentType))) {
     return 0; // Fields on a type without fields fail validation before the cost is computed.
   }
-  const field = parentType.getFields()[node.name.value];
+  const field = parentType.getFields()[fieldName];
   if (field === undefined) {
     return 0; // Unknown fields fail validation before the cost is computed.
   }
+  if (introCycleDepth >= 0) {
+    const nextCycleDepth = INTROSPECTION_CYCLE_FIELDS.has(fieldName)
+      ? Math.min(introCycleDepth + 1, MAX_INTROSPECTION_CYCLE_DEPTH)
+      : introCycleDepth;
+    const children =
+      node.selectionSet === undefined
+        ? 0
+        : selectionSetCost(walk, node.selectionSet, gql.getNamedType(field.type), nextCycleDepth);
+    if (fieldName === 'ofType') {
+      return children;
+    }
+    const type = gql.getNullableType(field.type);
+    if (nextCycleDepth < MAX_INTROSPECTION_CYCLE_DEPTH) {
+      return gql.isListType(type) ? satMul(walk.defaultListSize, children, walk.cap) : children;
+    }
+    if (!gql.isListType(type)) {
+      return satAdd(1, children, walk.cap);
+    }
+    return satAdd(1, satMul(walk.defaultListSize, Math.max(children, 1), walk.cap), walk.cap);
+  }
   const own = fieldOverride(walk, parentType, field, 'cost') ?? 1;
   const children =
-    node.selectionSet === undefined ? 0 : selectionSetCost(walk, node.selectionSet, gql.getNamedType(field.type));
+    node.selectionSet === undefined ? 0 : selectionSetCost(walk, node.selectionSet, gql.getNamedType(field.type), -1);
   const type = gql.getNullableType(field.type);
   if (!gql.isListType(type)) {
     return satAdd(own, children, walk.cap);
   }
   // The list's items: its sizing argument, else `listSize`, times `listSize` again for each inner list.
-  const fallback = fieldOverride(walk, parentType, field, 'listSize') ?? walk.defaultListSize;
-  let items = argumentListSize(walk, field, node) ?? fallback;
+  const fieldListSizeOverride = fieldOverride(walk, parentType, field, 'listSize');
+  const fallback = fieldListSizeOverride ?? walk.defaultListSize;
+  let items = argumentListSize(walk, field, node, fieldListSizeOverride) ?? fallback;
   for (let inner = gql.getNullableType(type.ofType); gql.isListType(inner); inner = gql.getNullableType(inner.ofType)) {
     items = satMul(items, fallback, walk.cap);
   }
@@ -1410,8 +1636,9 @@ function fieldCost(walk: CostWalk, node: FieldNode, parentType: GraphQLNamedType
   return satAdd(own, satMul(items, Math.max(children, 1), walk.cap), walk.cap);
 }
 
-function fragmentCost(walk: CostWalk, name: string): number {
-  const known = walk.fragmentCosts.get(name);
+function fragmentCost(walk: CostWalk, name: string, introCycleDepth: number): number {
+  const memoKey = `${introCycleDepth}:${name}`;
+  const known = walk.fragmentCosts.get(memoKey);
   if (known !== undefined) {
     return known;
   }
@@ -1420,28 +1647,29 @@ function fragmentCost(walk: CostWalk, name: string): number {
     return 0;
   }
   // A fragment that spreads itself fails validation; meanwhile the cycle adds nothing.
-  walk.fragmentCosts.set(name, 0);
+  walk.fragmentCosts.set(memoKey, 0);
   const type = walk.schema.getType(fragment.typeCondition.name.value) ?? undefined;
-  const cost = selectionSetCost(walk, fragment.selectionSet, type);
-  walk.fragmentCosts.set(name, cost);
+  const cost = selectionSetCost(walk, fragment.selectionSet, type, introCycleDepth);
+  walk.fragmentCosts.set(memoKey, cost);
   return cost;
 }
 
 function selectionSetCost(
   walk: CostWalk,
   selectionSet: SelectionSetNode,
-  parentType: GraphQLNamedType | undefined
+  parentType: GraphQLNamedType | undefined,
+  introCycleDepth: number
 ): number {
   let total = 0;
   for (const selection of selectionSet.selections) {
     let cost: number;
     if (selection.kind === 'Field') {
-      cost = fieldCost(walk, selection, parentType);
+      cost = fieldCost(walk, selection, parentType, introCycleDepth);
     } else if (selection.kind === 'InlineFragment') {
       const type = selection.typeCondition ? walk.schema.getType(selection.typeCondition.name.value) : parentType;
-      cost = selectionSetCost(walk, selection.selectionSet, type ?? undefined);
+      cost = selectionSetCost(walk, selection.selectionSet, type ?? undefined, introCycleDepth);
     } else {
-      cost = fragmentCost(walk, selection.name.value);
+      cost = fragmentCost(walk, selection.name.value, introCycleDepth);
     }
     total = satAdd(total, cost, walk.cap);
   }
@@ -1452,7 +1680,9 @@ function selectionSetCost(
  * Estimates the cost of `operation` in a validated `document`: each field costs 1 (or its
  * `cost` override), multiplied by the list sizes of the list fields it is nested in (see
  * `fieldCost`), and each list item counts at least 1. Fragments count where they are spread,
- * each named fragment is costed once (so diamonds stay linear), and introspection is free.
+ * each named fragment is costed once (so diamonds stay linear), `__typename` and non-cyclic
+ * introspection are free, and cyclic introspection (`fields`/`inputFields`/`interfaces`/
+ * `possibleTypes` nested at depth 2+) is costed like regular list traversals.
  * Saturates at `maxCost + 1`.
  */
 export function analyzeOperationCost(
@@ -1480,7 +1710,7 @@ export function analyzeOperationCost(
     cacheable: true,
   };
   const rootType = schema.getRootType(operation.operation) ?? undefined;
-  const cost = selectionSetCost(walk, operation.selectionSet, rootType);
+  const cost = selectionSetCost(walk, operation.selectionSet, rootType, -1);
   return { cost, cacheable: walk.cacheable };
 }
 

@@ -1,8 +1,10 @@
 import { describe, expect, test } from 'bun:test';
-import { mkdirSync, mkdtempSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import { checkDist, hasAbsoluteBuildPathLeak, REQUIRED_DIST_FILES } from '../../../scripts/check-dist';
+
+const REPO_ROOT = resolve(import.meta.dir, '../../..');
 
 function createValidDistFixture(distDir: string): void {
   for (const relFile of REQUIRED_DIST_FILES) {
@@ -124,5 +126,52 @@ describe('checkDist', () => {
     } finally {
       rmSync(root, { recursive: true, force: true });
     }
+  });
+
+  test('enforces REQUIRED_DIST_FILES as an exact allowlist and rejects unexpected extra files', () => {
+    const root = mkdtempSync(join(tmpdir(), 'vector-check-dist-'));
+    try {
+      const distDir = join(root, 'dist');
+      createValidDistFixture(distDir);
+      writeFileSync(join(distDir, 'unexpected.js'), 'export const evil = true;\n', 'utf8');
+      writeFileSync(join(distDir, 'openapi/extra.txt'), 'stray artifact\n', 'utf8');
+
+      const result = checkDist({ distDir, buildDir: '/source' });
+      expect(
+        result.failures.some((f) => f.includes('Found unexpected file in dist:') && f.includes('unexpected.js'))
+      ).toBe(true);
+      expect(
+        result.failures.some((f) => f.includes('Found unexpected file in dist:') && f.includes('openapi/extra.txt'))
+      ).toBe(true);
+    } finally {
+      rmSync(root, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('CI and supply-chain hardening', () => {
+  test('Dockerfile pins the base image with an immutable sha256 digest', () => {
+    const dockerfile = readFileSync(join(REPO_ROOT, 'Dockerfile'), 'utf8');
+    expect(dockerfile).toMatch(/^FROM\s+oven\/bun:[^\s]+@sha256:[0-9a-f]{64}\s+AS\s+base$/m);
+  });
+
+  test('release.yml installs without actions/cache, passes --no-cache, and logs Bun version and revision', () => {
+    const releaseYml = readFileSync(join(REPO_ROOT, '.github/workflows/release.yml'), 'utf8');
+    expect(releaseYml).not.toContain('actions/cache');
+    expect(releaseYml).toContain('bun install --frozen-lockfile --no-cache');
+    expect(releaseYml).toContain('bun --version && bun --revision');
+  });
+
+  test('bench.yml bench-latest job restores cache read-only via actions/cache/restore', () => {
+    const benchYml = readFileSync(join(REPO_ROOT, '.github/workflows/bench.yml'), 'utf8');
+    const latestSection = benchYml.slice(benchYml.indexOf('bench-latest:'));
+    expect(latestSection).toContain('uses: actions/cache/restore@');
+    expect(latestSection).not.toMatch(/uses:\s*actions\/cache@/);
+  });
+
+  test('.gitignore, .dockerignore, and stryker.conf.mjs ignore .build-aot', () => {
+    expect(readFileSync(join(REPO_ROOT, '.gitignore'), 'utf8')).toContain('.build-aot');
+    expect(readFileSync(join(REPO_ROOT, '.dockerignore'), 'utf8')).toContain('.build-aot');
+    expect(readFileSync(join(REPO_ROOT, 'stryker.conf.mjs'), 'utf8')).toContain("'.build-aot'");
   });
 });

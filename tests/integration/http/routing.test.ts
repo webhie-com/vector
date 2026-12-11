@@ -511,6 +511,50 @@ describe.each(routerMatrix('/hidden'))('expose, $name', (variant) => {
     expect(res.headers.get('x-route')).toBe(open.route);
     expect(res.headers.get('x-served-by')).toBe(open.router);
   });
+
+  test('expose: false routes are omitted from OPTIONS and 405 Allow headers', async () => {
+    const opt = await app.fetch(variant.path('1'), { method: 'OPTIONS' });
+    expect(opt.status).toBe(404);
+    expect(opt.headers.get('allow')).toBeNull();
+
+    const post = await app.fetch(variant.path('1'), { method: 'POST' });
+    expect(post.status).toBe(404);
+    expect(post.headers.get('allow')).toBeNull();
+  });
+});
+
+describe('mixed exposed and expose: false methods on the same path', () => {
+  test('OPTIONS and 405 Allow list only exposed methods while direct calls to hidden methods return 403', async () => {
+    let hiddenRuns = 0;
+    await using app = await startApp({
+      routes: [
+        route({ method: 'GET', path: '/items', expose: true }, () => ({ ok: true })),
+        route({ method: 'DELETE', path: '/items', expose: false }, () => {
+          hiddenRuns += 1;
+          return { deleted: true };
+        }),
+        route({ method: 'GET', path: '/items/:id', expose: true }, (ctx) => ({ id: ctx.params.id })),
+        route({ method: 'DELETE', path: '/items/:id', expose: false }, () => {
+          hiddenRuns += 1;
+          return { deleted: true };
+        }),
+      ],
+    });
+
+    for (const path of ['/items', '/items/', '/items/42', '/items/42/']) {
+      const del = await app.fetch(path, { method: 'DELETE' });
+      expect(del.status).toBe(403);
+
+      const opt = await app.fetch(path, { method: 'OPTIONS' });
+      expect(opt.status).toBe(204);
+      expect(opt.headers.get('allow')).toBe('GET, HEAD, OPTIONS');
+
+      const post = await app.fetch(path, { method: 'POST' });
+      expect(post.status).toBe(405);
+      expect(post.headers.get('allow')).toBe('GET, HEAD, OPTIONS');
+    }
+    expect(hiddenRuns).toBe(0);
+  });
 });
 
 // @behaviour ROUTE-DEF-004

@@ -18,6 +18,7 @@ import {
   resolveGraphQLLimits,
 } from '../../../src/graphql';
 import { analyzeOperationCost } from '../../../src/graphql/rules';
+import { INTROSPECTION_QUERY } from '../../../src/graphql/ui/lib';
 import { expectElapsedBelow } from '../../helpers/timing';
 
 const gql = requireGraphqlPeer();
@@ -398,11 +399,132 @@ describe('analyzeOperationCost', () => {
   });
 
   // @behaviour GQL-LIMIT-019
-  test('introspection is free', () => {
+  test('non-cyclic introspection is free while cyclic introspection is costed', () => {
     expect(
       costOf('{ __typename __schema { types { fields { args { name } } } } __type(name: "Node") { name } }').cost
     ).toBe(0);
+    expect(costOf(gql.getIntrospectionQuery()).cost).toBe(0);
+    expect(costOf(INTROSPECTION_QUERY).cost).toBe(0);
     expect(costOf('{ nodes { __typename id } }').cost).toBe(11);
+    expect(costOf('{ __schema __unknownMeta }').cost).toBe(0);
+
+    // Cyclic introspection (2+ nested fields/inputFields/interfaces/possibleTypes) carries list cost.
+    // types(10) * fields(10) * (1 + fields(10) * 1) = 1100
+    expect(costOf('{ __schema { types { fields { type { fields { name } } } } } }').cost).toBe(1100);
+    // Multiple leaf fields inside cyclic introspection multiply by list size: 10 * 10 * (1 + 10 * 2) = 2100.
+    expect(costOf('{ __schema { types { fields { type { fields { name description } } } } } }').cost).toBe(2100);
+    // Cyclic introspection under __type is also costed: fields(10) * (1 + fields(10) * 1) = 110.
+    expect(costOf('{ __type(name: "Node") { fields { type { fields { name } } } } }').cost).toBe(110);
+    // ofType wrappers cannot hide a cyclic introspection transition and remain free even at cycle depth 2.
+    expect(costOf('{ __schema { types { fields { type { ofType { ofType { fields { name } } } } } } } }').cost).toBe(
+      1100
+    );
+    expect(
+      costOf('{ __schema { types { fields { type { fields { type { ofType { ofType { name } } } } } } } } }').cost
+    ).toBe(2100);
+    expect(costOf('{ __schema { types { fields { type { ofType } } } } }').cost).toBe(0);
+    // Cyclic introspection spread via named fragments is also costed.
+    expect(
+      costOf(
+        '{ __schema { types { ...T1 } } } fragment T1 on __Type { fields { type { ...T2 } } } fragment T2 on __Type { fields { name } }'
+      ).cost
+    ).toBe(1100);
+    // Aliased cyclic introspection exceeds DEFAULT_MAX_COST (10000).
+    const aliasedCyclic = `{ ${Array.from(
+      { length: 10 },
+      (_, i) => `a${i}: __schema { types { fields { type { fields { name } } } } }`
+    ).join(' ')} }`;
+    expect(costOf(aliasedCyclic, undefined, { maxCost: 10_000 }).cost).toBe(10_001);
+  });
+
+  test('sizes Federation _entities by representations length (literal and variable) and clamps to listSize', () => {
+    const EntitySchema = z.object({ id: z.string() });
+    const Item = object({
+      name: 'Item',
+      schema: EntitySchema,
+      keys: 'id',
+      resolveReference: ({ ref }) => ({ id: String(ref.id) }),
+      fields: {
+        heavy: { schema: { output: z.string() }, cost: 9, handler: () => 'v' },
+      },
+    });
+    const fedSchema = createSchema({
+      federation: { maxRepresentations: 100 },
+      objects: [Item],
+    });
+    const fedCost = (queryText: string, variables?: Record<string, unknown>, maxCost = 500) => {
+      const document = parse(queryText);
+      const operation = operationOf(document);
+      return analyzeOperationCost(fedSchema, document, operation, { maxCost, variables, graphql: gql });
+    };
+
+    const makeReps = (n: number) => Array.from({ length: n }, (_, i) => ({ __typename: 'Item', id: String(i) }));
+    const literalReps = (n: number) =>
+      `[${Array.from({ length: n }, (_, i) => `{ __typename: "Item", id: "${i}" }`).join(', ')}]`;
+
+    // Literal 5 representations * (id:1 + heavy:9 = 10) + 1 = 51, cacheable.
+    expect(fedCost(`{ _entities(representations: ${literalReps(5)}) { ... on Item { id heavy } } }`)).toEqual({
+      cost: 51,
+      cacheable: true,
+    });
+    // Literal 100 representations * 10 + 1 = 1001 > 500 -> saturated at 501.
+    expect(fedCost(`{ _entities(representations: ${literalReps(100)}) { ... on Item { id heavy } } }`)).toEqual({
+      cost: 501,
+      cacheable: true,
+    });
+    // Single-object literal coerces to 1 representation (cost 1 + 10 = 11).
+    expect(
+      fedCost('{ _entities(representations: { __typename: "Item", id: "1" }) { ... on Item { id heavy } } }')
+    ).toEqual({
+      cost: 11,
+      cacheable: true,
+    });
+    // Variable-driven representations: not cacheable, uses actual array length clamped to maxRepresentations.
+    const varQuery = 'query ($r: [_Any!]!) { _entities(representations: $r) { ... on Item { id heavy } } }';
+    expect(fedCost(varQuery, { r: makeReps(5) })).toEqual({ cost: 51, cacheable: false });
+    expect(fedCost(varQuery, { r: makeReps(100) })).toEqual({ cost: 501, cacheable: false });
+    // Over maxRepresentations clamps to extensions.listSize (100) rather than overflowing.
+    expect(fedCost(varQuery, { r: makeReps(150) }, 5000)).toEqual({ cost: 1001, cacheable: false });
+    // Invalid/missing variable falls back to extensions.listSize (maxRepresentations = 100) and stays uncacheable.
+    expect(fedCost(varQuery, { r: null }, 5000)).toEqual({ cost: 1001, cacheable: false });
+
+    // Custom _entities without extensions.listSize uses representations length (and ignores non-representations args),
+    // while non-_entities list fields with a `representations` argument keep defaultListSize.
+    const customFedSchema = new GraphQLSchema({
+      query: new GraphQLObjectType({
+        name: 'Query',
+        fields: {
+          _entities: {
+            type: new GraphQLList(Node),
+            args: {
+              other: { type: new GraphQLList(GraphQLString) },
+              representations: { type: new GraphQLList(GraphQLString) },
+            },
+          },
+          otherList: {
+            type: new GraphQLList(Node),
+            args: { representations: { type: new GraphQLList(GraphQLString) } },
+          },
+        },
+      }),
+    });
+    const customDoc = parse('query ($r: [String]) { _entities(other: ["x"], representations: $r) { id } }');
+    expect(
+      analyzeOperationCost(customFedSchema, customDoc, operationOf(customDoc), {
+        maxCost: 500,
+        variables: { r: Array.from({ length: 25 }, () => 'a') },
+        graphql: gql,
+      })
+    ).toEqual({ cost: 26, cacheable: false });
+
+    const nonEntitiesDoc = parse('query ($r: [String]) { otherList(representations: $r) { id } }');
+    expect(
+      analyzeOperationCost(customFedSchema, nonEntitiesDoc, operationOf(nonEntitiesDoc), {
+        maxCost: 500,
+        variables: { r: Array.from({ length: 25 }, () => 'a') },
+        graphql: gql,
+      })
+    ).toEqual({ cost: 11, cacheable: true });
   });
 });
 
