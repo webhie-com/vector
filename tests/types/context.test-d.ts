@@ -1,6 +1,7 @@
 // Type-only assertions (VEC-44): compiled by `tsc -p tsconfig.test.json` via `bun run typecheck`,
 // never executed (`bun test` does not match the `.test-d.ts` suffix).
 import { expectTypeOf } from 'expect-type';
+import type { VectorRequestContext } from '../../src/core/context';
 import type { RouteDefinition as HttpRouteDefinition, route } from '../../src/http';
 import type { DefaultVectorTypes, GetStateType, VectorContext, VectorRequest, VectorTypes } from '../../src/types';
 
@@ -33,13 +34,39 @@ export type _exportedRouteDefinitionHasEntry = Expect<
   IsOptionalKey<HttpRouteDefinition, 'entry'> extends false ? true : false
 >;
 
-// 3. Gated until 2.0 (VEC-44 decision 2: `[key: string]: any` stays on `VectorContext` in 1.x,
-//    so `ctx.parmas` still compiles and a `@ts-expect-error` here would itself fail).
-//    Uncomment alongside removing the index signature in 2.0:
-// export const _typoFails = (ctx: VectorContext) => {
-//   // @ts-expect-error 'parmas' is not a property of VectorContext
-//   return ctx.parmas;
-// };
+// 3. VEC-71 (un-skipped from VEC-44): `VectorContext` and `VectorRequestContext` have no
+//    `[key: string]: any` index signature, so arbitrary reads/writes fail type-checking while
+//    `ctx.state` remains strongly typed.
+// @behaviour TYPES-020
+export const _strictContextShape = (
+  ctx: VectorContext,
+  appCtx: VectorContext<AppTypes>,
+  reqCtx: VectorRequestContext
+) => {
+  // @ts-expect-error 'parmas' is not a property of VectorContext
+  const typo = ctx.parmas;
+  // @ts-expect-error 'custom' is not a property of VectorContext
+  ctx.custom = 'ok';
+
+  // @ts-expect-error 'parmas' is not a property of VectorContext<AppTypes>
+  const appTypo = appCtx.parmas;
+  // @ts-expect-error 'custom' is not a property of VectorContext<AppTypes>
+  appCtx.custom = 'ok';
+
+  // @ts-expect-error 'parmas' is not a property of VectorRequestContext
+  const reqTypo = reqCtx.parmas;
+  // @ts-expect-error 'custom' is not a property of VectorRequestContext
+  reqCtx.custom = 'ok';
+
+  // `ctx.state` remains the typed bag for middleware-attached per-request data.
+  ctx.state.custom = 'ok';
+  appCtx.state.requestId = 'req-1';
+  appCtx.state.tenant = 42;
+  // @ts-expect-error 'unknownKey' is not a property of AppTypes['state']
+  appCtx.state.unknownKey = 'nope';
+
+  return { typo, appTypo, reqTypo };
+};
 
 // --- VEC-41: `validatedInput` required/optional inference (expect-type) ---
 

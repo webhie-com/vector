@@ -230,7 +230,7 @@ describe.each(CHECKPOINT_MODES)('checkpoint context, auth & parity (%s)', (mode)
         before: [
           (ctx) => {
             ctx.state.secretInParent = 'stay-in-parent';
-            (ctx as Record<string, unknown>).customTopLevel = 'top-level-only-in-parent';
+            (ctx as unknown as Record<string, unknown>).customTopLevel = 'top-level-only-in-parent';
             if (ctx.request.headers.get('x-omit-parent-meta') === 'yes') {
               (ctx as { metadata?: unknown }).metadata = undefined;
             }

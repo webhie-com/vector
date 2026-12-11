@@ -25,7 +25,11 @@ import type {
 
 const definition: RouteDefinition = {
   options: { method: 'GET', path: '/contract' },
-  handler: (context: VectorContext) => createResponse(200, { path: context.path }),
+  handler: (context: VectorContext) => {
+    // @ts-expect-error VectorContext has no index signature (VEC-71)
+    void context.path;
+    return createResponse(200, { url: context.request.url });
+  },
 };
 
 const deprecated: RouteDefinition = {

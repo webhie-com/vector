@@ -88,7 +88,8 @@ Each handler receives a `VectorContext` object:
 - `ctx.authUser`: auth payload for `auth: true` routes: what the auth handler returned, typed as your auth user or `true` (see [Authentication](#authentication))
 - `ctx.state`: request-scoped state bag (always present; initialized to a fresh `{}` per request; recommended place for `before`/`after` middleware to store per-request values, typed via `VectorTypes["state"]`)
 - `ctx.metadata`: static route metadata from route options (cloned per request; defaults to `{}`)
-- `ctx.<customField>`: legacy top-level properties (prefer `ctx.state` for per-request values)
+
+`VectorContext` has no `[key: string]: any` index signature, so arbitrary top-level properties (such as `ctx.customField`) are a TypeScript error — store per-request middleware values on `ctx.state` instead. At runtime the context instance is not sealed, so untyped JavaScript or cast middleware that sets custom top-level properties still reaches the handler (though custom top-level fields are never forwarded to checkpoints).
 
 ## Raw Request and Raw Response
 

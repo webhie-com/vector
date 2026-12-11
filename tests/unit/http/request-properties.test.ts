@@ -146,14 +146,14 @@ describe('Vector Context Contract', () => {
     expect.hasAssertions();
     middlewareManager.addBefore((ctx) => {
       ctx.metadata.fromBefore = true;
-      (ctx as any).custom = 'ok';
+      (ctx as unknown as Record<string, unknown>).custom = 'ok';
     });
 
     let captured: any;
     router.route({ method: 'GET', path: '/mw', expose: true }, async (ctx) => {
       captured = {
         metadata: ctx.metadata,
-        custom: (ctx as any).custom,
+        custom: (ctx as unknown as Record<string, unknown>).custom,
       };
       return { ok: true };
     });

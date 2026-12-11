@@ -59,6 +59,11 @@ _Breaking (types only): auth handlers may return a boolean, and `ctx.authUser` c
 - `ctx.authUser` is typed as the auth user or `true` (and `undefined` where it can be unset) wherever the auth result reaches: `VectorContext`, `cacheIdentity(authUser)`, the GraphQL resolver contexts, and the `graphql({ auth })` `context`, `formatError` and `handler` callbacks. A handler that returns `true` sets `ctx.authUser` to `true`, so the old type promised fields that were not there.
 - **Migration:** code that reads a field straight off `ctx.authUser` no longer compiles: `ctx.authUser?.id`, `ctx.authUser.id` in a `graphql({ auth: true })` callback, and `cacheIdentity: (u) => u.id`. Narrow it first: `if (ctx.authUser === true) …`, `typeof ctx.authUser === 'object' ? ctx.authUser.id : undefined`, or `cacheIdentity: (u) => (u === true ? null : u.id)`.
 
+_Breaking (types only): `VectorContext` and `VectorRequestContext` no longer have a `[key: string]: any` index signature (VEC-71)._
+
+- `VectorContext` (and `VectorRequestContext`) now expose only their declared framework properties (`request`, `authUser`, `metadata`, `state`, `params`, `query`, `cookies`, `content`, `cache`, `clientIp`, `validatedInput`) with no catch-all `[key: string]: any` index signature. Typos such as `ctx.parmas` and ad-hoc top-level assignments such as `ctx.custom = ...` now fail type-checking at compile time, preserving strict shape safety for AOT compilation. `DefaultAuthUser` keeps its `[key: string]: any` index signature.
+- **Migration:** move middleware-attached per-request fields from top-level `ctx.<field>` to `ctx.state.<field>` (initialized to `{}` on every request, defaulting to `Record<string, unknown>`, and customizable via `VectorTypes['state']`; see [Migration Notes](docs/migration.md) and [TypeScript Types](docs/typescript.md#request-scoped-state-contextstate)). At runtime the context object is still unsealed, so untyped JavaScript or explicitly cast code (`(ctx as unknown as Record<string, unknown>).field`) is unaffected.
+
 ### Fixed
 
 - Checkpoint child lifecycle and publish safety (VEC-94):

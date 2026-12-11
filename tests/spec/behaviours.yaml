@@ -1153,7 +1153,7 @@ behaviours:
   - id: CTX-017
     area: context
     statement: "Custom top-level properties set on the context by `before` middleware are visible to the handler."
-    source: "docs/routing.md: `ctx.<customField>`: legacy top-level properties"
+    source: "docs/routing.md: custom top-level properties still reaches the handler"
     layers: [integration]
     status: active
   - id: CTX-018
@@ -3143,6 +3143,15 @@ behaviours:
     source:
       - "docs/routing.md: away `true` before reading user"
       - "docs/typescript.md: ctx.authUser === \"object\"`. `cacheIdentity(authUser)` and the GraphQL resolver"
+      - "type vector-framework#VectorContext"
+    layers: [unit]
+    status: active
+  - id: TYPES-020
+    area: types
+    statement: "`VectorContext` and `VectorRequestContext` have no `[key: string]: any` index signature: reading or assigning an undeclared top-level property (such as `ctx.parmas` or `ctx.custom = ...`) is a type error, while `ctx.state` remains strongly typed."
+    source:
+      - "docs/typescript.md: closed set of properties (no `[key: string]: any` index signature)"
+      - "CHANGELOG.md: no longer have a `[key: string]: any` index signature"
       - "type vector-framework#VectorContext"
     layers: [unit]
     status: active
@@ -5796,7 +5805,7 @@ behaviours:
   - id: CKPT-CTX-010
     area: checkpoints
     statement: "Custom top-level context fields set in the parent are not visible to checkpoint handlers."
-    source: "docs/configuration.md: custom top-level fields on `context`; current checkpoint"
+    source: "docs/configuration.md: Do not add custom top-level fields on `context`"
     layers: [integration]
     status: experimental
   - id: CKPT-AUTH-001

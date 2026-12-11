@@ -123,7 +123,6 @@ export class VectorRequestContext<TTypes extends VectorTypes = DefaultVectorType
   authUser: GetAuthType<TTypes> | true | undefined;
   content: unknown;
   validatedInput: InferValidatedInputValue<TValidatedInput>;
-  [key: string]: any;
 
   #hasContent = false;
   readonly #cacheRuntime: VectorContextCacheRuntime | undefined;

@@ -113,7 +113,7 @@ Why this matters:
 
 ## Request-Scoped State (`context.state`)
 
-Use `context.state` to pass per-request values from `before` middleware to route handlers and `after` middleware (initialized to a fresh `{}` on every request). Type it via `VectorTypes["state"]` (defaults to `Record<string, unknown>`):
+`VectorContext` has a closed set of properties (no `[key: string]: any` index signature), so reading or assigning undeclared top-level properties such as `ctx.parmas` or `ctx.custom` is a compile-time type error. Use `context.state` to pass per-request values from `before` middleware to route handlers and `after` middleware (initialized to a fresh `{}` on every request). Type it via `VectorTypes["state"]` (defaults to `Record<string, unknown>`):
 
 ```ts
 import { route, type VectorConfigSchema, type VectorTypes } from "vector-framework";
