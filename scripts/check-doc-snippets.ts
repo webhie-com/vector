@@ -154,7 +154,8 @@ export function checkDocSnippets(options: CheckOptions): CheckResult {
       paths: {
         'vector-framework': [toPosix(join(repoRoot, 'src', 'index.ts'))],
         'vector-framework/*': [toPosix(join(repoRoot, 'src', '*', 'index.ts'))],
-        // `cache/redis` is a file subpath export, not a directory index.
+        // `static` and `cache/redis` are file subpath exports, not directory indexes.
+        'vector-framework/static': [toPosix(join(repoRoot, 'src', 'static.ts'))],
         'vector-framework/cache/redis': [toPosix(join(repoRoot, 'src', 'cache', 'redis.ts'))],
       },
     },

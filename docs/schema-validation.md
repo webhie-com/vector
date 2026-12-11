@@ -108,3 +108,63 @@ export const updateUser = route(
   },
 );
 ```
+
+## AOT Compilation and Validators
+
+When compiling a Vector app with Bun's Ahead-of-Time compiler (`bun compile` / `vector compile --aot`), any validation library that compiles schemas at runtime with `new Function()` or `eval()` falls back from AOT machine code to the JavaScript interpreter — and throws an `EvalError` if you also enable `--disallow-code-generation-from-strings`.
+
+### Zod v4 (`z.config({ jitless: true })`)
+
+Zod v4 uses JIT code generation via `new Function()` by default for object validation fast paths. In AOT binaries, disable runtime codegen once at startup before defining or running schemas so validation stays on the AOT-compiled path:
+
+```ts
+import { route } from "vector-framework/static";
+import { z } from "zod";
+
+z.config({ jitless: true });
+
+const CreateItemSchema = {
+  input: z.object({
+    body: z.object({
+      name: z.string().min(1),
+      quantity: z.number().int().min(1),
+    }),
+  }),
+};
+
+export const createItem = route(
+  { method: "POST", path: "/items", schema: CreateItemSchema },
+  (ctx) => ({
+    name: ctx.validatedInput.body.name,
+    quantity: ctx.validatedInput.body.quantity,
+  }),
+);
+```
+
+### Non-Codegen Standard Schema Validators (Valibot)
+
+Libraries such as [Valibot](https://valibot.dev/) perform schema validation without runtime `new Function()` codegen and implement `StandardSchemaV1` natively, so they work out of the box in Bun AOT executables (including with `--disallow-code-generation-from-strings`):
+
+```ts
+import * as v from "valibot";
+import { route } from "vector-framework/static";
+
+const CreateOrderSchema = {
+  input: v.object({
+    body: v.object({
+      sku: v.pipe(v.string(), v.minLength(1)),
+      count: v.pipe(v.number(), v.integer(), v.minValue(1)),
+    }),
+  }),
+};
+
+export const createOrder = route(
+  { method: "POST", path: "/orders", schema: CreateOrderSchema },
+  (ctx) => ({
+    sku: ctx.validatedInput.body.sku,
+    count: ctx.validatedInput.body.count,
+  }),
+);
+```
+
+See [Performance Notes — Bun AOT Compilation and Standalone Binaries](./performance.md#bun-aot-compilation-and-standalone-binaries) for `vector compile` options, `ctx.state` hygiene, and `--explain` diagnostics.
