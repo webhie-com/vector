@@ -118,7 +118,7 @@ describe('parseCookies (property)', () => {
     );
   });
 
-  it('parses name=value pairs, later duplicates win, nameless pairs are dropped', () => {
+  it('parses name=value pairs, first duplicate wins (RFC 6265 §5.4), nameless pairs are dropped', () => {
     fc.assert(
       fc.property(fc.array(fc.tuple(cookieKey, cookieValue), { minLength: 1, maxLength: 20 }), (pairs) => {
         const header = pairs.map(([k, v]) => `${k}=${v}`).join('; ');
@@ -127,7 +127,7 @@ describe('parseCookies (property)', () => {
         const expected = new Map<string, string>();
         for (const [key, value] of pairs) {
           const trimmedKey = key.trim();
-          if (trimmedKey.length > 0) {
+          if (trimmedKey.length > 0 && !expected.has(trimmedKey)) {
             expected.set(trimmedKey, value.trim());
           }
         }

@@ -50,16 +50,11 @@ jobs:
         with:
           bun-version-file: .bun-version
 
-      - name: Cache Bun dependencies
-        uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
-        with:
-          path: ~/.bun/install/cache
-          key: ${{ runner.os }}-bun-${{ hashFiles('bun.lock') }}
-          restore-keys: |
-            ${{ runner.os }}-bun-
+      - name: Log Bun version and revision
+        run: bun --version && bun --revision
 
       - name: Install dependencies
-        run: bun install --frozen-lockfile
+        run: bun install --frozen-lockfile --no-cache
 
       # Also resolves the npm dist-tag and GitHub prerelease flag
       # (scripts/release-channel.ts): 1.4.0 -> latest, 1.4.0-rc.1 -> rc.

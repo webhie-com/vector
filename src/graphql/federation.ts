@@ -603,6 +603,9 @@ export function buildFederationArtifacts(
           type: new gql.GraphQLNonNull(new gql.GraphQLList(new gql.GraphQLNonNull(anyScalar))),
         },
       },
+      extensions: {
+        listSize: maxReps,
+      },
       resolve: entitiesResolver,
     };
 

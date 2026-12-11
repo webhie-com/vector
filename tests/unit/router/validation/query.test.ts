@@ -3,7 +3,7 @@ import { makeRouter } from '../../../helpers/router';
 import { standardSchema } from '../../../helpers/schema';
 
 describe('Router — schema validation', () => {
-  it('parses cookies without decoding and uses last value for duplicate names', async () => {
+  it('parses cookies without decoding and uses first value for duplicate names', async () => {
     expect.hasAssertions();
     const { router } = makeRouter();
     let payloadSeenByValidator: any;
@@ -31,7 +31,7 @@ describe('Router — schema validation', () => {
       })
     );
     expect(res.status).toBe(200);
-    expect(payloadSeenByValidator.cookies.session).toBe('second');
+    expect(payloadSeenByValidator.cookies.session).toBe('first');
     expect(payloadSeenByValidator.cookies.encoded).toBe('a%20b');
     expect(payloadSeenByValidator.cookies.quoted).toBe('"x y"');
     expect(payloadSeenByValidator.cookies.badpair).toBeUndefined();

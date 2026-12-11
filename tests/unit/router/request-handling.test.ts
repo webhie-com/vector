@@ -68,12 +68,44 @@ describe('Request Handling', () => {
     expect(finallySeen).toBe(2);
   });
 
-  it('should return 403 for non-exposed routes', async () => {
+  it('should return 403 for non-exposed routes and omit them from OPTIONS and 405 Allow headers', async () => {
     router.route({ method: 'GET', path: '/internal', expose: false }, async () => ({
       internal: true,
     }));
-    const response = await router.handle(new Request('http://localhost/internal'));
-    expect(response.status).toBe(403);
+    expect((await router.handle(new Request('http://localhost/internal', { method: 'GET' }))).status).toBe(403);
+    expect((await router.handle(new Request('http://localhost/internal', { method: 'HEAD' }))).status).toBe(403);
+
+    const optHiddenOnly = await router.handle(new Request('http://localhost/internal', { method: 'OPTIONS' }));
+    expect(optHiddenOnly.status).toBe(404);
+    expect(optHiddenOnly.headers.get('Allow')).toBeNull();
+
+    const postHiddenOnly = await router.handle(new Request('http://localhost/internal', { method: 'POST' }));
+    expect(postHiddenOnly.status).toBe(404);
+    expect(postHiddenOnly.headers.get('Allow')).toBeNull();
+
+    // Mixed exposed + unexposed methods on the same path: Allow lists only exposed methods.
+    router.route({ method: 'GET', path: '/mixed', expose: true }, async () => ({ ok: true }));
+    router.route({ method: 'DELETE', path: '/mixed', expose: false }, async () => ({ deleted: true }));
+
+    expect((await router.handle(new Request('http://localhost/mixed', { method: 'DELETE' }))).status).toBe(403);
+    const optMixed = await router.handle(new Request('http://localhost/mixed', { method: 'OPTIONS' }));
+    expect(optMixed.status).toBe(204);
+    expect(optMixed.headers.get('Allow')).toBe('GET, HEAD, OPTIONS');
+
+    const postMixed = await router.handle(new Request('http://localhost/mixed', { method: 'POST' }));
+    expect(postMixed.status).toBe(405);
+    expect(postMixed.headers.get('Allow')).toBe('GET, HEAD, OPTIONS');
+  });
+
+  it('updates Allow visibility when setRouteBooleanDefaults changes expose on previously registered routes', async () => {
+    router.route({ method: 'GET', path: '/late-hidden' }, async () => ({ ok: true }));
+    expect((await router.handle(new Request('http://localhost/late-hidden', { method: 'OPTIONS' }))).status).toBe(204);
+
+    router.setRouteBooleanDefaults({ expose: false });
+    expect((await router.handle(new Request('http://localhost/late-hidden', { method: 'GET' }))).status).toBe(403);
+    const optAfter = await router.handle(new Request('http://localhost/late-hidden', { method: 'OPTIONS' }));
+    expect(optAfter.status).toBe(404);
+    expect(optAfter.headers.get('Allow')).toBeNull();
   });
 
   it('should require auth by default when enabled globally', async () => {

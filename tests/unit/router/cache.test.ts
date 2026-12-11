@@ -419,6 +419,46 @@ describe('Router — caching integration', () => {
     expect(callCount).toBe(2);
   });
 
+  it('does not cache cold-cache HEAD responses with null, empty string, or empty byte bodies on 200', async () => {
+    const jsonBody = '{"ok":true}';
+    for (const [slug, makeBody] of [
+      ['null', (): string | Uint8Array | null => null],
+      ['empty-str', (): string | Uint8Array | null => ''],
+      ['empty-bytes', (): string | Uint8Array | null => new Uint8Array(0)],
+    ] as const) {
+      const { router } = makeRouter();
+      let headRuns = 0;
+      let getRuns = 0;
+
+      router.route({ method: 'GET', path: `/${slug}`, expose: true, cache: 60 }, (ctx) => {
+        if (ctx.request.method === 'HEAD') {
+          headRuns += 1;
+          return new Response(makeBody(), {
+            status: 200,
+            headers: { 'content-type': 'application/json', 'content-length': String(jsonBody.length) },
+          });
+        }
+        getRuns += 1;
+        return new Response(jsonBody, { status: 200, headers: { 'content-type': 'application/json' } });
+      });
+
+      const head = await router.handle(new Request(`http://localhost/${slug}`, { method: 'HEAD' }));
+      expect(head.status).toBe(200);
+      expect(head.headers.get('content-length')).toBe(String(jsonBody.length));
+
+      const firstGet = await router.handle(new Request(`http://localhost/${slug}`, { method: 'GET' }));
+      expect(firstGet.status).toBe(200);
+      expect(await firstGet.json()).toEqual({ ok: true });
+
+      const cachedGet = await router.handle(new Request(`http://localhost/${slug}`, { method: 'GET' }));
+      expect(cachedGet.status).toBe(200);
+      expect(await cachedGet.json()).toEqual({ ok: true });
+
+      expect(headRuns).toBe(1);
+      expect(getRuns).toBe(1);
+    }
+  });
+
   describe('a handler that throws while two requests wait on one cache entry (VEC-137)', () => {
     /** Two concurrent requests to a cached route whose handler throws `thrown()` once both have joined its entry. */
     async function throwWhileCoalesced(thrown: () => unknown) {

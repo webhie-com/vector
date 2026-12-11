@@ -238,6 +238,21 @@ describe('depth (limits.depth)', () => {
       'DEPTH_LIMIT_EXCEEDED'
     );
   });
+
+  test('rejects deeply nested cyclic introspection with DEPTH_LIMIT_EXCEEDED before execution', async () => {
+    await using app = await limitsApp(undefined, { introspection: true });
+    for (const query of [
+      '{ __schema { types { fields { type { fields { type { fields { name } } } } } } } }',
+      '{ __type(name: "Node") { interfaces { possibleTypes { inputFields { name } } } } }',
+      'query { __schema { types { ...A } } } fragment A on __Type { fields { type { ...B } } } fragment B on __Type { fields { type { ...C } } } fragment C on __Type { fields { name } }',
+      'query { __schema { types { ...A } } } fragment A on __Type { fields { type { ...A } } }',
+      'query { ...C1 } fragment C1 on Query { __schema { types { ...C2 } } } fragment C2 on __Type { fields { type { ...C1 } } }',
+      'query { __schema { types { ...S1 } } } fragment S1 on __Type { ...S2 ...Leaf } fragment S2 on __Type { ...S1 } fragment Leaf on __Type { fields { type { fields { type { fields { name } } } } } }',
+      'query { ...T1 } fragment T1 on Query { __schema { types { fields { type { fields { type { fields { name } } } } } } } ...T2 } fragment T2 on Query { ...T1 }',
+    ]) {
+      await expectRejected(app, query, 'DEPTH_LIMIT_EXCEEDED');
+    }
+  });
 });
 
 describe('tokens (limits.tokens)', () => {
@@ -342,6 +357,23 @@ describe('directives per field (limits.directives)', () => {
 
     await using unlimited = await limitsApp({ directives: false });
     expect(await expectExecuted(unlimited, `{ hello ${tags(100)} }`)).toEqual({ hello: 'world' });
+  });
+
+  test('enforces limits.directives across all 6 executable directive locations before validation', async () => {
+    await using app = await limitsApp({ directives: 2 });
+    const d3 = tags(3);
+    for (const query of [
+      `query ${d3} { hello }`,
+      `query NamedOp ${d3} { hello }`,
+      `query ($x: Int ${d3}) { hello }`,
+      `{ hello ${d3} }`,
+      `{ ... on Query ${d3} { hello } }`,
+      `{ ...F ${d3} } fragment F on Query { hello }`,
+      `{ ...F } fragment F on Query ${d3} { hello }`,
+      `{ ...F } fragment F on Query { hello } fragment F on Query ${d3} { hello }`,
+    ]) {
+      await expectRejected(app, query, 'DIRECTIVE_LIMIT_EXCEEDED');
+    }
   });
 });
 
@@ -637,11 +669,13 @@ describe('request body limits', () => {
       },
     });
   }
-  /** A GET whose `query` parameter decodes to exactly `bytes` bytes: `{ hello }` padded with spaces. */
-  const getOfBytes = (app: TestApp, bytes: number) =>
-    app.fetch(`/graphql?query=${encodeURIComponent(`{ hello }${' '.repeat(bytes - 9)}`)}`, {
+  /** A GET whose raw query string is exactly `bytes` UTF-8 bytes (`query=%7Bhello%7D` padded with `+` spaces). */
+  const getOfBytes = (app: TestApp, bytes: number) => {
+    const base = 'query=%7Bhello%7D';
+    return app.fetch(`/graphql?${base}${'+'.repeat(bytes - base.length)}`, {
       headers: { accept: GQL_RESPONSE },
     });
+  };
 
   // @behaviour GQL-LIMIT-006
   test('a custom limits.bodyBytes answers 413 to a POST body or GET query one byte over it, and executes at it', async () => {
@@ -668,6 +702,12 @@ describe('request body limits', () => {
     const getOver = await getOfBytes(app, 257);
     expect(getOver.status).toBe(413);
     expect(((await getOver.json()) as GraphQLBody).errors?.[0]?.message).toContain('256 bytes');
+
+    // Extra or duplicate query params cannot bypass limits.bodyBytes on GET.
+    const extraParamOver = await app.fetch(`/graphql?query=%7Bhello%7D&pad=${'x'.repeat(250)}`, {
+      headers: { accept: GQL_RESPONSE },
+    });
+    expect(extraParamOver.status).toBe(413);
   });
 
   // @behaviour GQL-LIMIT-006

@@ -22,8 +22,9 @@ export function parseQuery(search: string | URLSearchParams): Record<string, str
 }
 
 /**
- * Parses a `cookie` request header into a plain object. Later duplicates win, and every
- * name becomes an own data property so prototype-named cookies stay data, not prototype.
+ * Parses a `cookie` request header into a plain object. The first value wins for duplicate names
+ * (RFC 6265 §5.4, matching Bun's native `CookieMap` and preventing cookie-tossing overrides), and
+ * every name becomes an own data property so prototype-named cookies stay data, not prototype.
  */
 export function parseCookies(cookieHeader: string | null): Record<string, string> {
   if (!cookieHeader) {
@@ -34,7 +35,7 @@ export function parseCookies(cookieHeader: string | null): Record<string, string
     const idx = pair.indexOf('=');
     if (idx > 0) {
       const name = pair.slice(0, idx).trim();
-      if (name.length > 0) {
+      if (name.length > 0 && !collected.has(name)) {
         collected.set(name, pair.slice(idx + 1).trim());
       }
     }

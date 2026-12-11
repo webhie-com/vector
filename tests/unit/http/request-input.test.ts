@@ -60,8 +60,9 @@ describe('parseCookies', () => {
     expect(parseCookies('session=abc; theme=dark')).toEqual({ session: 'abc', theme: 'dark' });
   });
 
-  it('uses the last value for duplicate names', () => {
-    expect(parseCookies('a=1; a=2; a=3')).toEqual({ a: '3' });
+  it('uses the first value for duplicate names (RFC 6265 §5.4)', () => {
+    expect(parseCookies('a=1; a=2; a=3')).toEqual({ a: '1' });
+    expect(parseCookies('session=specific; session=tossed')).toEqual({ session: 'specific' });
   });
 
   it('returns an empty object for a missing header', () => {

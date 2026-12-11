@@ -151,13 +151,6 @@ function isPromiseLike<T>(value: unknown): value is PromiseLike<T> {
   );
 }
 
-function byteLengthUtf8(value: string | null): number {
-  if (value === null || value.length === 0) {
-    return 0;
-  }
-  return Buffer.byteLength(value, 'utf8');
-}
-
 function bigIntReplacer(_key: string, value: unknown): unknown {
   return typeof value === 'bigint' ? value.toString() : value;
 }
@@ -500,25 +493,19 @@ function parseGetRequest(request: Request, maxBodyBytes: number): ParseRequestRe
   }
   const hashIndex = url.indexOf('#', queryStart + 1);
   const queryString = hashIndex === -1 ? url.slice(queryStart + 1) : url.slice(queryStart + 1, hashIndex);
-  const searchParams = new URLSearchParams(queryString);
-
-  const rawQuery = searchParams.get('query');
-  const rawOperationName = searchParams.get('operationName');
-  const rawVariables = searchParams.get('variables');
-  const rawExtensions = searchParams.get('extensions');
-
-  const totalBytes =
-    byteLengthUtf8(rawQuery) +
-    byteLengthUtf8(rawOperationName) +
-    byteLengthUtf8(rawVariables) +
-    byteLengthUtf8(rawExtensions);
-  if (totalBytes > maxBodyBytes) {
+  if (Buffer.byteLength(queryString, 'utf8') > maxBodyBytes) {
     return {
       ok: false,
       status: 413,
       message: `Request parameters exceed maximum size of ${maxBodyBytes} bytes`,
     };
   }
+  const searchParams = new URLSearchParams(queryString);
+
+  const rawQuery = searchParams.get('query');
+  const rawOperationName = searchParams.get('operationName');
+  const rawVariables = searchParams.get('variables');
+  const rawExtensions = searchParams.get('extensions');
 
   let variables: unknown;
   if (rawVariables !== null) {

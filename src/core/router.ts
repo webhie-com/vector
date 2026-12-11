@@ -137,6 +137,7 @@ export class VectorRouter<TTypes extends VectorTypes = DefaultVectorTypes> {
           this.routeTable.markNativeEligible(wrappedHandler);
           const methodMap = this.routeTable.getOrCreateMethodMap(route.path);
           methodMap[route.method] = wrappedHandler;
+          this.routeTable.setMethodExposed(route.path, route.method, route.options.expose !== false);
           rewrapped = true;
         }
       }
@@ -207,6 +208,7 @@ export class VectorRouter<TTypes extends VectorTypes = DefaultVectorTypes> {
     this.routeTable.markNativeEligible(wrappedHandler);
     const methodMap = this.routeTable.getOrCreateMethodMap(path);
     methodMap[method] = wrappedHandler;
+    this.routeTable.setMethodExposed(path, method, resolvedOptions.expose !== false);
 
     const definition: RegisteredRouteDefinition<TTypes> = {
       method,
@@ -284,6 +286,7 @@ export class VectorRouter<TTypes extends VectorTypes = DefaultVectorTypes> {
       const response = await rawHandler(request);
       return response ? this.applyCorsResponse(response, request) : response;
     };
+    this.routeTable.setMethodExposed(path, normalizedMethod, true);
 
     const definition: RegisteredRouteDefinition<TTypes> = {
       method: normalizedMethod,

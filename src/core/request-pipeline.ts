@@ -6,6 +6,7 @@ import {
   isCacheableResponse,
   isCachedResponseEnvelope,
   isInternalResponseEnvelope,
+  NULL_BODY_STATUSES,
   responseToEnvelope,
   UncacheableResult,
 } from '../cache/envelope';
@@ -394,12 +395,24 @@ async function executeCachedRoute<TTypes extends VectorTypes = DefaultVectorType
           throw isResponse(error) ? await shareThrownResponse(error, invocationToken) : error;
         }
         const routeResponse = convertRouteResult(result, options, isSimpleJsonResponse);
-        // A checkpoint HEAD response crossed HTTP without its GET body; never store it under the
-        // shared GET cache key or later GETs get an empty body (VEC-143).
-        if ((fromCheckpoint && requestForRoute.method === 'HEAD') || !isCacheableResponse(routeResponse)) {
+        // Never store a HEAD miss that lacks a GET body (checkpoint HEAD crossed HTTP without its
+        // body, or a HEAD-aware handler returned an empty 200 body such as `null`, `""`, or empty
+        // bytes) under the shared GET cache key, or later GETs receive an empty body.
+        const isEmptyHeadMiss =
+          requestForRoute.method === 'HEAD' &&
+          (fromCheckpoint || (routeResponse.body === null && !NULL_BODY_STATUSES.has(routeResponse.status)));
+        if (isEmptyHeadMiss || !isCacheableResponse(routeResponse)) {
           throw new UncacheableResult(routeResponse, invocationToken);
         }
-        return await responseToEnvelope(routeResponse);
+        const envelope = await responseToEnvelope(routeResponse);
+        if (
+          requestForRoute.method === 'HEAD' &&
+          envelope.body.length === 0 &&
+          !NULL_BODY_STATUSES.has(envelope.status)
+        ) {
+          throw new UncacheableResult(envelope, invocationToken);
+        }
+        return envelope;
       },
       cacheTtl
     );

@@ -134,6 +134,7 @@ export default {
     'test-results',
     '.claude',
     '.build-dts',
+    '.build-aot',
     'stryker.log',
   ],
   bun: {

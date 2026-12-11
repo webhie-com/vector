@@ -105,6 +105,8 @@ export class RouteTable {
   // Handlers built by wrapHandler always resolve to a Response, so Bun may call them directly.
   // Legacy route entries can resolve to nothing to fall through, which only the JS router supports.
   private nativeEligibleHandlers = new WeakSet<object>();
+  // `${method}\0${path}` keys for routes registered with `expose: false`, omitted from Allow headers.
+  private unexposedRoutes = new Set<string>();
 
   /** The flat, specificity-sorted matcher list (public: tests assert its order via the router). */
   get routeMatchers(): RouteMatcher[] {
@@ -148,6 +150,15 @@ export class RouteTable {
     this.nativeEligibleHandlers.add(handler);
   }
 
+  setMethodExposed(path: string, method: string, exposed: boolean): void {
+    const key = `${method}\0${path}`;
+    if (exposed) {
+      this.unexposedRoutes.delete(key);
+    } else {
+      this.unexposedRoutes.add(key);
+    }
+  }
+
   clear(): void {
     this.entries = Object.create(null) as BunRouteTable;
     this.exactEntries = Object.create(null) as BunRouteTable;
@@ -156,6 +167,7 @@ export class RouteTable {
     this.matchersDirty = false;
     this.matchersBySegmentCount = new Map();
     this.multiSegmentMatchers = [];
+    this.unexposedRoutes.clear();
   }
 
   /**
@@ -293,6 +305,9 @@ export class RouteTable {
       }
       if (matcher.regex.test(pathname)) {
         for (const method of Object.keys(routeEntry as BunMethodMap)) {
+          if (this.unexposedRoutes.size > 0 && this.unexposedRoutes.has(`${method}\0${matcher.path}`)) {
+            continue;
+          }
           methods.add(method);
         }
       }

@@ -1201,3 +1201,110 @@ describe('keys never collide across routes', () => {
     });
   }
 });
+
+describe('cache poisoning defenses', () => {
+  test('negotiated Content-Encoding: gzip + Vary: Accept-Encoding is not cached and never poisons identity clients', async () => {
+    const payload = JSON.stringify({ secret: 'plain-text-payload' });
+    const gzipped = Bun.gzipSync(new TextEncoder().encode(payload));
+    let runs = 0;
+
+    await using app = await startApp({
+      routes: [
+        route({ method: 'GET', path: '/negotiated', expose: true, cache: 60 }, (ctx) => {
+          runs += 1;
+          const acceptEncoding = ctx.request.headers.get('accept-encoding') ?? '';
+          if (acceptEncoding.includes('gzip')) {
+            return new Response(gzipped, {
+              status: 200,
+              headers: {
+                'content-type': 'application/json',
+                'content-encoding': 'gzip',
+                vary: 'Accept-Encoding',
+              },
+            });
+          }
+          return new Response(payload, {
+            status: 200,
+            headers: {
+              'content-type': 'application/json',
+              vary: 'Accept-Encoding',
+            },
+          });
+        }),
+      ],
+    });
+
+    // First request negotiates gzip: served compressed, NOT stored in cache.
+    const gzipRes = await app.fetch('/negotiated', { headers: { 'accept-encoding': 'gzip' } });
+    expect(gzipRes.status).toBe(200);
+    expect(await gzipRes.text()).toBe(payload);
+    expect(runs).toBe(1);
+
+    // Second request demands identity: must NOT receive poisoned gzipped bytes.
+    const identityRes = await app.fetch('/negotiated', { headers: { 'accept-encoding': 'identity' } });
+    expect(identityRes.status).toBe(200);
+    expect(identityRes.headers.get('content-encoding')).toBeNull();
+    expect(await identityRes.text()).toBe(payload);
+    expect(runs).toBe(2);
+
+    // Uncompressed response with Vary: Accept-Encoding IS cached (CACHE-041).
+    const identityHit = await app.fetch('/negotiated', { headers: { 'accept-encoding': 'identity' } });
+    expect(identityHit.status).toBe(200);
+    expect(await identityHit.text()).toBe(payload);
+    expect(runs).toBe(2);
+  });
+
+  test.each([
+    { label: 'null body', makeHeadBody: (): string | Uint8Array | null => null },
+    { label: 'empty string body', makeHeadBody: (): string | Uint8Array | null => '' },
+    { label: 'empty Uint8Array body', makeHeadBody: (): string | Uint8Array | null => new Uint8Array(0) },
+  ])('cold-cache HEAD returning $label on 200 does not poison subsequent GETs on native or JS routers', async ({
+    makeHeadBody,
+  }) => {
+    const jsonBody = '{"ok":true}';
+    const runs = { head: 0, get: 0 };
+
+    const handler = (ctx: { request: Request }) => {
+      if (ctx.request.method === 'HEAD') {
+        runs.head += 1;
+        return new Response(makeHeadBody(), {
+          status: 200,
+          headers: {
+            'content-type': 'application/json',
+            'content-length': String(jsonBody.length),
+          },
+        });
+      }
+      runs.get += 1;
+      return new Response(jsonBody, {
+        status: 200,
+        headers: { 'content-type': 'application/json' },
+      });
+    };
+
+    await using app = await startApp({
+      routes: [
+        route({ method: 'GET', path: '/head-aware', expose: true, cache: 60 }, handler),
+        route({ method: 'GET', path: '/head-aware/:id', expose: true, cache: 60 }, handler),
+      ],
+    });
+
+    // Native router (`/head-aware`), param route (`/head-aware/1`), and JS trailing-slash (`/head-aware/2/`).
+    for (const path of ['/head-aware', '/head-aware/1', '/head-aware/2/']) {
+      const headRes = await app.fetch(path, { method: 'HEAD' });
+      expect(headRes.status).toBe(200);
+      expect(headRes.headers.get('content-length')).toBe(String(jsonBody.length));
+      expect(await headRes.text()).toBe('');
+
+      const getRes = await app.fetch(path, { method: 'GET' });
+      expect(getRes.status).toBe(200);
+      expect(await getRes.json()).toEqual({ ok: true });
+
+      const cachedGetRes = await app.fetch(path, { method: 'GET' });
+      expect(cachedGetRes.status).toBe(200);
+      expect(await cachedGetRes.json()).toEqual({ ok: true });
+    }
+    expect(runs.head).toBe(3);
+    expect(runs.get).toBe(3);
+  });
+});
