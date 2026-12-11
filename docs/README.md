@@ -15,7 +15,7 @@ This directory contains detailed guides that were intentionally moved out of the
 - [Checkpoints Architecture](./checkpoints-architecture.md) (experimental): How checkpoint children, sockets, and the gateway work internally.
 - [Error Reference](./errors.md): `APIError` response format and helpers.
 - [Migration Notes](./migration.md): Practical notes for upgrading existing routes.
-- [Performance Notes](./performance.md): Runtime and routing design considerations.
+- [Performance Notes](./performance.md): Runtime design, Redis caching, and Bun AOT compilation.
 
 ## Contributing
 

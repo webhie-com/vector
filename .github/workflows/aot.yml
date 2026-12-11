@@ -1,0 +1,86 @@
+name: AOT Hygiene
+
+on:
+  workflow_dispatch:
+  schedule:
+    # Weekly Monday 05:00 UTC check against the active Bun canary channel.
+    - cron: "0 5 * * 1"
+  pull_request:
+    branches: ["**"]
+    paths:
+      - "src/index.ts"
+      - "src/static.ts"
+      - "src/http.ts"
+      - "src/core/**"
+      - "src/types/**"
+      - "src/auth/**"
+      - "src/cache/**"
+      - "src/middleware/**"
+      - "src/errors/**"
+      - "src/constants/**"
+      - "src/utils/**"
+      - "src/openapi/**"
+      - "scripts/build-aot.ts"
+      - "scripts/embedded-assets-plugin.ts"
+      - "scripts/check-aot.ts"
+      - "package.json"
+      - "bun.lock"
+      - ".bun-version"
+      - ".github/workflows/aot.yml"
+
+# Default least-privilege: read-only checkout token for every job.
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  aot-hygiene:
+    name: Bun AOT Hygiene
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+
+      - uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6 # v2.2.0
+        with:
+          bun-version-file: .bun-version
+
+      - name: Cache Bun dependencies
+        uses: actions/cache@5a3ec84eff668545956fd18022155c47e93e2684 # v4.2.3
+        with:
+          path: ~/.bun/install/cache
+          key: ${{ runner.os }}-bun-${{ hashFiles('bun.lock') }}
+          restore-keys: |
+            ${{ runner.os }}-bun-
+
+      - name: Install dependencies
+        run: bun install --frozen-lockfile
+
+      - name: Build library and AOT exports
+        run: bun run build:lib
+
+      - name: Snapshot vec-* temp dirs
+        id: snapshot-temp-dirs
+        run: bun run scripts/check-temp-dirs.ts snapshot "$RUNNER_TEMP/temp-dirs-before.json"
+
+      - name: Run AOT hygiene checks
+        run: bun run check:aot -- --run-aot-tests --report reports/aot-hygiene.json
+
+      - name: Check no vec-* temp dirs leaked
+        if: ${{ !cancelled() && steps.snapshot-temp-dirs.outcome == 'success' }}
+        run: bun run scripts/check-temp-dirs.ts check "$RUNNER_TEMP/temp-dirs-before.json"
+
+      - name: Upload AOT hygiene report
+        if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: aot-hygiene-report
+          path: reports/aot-hygiene.json
+          if-no-files-found: ignore
+          retention-days: 7
