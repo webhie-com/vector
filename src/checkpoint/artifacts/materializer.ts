@@ -309,11 +309,10 @@ export class CheckpointArtifactMaterializer {
       if (entryStats) {
         await assertRealpathWithin(expectedPath, realStorageDir, 'materialized asset path');
       }
-      const parentDir = dirname(expectedPath);
-      if (parentDir !== materializedRoot) {
-        const parentStats = await fs.lstat(parentDir).catch(() => null);
+      for (let dir = dirname(expectedPath); dir !== materializedRoot && dir !== dirname(dir); dir = dirname(dir)) {
+        const parentStats = await fs.lstat(dir).catch(() => null);
         if (parentStats) {
-          await assertRealpathWithin(parentDir, realStorageDir, 'materialized asset directory');
+          await assertRealpathWithin(dir, realStorageDir, 'materialized asset directory');
         }
       }
     }

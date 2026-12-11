@@ -632,14 +632,14 @@ exclusions:
       `manifest.assets` array by index (`cursor < manifest.assets.length`).
     layers: [integration]
   - file: src/checkpoint/artifacts/materializer.ts
-    lines: [357]
+    lines: [356]
     reason: >-
       `tryReuseCachedFile()` branch when `verifyChecksums` is `false`. `CheckpointProcessManager` always
       constructs `new CheckpointArtifactMaterializer()` with default `verifyChecksums: true`, and the
       class is not exported from any public entry point.
     layers: [integration]
   - file: src/checkpoint/artifacts/materializer.ts
-    lines: ["403-405", "407-408"]
+    lines: ["402-404", "406-407"]
     reason: >-
       Windows `fs.rename()` `EEXIST`/`EPERM` retry in `writeAtomically()`; POSIX `rename()` atomically
       replaces existing files so this catch does not run on Linux or macOS.

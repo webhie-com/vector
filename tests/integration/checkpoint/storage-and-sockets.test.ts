@@ -779,7 +779,70 @@ process.on('SIGTERM', () => { server.stop(true); process.exit(0); });
         ],
       },
     });
-    for (const ver of ['raw-size-mismatch', 'bad-asset-size', 'symlink-cache']) {
+    const uncachedBlobHash = 'd'.repeat(64);
+    await writeFile(join(blobsDir, `${uncachedBlobHash}.bin`), rawBlobContent, 'utf8');
+    await writeFaultCheckpoint({
+      storageDir: localStorage,
+      version: 'blob-size-mismatch',
+      bundleCode: okBundle,
+      manifestOverrides: {
+        assets: [
+          {
+            type: 'sidecar',
+            logicalPath: 'blob.txt',
+            blobPath: `_assets/blobs/${uncachedBlobHash}.bin`,
+            contentHash: uncachedBlobHash,
+            blobSize: 3,
+            contentSize: Buffer.byteLength(rawBlobContent),
+            codec: 'none',
+          },
+        ],
+      },
+    });
+    await writeFaultCheckpoint({
+      storageDir: localStorage,
+      version: 'oversized-asset',
+      bundleCode: okBundle,
+      manifestOverrides: {
+        assets: [
+          {
+            type: 'sidecar',
+            logicalPath: 'huge.txt',
+            blobPath: `_assets/blobs/${rawBlobHash}.bin`,
+            contentHash: rawBlobHash,
+            contentSize: 100 * 1024 * 1024,
+            codec: 'none',
+          },
+        ],
+      },
+    });
+    await writeFaultCheckpoint({
+      storageDir: localStorage,
+      version: 'nested-dir-symlink',
+      bundleCode: okBundle,
+      manifestOverrides: {
+        assets: [
+          {
+            type: 'sidecar',
+            logicalPath: 'nested/sub/file.txt',
+            blobPath: `_assets/blobs/${rawBlobHash}.bin`,
+            contentHash: rawBlobHash,
+            contentSize: Buffer.byteLength(rawBlobContent),
+            codec: 'none',
+          },
+        ],
+      },
+    });
+    await mkdir(join(localStorage, 'nested-dir-symlink', '_materialized'), { recursive: true });
+    await symlink(local.path, join(localStorage, 'nested-dir-symlink', '_materialized', 'nested'));
+    for (const ver of [
+      'raw-size-mismatch',
+      'bad-asset-size',
+      'symlink-cache',
+      'blob-size-mismatch',
+      'oversized-asset',
+      'nested-dir-symlink',
+    ]) {
       expect((await appHardened.fetch('/test', { headers: { 'x-vector-checkpoint-version': ver } })).status).toBe(503);
     }
   }, 30_000);

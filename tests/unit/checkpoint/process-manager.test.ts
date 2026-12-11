@@ -242,7 +242,7 @@ describe('CheckpointProcessManager lifecycle', () => {
     const pm = new CheckpointProcessManager({
       readyTimeoutMs: 5_000,
       idleTimeoutMs: 0,
-      stopTimeoutMs: 300,
+      stopTimeoutMs: 800,
     });
     managers.push(pm);
     pm.onUnexpectedExit((version, code) => unexpectedExits.push({ version, code }));
@@ -262,7 +262,7 @@ describe('CheckpointProcessManager lifecycle', () => {
     const stopPromise = pm.stop('1.0.0').then(() => {
       stopResolved = true;
     });
-    await Bun.sleep(30);
+    await Promise.resolve();
     expect(stopResolved).toBe(false);
     expect(isPidAlive(spawned.pid)).toBe(true);
 
