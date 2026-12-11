@@ -7,6 +7,7 @@ import {
   CheckpointConnectionError,
   CheckpointForwarder,
   LEGACY_CONTEXT_HEADER_LIMIT_BYTES,
+  MAX_CONTEXT_FRAME_BYTES,
 } from '../../../src/checkpoint/forwarder';
 
 type FetchFn = typeof globalThis.fetch;
@@ -425,6 +426,35 @@ describe('CheckpointForwarder context transport, framing, headers, and errors', 
     expect(fetchCalled).toBe(false);
   });
 
+  it('returns 413 JSON without calling fetch when body-framed context exceeds MAX_CONTEXT_FRAME_BYTES', async () => {
+    const forwarder = new CheckpointForwarder({ forwardTimeoutMs: 0 });
+    let fetchCalled = false;
+
+    await withMockFetch(
+      () => {
+        fetchCalled = true;
+        return new Response('should-not-run');
+      },
+      async () => {
+        const huge = 'x'.repeat(MAX_CONTEXT_FRAME_BYTES + 1);
+        const res = await forwarder.forward(
+          new Request('http://localhost/too-large-frame', { method: 'POST', body: 'ok' }),
+          '/tmp/ckpt.sock',
+          { metadata: { huge } },
+          { contextProtocol: 4 }
+        );
+        expect(res.status).toBe(413);
+        expect(await res.json()).toEqual({
+          error: true,
+          message: 'Checkpoint context frame too large',
+          statusCode: 413,
+        });
+      }
+    );
+
+    expect(fetchCalled).toBe(false);
+  });
+
   it('returns 504 JSON and invokes onTimeout when the headers timeout fires before the child responds', async () => {
     const forwarder = new CheckpointForwarder({ forwardTimeoutMs: 15 });
     let timeoutNotified = 0;
@@ -547,5 +577,30 @@ describe('CheckpointForwarder context transport, framing, headers, and errors', 
     );
 
     expect(seenRoutes).toEqual([null, 'GET /users/:id']);
+  });
+
+  it('allows a context frame whose byte length equals MAX_CONTEXT_FRAME_BYTES exactly', async () => {
+    const forwarder = new CheckpointForwarder({ forwardTimeoutMs: 0 });
+    const wrapper = '{"metadata":{"pad":""}}';
+    const exactPad = 'a'.repeat(MAX_CONTEXT_FRAME_BYTES - Buffer.byteLength(wrapper, 'utf8'));
+    const seenFrameHeaders: Array<string | null> = [];
+
+    await withMockFetch(
+      (_input, init) => {
+        seenFrameHeaders.push(new Headers(init?.headers).get(CHECKPOINT_CONTEXT_FRAME_HEADER));
+        return new Response('ok', { status: 200 });
+      },
+      async () => {
+        const res = await forwarder.forward(
+          new Request('http://localhost/exact-frame', { method: 'POST', body: 'hi' }),
+          '/tmp/ckpt.sock',
+          { metadata: { pad: exactPad } },
+          { contextProtocol: 4 }
+        );
+        expect(res.status).toBe(200);
+      }
+    );
+
+    expect(seenFrameHeaders).toEqual([String(MAX_CONTEXT_FRAME_BYTES)]);
   });
 });

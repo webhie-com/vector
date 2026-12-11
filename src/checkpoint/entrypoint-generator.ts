@@ -211,18 +211,24 @@ routeTable['/_vector/health'] = {
 const checkpointRouter = createCheckpointRouter(routeTable, checkpointSecret);
 const maxRequestBodySize = readCheckpointMaxRequestBodySize();
 
-const server = Bun.serve({
-  unix: socketPath,
-  routes: checkpointRouter.nativeRoutes,
-  development: false,
-  maxRequestBodySize,
-  fetch: checkpointRouter.fetch,
-});
+// Restrict the socket file to owner-only (0600) atomically from bind time via umask(0o077),
+// eliminating any pre-chmod window, then reinforce with chmodSync afterward.
+let server: ReturnType<typeof Bun.serve>;
+const previousUmask = typeof process.umask === 'function' ? process.umask(0o077) : undefined;
+try {
+  server = Bun.serve({
+    unix: socketPath,
+    routes: checkpointRouter.nativeRoutes,
+    development: false,
+    maxRequestBodySize,
+    fetch: checkpointRouter.fetch,
+  });
+} finally {
+  if (previousUmask !== undefined) {
+    process.umask(previousUmask);
+  }
+}
 
-// Restrict the socket file itself to owner-only (0600): only fallback socket roots are
-// enforced as 0700 (ensureSocketRoot), whereas the default <storageDir>/<version>/
-// directory inherits the process umask, so chmod 0600 (alongside x-vector-checkpoint-auth)
-// prevents group/world local access to the socket.
 try {
   chmodSync(socketPath, 0o600);
 } catch {}

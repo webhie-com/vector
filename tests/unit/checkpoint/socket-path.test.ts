@@ -1,8 +1,12 @@
 import { afterEach, beforeEach, describe, expect, it } from 'bun:test';
-import { chmod, mkdir, mkdtemp, rm, stat, symlink, writeFile } from 'node:fs/promises';
+import { chmod, lstat, mkdir, mkdtemp, rm, stat, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
-import { resolveCheckpointSocketPath } from '../../../src/checkpoint/socket-path';
+import { dirname, join } from 'node:path';
+import {
+  cleanupFallbackCheckpointSocketRoots,
+  getCandidateCheckpointSocketRoots,
+  resolveCheckpointSocketPath,
+} from '../../../src/checkpoint/socket-path';
 import { makeTempDir, tempDir } from '../../helpers/tmp';
 
 const SPAWN_ID = '1234-deadbeef';
@@ -21,6 +25,7 @@ describe('resolveCheckpointSocketPath', () => {
   });
 
   afterEach(() => {
+    cleanupFallbackCheckpointSocketRoots();
     if (originalSocketDir === undefined) {
       delete process.env.VECTOR_CHECKPOINT_SOCKET_DIR;
     } else {
@@ -164,6 +169,67 @@ describe('resolveCheckpointSocketPath', () => {
       } else {
         process.env.TMPDIR = savedTmpdir;
       }
+    }
+  });
+
+  it('falls back cleanly to a 0700 directory within 103 bytes when TMPDIR/vector-<uid> or all automatic roots are squatted', async () => {
+    const savedTmpdir = process.env.TMPDIR;
+    const scratch = await mkdtemp(join(SHORT_TMP_ROOT, 'v-sq-'));
+    const uid = typeof process.getuid === 'function' ? process.getuid() : undefined;
+    const suffix = uid === undefined ? 'vector' : `vector-${uid}`;
+    const squattedPath = join(scratch, suffix);
+    const longStorageDir = join(scratch, 'a'.repeat(60), 'b'.repeat(60));
+
+    try {
+      // 1. Squatted TMPDIR/vector-<uid> (regular file) falls back cleanly to another valid 0700 candidate.
+      await writeFile(squattedPath, 'squatted-file', 'utf-8');
+      process.env.TMPDIR = scratch;
+      const envFallbackSocket = resolveCheckpointSocketPath(longStorageDir, '1.0.0', SPAWN_ID);
+      expect(Buffer.byteLength(envFallbackSocket, 'utf8')).toBeLessThanOrEqual(SOCKET_PATH_MAX_BYTES);
+      expect(dirname(envFallbackSocket)).not.toBe(squattedPath);
+      const envDirStat = await lstat(dirname(envFallbackSocket));
+      expect(envDirStat.isDirectory()).toBe(true);
+      expect(envDirStat.mode & 0o777).toBe(0o700);
+
+      // 2. When ALL automatic candidates are squatted, fall back to an atomic 0700 mkdtempSync dir
+      //    reused within the process and removed by cleanupFallbackCheckpointSocketRoots().
+      const atomicSocket1 = resolveCheckpointSocketPath(longStorageDir, '1.0.0', SPAWN_ID, {
+        automaticRoots: [squattedPath],
+      });
+      const atomicDir = dirname(atomicSocket1);
+      expect(atomicDir.startsWith(join(scratch, 'vec-sock-'))).toBe(true);
+      expect(Buffer.byteLength(atomicSocket1, 'utf8')).toBeLessThanOrEqual(SOCKET_PATH_MAX_BYTES);
+      const atomicStat = await lstat(atomicDir);
+      expect(atomicStat.isSymbolicLink()).toBe(false);
+      expect(atomicStat.isDirectory()).toBe(true);
+      expect(atomicStat.mode & 0o777).toBe(0o700);
+      expect(getCandidateCheckpointSocketRoots()).toContain(atomicDir);
+
+      // Reused within the same process for subsequent spawns.
+      const atomicSocket2 = resolveCheckpointSocketPath(longStorageDir, '1.0.0', '5678-cafebabe', {
+        automaticRoots: [squattedPath],
+      });
+      expect(dirname(atomicSocket2)).toBe(atomicDir);
+
+      // Explicit VECTOR_CHECKPOINT_SOCKET_DIR still fails closed on squatted symlink/file!
+      process.env.VECTOR_CHECKPOINT_SOCKET_DIR = squattedPath;
+      expect(() =>
+        resolveCheckpointSocketPath(longStorageDir, '1.0.0', SPAWN_ID, {
+          automaticRoots: [squattedPath],
+        })
+      ).toThrow(/must be a real directory, not a symlink or file/);
+
+      // Cleanup removes the atomic fallback temp dir so zero vec-* dirs leak.
+      cleanupFallbackCheckpointSocketRoots();
+      expect(await lstat(atomicDir).catch(() => null)).toBeNull();
+    } finally {
+      cleanupFallbackCheckpointSocketRoots();
+      if (savedTmpdir === undefined) {
+        delete process.env.TMPDIR;
+      } else {
+        process.env.TMPDIR = savedTmpdir;
+      }
+      await rm(scratch, { recursive: true, force: true });
     }
   });
 });

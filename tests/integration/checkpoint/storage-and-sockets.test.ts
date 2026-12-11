@@ -371,6 +371,31 @@ describe('AOT platform compatibility, unsafe manifests, socket fallback/sweeping
       }
       expect((await stat(realTarget)).mode & 0o777).toBe(0o755);
       expect((await stat(regularFile)).mode & 0o777).toBe(0o644);
+
+      // 3. Squatted TMPDIR/vector-<uid> falls back cleanly to another valid 0700 socket root.
+      const savedTmpdir = process.env.TMPDIR;
+      const squatRoot = join(SHORT_TMP_ROOT, `vq-${process.pid}-${Date.now().toString(36)}`);
+      const uid = typeof process.getuid === 'function' ? process.getuid() : undefined;
+      const squatSuffix = uid === undefined ? 'vector' : `vector-${uid}`;
+      try {
+        await mkdir(squatRoot, { recursive: true });
+        await writeFile(join(squatRoot, squatSuffix), 'squatted');
+        delete process.env.VECTOR_CHECKPOINT_SOCKET_DIR;
+        delete process.env.XDG_RUNTIME_DIR;
+        process.env.TMPDIR = squatRoot;
+
+        await using squatApp = await startApp({
+          routes: [route({ method: 'GET', path: '/assets' }, () => ({ live: true }))],
+          config: { experimental: { checkpoints: true } },
+          checkpointGateway: createCheckpointGateway({ storageDir: longStorageDir }),
+        });
+        const squatRes = await squatApp.fetch('/assets', { headers: { 'x-vector-checkpoint-version': ver } });
+        expect(squatRes.status).toBe(200);
+      } finally {
+        if (savedTmpdir === undefined) delete process.env.TMPDIR;
+        else process.env.TMPDIR = savedTmpdir;
+        await rm(squatRoot, { recursive: true, force: true });
+      }
     } finally {
       if (savedSocketDir === undefined) delete process.env.VECTOR_CHECKPOINT_SOCKET_DIR;
       else process.env.VECTOR_CHECKPOINT_SOCKET_DIR = savedSocketDir;
@@ -626,6 +651,200 @@ process.on('SIGTERM', () => { server.stop(true); process.exit(0); });
     });
     expect((await app2.fetch('/test', { headers: { 'x-vector-checkpoint-version': 'raw-assets' } })).status).toBe(200);
     expect(await readFile(matPath, 'utf8')).toBe(rawBlobContent);
+    await app2.stop();
+
+    // Defensive hardening: gzip decompression bomb (128 KiB zeros claiming contentSize 64) and
+    // symlinks planted in _assets/blobs, _assets/cache, and _materialized pointing outside storageDir.
+    const bombRaw = new Uint8Array(128 * 1024);
+    const bombGz = Bun.gzipSync(bombRaw);
+    const bombBlobHash = sha256Hex(bombGz);
+    const bombContentHash = sha256Hex(bombRaw);
+    await writeFile(join(blobsDir, `${bombBlobHash}.gz`), bombGz);
+    await writeFaultCheckpoint({
+      storageDir: localStorage,
+      version: 'gzip-bomb',
+      bundleCode: okBundle,
+      manifestOverrides: {
+        assets: [
+          {
+            type: 'embedded',
+            logicalPath: 'bomb.bin',
+            blobPath: `_assets/blobs/${bombBlobHash}.gz`,
+            blobHash: bombBlobHash,
+            blobSize: bombGz.byteLength,
+            contentHash: bombContentHash,
+            contentSize: 64,
+            codec: 'gzip',
+          },
+        ],
+      },
+    });
+
+    const outsideSecret = join(local.path, 'outside-secret.txt');
+    await writeFile(outsideSecret, 'S'.repeat(Buffer.byteLength(rawBlobContent)), 'utf8');
+    const symlinkBlobName = `${'e'.repeat(64)}.bin`;
+    await symlink(outsideSecret, join(blobsDir, symlinkBlobName));
+    await writeFaultCheckpoint({
+      storageDir: localStorage,
+      version: 'symlink-blob',
+      bundleCode: okBundle,
+      manifestOverrides: {
+        assets: [
+          {
+            type: 'sidecar',
+            logicalPath: 'leak.txt',
+            blobPath: `_assets/blobs/${symlinkBlobName}`,
+            contentHash: sha256Hex('S'.repeat(Buffer.byteLength(rawBlobContent))),
+            contentSize: Buffer.byteLength(rawBlobContent),
+            codec: 'none',
+          },
+        ],
+      },
+    });
+
+    await using appHardened = await startApp({
+      routes: [route({ method: 'GET', path: '/test' }, () => ({ live: true }))],
+      config: { experimental: { checkpoints: true } },
+      checkpointGateway: createCheckpointGateway({ storageDir: localStorage }),
+    });
+    expect((await appHardened.fetch('/test', { headers: { 'x-vector-checkpoint-version': 'gzip-bomb' } })).status).toBe(
+      503
+    );
+    expect(existsSync(join(localStorage, '_assets', 'cache', `${bombContentHash}.bin`))).toBe(false);
+    expect(existsSync(join(localStorage, 'gzip-bomb', '_materialized', 'bomb.bin'))).toBe(false);
+
+    expect(
+      (await appHardened.fetch('/test', { headers: { 'x-vector-checkpoint-version': 'symlink-blob' } })).status
+    ).toBe(503);
+
+    // Replace materialized file with external symlink of matching length -> isReady() returns false and materialize() rejects!
+    await rm(matPath, { force: true });
+    await symlink(outsideSecret, matPath);
+    expect(
+      (await appHardened.fetch('/test', { headers: { 'x-vector-checkpoint-version': 'raw-assets' } })).status
+    ).toBe(503);
+
+    // Uncompressed (codec: 'none') size mismatch, invalid negative contentSize, and _assets/cache symlink -> 503!
+    await writeFaultCheckpoint({
+      storageDir: localStorage,
+      version: 'raw-size-mismatch',
+      bundleCode: okBundle,
+      manifestOverrides: {
+        assets: [
+          {
+            type: 'sidecar',
+            logicalPath: 'over.txt',
+            blobPath: `_assets/blobs/${rawBlobHash}.bin`,
+            contentHash: rawBlobHash,
+            contentSize: 4,
+            codec: 'none',
+          },
+        ],
+      },
+    });
+    await writeFaultCheckpoint({
+      storageDir: localStorage,
+      version: 'bad-asset-size',
+      bundleCode: okBundle,
+      manifestOverrides: {
+        assets: [
+          {
+            type: 'sidecar',
+            logicalPath: 'neg.txt',
+            blobPath: `_assets/blobs/${rawBlobHash}.bin`,
+            contentHash: rawBlobHash,
+            contentSize: -1,
+            codec: 'none',
+          },
+        ],
+      },
+    });
+    const symlinkCacheHash = 'c'.repeat(64);
+    await writeFile(join(blobsDir, `${symlinkCacheHash}.bin`), rawBlobContent, 'utf8');
+    await symlink(outsideSecret, join(localStorage, '_assets', 'cache', `${symlinkCacheHash}.txt`));
+    await writeFaultCheckpoint({
+      storageDir: localStorage,
+      version: 'symlink-cache',
+      bundleCode: okBundle,
+      manifestOverrides: {
+        assets: [
+          {
+            type: 'sidecar',
+            logicalPath: 'cached.txt',
+            blobPath: `_assets/blobs/${symlinkCacheHash}.bin`,
+            contentHash: symlinkCacheHash,
+            contentSize: Buffer.byteLength(rawBlobContent),
+            codec: 'none',
+          },
+        ],
+      },
+    });
+    const uncachedBlobHash = 'd'.repeat(64);
+    await writeFile(join(blobsDir, `${uncachedBlobHash}.bin`), rawBlobContent, 'utf8');
+    await writeFaultCheckpoint({
+      storageDir: localStorage,
+      version: 'blob-size-mismatch',
+      bundleCode: okBundle,
+      manifestOverrides: {
+        assets: [
+          {
+            type: 'sidecar',
+            logicalPath: 'blob.txt',
+            blobPath: `_assets/blobs/${uncachedBlobHash}.bin`,
+            contentHash: uncachedBlobHash,
+            blobSize: 3,
+            contentSize: Buffer.byteLength(rawBlobContent),
+            codec: 'none',
+          },
+        ],
+      },
+    });
+    await writeFaultCheckpoint({
+      storageDir: localStorage,
+      version: 'oversized-asset',
+      bundleCode: okBundle,
+      manifestOverrides: {
+        assets: [
+          {
+            type: 'sidecar',
+            logicalPath: 'huge.txt',
+            blobPath: `_assets/blobs/${rawBlobHash}.bin`,
+            contentHash: rawBlobHash,
+            contentSize: 100 * 1024 * 1024,
+            codec: 'none',
+          },
+        ],
+      },
+    });
+    await writeFaultCheckpoint({
+      storageDir: localStorage,
+      version: 'nested-dir-symlink',
+      bundleCode: okBundle,
+      manifestOverrides: {
+        assets: [
+          {
+            type: 'sidecar',
+            logicalPath: 'nested/sub/file.txt',
+            blobPath: `_assets/blobs/${rawBlobHash}.bin`,
+            contentHash: rawBlobHash,
+            contentSize: Buffer.byteLength(rawBlobContent),
+            codec: 'none',
+          },
+        ],
+      },
+    });
+    await mkdir(join(localStorage, 'nested-dir-symlink', '_materialized'), { recursive: true });
+    await symlink(local.path, join(localStorage, 'nested-dir-symlink', '_materialized', 'nested'));
+    for (const ver of [
+      'raw-size-mismatch',
+      'bad-asset-size',
+      'symlink-cache',
+      'blob-size-mismatch',
+      'oversized-asset',
+      'nested-dir-symlink',
+    ]) {
+      expect((await appHardened.fetch('/test', { headers: { 'x-vector-checkpoint-version': ver } })).status).toBe(503);
+    }
   }, 30_000);
 
   // @behaviour CKPT-SOCK-007

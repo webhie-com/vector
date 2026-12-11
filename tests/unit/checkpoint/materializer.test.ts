@@ -303,4 +303,296 @@ describe('CheckpointArtifactMaterializer', () => {
       /Timed out waiting for checkpoint asset lock/
     );
   });
+
+  it('rejects gzip decompression bombs, oversized blobs, and size mismatches without writing cache or materialized files', async () => {
+    const root = await createTmp('vec-mat-bomb-');
+    const storageDir = join(root, 'storage');
+    const versionDir = join(storageDir, '1.0.0');
+    const blobsDir = join(storageDir, '_assets', 'blobs');
+    await fs.mkdir(versionDir, { recursive: true });
+    await fs.mkdir(blobsDir, { recursive: true });
+
+    // 256 KiB of zeros compresses to < 1 KiB.
+    const rawPayload = new Uint8Array(256 * 1024);
+    const gzBlob = compressBytes(rawPayload, 'gzip');
+    expect(gzBlob.byteLength).toBeLessThan(1024);
+    const blobHash = sha256Hex(gzBlob);
+    const contentHash = sha256Hex(rawPayload);
+    const blobRelPath = `_assets/blobs/${blobHash}.gz`;
+    await fs.writeFile(join(storageDir, blobRelPath), gzBlob);
+
+    const cacheFile = join(storageDir, '_assets', 'cache', `${contentHash}.bin`);
+    const matFile = join(versionDir, '_materialized', 'bomb.bin');
+
+    // 1. Lying manifest declares contentSize: 64 KiB, but gzip expands to 256 KiB -> aborted by gunzipSync cap.
+    const lyingAsset: CheckpointAssetRecord = {
+      type: 'embedded',
+      logicalPath: 'bomb.bin',
+      storedPath: blobRelPath,
+      blobPath: blobRelPath,
+      blobHash,
+      blobSize: gzBlob.byteLength,
+      hash: contentHash,
+      contentHash,
+      size: 64 * 1024,
+      contentSize: 64 * 1024,
+      codec: 'gzip',
+    };
+    const matDefault = new CheckpointArtifactMaterializer();
+    await expect(matDefault.materialize(buildManifest('1.0.0', [lyingAsset]), storageDir)).rejects.toThrow(
+      /bomb\.bin.*exceeds maximum size limit of 65536 bytes/
+    );
+    expect(await fs.stat(cacheFile).catch(() => null)).toBeNull();
+    expect(await fs.stat(matFile).catch(() => null)).toBeNull();
+
+    // 2. Explicit maxAssetBytes (64 KiB) rejects asset whose declared contentSize is omitted (gzip bomb) or > cap.
+    const matCapped = new CheckpointArtifactMaterializer({ maxAssetBytes: 64 * 1024 });
+    const undeclaredSizeAsset: CheckpointAssetRecord = {
+      type: 'embedded',
+      logicalPath: 'bomb.bin',
+      storedPath: blobRelPath,
+      blobPath: blobRelPath,
+      blobHash,
+      blobSize: gzBlob.byteLength,
+      hash: contentHash,
+      contentHash,
+      size: undefined as unknown as number,
+      codec: 'gzip',
+    };
+    await expect(matCapped.materialize(buildManifest('1.0.0', [undeclaredSizeAsset]), storageDir)).rejects.toThrow(
+      /bomb\.bin.*exceeds maximum size limit of 65536 bytes/
+    );
+    expect(await fs.stat(cacheFile).catch(() => null)).toBeNull();
+    expect(await fs.stat(matFile).catch(() => null)).toBeNull();
+
+    await expect(
+      matCapped.materialize(
+        buildManifest('1.0.0', [{ ...lyingAsset, size: rawPayload.byteLength, contentSize: rawPayload.byteLength }]),
+        storageDir
+      )
+    ).rejects.toThrow(/bomb\.bin.*exceeds maximum size limit of 65536 bytes/);
+
+    // 3. Compressed blob larger than maxAssetBytes rejected before reading.
+    const tinyCapMat = new CheckpointArtifactMaterializer({ maxAssetBytes: 16 });
+    await expect(tinyCapMat.materialize(buildManifest('1.0.0', [lyingAsset]), storageDir)).rejects.toThrow(
+      /blob for bomb\.bin exceeds maximum size limit of 16 bytes/
+    );
+
+    // 4. Declared blobSize mismatch rejected before reading.
+    await expect(
+      matDefault.materialize(buildManifest('1.0.0', [{ ...lyingAsset, blobSize: gzBlob.byteLength + 5 }]), storageDir)
+    ).rejects.toThrow(/blob size\/checksum mismatch/);
+
+    // 5. Actual decompressed length smaller than declared contentSize rejected before writing cache.
+    const smallPayload = new TextEncoder().encode('tiny');
+    const smallGz = compressBytes(smallPayload, 'gzip');
+    const smallBlobHash = sha256Hex(smallGz);
+    const smallContentHash = sha256Hex(smallPayload);
+    await fs.writeFile(join(blobsDir, `${smallBlobHash}.gz`), smallGz);
+    await expect(
+      matDefault.materialize(
+        buildManifest('1.0.0', [
+          {
+            type: 'embedded',
+            logicalPath: 'short.txt',
+            storedPath: `_assets/blobs/${smallBlobHash}.gz`,
+            blobPath: `_assets/blobs/${smallBlobHash}.gz`,
+            blobHash: smallBlobHash,
+            blobSize: smallGz.byteLength,
+            hash: smallContentHash,
+            contentHash: smallContentHash,
+            size: 100,
+            contentSize: 100,
+            codec: 'gzip',
+          },
+        ]),
+        storageDir
+      )
+    ).rejects.toThrow(/content size mismatch/);
+
+    // 6. Uncompressed (codec: 'none') blob larger than declared contentSize is rejected before reading.
+    const rawOversized = new Uint8Array(1024);
+    const rawOversizedHash = sha256Hex(rawOversized);
+    const rawBlobRel = `_assets/blobs/${rawOversizedHash}.bin`;
+    await fs.writeFile(join(storageDir, rawBlobRel), rawOversized);
+    const rawCacheFile = join(storageDir, '_assets', 'cache', `${rawOversizedHash}.bin`);
+    await expect(
+      matDefault.materialize(
+        buildManifest('1.0.0', [
+          {
+            type: 'sidecar',
+            logicalPath: 'raw-over.bin',
+            storedPath: rawBlobRel,
+            blobPath: rawBlobRel,
+            hash: rawOversizedHash,
+            contentHash: rawOversizedHash,
+            size: 64,
+            contentSize: 64,
+            codec: 'none',
+          },
+        ]),
+        storageDir
+      )
+    ).rejects.toThrow(/content size mismatch/);
+    expect(await fs.stat(rawCacheFile).catch(() => null)).toBeNull();
+
+    // 7. Invalid negative / NaN / Infinity contentSize rejected before reading even with custom maxAssetBytes.
+    for (const badSize of [-1, Number.NaN, Number.POSITIVE_INFINITY]) {
+      await expect(
+        matCapped.materialize(
+          buildManifest('1.0.0', [{ ...lyingAsset, size: badSize, contentSize: badSize }]),
+          storageDir
+        )
+      ).rejects.toThrow(/Invalid checkpoint asset size/);
+    }
+  });
+
+  it('rejects symlinks in _assets/blobs, _assets/cache, and _materialized escaping storageDir while allowing internal cache symlinks', async () => {
+    const root = await createTmp('vec-mat-symlink-');
+    const storageDir = join(root, 'storage');
+    const versionDir = join(storageDir, '1.0.0');
+    await fs.mkdir(versionDir, { recursive: true });
+
+    const outsideSecret = join(root, 'outside-secret.txt');
+    const secretText = 'TOP-SECRET-VALUE'; // 16 bytes
+    await fs.writeFile(outsideSecret, secretText, 'utf-8');
+    const secretBytes = new TextEncoder().encode(secretText);
+    const secretHash = sha256Hex(secretBytes);
+
+    const materializer = new CheckpointArtifactMaterializer();
+
+    // 0. blobPath outside _assets/blobs (even inside storageDir) is rejected.
+    await fs.writeFile(join(storageDir, '1.0.0', 'leak.txt'), secretText, 'utf-8');
+    await expect(
+      materializer.materialize(
+        buildManifest('1.0.0', [
+          {
+            type: 'sidecar',
+            logicalPath: 'leak.txt',
+            storedPath: '1.0.0/leak.txt',
+            blobPath: '1.0.0/leak.txt',
+            hash: secretHash,
+            contentHash: secretHash,
+            size: secretBytes.byteLength,
+            contentSize: secretBytes.byteLength,
+            codec: 'none',
+          },
+        ]),
+        storageDir
+      )
+    ).rejects.toThrow(/escapes storage directory/);
+
+    // 1. Symlink planted in _assets/blobs pointing to outside-secret.txt -> materialize() rejects.
+    const blobsDir = join(storageDir, '_assets', 'blobs');
+    await fs.mkdir(blobsDir, { recursive: true });
+    const symlinkBlobPath = join(blobsDir, `${secretHash}.bin`);
+    await fs.symlink(outsideSecret, symlinkBlobPath);
+
+    const asset: CheckpointAssetRecord = {
+      type: 'sidecar',
+      logicalPath: 'secret.txt',
+      storedPath: `_assets/blobs/${secretHash}.bin`,
+      blobPath: `_assets/blobs/${secretHash}.bin`,
+      hash: secretHash,
+      contentHash: secretHash,
+      size: secretBytes.byteLength,
+      contentSize: secretBytes.byteLength,
+      codec: 'none',
+    };
+    await expect(materializer.materialize(buildManifest('1.0.0', [asset]), storageDir)).rejects.toThrow(
+      /must be a regular file, not a symlink/
+    );
+    await fs.rm(symlinkBlobPath, { force: true });
+
+    // Replace with real blob so we can test _assets/cache and _materialized symlinks.
+    const realText = 'SAFE-ASSET-VALUE'; // 16 bytes (same length as outside-secret.txt!)
+    const realBytes = new TextEncoder().encode(realText);
+    const realHash = sha256Hex(realBytes);
+    await fs.writeFile(join(blobsDir, `${realHash}.bin`), realBytes);
+    const realAsset: CheckpointAssetRecord = {
+      type: 'sidecar',
+      logicalPath: 'data.txt',
+      storedPath: `_assets/blobs/${realHash}.bin`,
+      blobPath: `_assets/blobs/${realHash}.bin`,
+      hash: realHash,
+      contentHash: realHash,
+      size: realBytes.byteLength,
+      contentSize: realBytes.byteLength,
+      codec: 'none',
+    };
+    const manifest = buildManifest('1.0.0', [realAsset]);
+
+    // 2. Symlink planted in _assets/cache pointing to outside-secret.txt -> materialize() rejects.
+    const cacheDir = join(storageDir, '_assets', 'cache');
+    await fs.mkdir(cacheDir, { recursive: true });
+    const cacheFile = join(cacheDir, `${realHash}.txt`);
+    await fs.symlink(outsideSecret, cacheFile);
+    await expect(materializer.materialize(manifest, storageDir)).rejects.toThrow(/cache file must not be a symlink/);
+    await fs.rm(cacheFile, { force: true });
+
+    // Materialize cleanly first so cache, _materialized, and .assets.ready.json exist.
+    await materializer.materialize(manifest, storageDir);
+    const matFile = join(versionDir, '_materialized', 'data.txt');
+    expect(await fs.readFile(matFile, 'utf-8')).toBe(realText);
+
+    // Internal linkWithFallback symlink pointing to _assets/cache inside storageDir MUST remain ready!
+    await fs.rm(matFile, { force: true });
+    await fs.symlink(cacheFile, matFile);
+    const isReadyFn = (
+      materializer as unknown as {
+        isReady: (
+          markerPath: string,
+          fingerprint: string,
+          assets: CheckpointAssetRecord[],
+          materializedRoot: string,
+          realStorageDir: string
+        ) => Promise<boolean>;
+      }
+    ).isReady.bind(materializer);
+    const markerPath = join(versionDir, '.assets.ready.json');
+    const marker = JSON.parse(await fs.readFile(markerPath, 'utf-8')) as { fingerprint: string };
+    const realStorageDir = await fs.realpath(storageDir);
+    const materializedRoot = join(versionDir, '_materialized');
+    expect(await isReadyFn(markerPath, marker.fingerprint, manifest.assets, materializedRoot, realStorageDir)).toBe(
+      true
+    );
+
+    // 3. Symlink planted in _materialized pointing to outside-secret.txt (same 16-byte size, intact marker)
+    //    -> isReady() returns false AND materialize() rejects!
+    await fs.rm(matFile, { force: true });
+    await fs.symlink(outsideSecret, matFile);
+    expect(await isReadyFn(markerPath, marker.fingerprint, manifest.assets, materializedRoot, realStorageDir)).toBe(
+      false
+    );
+    await expect(materializer.materialize(manifest, storageDir)).rejects.toThrow(/escapes storage directory/);
+
+    // 4. _materialized directory itself replaced by symlink pointing outside storageDir -> rejected!
+    await fs.rm(materializedRoot, { recursive: true, force: true });
+    const outsideDir = join(root, 'outside-dir');
+    await fs.mkdir(outsideDir, { recursive: true });
+    await fs.symlink(outsideDir, materializedRoot);
+    await expect(materializer.materialize(manifest, storageDir)).rejects.toThrow(/escapes storage directory/);
+
+    // 5. Intermediate directory symlink inside _materialized pointing outside storageDir -> rejected!
+    await fs.rm(materializedRoot, { recursive: true, force: true });
+    await fs.mkdir(materializedRoot, { recursive: true });
+    await fs.symlink(outsideDir, join(materializedRoot, 'nested'));
+    await fs.writeFile(join(outsideDir, 'data.txt'), realText, 'utf-8');
+    const nestedAsset: CheckpointAssetRecord = { ...realAsset, logicalPath: 'nested/data.txt' };
+    await expect(materializer.materialize(buildManifest('1.0.0', [nestedAsset]), storageDir)).rejects.toThrow(
+      /escapes storage directory/
+    );
+    // Also rejected when the target file inside outsideDir does not exist yet.
+    await fs.rm(join(outsideDir, 'data.txt'), { force: true });
+    await expect(materializer.materialize(buildManifest('1.0.0', [nestedAsset]), storageDir)).rejects.toThrow(
+      /escapes storage directory/
+    );
+
+    // 6. Dangling symlink at <storageDir>/<version> -> rejected with escapes storage directory (not ENOENT).
+    const danglingVersionDir = join(storageDir, '2.0.0');
+    await fs.symlink(join(root, 'does-not-exist-target'), danglingVersionDir);
+    await expect(materializer.materialize(buildManifest('2.0.0', [realAsset]), storageDir)).rejects.toThrow(
+      /escapes storage directory/
+    );
+  });
 });
