@@ -4,11 +4,19 @@ import { VectorRequestContext } from '../core/context';
 import { routeSpecificityScore, selectNativePaths } from '../core/native-routes';
 import { decodeFallbackParams, resolveFallbackParams } from '../core/request-input';
 import { errorToResponse, resultToResponse } from '../core/route-response';
-import type { RouteDefinition } from '../http';
+import { APIError, type RouteDefinition } from '../http';
 import { ROUTE_GROUP_KIND, type VectorContext, type VectorRequest } from '../types';
 import { logger } from '../utils/logger';
 import { buildRouteRegex } from '../utils/path';
-import { assertValidBodyLimit, parseBody, parseCookies, parseQuery } from '../utils/request-input';
+import {
+  assertContentLengthWithinLimit,
+  assertValidBodyLimit,
+  createBoundedRequest,
+  hasBodyLimit,
+  parseBody,
+  parseCookies,
+  parseQuery,
+} from '../utils/request-input';
 import { parseUrl } from '../utils/url-parse';
 import { normalizeLogicalPath } from './artifacts/manifest';
 import {
@@ -16,7 +24,10 @@ import {
   CHECKPOINT_CONTEXT_FRAME_HEADER,
   CHECKPOINT_CONTEXT_HEADER,
   CHECKPOINT_ROUTE_HEADER,
+  MAX_CONTEXT_FRAME_BYTES,
 } from './forwarder';
+
+export { MAX_CONTEXT_FRAME_BYTES };
 
 export interface CheckpointRouteOptions {
   method: string;
@@ -125,7 +136,7 @@ export function resetCheckpointDevelopmentModeCache(): void {
 /** Bun's default `maxRequestBodySize` (128 MiB) when the parent opts into Bun's default (`0` / `Infinity`). */
 const BUN_DEFAULT_MAX_REQUEST_BODY_SIZE = 128 * 1024 * 1024;
 /** Extra bytes added to the child server's `maxRequestBodySize` to cover the parent's prepended context frame. */
-const CHECKPOINT_CONTEXT_FRAME_HEADROOM_BYTES = 1024 * 1024;
+const CHECKPOINT_CONTEXT_FRAME_HEADROOM_BYTES = MAX_CONTEXT_FRAME_BYTES;
 const DEFAULT_CHILD_MAX_REQUEST_BODY_SIZE = BUN_DEFAULT_MAX_REQUEST_BODY_SIZE + CHECKPOINT_CONTEXT_FRAME_HEADROOM_BYTES;
 
 export function parseCheckpointMaxRequestBodySizeEnv(raw: string | undefined): number {
@@ -529,13 +540,19 @@ function parseHeaderContext(request: Request): CheckpointForwardedContext {
   }
 }
 
-function parseFrameLength(request: Request): number | null {
+function parseFrameLength(request: Request, responseContentType?: string): number | null {
   const raw = request.headers.get(CHECKPOINT_CONTEXT_FRAME_HEADER);
   if (raw === null) {
     return null;
   }
+  if (!STRICT_NON_NEGATIVE_INT.test(raw)) {
+    throw APIError.badRequest('Invalid checkpoint context frame length', responseContentType);
+  }
   const length = Number(raw);
-  return Number.isInteger(length) && length >= 0 ? length : null;
+  if (!Number.isSafeInteger(length) || length > MAX_CONTEXT_FRAME_BYTES) {
+    throw APIError.payloadTooLarge('Checkpoint context frame too large', responseContentType);
+  }
+  return length;
 }
 
 function pickForwardedContextKeys(source: Record<string, unknown>): CheckpointForwardedContext {
@@ -705,7 +722,7 @@ async function createCheckpointContext(
   routeMatcher: RegExp | null = null,
   development?: boolean
 ): Promise<VectorRequestContext> {
-  const frameLength = parseFrameLength(request);
+  const frameLength = parseFrameLength(request, options.responseContentType);
 
   let forwardedContext: CheckpointForwardedContext;
   let bodyRequest = request;
@@ -716,6 +733,13 @@ async function createCheckpointContext(
   } else {
     forwardedContext = parseHeaderContext(request);
     bodyRequest = stripControlHeaders(request);
+  }
+
+  if (request.method !== 'GET' && request.method !== 'HEAD' && hasBodyLimit(options.bodyLimit)) {
+    assertContentLengthWithinLimit(bodyRequest, options.bodyLimit, options.responseContentType);
+    if (options.rawRequest && bodyRequest.body !== null && !bodyRequest.bodyUsed) {
+      bodyRequest = createBoundedRequest(bodyRequest, options.bodyLimit, options.responseContentType);
+    }
   }
 
   // Fixed layout (VEC-64): the shared `VectorRequestContext` constructor initializes every
@@ -742,6 +766,13 @@ async function createCheckpointContext(
         responseContentType: options.responseContentType,
       })
     );
+    if (hasBodyLimit(options.bodyLimit) && bodyRequest.body !== null && !bodyRequest.bodyUsed) {
+      context.request = createBoundedRequest(
+        bodyRequest,
+        options.bodyLimit,
+        options.responseContentType
+      ) as unknown as VectorRequest;
+    }
   }
 
   return context;

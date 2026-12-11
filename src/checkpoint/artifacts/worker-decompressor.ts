@@ -24,7 +24,7 @@ export class CheckpointWorkerDecompressor {
     CheckpointWorkerDecompressor.created += 1;
   }
 
-  decompress(bytes: Uint8Array, codec: CheckpointCompressionCodec = 'gzip'): Uint8Array {
-    return decompressBytes(bytes, codec);
+  decompress(bytes: Uint8Array, codec: CheckpointCompressionCodec = 'gzip', maxOutputLength?: number): Uint8Array {
+    return decompressBytes(bytes, codec, maxOutputLength);
   }
 }

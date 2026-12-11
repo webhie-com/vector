@@ -619,27 +619,27 @@ exclusions:
       `ErrnoException` objects with a `code` property.
     layers: [integration]
   - file: src/checkpoint/artifacts/materializer.ts
-    lines: ["61-63", "66-68", "71-73", "77-79"]
+    lines: ["74-76", "79-81", "84-86", "90-92"]
     reason: >-
       Asset hash format validation throws in `assertValidAssetHashes()`. Through the public gateway,
       `CheckpointManager.readManifest()` runs `parseManifest()` and `normalizeAndValidateAsset()` first,
       rejecting any malformed hash before `CheckpointProcessManager` ever calls `materializer.materialize()`.
     layers: [integration]
   - file: src/checkpoint/artifacts/materializer.ts
-    lines: [141]
+    lines: [170]
     reason: >-
       `if (!asset) continue` guard for `noUncheckedIndexedAccess` while iterating the dense
       `manifest.assets` array by index (`cursor < manifest.assets.length`).
     layers: [integration]
   - file: src/checkpoint/artifacts/materializer.ts
-    lines: [237]
+    lines: [357]
     reason: >-
       `tryReuseCachedFile()` branch when `verifyChecksums` is `false`. `CheckpointProcessManager` always
       constructs `new CheckpointArtifactMaterializer()` with default `verifyChecksums: true`, and the
       class is not exported from any public entry point.
     layers: [integration]
   - file: src/checkpoint/artifacts/materializer.ts
-    lines: ["282-284", "286-287"]
+    lines: ["403-405", "407-408"]
     reason: >-
       Windows `fs.rename()` `EEXIST`/`EPERM` retry in `writeAtomically()`; POSIX `rename()` atomically
       replaces existing files so this catch does not run on Linux or macOS.
@@ -664,6 +664,21 @@ exclusions:
     function: waitForReady
     reason: >-
       Deprecated helper not called anywhere in src/ and not exported from any public entry point.
+    layers: [integration]
+  - file: src/checkpoint/socket-path.ts
+    function: cleanupFallbackCheckpointSocketRoots
+    reason: >-
+      Process-exit cleanup hook and unit-test reset helper for atomic fallback socket roots; not exported
+      from any public entry point, and the `process.once('exit')` handler runs after lcov is flushed.
+      Unit tested in tests/unit/checkpoint/socket-path.test.ts.
+    layers: [integration]
+  - file: src/checkpoint/socket-path.ts
+    function: getOrCreateFallbackTempRoot
+    reason: >-
+      Atomic `0700` `mkdtempSync` fallback only runs when every deterministic automatic socket root
+      (including system `/tmp/vector-<uid>`) is squatted by another user or non-directory; integration
+      tests run as the current user and must not squat shared `/tmp/vector-<uid>`. Unit tested in
+      tests/unit/checkpoint/socket-path.test.ts.
     layers: [integration]
   - file: src/checkpoint/process-manager.ts
     lines: ["188-194"]

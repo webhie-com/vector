@@ -17,6 +17,7 @@ import {
   CHECKPOINT_CONTEXT_FRAME_HEADER,
   CHECKPOINT_CONTEXT_HEADER,
   CHECKPOINT_ROUTE_HEADER,
+  MAX_CONTEXT_FRAME_BYTES,
 } from '../../../src/checkpoint/forwarder';
 import { ConfigurationError } from '../../../src/errors';
 import { route, routeGroup } from '../../../src/http';
@@ -285,18 +286,84 @@ describe('checkpoint child runtime module registration', () => {
     expect(declared).toBeNull();
   });
 
-  it('frame header with an empty value and no body yields an empty context (no crash)', async () => {
-    const encoded = Buffer.from(JSON.stringify({ metadata: { legacy: true } })).toString('base64url');
-    const handler = createCheckpointRouteHandler({ method: 'GET', path: '/g' }, async (ctx: any) =>
+  it('rejects malformed non-integer frame header lengths with 400 without reading the body', async () => {
+    const handler = createCheckpointRouteHandler({ method: 'POST', path: '/g' }, async (ctx: any) =>
       Response.json({ metadata: ctx.metadata })
     );
-    const request = new Request('http://localhost/g', {
-      method: 'GET',
-      headers: { [CHECKPOINT_CONTEXT_FRAME_HEADER]: '', [CHECKPOINT_CONTEXT_HEADER]: encoded },
-    } as any);
 
-    const json = (await handler(request).then((r) => r.json())) as any;
-    expect(json.metadata).toEqual({});
+    for (const invalid of ['', '1e3', '1 2', '-1', '1.5', 'abc', '0x10']) {
+      let reads = 0;
+      const body = new ReadableStream<Uint8Array>(
+        {
+          pull(controller) {
+            reads += 1;
+            controller.enqueue(new TextEncoder().encode('{}'));
+            controller.close();
+          },
+        },
+        { highWaterMark: 0 }
+      );
+      const request = new Request('http://localhost/g', {
+        method: 'POST',
+        headers: { [CHECKPOINT_CONTEXT_FRAME_HEADER]: invalid },
+        body: body as any,
+        duplex: 'half',
+      } as any);
+
+      const response = await handler(request);
+      expect(response.status).toBe(400);
+      expect(reads).toBe(0);
+      expect(request.bodyUsed).toBe(false);
+      expect(body.locked).toBe(false);
+    }
+
+    // Fetch `Headers` trims outer whitespace, so also verify `parseFrameLength` rejects untrimmed `' 12 '`.
+    const untrimmedRequest = {
+      url: 'http://localhost/g',
+      method: 'POST',
+      headers: {
+        get: (name: string) => (name.toLowerCase() === CHECKPOINT_CONTEXT_FRAME_HEADER ? ' 12 ' : null),
+      },
+      body: null,
+    } as unknown as Request;
+    expect((await handler(untrimmedRequest)).status).toBe(400);
+  });
+
+  it('rejects context frame lengths exceeding MAX_CONTEXT_FRAME_BYTES with 413 before buffering stream chunks', async () => {
+    const handler = createCheckpointRouteHandler({ method: 'POST', path: '/oversized-frame' }, async () => ({
+      ok: true,
+    }));
+
+    for (const declared of [String(MAX_CONTEXT_FRAME_BYTES + 1), '999999999999999999999999']) {
+      let reads = 0;
+      const body = new ReadableStream<Uint8Array>(
+        {
+          pull(controller) {
+            reads += 1;
+            controller.enqueue(new Uint8Array(1024));
+            controller.close();
+          },
+        },
+        { highWaterMark: 0 }
+      );
+      const request = new Request('http://localhost/oversized-frame', {
+        method: 'POST',
+        headers: { [CHECKPOINT_CONTEXT_FRAME_HEADER]: declared },
+        body: body as any,
+        duplex: 'half',
+      } as any);
+
+      const response = await handler(request);
+      expect(response.status).toBe(413);
+      expect(reads).toBe(0);
+      expect(request.bodyUsed).toBe(false);
+      expect(body.locked).toBe(false);
+      expect(await response.json()).toMatchObject({
+        error: true,
+        message: 'Checkpoint context frame too large',
+        statusCode: 413,
+      });
+    }
   });
 
   it('malformed frame JSON degrades to an empty context without touching the body', async () => {
@@ -846,6 +913,118 @@ describe('checkpoint child route bodyLimit (VEC-123)', () => {
     const group = routeGroup([route({ method: 'put', path: '/g', bodyLimit: -1 }, () => ({ ok: true }))]);
     expect(() => registerCheckpointModule({}, { group })).toThrow(ConfigurationError);
     expect(() => registerCheckpointModule({}, { group })).toThrow('Invalid bodyLimit for route PUT /g: -1');
+  });
+
+  // @behaviour LIMIT-007 LIMIT-008
+  it('enforces bodyLimit on rawRequest: true routes for content-length and chunked streams', async () => {
+    const handler = createCheckpointRouteHandler(
+      { method: 'POST', path: '/raw-upload', rawRequest: true, bodyLimit: 16 },
+      async (ctx: any) => {
+        const text = await ctx.request.text();
+        return { bytes: text.length, text };
+      }
+    );
+
+    // Within limit (framed request): succeeds with 200.
+    const frame = new TextEncoder().encode(JSON.stringify({ metadata: { ok: true } }));
+    const okBody = new TextEncoder().encode('0123456789abcdef'); // 16 bytes
+    const okRes = await handler(
+      new Request('http://localhost/raw-upload', {
+        method: 'POST',
+        headers: {
+          'content-type': 'text/plain',
+          'content-length': String(frame.byteLength + okBody.byteLength),
+          [CHECKPOINT_CONTEXT_FRAME_HEADER]: String(frame.byteLength),
+        },
+        body: frameStream(frame, okBody, 4) as any,
+        duplex: 'half',
+      } as any)
+    );
+    expect(okRes.status).toBe(200);
+    expect(await okRes.json()).toEqual({ bytes: 16, text: '0123456789abcdef' });
+
+    // Content-Length > bodyLimit (after subtracting frame length): rejects with 413 upfront.
+    let handlerRan = false;
+    const guardedHandler = createCheckpointRouteHandler(
+      { method: 'POST', path: '/raw-upload', rawRequest: true, bodyLimit: 16 },
+      async (ctx: any) => {
+        handlerRan = true;
+        return { text: await ctx.request.text() };
+      }
+    );
+    const overBody = new TextEncoder().encode('x'.repeat(17));
+    const clRes = await guardedHandler(
+      new Request('http://localhost/raw-upload', {
+        method: 'POST',
+        headers: {
+          'content-type': 'text/plain',
+          'content-length': String(frame.byteLength + overBody.byteLength),
+          [CHECKPOINT_CONTEXT_FRAME_HEADER]: String(frame.byteLength),
+        },
+        body: frameStream(frame, overBody, 4) as any,
+        duplex: 'half',
+      } as any)
+    );
+    expect(clRes.status).toBe(413);
+    expect(handlerRan).toBe(false);
+
+    // Chunked stream (no content-length) > bodyLimit: bounded request errors stream with 413.
+    const chunkedRes = await handler(
+      new Request('http://localhost/raw-upload', {
+        method: 'POST',
+        headers: {
+          'content-type': 'text/plain',
+          [CHECKPOINT_CONTEXT_FRAME_HEADER]: String(frame.byteLength),
+        },
+        body: frameStream(frame, overBody, 4) as any,
+        duplex: 'half',
+      } as any)
+    );
+    expect(chunkedRes.status).toBe(413);
+  });
+
+  // @behaviour LIMIT-007 LIMIT-008
+  it('bounds unread binary bodies (application/octet-stream) on non-rawRequest routes with bodyLimit', async () => {
+    const handler = createCheckpointRouteHandler(
+      { method: 'POST', path: '/binary-upload', rawRequest: false, bodyLimit: 16 },
+      async (ctx: any) => {
+        const bytes = new Uint8Array(await ctx.request.arrayBuffer());
+        return { bytes: bytes.byteLength, content: ctx.content ?? null };
+      }
+    );
+
+    const frame = new TextEncoder().encode(JSON.stringify({ metadata: { bin: true } }));
+
+    // Within limit (16 bytes chunked octet-stream): succeeds with 200.
+    const okBinary = new Uint8Array(16).fill(0xab);
+    const okRes = await handler(
+      new Request('http://localhost/binary-upload', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/octet-stream',
+          [CHECKPOINT_CONTEXT_FRAME_HEADER]: String(frame.byteLength),
+        },
+        body: frameStream(frame, okBinary, 4) as any,
+        duplex: 'half',
+      } as any)
+    );
+    expect(okRes.status).toBe(200);
+    expect(await okRes.json()).toEqual({ bytes: 16, content: null });
+
+    // Over limit (17 bytes chunked octet-stream, no Content-Length): bounded stream rejects with 413.
+    const overBinary = new Uint8Array(17).fill(0xcd);
+    const overRes = await handler(
+      new Request('http://localhost/binary-upload', {
+        method: 'POST',
+        headers: {
+          'content-type': 'application/octet-stream',
+          [CHECKPOINT_CONTEXT_FRAME_HEADER]: String(frame.byteLength),
+        },
+        body: frameStream(frame, overBinary, 4) as any,
+        duplex: 'half',
+      } as any)
+    );
+    expect(overRes.status).toBe(413);
   });
 
   // @behaviour LIMIT-007 LIMIT-008

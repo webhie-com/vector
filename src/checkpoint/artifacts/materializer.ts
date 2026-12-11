@@ -6,7 +6,7 @@ import type { CheckpointAssetRecord, CheckpointManifest } from '../types';
 import { isAlreadyExists, isAlreadyExistsOrLocked } from '../utils';
 import { assertValidCheckpointVersion } from '../version';
 import { writeJsonAtomic } from './atomic-json';
-import { decompressBytes } from './compressor';
+import { DEFAULT_MAX_ASSET_BYTES, decompressBytes } from './compressor';
 import { sha256Hex } from './hasher';
 import {
   computeAssetFingerprint,
@@ -46,14 +46,27 @@ function sleep(ms: number): Promise<void> {
   return new Promise((resolvePromise) => setTimeout(resolvePromise, ms));
 }
 
-function assertContainedPath(targetPath: string, containerDir: string, label: string): string {
+function isWithinDir(targetPath: string, containerDir: string): boolean {
   const resolvedContainer = resolve(containerDir);
   const resolvedTarget = resolve(targetPath);
   const prefix = resolvedContainer.endsWith(sep) ? resolvedContainer : `${resolvedContainer}${sep}`;
-  if (!resolvedTarget.startsWith(prefix)) {
+  return resolvedTarget.startsWith(prefix);
+}
+
+function assertContainedPath(targetPath: string, containerDir: string, label: string): string {
+  const resolvedTarget = resolve(targetPath);
+  if (!isWithinDir(resolvedTarget, containerDir)) {
     throw new Error(`Checkpoint ${label} escapes storage directory: ${targetPath}`);
   }
   return resolvedTarget;
+}
+
+async function assertRealpathWithin(targetPath: string, realContainerDir: string, label: string): Promise<string> {
+  const realTarget = await fs.realpath(targetPath);
+  if (realTarget !== realContainerDir && !isWithinDir(realTarget, realContainerDir)) {
+    throw new Error(`Checkpoint ${label} escapes storage directory: ${targetPath}`);
+  }
+  return realTarget;
 }
 
 function assertValidAssetHashes(asset: CheckpointAssetRecord): string {
@@ -85,11 +98,16 @@ export class CheckpointArtifactMaterializer {
   private verifyChecksums: boolean;
   private materializedDirName: string;
   private lockTimeoutMs: number;
+  private maxAssetBytes: number;
 
   constructor(options: CheckpointArtifactMaterializerOptions = {}) {
     this.verifyChecksums = options.verifyChecksums ?? true;
     this.materializedDirName = options.materializedDirName ?? DEFAULT_MATERIALIZED_DIR;
     this.lockTimeoutMs = options.lockTimeoutMs ?? DEFAULT_LOCK_TIMEOUT_MS;
+    this.maxAssetBytes =
+      options.maxAssetBytes !== undefined && Number.isFinite(options.maxAssetBytes) && options.maxAssetBytes >= 0
+        ? Math.floor(options.maxAssetBytes)
+        : DEFAULT_MAX_ASSET_BYTES;
   }
 
   async materialize(manifest: CheckpointManifest, storageDir: string): Promise<void> {
@@ -109,19 +127,30 @@ export class CheckpointArtifactMaterializer {
       this.resolveCachePath(contentHash, asset.logicalPath, storageDir);
     }
 
+    const realStorageDir = await fs.realpath(storageDir);
+    const versionStats = await fs.lstat(versionDir).catch(() => null);
+    if (versionStats?.isSymbolicLink()) {
+      throw new Error(`Checkpoint version directory escapes storage directory: ${versionDir}`);
+    }
+    if (versionStats) {
+      await assertRealpathWithin(versionDir, realStorageDir, 'version directory');
+    }
+
     const markerPath = join(versionDir, '.assets.ready.json');
     const lockPath = join(versionDir, '.assets.lock');
     const fingerprint = computeAssetFingerprint(manifest.assets);
 
-    if (await this.isReady(markerPath, fingerprint, manifest.assets, materializedRoot)) {
+    if (await this.isReady(markerPath, fingerprint, manifest.assets, materializedRoot, realStorageDir)) {
       return;
     }
 
     const lockToken = await this.acquireLock(lockPath);
     try {
-      if (await this.isReady(markerPath, fingerprint, manifest.assets, materializedRoot)) {
+      if (await this.isReady(markerPath, fingerprint, manifest.assets, materializedRoot, realStorageDir)) {
         return;
       }
+
+      await this.assertNoEscapingMaterializedSymlinks(materializedRoot, manifest.assets, realStorageDir);
 
       await fs.rm(materializedRoot, { recursive: true, force: true });
       await fs.mkdir(materializedRoot, { recursive: true });
@@ -143,6 +172,7 @@ export class CheckpointArtifactMaterializer {
           asset.materializedPath = await this.materializeAsset(
             asset,
             storageDir,
+            realStorageDir,
             versionDir,
             materializedRoot,
             decompressor
@@ -166,6 +196,7 @@ export class CheckpointArtifactMaterializer {
   private async materializeAsset(
     asset: CheckpointAssetRecord,
     storageDir: string,
+    realStorageDir: string,
     versionDir: string,
     root: string,
     decompressor: CheckpointWorkerDecompressor | null
@@ -175,13 +206,44 @@ export class CheckpointArtifactMaterializer {
     const safeLogicalPath = normalizeLogicalPath(asset.logicalPath);
     const cacheFile = this.resolveCachePath(expectedContentHash, safeLogicalPath, storageDir);
     const expectedSize = asset.contentSize ?? asset.size;
+    if (expectedSize !== undefined && (!Number.isFinite(expectedSize) || expectedSize < 0)) {
+      throw new Error(`Invalid checkpoint asset size for ${asset.logicalPath}: ${String(expectedSize)}`);
+    }
 
     // Cache-first verification: avoid reading/decompressing the blob on valid cache hits,
     // while catching silent same-size corruption via SHA-256 when verifyChecksums is enabled.
-    let cachedFile = await this.tryReuseCachedFile(cacheFile, expectedContentHash, expectedSize);
+    let cachedFile = await this.tryReuseCachedFile(cacheFile, expectedContentHash, expectedSize, realStorageDir);
     if (!cachedFile) {
-      if (!existsSync(sourcePath)) {
+      let sourceStats;
+      try {
+        sourceStats = await fs.lstat(sourcePath);
+      } catch {
         throw new Error(`Checkpoint asset blob not found: ${sourcePath}`);
+      }
+      if (sourceStats.isSymbolicLink() || !sourceStats.isFile()) {
+        throw new Error(`Checkpoint asset blob must be a regular file, not a symlink: ${sourcePath}`);
+      }
+      await assertRealpathWithin(dirname(sourcePath), realStorageDir, 'asset source directory');
+      if (sourceStats.size > this.maxAssetBytes) {
+        throw new Error(
+          `Checkpoint asset blob for ${asset.logicalPath} exceeds maximum size limit of ${this.maxAssetBytes} bytes`
+        );
+      }
+      if (asset.blobSize !== undefined && sourceStats.size !== asset.blobSize) {
+        throw new Error(
+          `Checkpoint asset blob size/checksum mismatch for ${asset.logicalPath}: expected ${asset.blobSize} bytes, got ${sourceStats.size}`
+        );
+      }
+      if (expectedSize !== undefined && expectedSize > this.maxAssetBytes) {
+        throw new Error(
+          `Checkpoint asset ${asset.logicalPath} exceeds maximum size limit of ${this.maxAssetBytes} bytes`
+        );
+      }
+      const codec = this.resolveCodec(asset);
+      if (codec === 'none' && expectedSize !== undefined && sourceStats.size !== expectedSize) {
+        throw new Error(
+          `Checkpoint asset content size mismatch for ${asset.logicalPath}: expected ${expectedSize} bytes, got ${sourceStats.size}`
+        );
       }
 
       const blob = await fs.readFile(sourcePath);
@@ -191,21 +253,70 @@ export class CheckpointArtifactMaterializer {
         throw new Error(`Checkpoint asset blob checksum mismatch for ${asset.logicalPath}`);
       }
 
-      const codec = this.resolveCodec(asset);
-      const contentBytes = decompressor ? decompressor.decompress(blobBytes, codec) : decompressBytes(blobBytes, codec);
+      const maxOutputLength =
+        expectedSize !== undefined ? Math.min(expectedSize, this.maxAssetBytes) : this.maxAssetBytes;
+      let contentBytes: Uint8Array;
+      try {
+        contentBytes = decompressor
+          ? decompressor.decompress(blobBytes, codec, maxOutputLength)
+          : decompressBytes(blobBytes, codec, maxOutputLength);
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        if (message.includes('exceeds maximum')) {
+          throw new Error(
+            `Checkpoint asset ${asset.logicalPath} exceeds maximum size limit of ${maxOutputLength} bytes`,
+            { cause: error }
+          );
+        }
+        throw error;
+      }
+      if (expectedSize !== undefined && contentBytes.byteLength !== expectedSize) {
+        throw new Error(
+          `Checkpoint asset content size mismatch for ${asset.logicalPath}: expected ${expectedSize} bytes, got ${contentBytes.byteLength}`
+        );
+      }
       if (this.verifyChecksums && sha256Hex(contentBytes) !== expectedContentHash) {
         throw new Error(`Checkpoint asset content checksum mismatch for ${asset.logicalPath}`);
       }
 
-      cachedFile = await this.writeDecompressedCache(cacheFile, contentBytes);
+      cachedFile = await this.writeDecompressedCache(cacheFile, contentBytes, realStorageDir);
     }
 
     const destinationPath = assertContainedPath(join(root, safeLogicalPath), root, 'materialized asset path');
     await fs.mkdir(dirname(destinationPath), { recursive: true });
+    await assertRealpathWithin(dirname(destinationPath), realStorageDir, 'materialized asset directory');
     await fs.rm(destinationPath, { force: true });
     await this.linkWithFallback(cachedFile, destinationPath);
 
     return normalizePath(relative(versionDir, destinationPath));
+  }
+
+  private async assertNoEscapingMaterializedSymlinks(
+    materializedRoot: string,
+    assets: CheckpointAssetRecord[],
+    realStorageDir: string
+  ): Promise<void> {
+    const rootStats = await fs.lstat(materializedRoot).catch(() => null);
+    if (!rootStats) {
+      return;
+    }
+    if (rootStats.isSymbolicLink()) {
+      throw new Error(`Checkpoint materialized root escapes storage directory: ${materializedRoot}`);
+    }
+    for (const asset of assets) {
+      const expectedPath = join(materializedRoot, normalizeLogicalPath(asset.logicalPath));
+      const entryStats = await fs.lstat(expectedPath).catch(() => null);
+      if (entryStats) {
+        await assertRealpathWithin(expectedPath, realStorageDir, 'materialized asset path');
+      }
+      const parentDir = dirname(expectedPath);
+      if (parentDir !== materializedRoot) {
+        const parentStats = await fs.lstat(parentDir).catch(() => null);
+        if (parentStats) {
+          await assertRealpathWithin(parentDir, realStorageDir, 'materialized asset directory');
+        }
+      }
+    }
   }
 
   private resolveCodec(asset: CheckpointAssetRecord): 'none' | 'gzip' {
@@ -221,15 +332,24 @@ export class CheckpointArtifactMaterializer {
   private async tryReuseCachedFile(
     cacheFile: string,
     expectedContentHash: string,
-    expectedSize: number | undefined
+    expectedSize: number | undefined,
+    realStorageDir: string
   ): Promise<string | null> {
     let stats;
     try {
-      stats = await fs.stat(cacheFile);
+      stats = await fs.lstat(cacheFile);
     } catch {
       return null;
     }
+    if (stats.isSymbolicLink()) {
+      throw new Error(`Checkpoint asset cache file must not be a symlink: ${cacheFile}`);
+    }
     if (!stats.isFile()) {
+      return null;
+    }
+    await assertRealpathWithin(dirname(cacheFile), realStorageDir, 'asset cache directory');
+
+    if (stats.size > this.maxAssetBytes) {
       return null;
     }
 
@@ -257,8 +377,9 @@ export class CheckpointArtifactMaterializer {
     return null;
   }
 
-  private async writeDecompressedCache(cacheFile: string, bytes: Uint8Array): Promise<string> {
+  private async writeDecompressedCache(cacheFile: string, bytes: Uint8Array, realStorageDir: string): Promise<string> {
     await fs.mkdir(dirname(cacheFile), { recursive: true });
+    await assertRealpathWithin(dirname(cacheFile), realStorageDir, 'asset cache directory');
 
     // Temp + rename (CKPT-23): readers/hard links keep the OLD inode while a
     // concurrent writer publishes the new one — never a truncated shared inode.
@@ -302,7 +423,7 @@ export class CheckpointArtifactMaterializer {
       throw new Error(`Checkpoint asset source path escapes storage directory: ${rawPath}`);
     }
     const candidate = portableAbs ? rawPath : join(storageDir, rawPath);
-    return assertContainedPath(candidate, storageDir, 'asset source path');
+    return assertContainedPath(candidate, join(storageDir, '_assets', 'blobs'), 'asset source path');
   }
 
   private async linkWithFallback(sourcePath: string, destinationPath: string): Promise<void> {
@@ -444,7 +565,8 @@ export class CheckpointArtifactMaterializer {
     markerPath: string,
     fingerprint: string,
     assets: CheckpointAssetRecord[],
-    materializedRoot: string
+    materializedRoot: string,
+    realStorageDir: string
   ): Promise<boolean> {
     if (!existsSync(markerPath)) {
       return false;
@@ -457,10 +579,14 @@ export class CheckpointArtifactMaterializer {
       }
       for (const asset of assets) {
         const expectedPath = join(materializedRoot, normalizeLogicalPath(asset.logicalPath));
-        const stats = await fs.stat(expectedPath);
+        const realPath = await fs.realpath(expectedPath);
+        if (!isWithinDir(realPath, realStorageDir)) {
+          return false;
+        }
+        const stats = await fs.stat(realPath);
         // Size vs contentSize (CKPT-23): a marker alone (or an empty/truncated
         // file) no longer counts as ready.
-        if (stats.size !== (asset.contentSize ?? asset.size)) {
+        if (!stats.isFile() || stats.size !== (asset.contentSize ?? asset.size)) {
           return false;
         }
       }

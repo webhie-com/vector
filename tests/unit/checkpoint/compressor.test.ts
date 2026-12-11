@@ -1,5 +1,10 @@
 import { describe, expect, it } from 'bun:test';
-import { compressBytes, DEFAULT_ASSET_CODEC, decompressBytes } from '../../../src/checkpoint/artifacts/compressor';
+import {
+  compressBytes,
+  DEFAULT_ASSET_CODEC,
+  DEFAULT_MAX_ASSET_BYTES,
+  decompressBytes,
+} from '../../../src/checkpoint/artifacts/compressor';
 import type { CheckpointCompressionCodec } from '../../../src/checkpoint/types';
 
 const SUPPORTED_CODECS: CheckpointCompressionCodec[] = ['none', 'gzip'];
@@ -68,5 +73,42 @@ describe('compressor (compressBytes / decompressBytes)', () => {
     const compressedShared = compressBytes(sharedView, 'gzip');
     expect(decompressBytes(compressedShared, 'gzip')).toEqual(slice);
     expect(decompressBytes(sharedView, 'none')).toEqual(slice);
+  });
+
+  it('caps gzip and plain decompression output at maxOutputLength without expanding oversized payloads', () => {
+    expect(DEFAULT_MAX_ASSET_BYTES).toBe(64 * 1024 * 1024);
+
+    // 256 KiB of zeros compresses to < 1 KiB (gzip bomb shape)
+    const bombPayload = new Uint8Array(256 * 1024);
+    const compressedBomb = compressBytes(bombPayload, 'gzip');
+    expect(compressedBomb.byteLength).toBeLessThan(1024);
+
+    const limit = 64 * 1024;
+    expect(() => decompressBytes(compressedBomb, 'gzip', limit)).toThrow(
+      `Checkpoint asset exceeds maximum decompressed size limit of ${limit} bytes`
+    );
+    // Exact limit succeeds.
+    expect(decompressBytes(compressedBomb, 'gzip', bombPayload.byteLength).byteLength).toBe(bombPayload.byteLength);
+
+    // maxOutputLength = 0 accepts empty gzip payloads and rejects non-empty ones.
+    const emptyGz = compressBytes(new Uint8Array(0), 'gzip');
+    expect(decompressBytes(emptyGz, 'gzip', 0)).toEqual(new Uint8Array(0));
+    const oneByteGz = compressBytes(new Uint8Array([42]), 'gzip');
+    expect(() => decompressBytes(oneByteGz, 'gzip', 0)).toThrow(
+      'Checkpoint asset exceeds maximum decompressed size limit of 0 bytes'
+    );
+
+    // Plain ('none') codec also enforces maxOutputLength.
+    expect(() => decompressBytes(new Uint8Array(17), 'none', 16)).toThrow(
+      'Checkpoint asset exceeds maximum size limit of 16 bytes'
+    );
+
+    // Corrupt gzip input rethrows the underlying zlib error (not masked as size limit).
+    expect(() => decompressBytes(new Uint8Array([0x00, 0x01, 0x02, 0x03]), 'gzip', 1024)).toThrow();
+
+    // Non-finite or negative maxOutputLength falls back to DEFAULT_MAX_ASSET_BYTES.
+    const small = new TextEncoder().encode('ok');
+    expect(decompressBytes(compressBytes(small, 'gzip'), 'gzip', -1)).toEqual(small);
+    expect(decompressBytes(compressBytes(small, 'gzip'), 'gzip', Number.NaN)).toEqual(small);
   });
 });

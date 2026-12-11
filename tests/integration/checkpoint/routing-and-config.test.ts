@@ -138,6 +138,16 @@ export const frozenLimit = route(
   (ctx) => ({ version: 'v1', content: ctx.content })
 );
 
+export const frozenRawLimit = route(
+  {
+    method: 'POST',
+    path: '/api/frozen-raw-limit',
+    rawRequest: true,
+    bodyLimit: 32,
+  },
+  async (ctx) => ({ version: 'v1', raw: await ctx.request.text() })
+);
+
 export const rawText = route(
   {
     method: 'GET',
@@ -656,6 +666,9 @@ describe.each(CHECKPOINT_MODES)('checkpoint routing & parent pipeline (%s)', (mo
         // Live route deliberately changes options (no rawRequest, no rawResponse, large bodyLimit, no metadata).
         route({ method: 'POST', path: '/api/frozen', bodyLimit: 1024 }, () => ({ version: 'live' })),
         route({ method: 'POST', path: '/api/frozen-limit', bodyLimit: 1024 }, () => ({ version: 'live' })),
+        route({ method: 'POST', path: '/api/frozen-raw-limit', rawRequest: true, bodyLimit: 1024 }, () => ({
+          version: 'live',
+        })),
         route({ method: 'GET', path: '/api/raw-text' }, () => ({ version: 'live' })),
       ],
       config: {
@@ -709,6 +722,63 @@ describe.each(CHECKPOINT_MODES)('checkpoint routing & parent pipeline (%s)', (mo
       body: 'y'.repeat(100),
     });
     expect(parentLimitRes.status).toBe(413);
+
+    // Frozen rawRequest: true route enforces bodyLimit (32) for within-limit, content-length > 32, and chunked > 32.
+    const rawWithinRes = await app.fetch('/api/frozen-raw-limit', {
+      method: 'POST',
+      headers: { ...verHeader, 'content-type': 'text/plain' },
+      body: 'r'.repeat(32),
+    });
+    expect(rawWithinRes.status).toBe(200);
+    expect(await rawWithinRes.json()).toEqual({ version: 'v1', raw: 'r'.repeat(32) });
+
+    const rawContentLengthOverRes = await app.fetch('/api/frozen-raw-limit', {
+      method: 'POST',
+      headers: { ...verHeader, 'content-type': 'text/plain' },
+      body: 'r'.repeat(48),
+    });
+    expect(rawContentLengthOverRes.status).toBe(413);
+
+    const chunkedOverBody = new ReadableStream<Uint8Array>({
+      start(controller) {
+        controller.enqueue(new TextEncoder().encode('a'.repeat(20)));
+        controller.enqueue(new TextEncoder().encode('b'.repeat(20)));
+        controller.close();
+      },
+    });
+    const rawChunkedOverRes = await app.fetch('/api/frozen-raw-limit', {
+      method: 'POST',
+      headers: { ...verHeader, 'content-type': 'text/plain' },
+      body: chunkedOverBody,
+    });
+    expect(rawChunkedOverRes.status).toBe(413);
+  }, 30_000);
+
+  test('rejects oversized IPC context frames (> 1 MiB) with 413 before forwarding to the checkpoint child', async () => {
+    await using app = await startApp({
+      routes: [route({ method: 'POST', path: '/api/frozen-limit' }, () => ({ version: 'live' }))],
+      config: {
+        experimental: { checkpoints: true },
+        before: [
+          (ctx) => {
+            ctx.metadata.oversized = 'x'.repeat(1024 * 1024 + 1);
+          },
+        ],
+      },
+      checkpointGateway: createCheckpointGateway({ storageDir }),
+    });
+
+    const res = await app.fetch('/api/frozen-limit', {
+      method: 'POST',
+      headers: { 'x-vector-checkpoint-version': v1[mode], 'content-type': 'text/plain' },
+      body: 'ok',
+    });
+    expect(res.status).toBe(413);
+    expect(await res.json()).toEqual({
+      error: true,
+      message: 'Checkpoint context frame too large',
+      statusCode: 413,
+    });
   }, 30_000);
 
   // @behaviour CKPT-ROUTE-002

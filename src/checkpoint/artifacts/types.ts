@@ -8,6 +8,7 @@ export interface CheckpointArtifactMaterializerOptions {
   verifyChecksums?: boolean;
   materializedDirName?: string;
   lockTimeoutMs?: number;
+  maxAssetBytes?: number;
 }
 
 export interface CheckpointArtifactPackageRecord {

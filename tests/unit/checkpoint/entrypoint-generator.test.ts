@@ -39,6 +39,8 @@ describe('CheckpointEntrypointGenerator', () => {
     const content = await fs.readFile(entrypointPath, 'utf-8');
     expect(content).toContain('/_vector/health');
     expect(content).toContain('"1.0.0"');
+    expect(content).toContain('process.umask(0o077)');
+    expect(content).toContain('process.umask(previousUmask)');
   });
 
   it('scans nested route files deterministically, honors exclusions, guards symlink cycles, and tolerates broken imports', async () => {

@@ -19,6 +19,9 @@ export const CHECKPOINT_CONTEXT_AUTH_PROTOCOL = 4;
  */
 export const LEGACY_CONTEXT_HEADER_LIMIT_BYTES = 12 * 1024;
 
+/** Maximum serialized byte length for the prepended IPC context frame (1 MiB, matching child headroom). */
+export const MAX_CONTEXT_FRAME_BYTES = 1024 * 1024;
+
 export type CheckpointContextPayload = Record<string, unknown>;
 
 const DEFAULT_FORWARD_TIMEOUT_MS = 30_000;
@@ -97,6 +100,10 @@ export class CheckpointForwarder {
 
     if (!useFrameContext && encodedContext && encodedContext.length > LEGACY_CONTEXT_HEADER_LIMIT_BYTES) {
       return jsonError(413, 'Checkpoint context too large');
+    }
+
+    if (useFrameContext && frame && frame.byteLength > MAX_CONTEXT_FRAME_BYTES) {
+      return jsonError(413, 'Checkpoint context frame too large');
     }
 
     const headers = buildForwardHeaders(
