@@ -201,7 +201,7 @@ export function createRedisCache(options: RedisCacheOptions = {}): RedisCacheHan
 
   const readValue = async (redisKey: string): Promise<unknown> => {
     const raw = await command((redis) => redis.get(redisKey));
-    return raw === null || raw === SKIPPED ? undefined : JSON.parse(raw);
+    return typeof raw === 'string' ? JSON.parse(raw) : undefined;
   };
 
   const writeValue = async (redisKey: string, value: unknown, ttl: number): Promise<void> => {

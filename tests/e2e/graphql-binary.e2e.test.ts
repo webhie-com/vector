@@ -203,13 +203,19 @@ describe('GraphQL with code generation from strings disallowed', () => {
 });
 
 describe('the Explorer and production binaries', () => {
-  /** Slices from the middle of a file: long enough to be unique to it, short enough to survive as-is. */
-  function slices(path: string): Buffer[] {
+  /** Slices unique to an Explorer UI file (excluding shared Tailwind CSS / Vector SVG logo bytes in OpenAPI docs). */
+  function slices(path: string, sharedOpenApiBlobs: readonly Buffer[]): Buffer[] {
     const bytes = readFileSync(path);
-    return [0.25, 0.5, 0.75].map((at) => {
-      const start = Math.floor(bytes.length * at);
-      return bytes.subarray(start, start + 64);
-    });
+    const unique: Buffer[] = [];
+    for (let pct = 10; pct <= 90 && unique.length < 3; pct += 5) {
+      const start = Math.floor((bytes.length * pct) / 100);
+      const slice = bytes.subarray(start, start + 64);
+      if (slice.length === 64 && !sharedOpenApiBlobs.some((blob) => blob.includes(slice))) {
+        unique.push(slice);
+      }
+    }
+    expect(unique.length, `expected unique Explorer slices in ${path}`).toBeGreaterThanOrEqual(3);
+    return unique;
   }
 
   // @behaviour GQL-EXPL-016
@@ -227,12 +233,18 @@ describe('the Explorer and production binaries', () => {
       const explorerFiles = ['ui/explorer.html', 'assets/explorer.js', 'assets/explorer.css'].map((file) =>
         join(pkg, file)
       );
+      const sharedOpenApiBlobs = [
+        'openapi/ui/docs.html',
+        'openapi/assets/docs.css',
+        'openapi/assets/logo_dark.svg',
+        'openapi/assets/logo_white.svg',
+      ].map((file) => readFileSync(join(REPO_ROOT, 'dist', file)));
       const binary = readFileSync(artifact.path);
 
       // Control: the search finds bytes that are in the binary, such as a string from the route.
       expect(binary.includes(Buffer.from(MARKER))).toBe(true);
       for (const file of explorerFiles) {
-        for (const slice of slices(file)) {
+        for (const slice of slices(file, sharedOpenApiBlobs)) {
           expect(binary.includes(slice), `${file} bytes in the binary`).toBe(false);
         }
       }

@@ -5,9 +5,13 @@
 // - ctx.clientIp: asks the server only when read, once, and can be overridden (docs/routing.md).
 import { describe, expect, test } from 'bun:test';
 import * as fc from 'fast-check';
+import { AuthManager } from '../../../src/auth/protected';
+import { CacheManager } from '../../../src/cache/manager';
 import { validateServerConfig } from '../../../src/core/config-normalizer';
 import { decodeParam } from '../../../src/core/request-input';
 import { createContext } from '../../../src/core/request-pipeline';
+import { VectorRouter } from '../../../src/core/router';
+import { MiddlewareManager } from '../../../src/middleware/manager';
 import type { VectorConfig } from '../../../src/types';
 
 // Default ~100 runs in PR CI; nightly sets FC_NUM_RUNS (e.g. 2000).
@@ -87,5 +91,22 @@ describe('ctx.clientIp', () => {
     context.clientIp = '203.0.113.7';
     expect(context.clientIp).toBe('203.0.113.7');
     expect(server.asked.length).toBe(0);
+  });
+});
+
+describe('resolveParamRouteParams native percent fallback', () => {
+  test('falls back to decodeParam when native request.params contains "%", and keeps fast path otherwise', async () => {
+    const router = new VectorRouter(new MiddlewareManager(), new AuthManager(), new CacheManager());
+    router.route({ method: 'GET', path: '/items/:id', expose: true }, (ctx) => ({ id: ctx.params.id }));
+
+    const malformedReq = new Request('http://localhost/items/%ZZ');
+    Object.defineProperty(malformedReq, 'params', { value: { id: '%ZZ' } });
+    const malformedRes = await router.handle(malformedReq);
+    expect(await malformedRes.json()).toEqual({ id: R });
+
+    const cleanReq = new Request('http://localhost/items/abc');
+    Object.defineProperty(cleanReq, 'params', { value: { id: 'abc' } });
+    const cleanRes = await router.handle(cleanReq);
+    expect(await cleanRes.json()).toEqual({ id: 'abc' });
   });
 });

@@ -881,7 +881,7 @@ function printObjectOrInterfaceType(
   usedNames: Set<string>,
   omitFieldNames?: ReadonlySet<string>
 ): string | null {
-  const allFields = Object.values(type.getFields());
+  const allFields = Object.values(type.getFields()) as Array<ReturnType<GraphQLObjectType['getFields']>[string]>;
   const fields = omitFieldNames ? allFields.filter((field) => !omitFieldNames.has(field.name)) : allFields;
 
   if (omitFieldNames && fields.length === 0) {
@@ -949,7 +949,9 @@ function printInputObjectType(
   const directives = collectDirectiveStrings(type, schema, gql, usedNames, {
     isOneOf: (type as GraphQLInputObjectType & { isOneOf?: boolean }).isOneOf,
   });
-  const fields = Object.values(type.getFields()).map((field, index) => {
+  const fields = (
+    Object.values(type.getFields()) as Array<ReturnType<GraphQLInputObjectType['getFields']>[string]>
+  ).map((field, index) => {
     const fieldDesc = printDescription(field.description, gql, '  ', index === 0);
     return `${fieldDesc}  ${printInputValue(field, schema, gql, usedNames)}`;
   });

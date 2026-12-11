@@ -73,7 +73,10 @@ export default {
 `,
     // Two files export the same name, `list`.
     'src/controllers/alpha.ts': `import { route } from 'vector-framework';
-export const list = route({ method: 'GET', path: '/alpha' }, (ctx) => ({ user: ctx.authUser?.id, before: ctx.state.beforeMarker }));
+export const list = route({ method: 'GET', path: '/alpha' }, (ctx) => ({
+  user: typeof ctx.authUser === 'object' && ctx.authUser !== null ? ctx.authUser.id : undefined,
+  before: ctx.state.beforeMarker,
+}));
 `,
     'src/controllers/beta.ts': `import { route } from 'vector-framework';
 let count = 0;

@@ -6,30 +6,37 @@ export const REQUIRED_DIST_FILES: readonly string[] = [
   'index.cjs',
   'index.d.ts',
   'index.d.cts',
+  'index.aot.ts',
   'static.js',
   'static.cjs',
   'static.d.ts',
   'static.d.cts',
+  'static.aot.ts',
   'checkpoint/index.js',
   'checkpoint/index.cjs',
   'checkpoint/index.d.ts',
   'checkpoint/index.d.cts',
+  'checkpoint/index.aot.ts',
   'errors/index.js',
   'errors/index.cjs',
   'errors/index.d.ts',
   'errors/index.d.cts',
+  'errors/index.aot.ts',
   'types/index.js',
   'types/index.cjs',
   'types/index.d.ts',
   'types/index.d.cts',
+  'types/index.aot.ts',
   'cache/redis.js',
   'cache/redis.cjs',
   'cache/redis.d.ts',
   'cache/redis.d.cts',
+  'cache/redis.aot.ts',
   'graphql/index.mjs',
   'graphql/index.cjs',
   'graphql/index.d.ts',
   'graphql/index.d.cts',
+  'graphql/index.aot.ts',
   'graphql/assets/explorer.js',
   'graphql/assets/explorer.css',
   'graphql/ui/explorer.html',
@@ -112,7 +119,7 @@ export function hasAbsoluteBuildPathLeak(text: string, buildDir: string): boolea
   }
   const escaped = escapeRegex(normalized);
   const leakPattern = new RegExp(
-    `file:///?${escaped}[/\\\\]|${escaped}[/\\\\](?:src|node_modules|scripts|dist|examples|tests|package\\.json)(?:[/\\\\"'\\s):]|$)`
+    `file:///?${escaped}[/\\\\]|${escaped}[/\\\\](?:src|node_modules|scripts|dist|\\.build-aot|examples|tests|package\\.json)(?:[/\\\\"'\\s):]|$)`
   );
   return leakPattern.test(text);
 }

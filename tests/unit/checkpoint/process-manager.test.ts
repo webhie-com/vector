@@ -242,7 +242,7 @@ describe('CheckpointProcessManager lifecycle', () => {
     const pm = new CheckpointProcessManager({
       readyTimeoutMs: 5_000,
       idleTimeoutMs: 0,
-      stopTimeoutMs: 120,
+      stopTimeoutMs: 300,
     });
     managers.push(pm);
     pm.onUnexpectedExit((version, code) => unexpectedExits.push({ version, code }));

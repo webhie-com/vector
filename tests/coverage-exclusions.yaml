@@ -463,7 +463,7 @@ exclusions:
       reaches this line in integration tests.
     layers: [integration]
   - file: src/openapi/assets.ts
-    lines: ["582-585"]
+    lines: ["593-596"]
     reason: >-
       The injected `assets` parameter branch of buildDocsAssetResponse() is a unit-test seam;
       src/openapi/serve.ts always passes `undefined`, so no HTTP request reaches it.

@@ -284,9 +284,10 @@ function unwrapError(
   GraphQLErrorCtor: GraphQLPeerModule['GraphQLError']
 ): UnwrappedError {
   if (isGraphQLErrorInstance(thrown, GraphQLErrorCtor)) {
-    const base = explicitBase ?? thrown;
+    const gqlError = thrown;
+    const base = explicitBase ?? gqlError;
     const visited = new Set<unknown>();
-    let current: unknown = thrown;
+    let current: unknown = gqlError;
 
     while (isGraphQLErrorInstance(current, GraphQLErrorCtor)) {
       let next: unknown;
@@ -304,8 +305,8 @@ function unwrapError(
 
     // graphql@17's validateInputLiteral / validateInputValue wraps `undefined` returns from
     // custom scalars in `ensureGraphQLError(undefined)` -> `NonErrorThrown(undefined)` with no `path`.
-    if (!safeRead(() => Array.isArray(thrown.path), true) && isNonErrorUndefinedArtifact(current)) {
-      return { base, underlying: thrown, isPureGraphQLError: true };
+    if (!safeRead(() => Array.isArray(gqlError.path), true) && isNonErrorUndefinedArtifact(current)) {
+      return { base, underlying: gqlError, isPureGraphQLError: true };
     }
 
     return {

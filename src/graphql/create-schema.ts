@@ -664,13 +664,14 @@ class SchemaCompiler {
           if (!this.gql.isScalarType(scalar)) {
             throw new ConfigurationError(`[createSchema] scalars.${key}: expected a GraphQLScalarType instance.`);
           }
+          const typedScalar = scalar as GraphQLScalarType;
           assertValidGraphQLName(key, 'scalar', `scalars.${key}`);
-          if (key !== scalar.name) {
+          if (key !== typedScalar.name) {
             throw new ConfigurationError(
-              `[createSchema] scalars.${key}: record key "${key}" must match GraphQLScalarType name "${scalar.name}".`
+              `[createSchema] scalars.${key}: record key "${key}" must match GraphQLScalarType name "${typedScalar.name}".`
             );
           }
-          this.addCustomScalar(scalar);
+          this.addCustomScalar(typedScalar);
         }
       } else {
         throw new ConfigurationError(
@@ -723,33 +724,34 @@ class SchemaCompiler {
       if (!isPlainObject(item) || typeof item.name !== 'string') {
         throw new ConfigurationError('[createSchema] directives entries must be DirectiveDef or GraphQLDirective.');
       }
-      assertValidGraphQLName(item.name, 'directive', `directives.${item.name}`);
-      if (this.directiveNames.has(item.name)) {
-        throw new ConfigurationError(`[createSchema] duplicate directive name "@${item.name}".`);
+      const directiveDef = item as unknown as DirectiveDef;
+      assertValidGraphQLName(directiveDef.name, 'directive', `directives.${directiveDef.name}`);
+      if (this.directiveNames.has(directiveDef.name)) {
+        throw new ConfigurationError(`[createSchema] duplicate directive name "@${directiveDef.name}".`);
       }
-      if (!Array.isArray(item.locations) || item.locations.length === 0) {
+      if (!Array.isArray(directiveDef.locations) || directiveDef.locations.length === 0) {
         throw new ConfigurationError(
-          `[createSchema] directive "@${item.name}" must specify at least one DirectiveLocation.`
+          `[createSchema] directive "@${directiveDef.name}" must specify at least one DirectiveLocation.`
         );
       }
 
       let args: GraphQLFieldConfigArgumentMap | undefined;
-      if (item.args !== undefined) {
+      if (directiveDef.args !== undefined) {
         args = {};
-        for (const [argName, argDef] of Object.entries(item.args)) {
-          assertValidGraphQLName(argName, 'directive argument', `directives.@${item.name}.${argName}`);
+        for (const [argName, argDef] of Object.entries(directiveDef.args)) {
+          assertValidGraphQLName(argName, 'directive argument', `directives.@${directiveDef.name}.${argName}`);
           args[argName] = argDef as GraphQLArgumentConfig;
         }
       }
 
       const built = new this.gql.GraphQLDirective({
-        name: item.name,
-        description: item.description,
-        locations: [...item.locations] as DirectiveLocation[],
+        name: directiveDef.name,
+        description: directiveDef.description,
+        locations: [...directiveDef.locations] as DirectiveLocation[],
         args,
-        isRepeatable: item.isRepeatable,
+        isRepeatable: directiveDef.isRepeatable,
       });
-      this.directiveNames.add(item.name);
+      this.directiveNames.add(directiveDef.name);
       this.customDirectives.push(built);
     }
   }

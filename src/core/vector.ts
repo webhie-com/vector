@@ -1,3 +1,4 @@
+import { createCheckpointGateway } from '../checkpoint';
 import type { CheckpointConfig } from '../checkpoint/types';
 import { type RouteScanError, RouteScanner } from '../dev/route-scanner';
 import {
@@ -114,7 +115,6 @@ export class Vector<TTypes extends VectorTypes = DefaultVectorTypes> extends Vec
       throw new Error('Cannot enable checkpoint gateway before server is started. Call startServer() first.');
     }
 
-    const { createCheckpointGateway } = await import('../checkpoint');
     await this.attachCheckpointGateway(createCheckpointGateway(checkpointConfig));
   }
 }

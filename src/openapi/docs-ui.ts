@@ -1,4 +1,4 @@
-import { readFileSync } from 'node:fs';
+import { loadOpenAPIDocsHtmlTemplate } from './embedded-assets';
 import { escapeHtmlAttribute } from './ui/lib';
 
 /**
@@ -27,31 +27,26 @@ export interface OpenAPIDocsHtmlOptions {
   assets: OpenAPIDocsAssetUrls;
 }
 
-const OPENAPI_DOCS_HTML_RELATIVE_CANDIDATES = [
-  // Bundled dist entrypoints (dist/index.mjs|dist/cli.js -> dist/openapi/ui/docs.html)
-  './openapi/ui/docs.html',
-  // Source execution (src/core/server.ts -> src/openapi/ui/docs.html)
-  '../openapi/ui/docs.html',
-] as const;
-
-function resolveDocsHtmlTemplate(): string | null {
-  for (const relativePath of OPENAPI_DOCS_HTML_RELATIVE_CANDIDATES) {
-    try {
-      return readFileSync(new URL(relativePath, import.meta.url), 'utf8');
-    } catch {
-      // Try the next candidate; a missing template must never crash the
-      // process (e.g. checkpoint bundles without docs assets).
-    }
-  }
-  return null;
-}
-
 let docsHtmlTemplate: string | null | undefined;
 
 function getDocsHtmlTemplate(): string | null {
-  docsHtmlTemplate ??= resolveDocsHtmlTemplate();
+  docsHtmlTemplate ??= loadOpenAPIDocsHtmlTemplate();
   return docsHtmlTemplate;
 }
+
+const MISSING_DOCS_TEMPLATE = `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>{{TITLE}}</title>
+</head>
+<body>
+  <h1>{{TITLE}}</h1>
+  <p>OpenAPI docs UI shell template is missing; run <code>bun run build</code>.</p>
+</body>
+</html>
+`;
 
 /**
  * Renders the `/docs` HTML shell: static markup with escaped URL/title
@@ -60,23 +55,7 @@ function getDocsHtmlTemplate(): string | null {
  */
 export function renderOpenAPIDocsHtml(options: OpenAPIDocsHtmlOptions): string {
   const { title, openapiPath, assets } = options;
-
-  const template = getDocsHtmlTemplate();
-  if (template === null) {
-    return `<!DOCTYPE html>
-<html lang="en">
-<head>
-  <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>${escapeHtmlAttribute(title)}</title>
-</head>
-<body>
-  <h1>${escapeHtmlAttribute(title)}</h1>
-  <p>OpenAPI docs UI shell template is missing; run <code>bun run build</code>.</p>
-</body>
-</html>
-`;
-  }
+  const template = getDocsHtmlTemplate() ?? MISSING_DOCS_TEMPLATE;
 
   const replacements: Record<string, string> = {
     '{{TITLE}}': escapeHtmlAttribute(title),

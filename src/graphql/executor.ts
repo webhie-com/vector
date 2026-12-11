@@ -228,7 +228,7 @@ export interface ExecuteCompiledPlanArgs {
   readonly hideSuggestions?: boolean;
 }
 
-function isPromiseLike(value: unknown): value is PromiseLike<unknown> {
+function isPromiseLike<T = unknown>(value: unknown): value is PromiseLike<T> {
   return (
     value !== null &&
     (typeof value === 'object' || typeof value === 'function') &&
@@ -624,8 +624,8 @@ function toLocatable(gql: GraphQLPeerModule, thrown: unknown): unknown {
 function toInputThrowable(gql: GraphQLPeerModule, thrown: unknown): unknown {
   try {
     if (thrown instanceof gql.GraphQLError) {
-      if (typeof thrown.message === 'string') {
-        const { nodes, source, positions, extensions, originalError } = thrown;
+      if (typeof (thrown as GraphQLError).message === 'string') {
+        const { nodes, source, positions, extensions, originalError } = thrown as GraphQLError;
         void (nodes ?? source ?? positions ?? extensions ?? originalError);
         gql.locatedError(thrown, undefined, undefined);
         return thrown;
@@ -904,7 +904,7 @@ export function guardResolvers(gql: GraphQLPeerModule, schema: GraphQLSchema): v
   const getSchemaPeer = (): GraphQLPeerModule =>
     activeGraphQLPeer.getStore() ?? schemaPeerRef.deref() ?? requireGraphqlPeer();
 
-  for (const type of Object.values(schema.getTypeMap())) {
+  for (const type of Object.values(schema.getTypeMap()) as Array<ReturnType<GraphQLSchema['getTypeMap']>[string]>) {
     if (gql.isIntrospectionType(type)) {
       continue;
     }
@@ -912,7 +912,7 @@ export function guardResolvers(gql: GraphQLPeerModule, schema: GraphQLSchema): v
       if (typeof type.isTypeOf === 'function') {
         type.isTypeOf = guardAsyncMethod(type.isTypeOf, getSchemaPeer);
       }
-      for (const field of Object.values(type.getFields())) {
+      for (const field of Object.values(type.getFields()) as GraphQLField<unknown, unknown>[]) {
         if (field.resolve !== undefined) {
           field.resolve = wrapResolver(getSchemaPeer, field.resolve);
         }
@@ -2257,7 +2257,7 @@ class PlanRunner {
         }
         info ??= this.buildInfo(field, path);
         const check = candidate.isTypeOf(value, this.contextValue, info);
-        if (isPromiseLike(check)) {
+        if (isPromiseLike<boolean>(check)) {
           if (promisedChecks === null) {
             promisedChecks = [];
             promisedChecks.length = possibleList.length;
