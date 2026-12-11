@@ -6,7 +6,7 @@
 # WORKDIR avoids "/app" and "/vector" prefixes: check-dist.ts greps
 # bundles for the raw build-dir string, which would match
 # "favicon/apple-touch-icon.png" or the "/vector-checkpoints" socket root.
-FROM oven/bun:1.4.5-alpine AS base
+FROM oven/bun:canary-alpine AS base
 WORKDIR /source
 
 # Install dependencies from the committed text lockfile only.

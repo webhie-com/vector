@@ -35,6 +35,7 @@
   },
   "exports": {
     ".": {
+      "aot": "./dist/index.aot.ts",
       "import": {
         "types": "./dist/index.d.ts",
         "default": "./dist/index.mjs"
@@ -46,6 +47,7 @@
       "default": "./dist/index.mjs"
     },
     "./static": {
+      "aot": "./dist/static.aot.ts",
       "import": {
         "types": "./dist/static.d.ts",
         "default": "./dist/static.js"
@@ -57,6 +59,7 @@
       "default": "./dist/static.js"
     },
     "./checkpoint": {
+      "aot": "./dist/checkpoint/index.aot.ts",
       "import": {
         "types": "./dist/checkpoint/index.d.ts",
         "default": "./dist/checkpoint/index.js"
@@ -68,6 +71,7 @@
       "default": "./dist/checkpoint/index.js"
     },
     "./types": {
+      "aot": "./dist/types/index.aot.ts",
       "import": {
         "types": "./dist/types/index.d.ts",
         "default": "./dist/types/index.js"
@@ -79,6 +83,7 @@
       "default": "./dist/types/index.js"
     },
     "./errors": {
+      "aot": "./dist/errors/index.aot.ts",
       "import": {
         "types": "./dist/errors/index.d.ts",
         "default": "./dist/errors/index.js"
@@ -90,6 +95,7 @@
       "default": "./dist/errors/index.js"
     },
     "./cache/redis": {
+      "aot": "./dist/cache/redis.aot.ts",
       "import": {
         "types": "./dist/cache/redis.d.ts",
         "default": "./dist/cache/redis.js"
@@ -101,6 +107,7 @@
       "default": "./dist/cache/redis.js"
     },
     "./graphql": {
+      "aot": "./dist/graphql/index.aot.ts",
       "import": {
         "types": "./dist/graphql/index.d.ts",
         "default": "./dist/graphql/index.mjs"
@@ -112,6 +119,13 @@
       "default": "./dist/graphql/index.mjs"
     },
     "./package.json": "./package.json"
+  },
+  "compilerOptions": {
+    "strict": true,
+    "noUncheckedIndexedAccess": true,
+    "lib": [
+      "es2022"
+    ]
   },
   "peerDependencies": {
     "@types/bun": ">=1.4.0",
@@ -157,10 +171,11 @@
     "dev": "bun run src/cli/index.ts dev",
     "start": "bun run src/cli/index.ts start",
     "build": "bun run build:lib",
-    "build:lib": "bun run build:clean && bun run build:ts && bun run build:bundle && bun run build:assets && bun run build:ui && bun run build:shims && bun run build:dts && bun run build:cli && bun run build:child-runtime && bun run check:dist",
-    "build:clean": "rm -rf dist .build-dts",
+    "build:lib": "bun run build:clean && bun run build:ts && bun run build:assets && bun run build:ui && bun run build:bundle && bun run build:aot && bun run build:shims && bun run build:dts && bun run build:cli && bun run build:child-runtime && bun run check:dist",
+    "build:clean": "rm -rf dist .build-dts .build-aot",
     "build:ts": "rm -rf .build-dts && tsc -p tsconfig.build.json && rm -rf .build-dts",
     "build:bundle": "bun run scripts/build-bundles.ts",
+    "build:aot": "bun run scripts/build-aot.ts",
     "build:assets": "mkdir -p dist/openapi && cp -r src/openapi/assets dist/openapi/assets",
     "build:ui": "bun build src/openapi/ui/docs.ts --target browser --minify-whitespace --outfile dist/openapi/assets/docs.js && bunx tailwindcss -i src/openapi/ui/docs.css -o dist/openapi/assets/docs.css --minify && mkdir -p dist/openapi/ui && cp src/openapi/ui/docs.html dist/openapi/ui/docs.html && bun build src/graphql/ui/explorer.ts --target browser --format iife --minify --outfile dist/graphql/assets/explorer.js && bunx tailwindcss -i src/graphql/ui/explorer.css -o dist/graphql/assets/explorer.css --minify && mkdir -p dist/graphql/ui && cp src/graphql/ui/explorer.html dist/graphql/ui/explorer.html",
     "build:ui:css": "bunx tailwindcss -i src/openapi/ui/docs.css -o src/openapi/assets/docs.css",

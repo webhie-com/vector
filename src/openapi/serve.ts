@@ -627,7 +627,7 @@ export class OpenAPIEndpoints {
       return this.serveCacheEntry(this.getOpenAPIJsonCacheEntry(true), request, DOCS_SPEC_JSON_RESPONSE);
     }
 
-    return buildDocsAssetResponse(requestPathname, this.openapiMissingAssetLogged, undefined, request);
+    return buildDocsAssetResponse(requestPathname as string, this.openapiMissingAssetLogged, undefined, request);
   }
 }
 

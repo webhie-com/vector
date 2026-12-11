@@ -103,7 +103,7 @@ export const abortWatch = route({ method: 'GET', path: '/abort-watch', rawRespon
     start(controller) {
       ctx.request.signal.addEventListener('abort', () => {
         if (timer !== undefined) clearInterval(timer);
-        if (marker) writeFileSync(marker, 'aborted');
+        if (typeof marker === 'string' && marker) writeFileSync(marker, 'aborted');
         try {
           controller.close();
         } catch {}
@@ -119,7 +119,7 @@ export const abortWatch = route({ method: 'GET', path: '/abort-watch', rawRespon
     },
     cancel() {
       if (timer !== undefined) clearInterval(timer);
-      if (marker) writeFileSync(marker, 'aborted');
+      if (typeof marker === 'string' && marker) writeFileSync(marker, 'aborted');
     },
   });
   return new Response(body, { headers: { 'content-type': 'text/plain; charset=utf-8' } });

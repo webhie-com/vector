@@ -1,6 +1,7 @@
 import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { basename, dirname } from 'node:path';
 import ts from 'typescript';
+import { createEmbeddedAssetsPlugin } from './embedded-assets-plugin';
 
 interface BundleTarget {
   entrypoint: string;
@@ -115,6 +116,8 @@ function rewriteGraphqlPeerRequire(outfile: string): void {
   writeFileSync(outfile, code, 'utf8');
 }
 
+const embeddedAssetsPlugin = createEmbeddedAssetsPlugin();
+
 await Promise.all(
   targets.map(async ({ entrypoint, outfile, external, preserveLiteralGraphqlRequire }) => {
     const outdir = dirname(outfile);
@@ -127,6 +130,7 @@ await Promise.all(
       minify: true,
       outdir,
       naming: basename(outfile),
+      plugins: [embeddedAssetsPlugin],
       ...(external ? { external } : {}),
     });
 

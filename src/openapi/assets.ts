@@ -1,6 +1,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { logger } from '../utils/logger';
+import { getEmbeddedOpenAPIAsset, HAS_EMBEDDED_OPENAPI_ASSETS } from './embedded-assets';
 
 const UTF8_DECODER = new TextDecoder();
 const Q_VALUE_RE = /^(?:0(?:\.\d+)?|1(?:\.0+)?)$/;
@@ -194,12 +195,13 @@ function buildOpenAPIAssetCandidatePaths(bases: readonly string[], filename: str
 const OPENAPI_ASSET_PATHS = new WeakMap<Blob, string>();
 
 export function resolveOpenAPIAssetFile(relativeCandidates: readonly string[]): ReturnType<typeof Bun.file> | null {
+  const moduleUrl = (import.meta as { url: string }).url;
   for (const relativePath of relativeCandidates) {
     try {
-      const fileUrl = new URL(relativePath, import.meta.url);
-      if (existsSync(fileUrl)) {
-        const file = Bun.file(fileUrl);
-        OPENAPI_ASSET_PATHS.set(file, fileURLToPath(fileUrl));
+      const filePath = fileURLToPath(new URL(relativePath, moduleUrl));
+      if (existsSync(filePath)) {
+        const file = Bun.file(filePath);
+        OPENAPI_ASSET_PATHS.set(file, filePath);
         return file;
       }
     } catch {
@@ -222,8 +224,10 @@ export function assetPath(source: ReturnType<typeof Bun.file>): string {
   return text.startsWith('/') ? text : '';
 }
 
-export function assetBytes(source: ReturnType<typeof Bun.file> | string): Uint8Array | string {
-  return typeof source === 'string' ? source : readFileSync(assetPath(source));
+export function assetBytes(
+  source: ReturnType<typeof Bun.file> | Uint8Array<ArrayBuffer> | string
+): Uint8Array | string {
+  return typeof source === 'string' || source instanceof Uint8Array ? source : readFileSync(assetPath(source));
 }
 
 /**
@@ -273,7 +277,7 @@ export interface OpenAPIDocsAssetEntry {
   path: string;
   /** Legacy unversioned path, served with `max-age=0, must-revalidate`. */
   unversionedPath: string | null;
-  file: ReturnType<typeof Bun.file> | string | null;
+  file: ReturnType<typeof Bun.file> | Uint8Array<ArrayBuffer> | string | null;
   contentType: string;
   filename: string;
   /** True for `site.webmanifest`, whose icon URLs embed the asset hash. */
@@ -314,7 +318,7 @@ function getResolvedAssets(): OpenAPIAssetBundle {
   const rawDefinitions: ReadonlyArray<{
     relPath: string;
     unversionedPath: string;
-    file: ReturnType<typeof Bun.file> | string | null;
+    file: ReturnType<typeof Bun.file> | Uint8Array<ArrayBuffer> | string | null;
     contentType: string;
     filename: string;
     isManifest?: boolean;
@@ -323,7 +327,7 @@ function getResolvedAssets(): OpenAPIAssetBundle {
     {
       relPath: 'docs.js',
       unversionedPath: OPENAPI_DOCS_JS_ASSET_PATH,
-      file: resolveOpenAPIDocsJs(),
+      file: HAS_EMBEDDED_OPENAPI_ASSETS ? getEmbeddedOpenAPIAsset('docs.js') : resolveOpenAPIDocsJs(),
       contentType: 'application/javascript; charset=utf-8',
       filename: 'docs.js',
       compressible: true,
@@ -331,7 +335,7 @@ function getResolvedAssets(): OpenAPIAssetBundle {
     {
       relPath: 'docs.css',
       unversionedPath: OPENAPI_DOCS_CSS_ASSET_PATH,
-      file: resolveOpenAPIAssetFile(OPENAPI_DOCS_CSS_ASSET_RELATIVE_CANDIDATES),
+      file: resolveOpenAPIEmbeddedOrDisk('docs.css', OPENAPI_DOCS_CSS_ASSET_RELATIVE_CANDIDATES),
       contentType: 'text/css; charset=utf-8',
       filename: 'docs.css',
       compressible: true,
@@ -339,7 +343,7 @@ function getResolvedAssets(): OpenAPIAssetBundle {
     {
       relPath: 'logo_dark.svg',
       unversionedPath: OPENAPI_LOGO_DARK_ASSET_PATH,
-      file: resolveOpenAPIAssetFile(OPENAPI_LOGO_DARK_ASSET_RELATIVE_CANDIDATES),
+      file: resolveOpenAPIEmbeddedOrDisk('logo_dark.svg', OPENAPI_LOGO_DARK_ASSET_RELATIVE_CANDIDATES),
       contentType: 'image/svg+xml; charset=utf-8',
       filename: 'logo_dark.svg',
       compressible: true,
@@ -347,7 +351,7 @@ function getResolvedAssets(): OpenAPIAssetBundle {
     {
       relPath: 'logo_white.svg',
       unversionedPath: OPENAPI_LOGO_WHITE_ASSET_PATH,
-      file: resolveOpenAPIAssetFile(OPENAPI_LOGO_WHITE_ASSET_RELATIVE_CANDIDATES),
+      file: resolveOpenAPIEmbeddedOrDisk('logo_white.svg', OPENAPI_LOGO_WHITE_ASSET_RELATIVE_CANDIDATES),
       contentType: 'image/svg+xml; charset=utf-8',
       filename: 'logo_white.svg',
       compressible: true,
@@ -355,7 +359,8 @@ function getResolvedAssets(): OpenAPIAssetBundle {
     {
       relPath: 'favicon/apple-touch-icon.png',
       unversionedPath: OPENAPI_APPLE_TOUCH_ICON_ASSET_PATH,
-      file: resolveOpenAPIAssetFile(
+      file: resolveOpenAPIEmbeddedOrDisk(
+        'favicon/apple-touch-icon.png',
         buildOpenAPIAssetCandidatePaths(OPENAPI_FAVICON_ASSET_RELATIVE_BASE_CANDIDATES, 'apple-touch-icon.png')
       ),
       contentType: 'image/png',
@@ -364,7 +369,8 @@ function getResolvedAssets(): OpenAPIAssetBundle {
     {
       relPath: 'favicon/favicon-32x32.png',
       unversionedPath: OPENAPI_FAVICON_32_ASSET_PATH,
-      file: resolveOpenAPIAssetFile(
+      file: resolveOpenAPIEmbeddedOrDisk(
+        'favicon/favicon-32x32.png',
         buildOpenAPIAssetCandidatePaths(OPENAPI_FAVICON_ASSET_RELATIVE_BASE_CANDIDATES, 'favicon-32x32.png')
       ),
       contentType: 'image/png',
@@ -373,7 +379,8 @@ function getResolvedAssets(): OpenAPIAssetBundle {
     {
       relPath: 'favicon/favicon-16x16.png',
       unversionedPath: OPENAPI_FAVICON_16_ASSET_PATH,
-      file: resolveOpenAPIAssetFile(
+      file: resolveOpenAPIEmbeddedOrDisk(
+        'favicon/favicon-16x16.png',
         buildOpenAPIAssetCandidatePaths(OPENAPI_FAVICON_ASSET_RELATIVE_BASE_CANDIDATES, 'favicon-16x16.png')
       ),
       contentType: 'image/png',
@@ -382,7 +389,8 @@ function getResolvedAssets(): OpenAPIAssetBundle {
     {
       relPath: 'favicon/favicon.ico',
       unversionedPath: OPENAPI_FAVICON_ICO_ASSET_PATH,
-      file: resolveOpenAPIAssetFile(
+      file: resolveOpenAPIEmbeddedOrDisk(
+        'favicon/favicon.ico',
         buildOpenAPIAssetCandidatePaths(OPENAPI_FAVICON_ASSET_RELATIVE_BASE_CANDIDATES, 'favicon.ico')
       ),
       contentType: 'image/x-icon',
@@ -391,7 +399,8 @@ function getResolvedAssets(): OpenAPIAssetBundle {
     {
       relPath: 'favicon/site.webmanifest',
       unversionedPath: OPENAPI_WEBMANIFEST_ASSET_PATH,
-      file: resolveOpenAPIAssetFile(
+      file: resolveOpenAPIEmbeddedOrDisk(
+        'favicon/site.webmanifest',
         buildOpenAPIAssetCandidatePaths(OPENAPI_FAVICON_ASSET_RELATIVE_BASE_CANDIDATES, 'site.webmanifest')
       ),
       contentType: 'application/manifest+json; charset=utf-8',
@@ -402,7 +411,8 @@ function getResolvedAssets(): OpenAPIAssetBundle {
     {
       relPath: 'favicon/android-chrome-192x192.png',
       unversionedPath: OPENAPI_ANDROID_192_ASSET_PATH,
-      file: resolveOpenAPIAssetFile(
+      file: resolveOpenAPIEmbeddedOrDisk(
+        'favicon/android-chrome-192x192.png',
         buildOpenAPIAssetCandidatePaths(OPENAPI_FAVICON_ASSET_RELATIVE_BASE_CANDIDATES, 'android-chrome-192x192.png')
       ),
       contentType: 'image/png',
@@ -411,7 +421,8 @@ function getResolvedAssets(): OpenAPIAssetBundle {
     {
       relPath: 'favicon/android-chrome-512x512.png',
       unversionedPath: OPENAPI_ANDROID_512_ASSET_PATH,
-      file: resolveOpenAPIAssetFile(
+      file: resolveOpenAPIEmbeddedOrDisk(
+        'favicon/android-chrome-512x512.png',
         buildOpenAPIAssetCandidatePaths(OPENAPI_FAVICON_ASSET_RELATIVE_BASE_CANDIDATES, 'android-chrome-512x512.png')
       ),
       contentType: 'image/png',
@@ -503,7 +514,7 @@ export function getOpenAPIDocAssets(): readonly OpenAPIDocsAssetEntry[] {
 
 function getOrCreateAssetPayload(
   asset: OpenAPIDocsAssetEntry,
-  file: ReturnType<typeof Bun.file> | string
+  file: ReturnType<typeof Bun.file> | Uint8Array<ArrayBuffer> | string
 ): AssetPayloadCache {
   const existing = ASSET_PAYLOAD_CACHE.get(asset);
   if (existing) {
@@ -688,4 +699,8 @@ export function buildDocsAssetResponse(
       ...DOCS_SECURITY_HEADERS,
     },
   });
+}
+
+function resolveOpenAPIEmbeddedOrDisk(key: string, candidates: readonly string[]): OpenAPIDocsAssetEntry['file'] {
+  return HAS_EMBEDDED_OPENAPI_ASSETS ? getEmbeddedOpenAPIAsset(key) : resolveOpenAPIAssetFile(candidates);
 }

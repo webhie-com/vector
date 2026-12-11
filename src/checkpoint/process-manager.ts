@@ -668,11 +668,12 @@ export class CheckpointProcessManager {
       for await (const chunk of Bun.file(bundlePath).stream()) {
         hasher.update(chunk);
       }
-      hash = hasher.digest('hex');
+      const computedHash = hasher.digest('hex');
+      hash = computedHash;
       this.setBundleIntegrityCacheEntry(bundlePath, {
         size: stat.size,
         mtimeMs: stat.mtimeMs,
-        hash,
+        hash: computedHash,
         version: manifest.version,
       });
     }

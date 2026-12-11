@@ -86,6 +86,7 @@ describe('vector-framework/graphql subpath contract', () => {
     expect(pkg.devDependencies?.graphql).toBe('17.1.0');
     expect(pkg.devDependencies?.['graphql-http']).toBe('1.23.1');
     expect(pkg.exports?.['./graphql']).toEqual({
+      aot: './dist/graphql/index.aot.ts',
       import: {
         types: './dist/graphql/index.d.ts',
         default: './dist/graphql/index.mjs',

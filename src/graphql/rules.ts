@@ -1249,11 +1249,11 @@ function costOverride(
 /** Throws a `ConfigurationError` for a field whose `cost` or `listSize` override is not a non-negative finite number. */
 export function assertValidCostOverrides(schema: GraphQLSchema, graphql?: GraphQLPeerModule): void {
   const gql = graphql ?? requireGraphqlPeer();
-  for (const type of Object.values(schema.getTypeMap())) {
+  for (const type of Object.values(schema.getTypeMap()) as GraphQLNamedType[]) {
     if (!gql.isObjectType(type) && !gql.isInterfaceType(type)) {
       continue;
     }
-    for (const field of Object.values(type.getFields())) {
+    for (const field of Object.values(type.getFields()) as GraphQLField<unknown, unknown>[]) {
       for (const key of COST_OVERRIDES) {
         const value = field.extensions?.[key];
         if (value !== undefined && !isNonNegativeFinite(value)) {

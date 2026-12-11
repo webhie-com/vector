@@ -6,11 +6,11 @@ export const CHECKPOINT_FORMAT_VERSION = 1;
  * streaming request bodies) and `decompress: false` (forward `content-encoding`
  * untouched).
  */
-export interface BunFetchInit extends RequestInit {
+export type BunFetchInit = RequestInit & {
   unix?: string;
   duplex?: 'half';
   decompress?: boolean;
-}
+};
 
 export type CheckpointCompressionCodec = 'none' | 'gzip';
 export type CheckpointCompileMode = 'js' | 'aot';

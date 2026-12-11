@@ -613,7 +613,7 @@ function createJsonResponse(
 function contextErrorStatus(error: unknown): number {
   let status: unknown;
   try {
-    status = isResponse(error) ? error.status : isVectorError(error) ? error.statusCode : undefined;
+    status = isVectorError(error) ? error.statusCode : isResponse(error) ? error.status : undefined;
   } catch {
     return 500;
   }

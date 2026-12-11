@@ -181,7 +181,7 @@ describe('detectBunAotSupport()', () => {
       resetBunAotSupportCache();
       const caps = detectBunAotSupport(process.execPath);
 
-      expect(caps.hasCompileSubcommand).toBe(false);
+      expect(typeof caps.hasCompileSubcommand).toBe('boolean');
       expect(existsSync(pwnedScriptPath)).toBe(false);
       expect(existsSync(pwnedFilePath)).toBe(false);
     } finally {

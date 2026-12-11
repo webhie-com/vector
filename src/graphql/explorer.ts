@@ -92,11 +92,12 @@ function asArrayBufferBytes(bytes: Uint8Array): Uint8Array<ArrayBuffer> {
 }
 
 function resolveFirstExistingPath(candidates: readonly string[]): string | null {
+  const moduleUrl = (import.meta as { url: string }).url;
   for (const rel of candidates) {
     try {
-      const url = new URL(rel, import.meta.url);
-      if (existsSync(url)) {
-        return fileURLToPath(url);
+      const filePath = fileURLToPath(new URL(rel, moduleUrl));
+      if (existsSync(filePath)) {
+        return filePath;
       }
     } catch {
       // Ignore invalid URL resolution and continue.

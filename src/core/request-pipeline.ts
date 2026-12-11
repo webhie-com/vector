@@ -150,7 +150,7 @@ export function finalizeUnmatched<TTypes extends VectorTypes = DefaultVectorType
   if (!middlewareManager.hasFinally()) {
     return applyCorsSafe(response, request, corsState);
   }
-  const context = createContext(request as unknown as VectorRequest<TTypes>, { server });
+  const context = createContext<TTypes>(request as unknown as VectorRequest<TTypes>, { server });
   return finalizeUnmatchedWithMiddleware(middlewareManager, response, request, context, corsState, development);
 }
 
@@ -246,10 +246,10 @@ function resolveParamRouteParams(
 ): Record<string, string> {
   // Bun's native router sets request.params; only requests routed in JS need the regex.
   const nativeParams = readRequestObjectField(request, 'params');
-  if (nativeParams) {
-    for (const _ in nativeParams) {
-      return nativeParams as Record<string, string>;
-    }
+  // Bun 1.5 leaves malformed `%` escapes raw in native params instead of decoding to U+FFFD;
+  // re-decode via routeMatcher + decodeParam whenever any native param contains '%'.
+  if (nativeParams && hasCleanNativeParams(nativeParams)) {
+    return nativeParams as Record<string, string>;
   }
   if (routing?.groups) {
     // VEC-16: `handle()` already ran the matcher regex — decode its groups instead of re-matching.
@@ -500,7 +500,7 @@ export function createRequestHandler<TTypes extends VectorTypes = DefaultVectorT
     const query = getRequestQuery(request);
     const cookies = getRequestCookies(request);
     const requestInputs: RequestInputs | null = hasSchemaValidation ? { params, query, cookies } : null;
-    const context = createContext(vectorRequest, {
+    const context = createContext<TTypes>(vectorRequest, {
       metadata: options.metadata,
       params,
       query,
@@ -692,7 +692,7 @@ export function createRequestHandler<TTypes extends VectorTypes = DefaultVectorT
 
     const vectorRequest = request as unknown as VectorRequest<TTypes>;
     const params = routeMatcher ? resolveParamRouteParams(request, routeMatcher, routing) : getRequestParams(request);
-    const context = createContext(vectorRequest, {
+    const context = createContext<TTypes>(vectorRequest, {
       metadata: options.metadata,
       params,
       query: getRequestQuery(request),
@@ -717,4 +717,16 @@ export function createRequestHandler<TTypes extends VectorTypes = DefaultVectorT
       return finalizeError(deps, error, options, context);
     }
   };
+}
+
+function hasCleanNativeParams(params: Record<string, unknown>): boolean {
+  let hasKey = false;
+  for (const key in params) {
+    hasKey = true;
+    const value = params[key];
+    if (typeof value === 'string' && value.includes('%')) {
+      return false;
+    }
+  }
+  return hasKey;
 }
