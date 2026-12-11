@@ -129,7 +129,6 @@ export type VectorContext<TTypes extends VectorTypes = DefaultVectorTypes, TVali
    * (for example from a header your trusted proxy sets) to override it for the rest of the request.
    */
   clientIp?: string | null;
-  [key: string]: any;
 } & ([TValidatedInput] extends [never]
   ? { validatedInput: never }
   : [TValidatedInput] extends [undefined]
