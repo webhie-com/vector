@@ -31,7 +31,7 @@ try {
   cpSync(join(repoRoot, 'src'), join(stagedWorkspace, 'src'), { recursive: true });
   copyFileSync(join(repoRoot, 'package.json'), join(stagedWorkspace, 'package.json'));
   copyFileSync(join(repoRoot, 'tsconfig.json'), join(stagedWorkspace, 'tsconfig.json'));
-  symlinkSync(join(repoRoot, 'node_modules'), join(stagedWorkspace, 'node_modules'), 'dir');
+  symlinkSync(join(repoRoot, 'node_modules'), join(stagedWorkspace, 'node_modules'), 'junction');
 
   writeFileSync(join(stagedWorkspace, 'src/openapi/embedded-assets.ts'), generateOpenAPIEmbeddedModule(), 'utf8');
 
@@ -45,6 +45,8 @@ try {
         'build',
         '--dts',
         '--target=bun',
+        '--root',
+        'src',
         '--outdir',
         outDir,
         ...(target.external ? target.external.flatMap((ext) => ['--external', ext]) : []),
@@ -69,12 +71,12 @@ try {
         throw new Error(`[build:aot] bun build --dts failed for ${target.entrypoint} (exit ${exitCode}):\n${combined}`);
       }
 
-      const expectedName = `${target.entrypoint.split('/').pop()?.replace(/\.ts$/, '')}.aot.ts`;
-      const emittedPath = join(outDir, expectedName);
+      const expectedRelativePath = target.entrypoint.replace(/^src\//, '').replace(/\.ts$/, '.aot.ts');
+      const emittedPath = join(outDir, expectedRelativePath);
       const emittedFile = Bun.file(emittedPath);
       if (!(await emittedFile.exists())) {
         throw new Error(
-          `[build:aot] bun build --dts did not emit ${expectedName} for ${target.entrypoint}. ` +
+          `[build:aot] bun build --dts did not emit ${expectedRelativePath} for ${target.entrypoint}. ` +
             `Ensure you are building with an AOT-capable Bun (1.5+ / canary) and that all types check cleanly.\n${combined}`
         );
       }

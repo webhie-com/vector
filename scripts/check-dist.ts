@@ -119,7 +119,7 @@ export function hasAbsoluteBuildPathLeak(text: string, buildDir: string): boolea
   }
   const escaped = escapeRegex(normalized);
   const leakPattern = new RegExp(
-    `file:///?${escaped}[/\\\\]|${escaped}[/\\\\](?:src|node_modules|scripts|dist|examples|tests|package\\.json)(?:[/\\\\"'\\s):]|$)`
+    `file:///?${escaped}[/\\\\]|${escaped}[/\\\\](?:src|node_modules|scripts|dist|\\.build-aot|examples|tests|package\\.json)(?:[/\\\\"'\\s):]|$)`
   );
   return leakPattern.test(text);
 }
